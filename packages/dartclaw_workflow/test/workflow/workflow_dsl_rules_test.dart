@@ -576,7 +576,7 @@ void main() {
   test('workflow documentation matches the declared DSL surface', () {
     final root = resolveRepoRoot();
     final architecture = File(p.join(root, 'dev', 'architecture', 'workflow-architecture.md')).readAsStringSync();
-    final conventions = File(p.join(root, 'packages', 'dartclaw_workflow', 'CLAUDE.md')).readAsStringSync();
+    final conventions = File(p.join(root, 'packages', 'dartclaw_workflow', 'AGENTS.md')).readAsStringSync();
     final reference = File(p.join(root, 'docs', 'guide', 'workflows-reference.md')).readAsStringSync();
     expect(architecture, contains('workflow_dsl_rules.dart'));
     final parserResponsibilities = _markdownSection(

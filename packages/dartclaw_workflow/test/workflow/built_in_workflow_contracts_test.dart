@@ -792,7 +792,7 @@ void main() {
           final key = '$file::${step.id}';
           // Coarse blob-backstop, not a ruler: an inputs-only prompt is ≈220,
           // a pasted instruction paragraph 400+. Discipline is the real guard
-          // (dartclaw_workflow/CLAUDE.md § Conventions).
+          // (dartclaw_workflow/AGENTS.md § Conventions).
           expect(text.length, lessThanOrEqualTo(280), reason: '$key prompt should stay a compact routing hint');
           if (!skillsWithoutAutoFlag.contains(step.skill)) {
             expect(text, contains('--auto'), reason: '$key prompt should opt into automation-safe skill execution');

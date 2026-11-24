@@ -9,11 +9,11 @@ disable-model-invocation: true
 
 LLM-driven merge conflict resolution for DartClaw story-branch worktrees. Runs exclusively via the bang (`!`) operator — no Dart-side git logic.
 
-> **DC-NATIVE SKILL — SCOPE NOTE** (ADR-025): This skill implements DartClaw-internal plumbing (agent-resolved merge, FR1). It is workflow-internal: the host invokes it by slash command, it is hidden from the interactive menu and never model-invoked (`disable-model-invocation: true`; `user-invocable: false` would make Claude Code refuse the slash form). Bang-operator (`!command`) semantics are identical on Claude Code and Codex — verified by S57 SPIKE-1.
+> **DC-NATIVE SKILL — SCOPE NOTE** (ADR-025): This skill implements DartClaw-internal plumbing (agent-resolved merge). It is workflow-internal: the host invokes it by slash command, it is hidden from the interactive menu and never model-invoked (`disable-model-invocation: true`; `user-invocable: false` would make Claude Code refuse the slash form). Bang-operator (`!command`) semantics are identical on Claude Code and Codex.
 
 ## INPUTS — Environment Variables
 
-The following env vars are injected by the S60 plumbing on process spawn. `$VAR` expands at runtime against the process environment via the bang operator.
+The following env vars are injected by the host on process spawn. `$VAR` expands at runtime against the process environment via the bang operator.
 
 ### Required
 
@@ -59,7 +59,7 @@ Attempt a mechanical merge of the integration branch:
 - If output is `MERGE_OK`: no conflict markers were produced — proceed directly to **STEP 4** (verification).
 - If output is `MERGE_FAIL`: conflict markers were produced — proceed to **STEP 3** (semantic resolution).
 
-**Note**: `!git merge "$MERGE_RESOLVE_INTEGRATION_BRANCH" --no-edit` is the canonical merge invocation. Do NOT use `git merge --abort`, `git reset --hard`, or `git clean -fd` — cleanup is plumbing's responsibility (BPC-29).
+**Note**: `!git merge "$MERGE_RESOLVE_INTEGRATION_BRANCH" --no-edit` is the canonical merge invocation. Do NOT use `git merge --abort`, `git reset --hard`, or `git clean -fd` — cleanup is plumbing's responsibility.
 
 ## STEP 3 — LLM-Driven Semantic Resolution
 
@@ -93,7 +93,7 @@ When any verification check fails:
 
 ## STEP 6 — All-or-Nothing Commit
 
-**Only reach this step after the entire verification chain (STEP 4) has passed without any FAIL output.**
+**Only reach this step after the entire verification chain (STEP 4) has passed; the only failures allowed are pre-existing ones recorded in `merge_resolve.resolution_summary` as STEP 4 requires.**
 
 Run exactly one commit:
 
@@ -104,7 +104,7 @@ Run exactly one commit:
 
 After a successful commit, emit the final output (STEP 7) with `outcome: "resolved"`.
 
-**Absolute prohibition**: On any failure or cancellation path, do NOT invoke `git merge --abort`, `git reset` (any form), or `git clean` (any form) via the bang operator. These operations are plumbing's responsibility (BPC-29). The skill must never run them.
+**Absolute prohibition**: On any failure or cancellation path, do NOT invoke `git merge --abort`, `git reset` (any form), or `git clean` (any form) via the bang operator. These operations are plumbing's responsibility. The skill must never run them.
 
 ## STEP 7 — Emit Structured Output
 
@@ -153,7 +153,7 @@ when one is present.
 
 ## OPERATIONAL NOTES
 
-- **Bang-operator semantics**: `$VAR` expands at runtime against the spawned-process environment on both Claude Code and Codex (verified S57 SPIKE-1). Do not template-substitute env-var values at manifest time.
+- **Bang-operator semantics**: `$VAR` expands at runtime against the spawned-process environment on both Claude Code and Codex. Do not template-substitute env-var values at manifest time.
 - **Exit codes**: exit codes from `!command` are not directly readable in skill prompts. All branching uses output-encoded status (`&& echo OK || echo FAIL` pattern), never bare `if !cmd; then`.
 - **Cross-harness**: this prompt uses only bang operator + `$VAR` expansion + structured-output declaration — constructs supported identically on Claude Code and Codex.
 - **Per-attempt latency**: aim for decisive action; p95 < 2 minutes; hard cap via `MERGE_RESOLVE_TOKEN_CEILING`.

@@ -44,7 +44,7 @@ post-processing is assumed. Status normalization (rule 6), resume filtering (rul
 Use workspace-relative paths. Never emit paths containing `..` or paths outside the project root.
 
 If a previous attempt failed, correct the named failure before returning. Only name a path for a file that
-already exists on disk — write it first, then name it.
+already exists on disk.
 
 Envelope `outputs` for a partial plan (S01 done and omitted; its dep pruned from S02's dependencies; S03
 kept with no deps):

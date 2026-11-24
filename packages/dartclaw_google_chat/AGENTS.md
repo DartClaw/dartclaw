@@ -23,7 +23,7 @@
 
 ## Gotchas
 - Workspace Events subscription TTLs: 4h for full-data, 7d for name-only. Renewal fires at **75%** of TTL (`_renewalFraction = 0.75`), not at expiry. `reconcile()` recreates expired subs at startup; 409 `ALREADY_EXISTS` is recoverable by fetching the existing sub.
-- `PubSubClient` is pull-based with default 2s interval, max 100 msgs/pull, exponential backoff capped at 32s, degrades after 5 consecutive errors, gives up after 10. Yields to the timer queue every iteration — do not introduce `await Future.delayed(Duration.zero)` patterns or microtask-only awaits in the loop (causes microtask starvation; see project memory).
+- `PubSubClient` is pull-based with default 2s interval, max 100 msgs/pull, exponential backoff capped at 32s, degrades after 5 consecutive errors, gives up after 10. Yields to the timer queue every iteration — do not introduce `await Future.delayed(Duration.zero)` patterns or microtask-only awaits in the loop (causes microtask starvation; see `dev/state/LEARNINGS.md`).
 - `GoogleChatChannel.sendMessage` has subtle placeholder/quote-reply logic: typing placeholder + native quote can't both apply (Chat API has no PATCH for `quotedMessageMetadata`) — code sends a new quoted message and deletes the placeholder, falling back to editing if quoting 403/400s. Don't simplify without preserving the "deleted by author" avoidance.
 - Reactions silently latch off after the first 403 / insufficient-scope response (`addReaction` returns `null`). Test flows that depend on reactions must reset that latch.
 - `ownsJid()` is `jid.startsWith('spaces/')` — Chat resource names, not JIDs. Don't add `@` heuristics.
@@ -47,7 +47,7 @@
 - This package dev-depends on `dartclaw_testing` only for the core-owned `FakeGoogleJwtVerifier`, which is also used by server suites. The package-owned `FakeGoogleChatRestClient` remains behind `package:dartclaw_google_chat/testing.dart` because its port is owned here.
 
 ## Key files
-- `lib/dartclaw_google_chat.dart` — barrel + config parser registration.
+- `lib/dartclaw_google_chat.dart` — barrel.
 - `lib/src/google_chat_channel.dart` — `Channel` impl, placeholder/reaction tracking, quote-reply logic.
 - `lib/src/google_chat_threaded_notifications.dart` — the `ThreadedNotifications` capability (`GoogleChatChannel.threadedNotifications`): reads `metadata['threadName']`, renders task and run cards through `ChatCardBuilder`, owns the one card-then-plain-text threaded send (`threadKey` for a new thread, server `threadName` for an existing one), and `edit` (patches the card via `editCardMessage`, so a resolved post loses its buttons; a text-only response is refused). A send returns a `ThreadedPost` only when the API names both message and thread, and its `messageId` is the message `name` a click on that card reports.
 - `lib/src/chat_card_builder.dart` — Cards v2 builders; `taskNotification` and `runNotification` are siblings (the run card carries buttons only when given `actions`; both share `_actionButton`).

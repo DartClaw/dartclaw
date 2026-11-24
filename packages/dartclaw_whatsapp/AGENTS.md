@@ -1,6 +1,6 @@
 # Package Rules — `dartclaw_whatsapp`
 
-**Role**: WhatsApp channel adapter — manages the GOWA Go binary as a subprocess and implements the `Channel` contract from `dartclaw_core`. Entry point: `WhatsAppChannel`; sidecar driver: `GowaManager`; barrel re-exports + parser registration: `lib/dartclaw_whatsapp.dart`.
+**Role**: WhatsApp channel adapter — manages the GOWA Go binary as a subprocess and implements the `Channel` contract from `dartclaw_core`. Entry point: `WhatsAppChannel`; sidecar driver: `GowaManager`; barrel re-exports: `lib/dartclaw_whatsapp.dart`.
 
 ## Shape
 - **Outbound**: queued turn → `WhatsAppChannel.startTyping` / `stopTyping` → agent reply → `ResponseFormatter` (Markdown conversion + prefix + chunk) → `WhatsAppChannel.sendMessage` → `GowaManager._post` (v8 envelope unwrap) → GOWA HTTP API → WhatsApp.
@@ -38,7 +38,7 @@
 - Real GOWA E2E lives in `docs/testing/channel-e2e-manual.md` (private repo) — do not gate unit tests on it.
 
 ## Key files
-- `lib/dartclaw_whatsapp.dart` — barrel + `WhatsAppConfig` parser registration side-effect.
+- `lib/dartclaw_whatsapp.dart` — barrel.
 - `lib/src/whatsapp_channel.dart` — `Channel` impl, webhook parsing, core `ChannelInboundGate` adoption, ban latch.
 - `lib/src/gowa_manager.dart` — subprocess lifecycle, REST client, device provisioning, JID capture.
 - `lib/src/whatsapp_config.dart` — typed config + `fromYaml`.

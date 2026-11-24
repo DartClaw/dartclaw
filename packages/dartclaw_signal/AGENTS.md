@@ -13,7 +13,7 @@
 - Runtime composition stays above the package: `runtime/channel_wiring.dart` constructs channel services; `server.dart`, `web_routes.dart` and `system_pages.dart` mount shared runtime surfaces. They depend on application state and sibling channels, so moving them here would invert the package tiers.
 - Cross-channel configuration and access presentation stay symmetric in `config/{channel_config_resolver,config_serializer}.dart`, `api/{channel_access_service,config_api_routes}.dart`, `web/page_support.dart` and `web/pages/settings_page.dart`. Each coordinates more than Signal and therefore belongs in the runtime.
 - Pairing presentation stays in `web/signal_pairing_routes.dart`, `web/signal_pairing.dart` and `templates/signal_pairing.html`. Those files depend on Shelf, Trellis, the page registry and sidebar composition; the channel package owns only signal-cli registration and linking state.
-- `api/allowlist_validator.dart` remains runtime-owned because it validates all channel types, but it no longer decides what a Signal identifier is: it delegates to `isValidSignalE164` / `isValidSignalUuid`, exported from this package's barrel for exactly that. Normalization is settled — a Signal UUID is stored and resolved lowercase — so do not reintroduce a local predicate there.
+- `api/allowlist_validator.dart` remains runtime-owned because it validates all channel types; for Signal it delegates to `isValidSignalE164` / `isValidSignalUuid` (exported from this package's barrel for that purpose), and a Signal UUID is stored and resolved lowercase.
 - Follows the channel adapter pattern documented in `dartclaw_core`. Spawn, startup-health, teardown and restart policy live once in `SidecarProcessManager` (core) – change lifecycle behaviour there, not here. Two divergences are deliberately *not* shared and must stay in this file: `stop()` bumps the generation before taking the lifecycle lock (GOWA does not), and `scheduleRestart` starts the retry inline (GOWA defers it to a later event-loop turn).
 - DM access, group access and mention gating are decided by core's shared `ChannelInboundGate` and typed with core's `DmAccessMode` / `GroupAccessMode` / `MentionGating`. This package owns no gating types of its own — never reintroduce Signal-local copies.
 
@@ -42,7 +42,7 @@
 - `dartclaw_testing` provides shared fakes for `ChannelManager` wiring.
 
 ## Key files
-- `lib/dartclaw_signal.dart` — barrel + config parser registration.
+- `lib/dartclaw_signal.dart` — barrel.
 - `lib/src/signal_channel.dart` — envelope parsing, core `ChannelInboundGate` adoption, sealed-sender allowlist normalization.
 - `lib/src/signal_cli_manager.dart` — subprocess + JSON-RPC + SSE event stream.
 - `lib/src/signal_sender_map.dart` — bidirectional UUID↔phone cache, atomic-ish chained writes.

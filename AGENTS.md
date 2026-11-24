@@ -14,7 +14,7 @@ DartClaw is **pragmatic, lightweight, adaptable, and approachable**. This is a p
 - **Smallest change that solves the real problem.** No speculative features, abstractions, config knobs, layers, or extension points for imagined futures.
 - **Reuse before you build.** Extend an existing seam, type, or package before adding one – prove the existing ones can't carry it first.
 - **Root causes over workarounds.** When something fights you, diagnose it or surface it – never paper over it with wrappers, fallbacks, retries, or special cases.
-- **Scope is a contract.** Every changed line traces to the request or active spec; adjacent "improvements" get surfaced, not done.
+- **Scope is a contract.** Every changed line traces to the request, the active spec, or a Boy Scout tidy (a behavior-preserving fix in code or docs the change already edits, or a mechanical one elsewhere); larger adjacent "improvements" get surfaced, not done.
 - **Single user, breaking changes acceptable.** Fix production code that causes a test hazard or defect in the same change; never defer a fix because it touches production code.
 - **Approachable over clever.** Plain, readable code beats elegant indirection – the codebase must stay small, auditable, and easy to pick up.
 - **When in doubt, leave it out.** Missing is cheap to add later; bloat is expensive to remove. Cutting scope is a legitimate resolution.
@@ -28,7 +28,7 @@ Both rules are binding in full text in [ADR-054](dev/adrs/054-model-first-delega
 ### Repository Layout
 
 - `packages/` – Dart pub workspace: kernel, core runtime, ACP provider support (`dartclaw_acp`), search, channels, workflows, the hosted runtime, the container bridge, testing utilities, and the client tier. Each has its own `lib/`, `test/`, `pubspec.yaml`. `packages/dartclaw_client/` is the dependency-free HTTP/SSE client for a running server; `packages/dartclaw/` is the umbrella and re-exports the client tier only (client + kernel), never the runtime.
-- `apps/dartclaw_cli/` – CLI app (AOT-compilable): `serve`, `status`, `service`, `rebuild-index`.
+- `apps/dartclaw_cli/` – CLI app (AOT-compilable); `lib/src/runner.dart` registers its commands (`serve`, `doctor`, `workflow`, …).
 - `docs/` – end-user reference and guides. `dev/` – contributor and agent working knowledge: state, architecture, guidelines, specs, testing profiles, build/CI tooling. `dev/fitness/` is also a workspace member (`dartclaw_fitness`): the repo-wide architecture gates, pinned to zero production dependencies – see its `README.md`.
 
 
@@ -81,7 +81,7 @@ Create a document that does not exist yet, and its entry here, from `project-doc
 
 ## Built-in DartClaw Workflows
 
-DartClaw ships three end-to-end YAML workflows – `implement-story`, `implement-prd`, `code-review` – in `packages/dartclaw_workflow/lib/src/workflow/definitions/`. They call skills from the AndThen 1.0 `andthen` plugin and use `dartclaw-*` only for four bundled discovery, validation, and merge skills.
+DartClaw ships three end-to-end YAML workflows – `implement-story`, `implement-prd`, `code-review` – in `packages/dartclaw_workflow/lib/src/workflow/definitions/`. They call skills from the AndThen 1.x `andthen` plugin and use `dartclaw-*` only for four bundled discovery, validation, and merge skills.
 
 Run from this checkout: `dev/tools/dartclaw-workflows/run.sh` – full documentation in `dev/tools/dartclaw-workflows/README.md`.
 
@@ -161,7 +161,7 @@ routine releases; audit it only after token rotation/widening or a relevant envi
 
 ### Dart tooling
 - **Dart LSP plugin** (`https://github.com/tolo/coding-agent-toolkit/tree/main/plugins/dart-lsp`) spawns `dart language-server` – diagnostics, hover, goToDefinition, findReferences, call hierarchy across workspace packages. **Fix all diagnostics immediately**; run `dart analyze` before declaring work done. In a fresh checkout or git worktree, run `dart run dev/tools/embed_assets.dart` first – the embedded asset libraries are generated, not committed, and `lib/` imports them – and `dart pub get --directory dev/tools/mascot_favicon --enforce-lockfile`, or `dart analyze` reports a missing `package:image` in that standalone tool.
-- **Dart MCP server is not active** – use Bash for Dart CLI commands; use the pub.dev JSON API for package searches.
+- **Dart MCP server** (`dart`) – where connected, it adds analyzer, pub and pub.dev search tools; the Dart CLI through Bash works either way.
 
 ### Parallels VMs (macOS host)
 - **Windows** – `dev/tools/parallels_windows.sh` for VM commands, PowerShell scripts, snapshots, captures. Prefer signed-in-user execution; use `*-system` commands only when elevation is required. Usage and prerequisites in `KEY_DEVELOPMENT_COMMANDS.md`.

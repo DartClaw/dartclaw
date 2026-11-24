@@ -3,7 +3,7 @@
 **Role**: Canonical home for shared test doubles and in-memory repositories used across the workspace. Public surface is the curated barrel `lib/dartclaw_testing.dart` — only types listed there are reusable across packages.
 
 ## Boundaries
-- **Consumers MUST list this package only under `dev_dependencies`, never `dependencies`.** Verified across the workspace (`dartclaw_core`, `dartclaw_kernel`, `dartclaw_acp`, `dartclaw_runtime`, `dartclaw_workflow`, `dartclaw_google_chat`, `dartclaw_signal`, `dartclaw_whatsapp`, `dartclaw_cli` all do this). A production dep would ship test doubles into shipped binaries, and fails the local fitness gate: the tier order (`dev/package_tiers.txt`) puts this package on the top tier beside `dartclaw_fitness`, above everything that ships, so a `dependencies:` entry or a `lib/` import naming it is an upward edge. `dev_dependencies` are not edges and stay legal.
+- **Consumers MUST list this package only under `dev_dependencies`, never `dependencies`.** A production dep would ship test doubles into shipped binaries, and fails the local fitness gate: the tier order (`dev/package_tiers.txt`) puts this package on the top tier beside `dartclaw_fitness`, above everything that ships, so a `dependencies:` entry or a `lib/` import naming it is an upward edge. `dev_dependencies` are not edges and stay legal.
 - **This package production-depends only on core-and-below.** Allowed prod deps, pinned as an exact set by the `testing_package_deps` gate: `dartclaw_core` and `dartclaw_kernel`. That pin, not the tier position, is what keeps this package from reaching the runtime it outranks. A double whose port is owned above core does **not** belong here — it belongs to the package that owns the port, behind that package's `lib/testing.dart` (see `dartclaw_google_chat` and `dartclaw_workflow`). Adding any other dependency means updating that pin, and needs a reason better than convenience.
 - Dev-dependencies are `test` and `lints` only; a double needing a shipped implementation package to test it lives in that package's test tree instead.
 - Do **not** add fakes for purely internal collaborators. Per `dev/guidelines/TESTING-STRATEGY.md` Behavioral Boundary Rule, fakes replace external boundaries only — harness binaries, channel networks, third-party REST APIs, subprocesses, persistence ports. Internal classes participate as themselves.
@@ -21,7 +21,7 @@
 ## Gotchas
 - The `lib/dartclaw_testing.dart` barrel re-exports selected `dartclaw_core` types; kernel contracts remain explicit `dartclaw_kernel` imports in tests. Adding a new symbol here is a public-API change for every test suite — keep the `show` lists tight.
 - Most consumers import the barrel bare, so removing a re-exported symbol can break a file that never named it. Only a full `dart analyze` plus the complete test run proves a removal is safe.
-- `flushAsync` and `pumpEventLoop` exist for microtask drainage; production loops still need `Duration.zero` yields per the `feedback_dart_async_test_loops` rule. Don't paper over real bugs with helper sleeps.
+- `flushAsync` and `pumpEventLoop` exist for microtask drainage; production loops still need `Duration.zero` yields per `dev/state/LEARNINGS.md` (microtask starvation in async loops). Don't paper over real bugs with helper sleeps.
 - `FakeCodexProcess` ships v118 helpers (`startHarnessV118`, `respondToLatestThreadStartV118`) for the GPT-5 Codex protocol — pick the right variant; mixing them silently breaks framing.
 
 ## Testing

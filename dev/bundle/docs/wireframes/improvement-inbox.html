@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DartClaw – Improvement inbox wireframe</title>
+  <link rel="stylesheet" href="factory-work.css">
+  <script src="factory-work.js" defer></script>
+  <style>
+    .strip { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+    .rate { display: flex; flex-direction: column; }
+    .rate .figure { font-size: 32px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .rate-detail { flex: 1 1 200px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .strip .refreshed { margin-left: auto; text-align: right; }
+    .list { display: flex; flex-direction: column; gap: 12px; }
+    .proposal { display: flex; flex-direction: column; gap: 10px; }
+    .prop-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 12px; }
+    .prop-head h2 { flex: 1 1 240px; min-width: 0; }
+    .lbl { display: inline-block; margin-right: 8px; color: #666; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+    .fix { margin: 0; }
+    summary.chip { list-style: none; display: inline-flex; }
+    summary.chip::-webkit-details-marker { display: none; }
+    .runs { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+    .runs li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+    .runs .date { margin-left: auto; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid #e3e3e3; }
+    .draft > summary { cursor: pointer; padding: 4px 0; }
+    .draft > .box { margin-top: 6px; display: flex; flex-direction: column; gap: 8px; }
+    .draft .placeholder { min-height: 120px; }
+    .filed-form { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid #e3e3e3; }
+    .filed-form .row .input { flex: 1 1 240px; }
+    .confirm-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; border: 2px solid #777; border-radius: 5px; background: #f0f0f0; }
+    .confirm-bar p { margin: 0; flex: 1 1 240px; }
+    .resolution { margin: 0; padding-top: 10px; border-top: 1px solid #e3e3e3; }
+    @media (max-width: 768px) {
+      .strip, .actions, .confirm-bar { flex-direction: column; align-items: stretch; }
+      .strip .refreshed { margin-left: 0; text-align: left; }
+      .actions .btn, .confirm-bar .btn, .filed-form .btn { width: 100%; }
+      .btn.sm { min-height: 44px; }
+      .filed-form .row { flex-direction: column; align-items: stretch; }
+      .filed-form .row .input, .rate-detail, .confirm-bar p { flex: 0 0 auto; }
+      .draft > summary { display: list-item; padding: 12px 0; }
+      .runs .date { margin-left: 0; }
+    }
+  </style>
+</head>
+<body data-active="improvements">
+  <div class="proto-bar" aria-label="Wireframe controls">
+    <strong>Wireframe</strong>
+    <label for="state">State</label>
+    <select id="state">
+      <option value="default">Needs review</option>
+      <option value="filed-form">Marking a draft as filed</option>
+      <option value="dismiss-confirm">Dismissing a draft</option>
+      <option value="resolved">Resolved tab</option>
+      <option value="github-down">GitHub unreachable</option>
+      <option value="pr-missing">A proposal's PR is not found</option>
+      <option value="empty">No proposals yet</option>
+    </select>
+    <span class="proto-note">FR4. The tabs, "Mark as filed" on the issue draft, "Dismiss" on the patch draft and both "Cancel" buttons also switch states.</span>
+  </div>
+
+  <div class="app">
+    <aside class="rail" data-rail aria-label="Main navigation"></aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false">&#9776;</button>
+        <h1>Improvements</h1>
+      </header>
+      <div class="content"><div class="inner narrow">
+
+        <div class="banner" role="status" data-show="github-down">
+          GitHub can't be reached. PR states are as of 20 Nov 14:02 and may be out of date.
+        </div>
+
+        <!-- Approval-rate strip -->
+        <section class="box strip" aria-label="Approval rate">
+          <div class="rate">
+            <span class="figure" data-show="default filed-form dismiss-confirm resolved github-down pr-missing">60%</span>
+            <span class="figure" data-show="empty">&ndash;</span>
+            <span class="small muted">Approval rate</span>
+          </div>
+          <div class="rate-detail">
+            <span data-show="default filed-form dismiss-confirm resolved github-down pr-missing">3 approved &divide; 5 resolved</span>
+            <span data-show="empty">No resolved proposals yet</span>
+            <div class="meter" role="img" aria-label="Approval rate 60%, 3 approved of 5 resolved"
+                 data-show="default filed-form dismiss-confirm resolved github-down pr-missing"><span style="width:60%"></span></div>
+            <div class="meter" role="img" aria-label="Approval rate not available, no resolved proposals" data-show="empty"></div>
+          </div>
+          <span class="small muted refreshed" data-show="default filed-form dismiss-confirm resolved pr-missing">PR state from GitHub &middot; refreshed 14:32</span>
+          <span class="small muted refreshed" data-show="github-down">PR state from GitHub &middot; last refreshed 20 Nov 14:02</span>
+        </section>
+
+        <!-- Tabs -->
+        <nav class="tabs" aria-label="Proposal tabs" data-show="default filed-form dismiss-confirm github-down pr-missing">
+          <a class="tab active" href="#state=default" aria-current="page">Needs review (3)</a>
+          <a class="tab" href="#state=resolved">Resolved (5)</a>
+        </nav>
+        <nav class="tabs" aria-label="Proposal tabs" data-show="resolved">
+          <a class="tab" href="#state=default">Needs review (3)</a>
+          <a class="tab active" href="#state=resolved" aria-current="page">Resolved (5)</a>
+        </nav>
+        <nav class="tabs" aria-label="Proposal tabs" data-show="empty">
+          <a class="tab active" href="#state=empty" aria-current="page">Needs review (0)</a>
+          <a class="tab" href="#state=empty">Resolved (0)</a>
+        </nav>
+
+        <!-- Needs review -->
+        <div class="list" data-show="default filed-form dismiss-confirm github-down pr-missing">
+
+          <!-- A: PR proposal -->
+          <article class="box proposal">
+            <div class="prop-head">
+              <h2>Implementation starts before the project's skills are read</h2>
+              <span class="badge" data-show="default filed-form dismiss-confirm">PR #212 open</span>
+              <span class="badge" data-show="github-down">PR #212 open (as of 14:02)</span>
+              <span class="badge dashed" data-show="pr-missing">PR not found</span>
+            </div>
+            <p class="fix"><span class="lbl">Fix</span>Add an instruction to the implement step to read matching project-local skills first.</p>
+            <dl class="kv">
+              <dt>Target</dt><dd>Project file <code>workflows/implement-story.yaml</code></dd>
+              <dt>Project</dt><dd>website</dd>
+              <dt>Raised</dt><dd>2 days ago &middot; <a href="workflow-detail.html">improvement-proposals run</a></dd>
+              <dt>Evidence</dt>
+              <dd>
+                <details>
+                  <summary class="chip">3 runs &#9662;</summary>
+                  <ul class="runs">
+                    <li><span class="badge">Task</span><a href="task-detail-coding.html">Add retry to webhook sender</a><span class="small muted date">18 Nov</span></li>
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">implement-story: Billing export</a><span class="small muted date">16 Nov</span></li>
+                    <li><span class="badge">Task</span><a href="task-detail-coding.html">Migrate settings page</a><span class="small muted date">14 Nov</span></li>
+                  </ul>
+                </details>
+              </dd>
+            </dl>
+            <div class="actions" data-show="default filed-form dismiss-confirm github-down">
+              <a class="btn ghost" href="#" title="Opens the PR on GitHub">Open PR #212 &#8599;</a>
+              <span class="small muted">Approve by merging the PR; close it to reject.</span>
+            </div>
+            <div class="actions" data-show="pr-missing">
+              <span class="small muted">The PR was deleted or moved. Dismiss the proposal to clear it.</span>
+              <button class="btn ghost" type="button">Dismiss</button>
+            </div>
+          </article>
+
+          <!-- B: AndThen issue draft -->
+          <article class="box proposal">
+            <div class="prop-head">
+              <h2>Review step reports style nits as gating findings</h2>
+              <span class="badge">Issue draft</span>
+            </div>
+            <p class="fix"><span class="lbl">Fix</span>Tighten the gating rule in the review skill to defects only.</p>
+            <dl class="kv">
+              <dt>Target</dt><dd>AndThen skill <code>andthen:review</code></dd>
+              <dt>Project</dt><dd>cookbook</dd>
+              <dt>Raised</dt><dd>5 days ago &middot; <a href="workflow-detail.html">improvement-proposals run</a></dd>
+              <dt>Evidence</dt>
+              <dd>
+                <details open>
+                  <summary class="chip">4 runs &#9662;</summary>
+                  <ul class="runs">
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">review: Search filters</a><span class="small muted date">15 Nov</span></li>
+                    <li><span class="badge">Task</span><a href="task-detail-coding.html">Fix flaky login test</a><span class="small muted date">13 Nov</span></li>
+                    <li><span class="muted">deleted run</span></li>
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">implement-story: Recipe import</a><span class="small muted date">10 Nov</span></li>
+                  </ul>
+                </details>
+              </dd>
+            </dl>
+            <details class="draft">
+              <summary>View draft</summary>
+              <div class="box">
+                <span class="lbl">Title</span>
+                <h3>Review skill reports style nits as gating findings</h3>
+                <div class="placeholder">Issue body: problem, fix, cited runs</div>
+                <div><button class="btn ghost sm" type="button">Copy</button></div>
+              </div>
+            </details>
+            <div class="actions" data-show="default dismiss-confirm github-down pr-missing">
+              <a class="btn" href="#state=filed-form">Mark as filed</a>
+              <button class="btn ghost" type="button">Dismiss</button>
+            </div>
+            <form class="filed-form" data-show="filed-form" onsubmit="return false">
+              <label for="issue-url">Issue URL (optional)</label>
+              <div class="row">
+                <input class="input" id="issue-url" type="url" placeholder="https://github.com/IT-HUSET/andthen/issues/…">
+                <button class="btn" type="submit">Mark as filed</button>
+                <a class="btn ghost" href="#state=default">Cancel</a>
+              </div>
+            </form>
+          </article>
+
+          <!-- C: patch draft (no GitHub PR strategy on the project) -->
+          <article class="box proposal">
+            <div class="prop-head">
+              <h2>Spec step omits the test plan section</h2>
+              <span class="badge">Patch draft</span>
+            </div>
+            <p class="fix"><span class="lbl">Fix</span>Add the test plan heading to the spec prompt.</p>
+            <dl class="kv">
+              <dt>Target</dt><dd>Project file <code>.agents/skills/spec-notes/SKILL.md</code></dd>
+              <dt>Project</dt><dd>intranet</dd>
+              <dt>Raised</dt><dd>yesterday &middot; <a href="workflow-detail.html">improvement-proposals run</a></dd>
+              <dt>Evidence</dt>
+              <dd>
+                <details>
+                  <summary class="chip">3 runs &#9662;</summary>
+                  <ul class="runs">
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">spec: Staff directory</a><span class="small muted date">19 Nov</span></li>
+                    <li><span class="badge">Task</span><a href="task-detail-coding.html">Spec the leave request form</a><span class="small muted date">17 Nov</span></li>
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">spec: Room booking</a><span class="small muted date">12 Nov</span></li>
+                  </ul>
+                </details>
+              </dd>
+            </dl>
+            <details class="draft">
+              <summary>View patch</summary>
+              <div class="box"><div class="placeholder">Unified diff</div></div>
+            </details>
+            <div class="actions" data-show="default filed-form github-down pr-missing">
+              <button class="btn" type="button">Mark as applied</button>
+              <a class="btn ghost" href="#state=dismiss-confirm">Dismiss</a>
+            </div>
+            <div class="confirm-bar" role="alert" data-show="dismiss-confirm">
+              <p>Dismiss this proposal? It moves to Resolved as rejected.</p>
+              <button class="btn" type="button">Dismiss</button>
+              <a class="btn ghost" href="#state=default">Cancel</a>
+            </div>
+          </article>
+        </div>
+
+        <!-- Resolved -->
+        <div class="list" data-show="resolved">
+
+          <!-- G: approved via a filed AndThen issue -->
+          <article class="box proposal">
+            <div class="prop-head">
+              <h2>Exec-plan retries a failing test step without reading the failure</h2>
+              <span class="badge solid">Approved</span>
+            </div>
+            <p class="fix"><span class="lbl">Fix</span>Have the retry instruction quote the failing test output before the next attempt.</p>
+            <dl class="kv">
+              <dt>Target</dt><dd>AndThen skill <code>andthen:exec-plan</code></dd>
+              <dt>Project</dt><dd>website</dd>
+              <dt>Raised</dt><dd>13 Nov &middot; <a href="workflow-detail.html">improvement-proposals run</a></dd>
+              <dt>Evidence</dt>
+              <dd>
+                <details>
+                  <summary class="chip">4 runs &#9662;</summary>
+                  <ul class="runs">
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">implement-story: Invoice PDFs</a><span class="small muted date">12 Nov</span></li>
+                    <li><span class="badge">Task</span><a href="task-detail-coding.html">Fix timezone in reports</a><span class="small muted date">11 Nov</span></li>
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">implement-story: Team invites</a><span class="small muted date">8 Nov</span></li>
+                    <li><span class="badge">Task</span><a href="task-detail-coding.html">Upgrade the HTTP client</a><span class="small muted date">6 Nov</span></li>
+                  </ul>
+                </details>
+              </dd>
+            </dl>
+            <p class="resolution"><span class="lbl">Resolution</span>Filed as <a href="#">IT-HUSET/andthen issue 87</a> on 15 Nov</p>
+          </article>
+
+          <!-- D: approved via a merged PR -->
+          <article class="box proposal">
+            <div class="prop-head">
+              <h2>Implement step skips the project's lint command before review</h2>
+              <span class="badge solid">Approved</span>
+            </div>
+            <p class="fix"><span class="lbl">Fix</span>Add the lint command to the implement step's verify list.</p>
+            <dl class="kv">
+              <dt>Target</dt><dd>Project file <code>workflows/implement-story.yaml</code></dd>
+              <dt>Project</dt><dd>website</dd>
+              <dt>Raised</dt><dd>10 Nov &middot; <a href="workflow-detail.html">improvement-proposals run</a></dd>
+              <dt>Evidence</dt>
+              <dd>
+                <details>
+                  <summary class="chip">3 runs &#9662;</summary>
+                  <ul class="runs">
+                    <li><span class="badge">Task</span><a href="task-detail-coding.html">Add CSV export</a><span class="small muted date">9 Nov</span></li>
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">implement-story: Audit log</a><span class="small muted date">7 Nov</span></li>
+                    <li><span class="badge">Task</span><a href="task-detail-coding.html">Rename account fields</a><span class="small muted date">5 Nov</span></li>
+                  </ul>
+                </details>
+              </dd>
+            </dl>
+            <p class="resolution"><span class="lbl">Resolution</span><a href="#">PR #198</a> merged 12 Nov</p>
+          </article>
+
+          <!-- E: rejected via a closed PR -->
+          <article class="box proposal">
+            <div class="prop-head">
+              <h2>Plan step splits single-file changes into several stories</h2>
+              <span class="badge">Rejected</span>
+            </div>
+            <p class="fix"><span class="lbl">Fix</span>Tell the plan step to keep a change under one file as a single story.</p>
+            <dl class="kv">
+              <dt>Target</dt><dd>Project file <code>workflows/plan-and-build.yaml</code></dd>
+              <dt>Project</dt><dd>cookbook</dd>
+              <dt>Raised</dt><dd>6 Nov &middot; <a href="workflow-detail.html">improvement-proposals run</a></dd>
+              <dt>Evidence</dt>
+              <dd>
+                <details>
+                  <summary class="chip">3 runs &#9662;</summary>
+                  <ul class="runs">
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">plan-and-build: Shopping list</a><span class="small muted date">5 Nov</span></li>
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">plan-and-build: Meal planner</a><span class="small muted date">3 Nov</span></li>
+                    <li><span class="badge">Task</span><a href="task-detail-coding.html">Fix unit conversion</a><span class="small muted date">2 Nov</span></li>
+                  </ul>
+                </details>
+              </dd>
+            </dl>
+            <p class="resolution"><span class="lbl">Resolution</span><a href="#">PR #201</a> closed without merge 9 Nov</p>
+          </article>
+
+          <!-- F: rejected via a dismissed issue draft -->
+          <article class="box proposal">
+            <div class="prop-head">
+              <h2>Plan skill asks clarifying questions the PRD already answers</h2>
+              <span class="badge">Rejected</span>
+            </div>
+            <p class="fix"><span class="lbl">Fix</span>Have the plan skill check the PRD's decisions section before asking.</p>
+            <dl class="kv">
+              <dt>Target</dt><dd>AndThen skill <code>andthen:plan</code></dd>
+              <dt>Project</dt><dd>intranet</dd>
+              <dt>Raised</dt><dd>1 Nov &middot; <a href="workflow-detail.html">improvement-proposals run</a></dd>
+              <dt>Evidence</dt>
+              <dd>
+                <details>
+                  <summary class="chip">3 runs &#9662;</summary>
+                  <ul class="runs">
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">plan-and-build: Expense claims</a><span class="small muted date">31 Oct</span></li>
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">plan-and-build: Visitor log</a><span class="small muted date">29 Oct</span></li>
+                    <li><span class="badge">Workflow run</span><a href="workflow-detail.html">plan-and-build: Desk map</a><span class="small muted date">27 Oct</span></li>
+                  </ul>
+                </details>
+              </dd>
+            </dl>
+            <p class="resolution"><span class="lbl">Resolution</span>Issue draft dismissed 3 Nov</p>
+          </article>
+
+          <!-- H: approved via an applied patch draft -->
+          <article class="box proposal">
+            <div class="prop-head">
+              <h2>Release notes step skips the upgrade notes heading</h2>
+              <span class="badge solid">Approved</span>
+            </div>
+            <p class="fix"><span class="lbl">Fix</span>Add the upgrade notes heading to the release notes prompt.</p>
+            <dl class="kv">
+              <dt>Target</dt><dd>Project file <code>.agents/skills/release-notes/SKILL.md</code></dd>
+              <dt>Project</dt><dd>intranet</dd>
+              <dt>Raised</dt><dd>28 Oct &middot; <a href="workflow-detail.html">improvement-proposals run</a></dd>
+              <dt>Evidence</dt>
+              <dd>
+                <details>
+                  <summary class="chip">3 runs &#9662;</summary>
+                  <ul class="runs">
+                    <li><span class="badge">Task</span><a href="task-detail-coding.html">Release notes 2.4</a><span class="small muted date">27 Oct</span></li>
+                    <li><span class="badge">Task</span><a href="task-detail-coding.html">Release notes 2.3</a><span class="small muted date">13 Oct</span></li>
+                    <li><span class="badge">Task</span><a href="task-detail-coding.html">Release notes 2.2</a><span class="small muted date">29 Sep</span></li>
+                  </ul>
+                </details>
+              </dd>
+            </dl>
+            <p class="resolution"><span class="lbl">Resolution</span>Patch draft marked applied 1 Nov</p>
+          </article>
+        </div>
+
+        <!-- Empty -->
+        <div class="box empty" data-show="empty">
+          <div class="placeholder" aria-hidden="true"></div>
+          <strong>No proposals yet</strong>
+          <p style="margin:0">The improvement workflow raises a proposal when the same correction shows up in 3 separate runs.</p>
+          <a class="btn" href="workflow-list.html">Run the improvement workflow</a>
+        </div>
+
+        <div class="anno">
+          <b>Design notes</b>
+          <ul>
+            <li><b>Design system mapping.</b> Default 900px column. The rate strip is one <code>.card</code> with the figure on <code>.t-metric</code> and a <code>.meter</code> that always carries its label. Tabs: <code>.tabs</code>. A proposal is a <code>.card</code>; an open PR and the drafts take <code>.panel-warning</code> only if planning wants the waiting treatment, drawn neutral here. State is a <code>.status-badge</code>: approved <code>--success</code>, rejected neutral (<code>.status-badge-muted</code>), since a rejected proposal is not an error. Target, project and the evidence count are neutral <code>.chip</code>s (<code>.chip--ref</code> for the evidence link). The stale-data notice is <code>.banner-warning</code>. Row-scoped confirm is <code>.delete-confirm-bar</code>, not a dialog. Empty state: <code>.empty-state</code>.</li>
+            <li>There is deliberately no Approve button for a PR proposal: the merge on GitHub is the approval (FR3, FR4).</li>
+            <li>Approval rate = approved &divide; resolved, both counts always shown. With nothing resolved it reads "&ndash;", never 0%.</li>
+            <li>At 768px and below the strip and the action rows stack; buttons take the 44px touch height.</li>
+          </ul>
+        </div>
+
+      </div></div>
+    </main>
+  </div>
+</body>
+</html>

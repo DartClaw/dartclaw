@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 610" width="1000" height="610" role="img" aria-labelledby="title desc">
+  <title id="title">DartClaw trust boundary in container mode</title>
+  <desc id="desc">Requests pass the host's guard chain before a turn runs in a container with no network. Model calls, MCP tools and package downloads leave the container only over pipes the host opens to its Host Gateway, which adds the provider credential. Governance is opt-in, and only workspace containers reach the public package registries. ACP agents run on the host with their own credential.</desc>
+  <style>
+
+    svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
+      --host:#40a02b; --host-d:#1f5c2a; --host-l:#2d7a1f; --ext:#e07c4f; --ext-d:#a8481c; --ext-l:#b5531f; --store:#179299; --store-d:#0f5f63; --store-l:#0e7377;
+      --sec:#d20f39; --sec-d:#9b0c2c; --sec-l:#b80d33; --chan:#8839ef; --chan-d:#5d23a8; --chan-l:#7027d4; --neu:#7c7f93; --neu-d:#4c4f69; --neu-l:#5c5f77; }
+    @media (prefers-color-scheme: dark) {
+      svg { --bg:#181825; --card:#1e1e2e; --ink:#cdd6f4; --ink2:#bac2de; --ink3:#9399b2; --rule:#45475a; --edge:#7f849c; --hi:#89b4fa; --on:#f5f7ff; --panel:#11111b; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
+        --host:#a6e3a1; --host-d:#2f6b3a; --host-l:#a6e3a1; --ext:#fab387; --ext-d:#8f4a24; --ext-l:#fab387; --store:#94e2d5; --store-d:#1f6460; --store-l:#94e2d5;
+        --sec:#f38ba8; --sec-d:#8a2c45; --sec-l:#f38ba8; --chan:#cba6f7; --chan-d:#5e3f94; --chan-l:#cba6f7; --neu:#9399b2; --neu-d:#45475a; --neu-l:#bac2de; }
+    }
+    text { fill: var(--ink); font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 12px; }
+    .mono, .kick, .badge text { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+    .bg { fill: var(--bg); }
+    .title { font-size: 21px; font-weight: 700; }
+    .lede { fill: var(--ink3); font-size: 13px; }
+    .kick { font-size: 10.5px; font-weight: 600; letter-spacing: .1em; fill: var(--kl, var(--ink3)); }
+    .k-host { --k:var(--host); --kd:var(--host-d); --kl:var(--host-l); }
+    .k-ext { --k:var(--ext); --kd:var(--ext-d); --kl:var(--ext-l); }
+    .k-store { --k:var(--store); --kd:var(--store-d); --kl:var(--store-l); }
+    .k-sec { --k:var(--sec); --kd:var(--sec-d); --kl:var(--sec-l); }
+    .k-chan { --k:var(--chan); --kd:var(--chan-d); --kl:var(--chan-l); }
+    .k-neu { --k:var(--neu); --kd:var(--neu-d); --kl:var(--neu-l); }
+    .band { fill: color-mix(in srgb, var(--k) 6%, var(--bg)); stroke: color-mix(in srgb, var(--k) 50%, var(--bg)); stroke-width: 1.4; stroke-dasharray: 7 5; }
+    .box { stroke-width: 1.5; }
+    .tint .box { fill: color-mix(in srgb, var(--k) 13%, var(--card)); stroke: var(--k); }
+    .line .box { fill: var(--card); stroke: var(--k); }
+    .ghost .box { fill: none; stroke: var(--k); stroke-dasharray: 5 4; }
+    .solid .box { fill: var(--kd); stroke: var(--kd); }
+    .name { font-size: 14.5px; font-weight: 700; }
+    .sub { font-size: 11.5px; fill: var(--ink2); }
+    .mono { font-size: 11.5px; fill: var(--ink2); }
+    .solid text { fill: var(--on); }
+    .solid .sub, .solid .mono { fill: var(--on); fill-opacity: .82; }
+    .badge rect { fill: none; stroke: var(--kl); stroke-width: 1.2; }
+    .badge text { font-size: 9.5px; font-weight: 700; letter-spacing: .06em; fill: var(--kl); text-anchor: middle; }
+    .solid .badge rect { stroke: var(--on); stroke-opacity: .7; }
+    .solid .badge text { fill: var(--on); }
+    .e path { fill: none; stroke: var(--ec, var(--edge)); stroke-width: var(--ew, 1.6px); marker-end: var(--em, url(#ah)); }
+    .e.main path { stroke: var(--ec, var(--host)); stroke-width: var(--ew, 2.4px); marker-end: var(--em, url(#ah-main)); }
+    .e.bad path { stroke: var(--ec, var(--sec)); marker-end: var(--em, url(#ah-bad)); }
+    .e.dash path { stroke-dasharray: 6 4; }
+    .el { font-size: 11px; fill: var(--ink2); paint-order: stroke; stroke: var(--halo, var(--bg)); stroke-width: 4px; stroke-linejoin: round; }
+    .in-host .el { --halo: color-mix(in srgb, var(--host) 6%, var(--bg)); }
+    .ah { fill: var(--edge); } .ah-main { fill: var(--host); } .ah-bad { fill: var(--sec); } .ah-hi { fill: var(--hi); }
+    .lg { font-size: 11px; fill: var(--ink2); }
+    .chip rect { fill: color-mix(in srgb, var(--k) 10%, var(--card)); stroke: var(--k); stroke-width: 1; }
+    .chip text { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 10px; font-weight: 600; fill: var(--kl); }
+    .step circle { fill: var(--kd); } .step text { fill: var(--on); font-size: 11px; font-weight: 700; text-anchor: middle; }
+    /* Interaction, effective only when the SVG is opened directly. */
+    .n { cursor: pointer; }
+    .n:hover .box, a:focus-visible .box { stroke: var(--hi); stroke-width: 2.8; }
+    .name2 { font-size: 13.5px; font-weight: 700; }
+    .bg { rx: 14px; }
+  </style>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path class="ah-main" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah-bad" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-hi" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ah-hi" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+
+  <rect class="bg" width="1000" height="610"/>
+  <text class="kick" x="24" y="32">TRUST BOUNDARY · CONTAINER MODE</text>
+  <text class="title" x="24" y="58">The agent works in a box. The host holds the keys.</text>
+  <text class="lede" x="24" y="80">With container.enabled: true, model calls, MCP tools and packages leave the container only through pipes the host opens.</text>
+
+  <g class="k-host"><rect class="band" x="224" y="100" width="752" height="134" rx="14"/><text class="kick" x="244" y="123">DART HOST · OWNS STATE, POLICY AND CREDENTIALS</text></g>
+  <g class="k-ext"><rect class="band" x="24" y="290" width="410" height="180" rx="14"/><text class="kick" x="40" y="313">CONTAINER · DOCKER OR PODMAN</text><text class="mono" x="40" y="331">--network none · --cap-drop ALL · read-only root</text></g>
+
+  <g class="edges">
+    <g class="e main"><path d="M204,176 H242"/></g>
+    <g class="e main"><path d="M300,220 V288"/><text class="el" x="292" y="262" text-anchor="end">turns</text></g>
+    <g class="e"><path d="M384,290 V222"/><text class="el" x="393" y="262">tool calls and approvals</text></g>
+    <g class="e main"><path d="M434,380 H542"/><text class="el" x="488" y="372" text-anchor="middle">host-opened pipes</text><text class="el" x="488" y="397" text-anchor="middle">docker exec -i</text></g>
+    <g class="e"><path d="M734,323 H792"/><text class="el" x="763" y="316" text-anchor="middle">registry</text></g>
+    <g class="e"><path d="M734,380 H792"/><text class="el" x="763" y="373" text-anchor="middle">mcp</text></g>
+    <g class="e main"><path d="M734,437 H792"/><text class="el" x="763" y="430" text-anchor="middle">provider</text></g>
+    <g class="e dash"><path d="M434,528 H885 V462"/><text class="el" x="640" y="520" text-anchor="middle">their own credential</text></g>
+  </g>
+
+  <a href="../../docs/guide/web-ui-and-api.md"><g class="n tint k-chan" id="in"><title>Every way work reaches DartClaw.</title>
+    <rect class="box" x="24" y="134" width="180" height="84" rx="9"/>
+    <text class="name" x="38" y="158">Requests</text>
+    <text class="sub" x="38" y="180">web UI · API · CLI</text>
+    <text class="sub" x="38" y="197">channels · schedules</text>
+  </g></a>
+  <a href="../../docs/guide/security.md"><g class="n tint k-sec" id="guards"><title>Guards check the agent's tool calls and block when in doubt.</title>
+    <rect class="box" x="244" y="134" width="240" height="84" rx="9"/>
+    <text class="name" x="258" y="158">Guard chain</text>
+    <text class="sub" x="258" y="180">command · file · network · content</text>
+    <text class="sub" x="258" y="197">every block lands in the audit log</text>
+    <g class="badge"><rect x="380" y="146" width="92" height="16" rx="8"/><text x="426" y="158">FAIL-CLOSED</text></g>
+  </g></a>
+  <a href="../../docs/guide/governance.md"><g class="n tint k-host" id="gov"><title>Runtime governance, off until you switch it on.</title>
+    <rect class="box" x="498" y="134" width="226" height="84" rx="9"/>
+    <text class="name" x="512" y="158">Governance</text>
+    <g class="badge"><rect x="656" y="146" width="56" height="16" rx="8"/><text x="684" y="158">OPT-IN</text></g>
+    <text class="sub" x="512" y="180">rate limits · token budgets</text>
+    <text class="sub" x="512" y="197">loop detection · /stop</text>
+  </g></a>
+  <a href="../../docs/guide/security.md"><g class="n tint k-store" id="state"><title>State and provider credentials stay on the host.</title>
+    <rect class="box" x="738" y="134" width="218" height="84" rx="9"/>
+    <text class="name" x="752" y="158">State and secrets</text>
+    <text class="sub" x="752" y="180">PostgreSQL · Markdown files</text>
+    <text class="sub" x="752" y="197">credential stores</text>
+  </g></a>
+  <a href="../../docs/guide/security.md"><g class="n tint k-ext" id="claude"><title>Claude Code runs inside the container.</title>
+    <rect class="box" x="40" y="346" width="184" height="110" rx="9"/>
+    <text class="name" x="54" y="370">Claude Code</text>
+    <text class="sub" x="54" y="392">reasons and runs tools</text>
+    <text class="sub" x="54" y="409">non-root, mount allowlist</text>
+    <g class="chip k-sec"><rect x="54" y="426" width="126" height="18" rx="9"/><text x="117" y="438.5" text-anchor="middle">no credential held</text></g>
+  </g></a>
+  <a href="../../docs/guide/security.md"><g class="n tint k-ext" id="codex"><title>Codex runs inside the container.</title>
+    <rect class="box" x="234" y="346" width="184" height="110" rx="9"/>
+    <text class="name" x="248" y="370">Codex</text>
+    <text class="sub" x="248" y="392">reasons and runs tools</text>
+    <text class="sub" x="248" y="409">non-root, mount allowlist</text>
+    <g class="chip k-sec"><rect x="248" y="426" width="126" height="18" rx="9"/><text x="311" y="438.5" text-anchor="middle">no credential held</text></g>
+  </g></a>
+  <a href="../../docs/guide/security.md"><g class="n solid k-sec" id="gw"><title>Host Gateway: host-owned credential mediation.</title>
+    <rect class="box" x="544" y="300" width="190" height="160" rx="9"/>
+    <text class="name" x="558" y="324">Host Gateway</text>
+    <text class="sub" x="558" y="350">the only way out of</text>
+    <text class="sub" x="558" y="366">the container</text>
+    <text class="sub" x="558" y="398">drops any auth the agent</text>
+    <text class="sub" x="558" y="414">sends, adds the real one</text>
+    <text class="sub" x="558" y="446">no socket, no open port</text>
+    <g class="badge"><rect x="676" y="312" width="46" height="16" rx="8"/><text x="699" y="324">HOST</text></g>
+  </g></a>
+  <a href="../../docs/guide/security.md"><g class="n line k-chan" id="reg"><title>Workspace containers read public package registries through the host mirror.</title>
+    <rect class="box" x="794" y="300" width="182" height="46" rx="9"/>
+    <text class="name2" x="808" y="319">Package registries</text>
+    <text class="sub" x="808" y="338">GET/HEAD, workspace only</text>
+  </g></a>
+  <a href="../../docs/guide/security.md"><g class="n line k-chan" id="mcp"><title>MCP tools are granted by tool allowlist.</title>
+    <rect class="box" x="794" y="357" width="182" height="46" rx="9"/>
+    <text class="name2" x="808" y="376">MCP tools</text>
+    <text class="sub" x="808" y="395">allowlisted on the host</text>
+  </g></a>
+  <a href="../../docs/guide/security.md"><g class="n line k-chan" id="prov"><title>The host adds the provider credential to model calls.</title>
+    <rect class="box" x="794" y="414" width="182" height="46" rx="9"/>
+    <text class="name2" x="808" y="433">Model provider</text>
+    <text class="sub" x="808" y="452">Anthropic · OpenAI</text>
+  </g></a>
+  <a href="../../docs/guide/agents.md"><g class="n ghost k-ext" id="acp"><title>ACP agents run on the host without a container.</title>
+    <rect class="box" x="24" y="500" width="410" height="56" rx="9"/>
+    <text class="name" x="38" y="523">ACP agents: Goose, Vibe</text>
+    <text class="sub" x="38" y="542">host process, no container</text>
+  </g></a>
+  <g class="tint k-chan"><rect class="box" x="24" y="578" width="16" height="11" rx="3"/></g><text class="lg" x="47" y="588">outside world</text>
+  <g class="tint k-host"><rect class="box" x="150" y="578" width="16" height="11" rx="3"/></g><text class="lg" x="173" y="588">DartClaw host</text>
+  <g class="tint k-sec"><rect class="box" x="274" y="578" width="16" height="11" rx="3"/></g><text class="lg" x="297" y="588">security boundary</text>
+  <g class="tint k-store"><rect class="box" x="422" y="578" width="16" height="11" rx="3"/></g><text class="lg" x="445" y="588">storage</text>
+  <g class="tint k-ext"><rect class="box" x="512" y="578" width="16" height="11" rx="3"/></g><text class="lg" x="535" y="588">agent process</text>
+  <g class="e main"><path d="M654,584 H690"/></g><text class="lg" x="698" y="588">main path</text>
+  <g class="e dash"><path d="M780,584 H816"/></g><text class="lg" x="824" y="588">outside the container</text>
+</svg>

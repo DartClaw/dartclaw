@@ -139,7 +139,7 @@ dartclaw --config "$CONFIG" auth claude
 # 4. Start the server
 dartclaw serve --config "$CONFIG"
 
-# 5. Open http://127.0.0.1:3333 and sign in with the token `dartclaw --config "$CONFIG" token show` prints.
+# 5. Open the link `serve` prints (http://localhost:3333 with your sign-in token; `dartclaw --config "$CONFIG" token show` prints the token again).
 ```
 
 When init cannot act as a PostgreSQL administrator, for example on a managed service, it asks for an administrator
@@ -239,7 +239,7 @@ That path is intentionally secondary in the user guide. For normal operation, pr
 
 ## First Session
 
-1. Open [http://127.0.0.1:3333](http://127.0.0.1:3333)
+1. Open the link `serve` printed at startup ([http://localhost:3333](http://localhost:3333) plus your sign-in token)
 2. Click **New Chat**
 3. Type a message, then press **Enter**
 4. The agent responds with streaming text via SSE

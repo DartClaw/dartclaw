@@ -2,7 +2,9 @@
 
 Hand-written SVG figures embedded in the architecture documents one directory up. The `.svg` file is the source of
 truth: edit it as text, with no drawing tool or export step. Recipe figures for the user guide follow the same rules
-and live in `docs/guide/recipes/diagrams/`.
+and live in `docs/guide/recipes/diagrams/`. The three figures in the root `README.md` (`readme-*.svg`) live in
+`assets/diagrams/`. They use the same visual language but none of the hover interaction below except a `<title>`
+tooltip per node, because a README reader only ever sees the static image.
 
 ## Files
 

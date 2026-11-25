@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="assets/logo-banner-1280-8bit.png" alt="DartClaw" width="720">
+  <a href="assets/logo-banner-1280-8bit.png"><img src="assets/logo-banner-1280-8bit.png" alt="DartClaw" width="720"></a>
 </h1>
 
 <p align="center">
@@ -7,107 +7,108 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DartClaw/dartclaw/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/DartClaw/dartclaw?include_prereleases&label=release"></a>
-  <img alt="Platforms" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-informational">
-  <img alt="Zero npm" src="https://img.shields.io/badge/npm-zero-success">
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
+  <a href="https://github.com/DartClaw/dartclaw/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/DartClaw/dartclaw?include_prereleases&label=release&color=40a02b"></a>
+  <a href="#quick-start"><img alt="Platforms" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-1e66f5"></a>
+  <a href="#secure-by-design-not-by-prompt"><img alt="Zero npm" src="https://img.shields.io/badge/npm-zero-40a02b"></a>
+  <a href="docs/guide/getting-started.md"><img alt="Agents" src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex%20%7C%20ACP-e07c4f"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-8839ef"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start"><b>Quick start</b></a> ·
+  <a href="#what-you-get">What you get</a> ·
+  <a href="#from-spec-to-pull-request">Spec to PR</a> ·
+  <a href="#secure-by-design-not-by-prompt">Security</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#documentation">Docs</a> ·
+  <a href="docs/guide/recipes/README.md">Recipes</a>
 </p>
 
 **DartClaw turns the coding agents you already use into a persistent, security-conscious personal AI: equal parts assistant, context engine, and software factory.**
 
-It is self-hosted and runs on the Claude or Codex subscription you already have, or on an API key. It remembers across sessions, works on a schedule and in the background, answers from WhatsApp, Signal, Slack, and Google Chat, and takes a spec to a reviewed pull request. All of it ships as one AOT-compiled Dart binary with its own web UI, REST API, and CLI, and with no Node.js and no npm. Real boundaries stand between the agents and your machine: container isolation, a fail-closed guard chain, and provider credentials that never enter the container.
+It is self-hosted and runs on the Claude or Codex subscription you already have, or on an API key. It remembers across sessions, works on a schedule and in the background, answers from WhatsApp, Signal, Slack, and Google Chat, and takes a spec to a reviewed pull request. All of it ships as one AOT-compiled Dart binary with its own web UI, REST API, and CLI, and with no Node.js and no npm. The boundaries are enforced by the host, not by the prompt: a fail-closed guard chain, opt-in container isolation, and provider credentials that never enter the container.
+
+<p align="center">
+  <a href="assets/screenshots/hero.jpg"><img src="assets/screenshots/hero.jpg" alt="DartClaw's web UI: an implement-prd workflow run paused at its approval gate, beside an assistant answer built from 11 tool calls, knowledge-graph facts with citations, and the scheduled jobs" width="100%"></a>
+</p>
 
 > [!NOTE]
 > DartClaw is **experimental** and pre-1.0. Breaking changes land between releases while the core matures; each one is
 > listed in the [CHANGELOG](CHANGELOG.md).
 
-<p align="center">
-  <img src="assets/screenshots/chat.jpg" alt="A DartClaw project chat: the agent reads the repository with 11 tool calls and explains its structure" width="900">
-</p>
-
 ## What you get
 
-- **Your assistant, on your phone.** Chat in the web UI or over WhatsApp, Signal, Slack, and Google Chat. A team channel gets one shared agent session per thread, and workflow approvals arrive there with Approve and Reject buttons for your admins.
-- **It remembers.** The Context Engine keeps an agent-curated wiki, a knowledge graph with history, and long-term memory. Agents get compact answers with citations. You browse the same knowledge in the web UI, as it is now or as it was at any earlier point, and other tools such as your IDE can read it with their own read-only token.
-- **It works without you.** Scheduled jobs deliver a morning briefing at 7, scan a knowledge inbox at noon, and reflect on the day overnight. The [recipes](docs/guide/recipes/README.md) are complete setups to copy.
-- **A software factory.** Built-in `implement-story`, `implement-prd`, and `code-review` workflows take a spec to reviewed, pull-request-ready code, with approval gates and per-step token accounting. Write your own in YAML and trigger them from chat, a web form, a GitHub PR webhook, or CI, where the standalone `dartclaw-workflow` binary needs no server and no database. The built-ins use skills from the [AndThen](docs/guide/andthen-skills.md) plugin.
-- **Background tasks with a review queue.** Hand off work, keep chatting, and accept or reject the result later. A task can run in its own git worktree and on a different provider, so Claude and Codex work side by side.
-- **Several agents, one runtime.** Claude Code and Codex are first-class. Goose and Vibe run over the Agent Client Protocol (ACP) as verified, host-only targets. Named agents carry their own model, persona, and private memory, and hand work to each other.
-- **Operable from anywhere.** A full web UI with live streaming, a REST API, and a CLI for everything from `serve` to tasks, workflows, and jobs ([CLI reference](docs/guide/cli-reference.md)).
+| What | In practice |
+|---|---|
+| [**An assistant on your phone**](docs/guide/web-ui-and-api.md) | Chat in the web UI or over WhatsApp, Signal, Slack, and Google Chat. A team channel gets one shared agent session per thread, and workflow approvals arrive there with Approve and Reject buttons for your admins. |
+| [**Memory that lasts**](docs/guide/context-engine.md) | The Context Engine keeps an agent-curated wiki, a knowledge graph with history, and long-term memory. Agents get compact answers with citations. You browse the same knowledge as it is now or as it was at any earlier point, and other tools such as your IDE read it with their own read-only token. |
+| [**Work that happens without you**](docs/guide/scheduling.md) | Scheduled jobs deliver a morning briefing at 7, scan a knowledge inbox at noon, and reflect on the day overnight. The [recipes](docs/guide/recipes/README.md) are complete setups to copy. |
+| [**A software factory**](docs/guide/workflows.md) | Built-in workflows take a spec to reviewed, pull-request-ready code, with approval gates and per-step token accounting. [More below](#from-spec-to-pull-request). |
+| [**Background tasks with a review queue**](docs/guide/tasks.md) | Hand off work, keep chatting, and accept or reject the result later. A task can run in its own git worktree and on a different provider, so Claude and Codex work side by side. |
+| [**Several agents, one runtime**](docs/guide/agents.md) | Claude Code and Codex are first-class. Goose and Vibe run over the Agent Client Protocol (ACP) as verified, host-only targets. Named agents carry their own model, persona, and private memory, and hand work to each other. |
+| [**Operable from anywhere**](docs/guide/cli-reference.md) | A full web UI with live streaming, a REST API, and a CLI for everything from `serve` to tasks, workflows, and jobs. |
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/screenshots/tasks.jpg" alt="Tasks: agents working in the background on a project, with a review queue"></td>
-    <td width="50%"><img src="assets/screenshots/workflows.jpg" alt="Workflows: a code-review run above the built-in implement-prd, implement-story and code-review definitions"></td>
+    <td width="50%"><a href="assets/screenshots/chat.jpg"><img src="assets/screenshots/chat.jpg" alt="A project chat: the agent reads the repository with 11 tool calls and explains its structure"></a></td>
+    <td width="50%"><a href="assets/screenshots/tasks.jpg"><img src="assets/screenshots/tasks.jpg" alt="Tasks: agents working in the background on a project, with a review queue"></a></td>
   </tr>
   <tr>
+    <td align="center"><em>Chat with an agent that reads your repository</em></td>
     <td align="center"><em>Background tasks with a review queue</em></td>
-    <td align="center"><em>Spec-to-PR workflows</em></td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/screenshots/knowledge.jpg" alt="Knowledge Hub: knowledge-graph facts the agent recorded, each with its source citation"></td>
-    <td width="50%"><img src="assets/screenshots/scheduling.jpg" alt="Scheduling: morning briefing, knowledge inbox and nightly reflection jobs"></td>
+    <td width="50%"><a href="assets/screenshots/knowledge.jpg"><img src="assets/screenshots/knowledge.jpg" alt="Knowledge Hub: knowledge-graph facts the agent recorded, each with its source citation"></a></td>
+    <td width="50%"><a href="assets/screenshots/scheduling.jpg"><img src="assets/screenshots/scheduling.jpg" alt="Scheduling: morning briefing, knowledge inbox and nightly reflection jobs"></a></td>
   </tr>
   <tr>
-    <td align="center"><em>Knowledge Hub</em></td>
+    <td align="center"><em>Knowledge Hub: facts with citations</em></td>
     <td align="center"><em>Scheduled jobs</em></td>
   </tr>
 </table>
 
-## Secure by design, not by prompt
-
-Agent frameworks usually ask the model to behave. DartClaw puts the boundaries in the operating system and the host.
-
-- **Containers when you ask for them.** With `container.enabled: true` and Docker or Podman installed, agent turns run in a container with `--network none`, `--cap-drop ALL`, a read-only root filesystem, a non-root user, and a mount allowlist. If the host cannot isolate, the server refuses to start rather than run unisolated. Without that key the agents run on the host with guards but no OS boundary (advisory mode), and the server says so at startup.
-- **No credentials in the container.** The Host Gateway serves separate `provider`, `mcp` and `registry` bridge surfaces over host-opened pipes. The host adds credentials to model calls and grants MCP by tool allowlist. Only `workspace` can read public package registries over the mirror. No socket is mounted and no port is published.
-- **A fail-closed guard chain.** Command, file, network, and content guards check the agent's tool calls and block when in doubt. The content guard has a model classify what is handed to an agent and what it fetches from the web. Every block lands in the audit log.
-- **Runtime governance you switch on.** Per-sender rate limits, daily token budgets, loop detection, and `/stop`, `/pause`, `/resume` commands that the host, not the model, handles on every channel.
-- **Nothing fetched at runtime.** One compiled binary carries its web UI, templates, skills, and workflows. A bare install starts with no asset downloads and no first-run network request, and local fitness checks hold dependencies and package boundaries.
-
-Each provider keeps its own documented security posture. ACP agents, for example, run on the host without a container. The [Security guide](docs/guide/security.md) states what each mode does and does not protect.
+<p align="center"><sub>Click any image to open it at full size.</sub></p>
 
 ## Quick start
 
-DartClaw runs on **macOS** (Apple Silicon), **Linux** (x64, arm64), and **Windows** x64. You need:
+Three commands take you from nothing to a running assistant. This is the Homebrew path for macOS and Linux; Windows and source builds are folded below.
 
-- at least one agent CLI: [Claude Code](https://code.claude.com/docs) (`claude`) or [Codex CLI](https://github.com/openai/codex) (`codex`)
-- **PostgreSQL 14+** for the server ([install guide](docs/guide/postgresql.md)); standalone workflows need no database
-- optionally Docker or Podman, for container isolation once you set `container.enabled: true`
-- for the built-in coding workflows, the [AndThen](docs/guide/andthen-skills.md) plugin
+**Before you start**, have these two ready:
 
-**1. Create the database.** Run this as a PostgreSQL administrator (`psql postgres` on a Homebrew install):
+- **An agent CLI you are signed in to**: [Claude Code](https://code.claude.com/docs) (`claude`) or [Codex CLI](https://github.com/openai/codex) (`codex`).
+- **PostgreSQL 14 or later, running.** On macOS: `brew install postgresql@14 && brew services start postgresql@14`. Other platforms are in the [PostgreSQL guide](docs/guide/postgresql.md).
 
-```sql
-CREATE ROLE dartclaw LOGIN PASSWORD '<password>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
-CREATE DATABASE dartclaw OWNER dartclaw;
-\connect dartclaw
-CREATE SCHEMA IF NOT EXISTS dartclaw AUTHORIZATION dartclaw;
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-```
-
-**2. Install DartClaw and start it.**
+**1. Install**
 
 ```bash
-brew tap DartClaw/dartclaw
-brew install dartclaw
-
-# Point DartClaw at the database and create an instance.
-export DARTCLAW_DATABASE_URL='postgresql://dartclaw:<password>@127.0.0.1:5432/dartclaw?sslmode=disable'
-dartclaw init
-
-# Create the tables and check the setup.
-CONFIG=~/.dartclaw/dartclaw.yaml   # the path init printed
-dartclaw --config "$CONFIG" doctor --fix
-
-# Use your Claude subscription (or export ANTHROPIC_API_KEY and skip these two lines).
-claude setup-token                        # prints a token
-dartclaw --config "$CONFIG" auth claude   # paste it at the prompt
-
-dartclaw --config "$CONFIG" serve
-# Open http://127.0.0.1:3333
+brew install DartClaw/dartclaw/dartclaw
 ```
 
-For Codex, run `dartclaw --config "$CONFIG" auth codex` or export `CODEX_API_KEY`. [Getting Started](docs/guide/getting-started.md) covers multi-provider setup, the full `init` track with channels, and running as a service.
+**2. Set up**
+
+```bash
+dartclaw init
+```
+
+`init` asks a few questions, among them "Create the PostgreSQL database now?". Say yes and it creates its own database and a restricted login, stores the connection, and writes the config. There is no SQL to run and no connection string to write. Where your login is not a PostgreSQL administrator (Debian, Ubuntu, a managed service), `init` asks for an administrator URL instead, uses it once, and does not store it ([details](docs/guide/postgresql.md#provision-the-database)).
+
+**3. Start**
+
+```bash
+dartclaw serve
+```
+
+Open the link `serve` prints. It carries your sign-in token and leads to `http://localhost:3333`. Click **New Chat** and say hello.
+
+> [!TIP]
+> If something does not start, `dartclaw doctor` lists what is missing and how to fix it.
+
+**Next steps**
+
+- **Isolate the agents.** Out of the box they run on your machine with guards but no container. To put them in one, install Docker or Podman, set `container.enabled: true`, and store a provider credential with `claude setup-token` followed by `dartclaw auth claude`, because a container cannot use your CLI login ([Security guide](docs/guide/security.md#container-isolation)).
+- **Use Codex or an API key.** `init` asks which provider to use and whether it signs in with your subscription or reads an API key from `ANTHROPIC_API_KEY` or `CODEX_API_KEY`.
+- **Run the built-in coding workflows.** Install the [AndThen](docs/guide/andthen-skills.md) plugin for the provider you use.
+- **Connect a chat channel, run as a service, or use a managed database.** [Getting Started](docs/guide/getting-started.md) covers each. If you chose another instance directory in `init`, pass `--config <path>` to the commands above.
 
 <details>
 <summary><strong>Windows, workflow-only hosts, and source builds</strong></summary>
@@ -154,37 +155,60 @@ The build produces `build/bin/dartclaw` and `build/bin/dartclaw-workflow`.
 
 </details>
 
+## From spec to pull request
+
+<p align="center">
+  <a href="assets/diagrams/readme-spec-to-pr.svg"><img src="assets/diagrams/readme-spec-to-pr.svg" alt="The implement-prd workflow in six stages: plan, an opt-in approval gate, implement each story in its own git worktree, review, remediate for at most three rounds, and ship one pull request on GitHub-backed projects" width="100%"></a>
+</p>
+
+The built-in `implement-story`, `implement-prd`, and `code-review` workflows take a spec to reviewed, pull-request-ready code. Each agent step is a task with its own session and token count, and an approval gate stops the run until you decide, in the web UI or from Slack or Google Chat.
+
+- **Start a run from anywhere**: chat, a web form, a GitHub PR webhook, or CI.
+- **Write your own** in YAML, with loops, parallel steps, gates, and typed outputs ([YAML reference](docs/guide/workflows-reference.md)).
+- **Run it without a server.** The standalone `dartclaw-workflow` binary needs no server and no database, which suits CI.
+- The built-ins use skills from the [AndThen](docs/guide/andthen-skills.md) plugin.
+
+<table>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/workflows.jpg"><img src="assets/screenshots/workflows.jpg" alt="Workflows: an implement-prd run awaiting approval above completed code-review and implement-story runs, and the three built-in definitions"></a></td>
+    <td width="50%"><a href="assets/screenshots/workflow-run.jpg"><img src="assets/screenshots/workflow-run.jpg" alt="A workflow run paused at its approval gate, with Approve, Reject and Request changes, token count, and the step list"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><em>Runs and built-in workflows</em></td>
+    <td align="center"><em>A run waiting at its approval gate</em></td>
+  </tr>
+</table>
+
+## Secure by design, not by prompt
+
+Agent frameworks usually ask the model to behave. DartClaw puts the boundaries in the operating system and the host.
+
+<p align="center">
+  <a href="assets/diagrams/readme-trust-boundary.svg"><img src="assets/diagrams/readme-trust-boundary.svg" alt="Trust boundary in container mode: requests pass the host's guard chain, the agent runs in a container with no network and no credential, and model calls, MCP tools and packages leave only through the host's gateway, which adds the credential" width="100%"></a>
+</p>
+
+- **Containers when you ask for them.** With `container.enabled: true` and Docker or Podman installed, agent turns run in a container with `--network none`, `--cap-drop ALL`, a read-only root filesystem, a non-root user, and a mount allowlist. If the host cannot isolate, the server refuses to start rather than run unisolated. Without that key the agents run on the host with guards but no OS boundary (advisory mode), and the server says so at startup.
+- **No credentials in the container.** The Host Gateway serves separate `provider`, `mcp` and `registry` bridge surfaces over host-opened pipes. The host adds credentials to model calls and grants MCP by tool allowlist. Only `workspace` can read public package registries over the mirror. No socket is mounted and no port is published.
+- **A fail-closed guard chain.** Command, file, network, and content guards check the agent's tool calls and block when in doubt. The content guard has a model classify what is handed to an agent and what it fetches from the web. Every block lands in the audit log.
+- **Runtime governance you switch on.** Per-sender rate limits, daily token budgets, loop detection, and `/stop`, `/pause`, `/resume` commands that the host, not the model, handles on every channel.
+- **Nothing fetched at runtime.** One compiled binary carries its web UI, templates, skills, and workflows. A bare install starts with no asset downloads and no first-run network request, and local fitness checks hold dependencies and package boundaries.
+
+> [!IMPORTANT]
+> Container isolation is opt-in. Until you set `container.enabled: true`, Claude Code and Codex run as host processes in
+> advisory mode: the guards apply, but there is no OS boundary. The server says so at startup.
+
+Each provider keeps its own documented security posture. ACP agents, for example, run on the host without a container. The [Security guide](docs/guide/security.md) states what each mode does and does not protect.
+
 ## How it works
+
+<p align="center">
+  <a href="assets/diagrams/readme-overview.svg"><img src="assets/diagrams/readme-overview.svg" alt="Overview: work arrives over the web UI, REST API, CLI, chat channels, schedules and triggers; one Dart binary provides the assistant, the context engine and the software factory, enforces the boundaries and keeps the state; it drives Claude Code, Codex and ACP agents over stdio" width="100%"></a>
+</p>
 
 Two layers with a hard trust boundary between them:
 
 - **The Dart host** owns state, the HTTP API, the web UI, security policy, scheduling, channels, task orchestration, and governance.
 - **The agent runtime** reasons and runs tools, either inside a container or as a host process.
-
-```mermaid
-flowchart LR
-  IN["Web UI · REST API · CLI<br/>WhatsApp · Signal · Slack · Google Chat"]
-  GC["Dart host<br/>guard chain · audit log<br/>rate limits · token budgets"]
-  subgraph BOX["Container: no network · read-only root · mount allowlist"]
-    CL["Claude Code"]
-    CX["Codex"]
-  end
-  HG["Dart host<br/>Host Gateway"]
-  ACP["ACP agents: Goose, Vibe<br/>host process, no container"]
-  LLM["Model provider"]
-  MCP["Allowlisted host MCP tools"]
-  PKG["Public pub and npm registries"]
-  IN --> GC
-  GC --> BOX
-  BOX -- "provider · mcp · registry" --> HG
-  HG -- "provider credential" --> LLM
-  HG --> MCP
-  HG -- "workspace only · GET / HEAD" --> PKG
-  GC --> ACP
-  ACP --> LLM
-```
-
-Without `container.enabled: true`, Claude Code and Codex run as host processes in advisory mode, and the server says so at startup.
 
 One orchestration contract covers every provider, while each keeps its own protocol and capabilities. See [Architecture](docs/guide/architecture.md).
 
@@ -207,17 +231,19 @@ See the [Configuration guide](docs/guide/configuration.md) and [Customization](d
 
 ## Documentation
 
-**User guide** ([full index](docs/guide/README.md))
-- [Getting Started](docs/guide/getting-started.md) · [Configuration](docs/guide/configuration.md) · [PostgreSQL](docs/guide/postgresql.md) · [Windows](docs/guide/windows.md) · [Deployment](docs/guide/deployment.md)
-- [Security](docs/guide/security.md) · [Governance](docs/guide/governance.md) · [Customization](docs/guide/customization.md)
-- [Tasks](docs/guide/tasks.md) · [Workflows](docs/guide/workflows.md) ([YAML reference](docs/guide/workflows-reference.md)) · [Agents](docs/guide/agents.md) · [Projects & Git](docs/guide/projects-and-git.md) · [Scheduling](docs/guide/scheduling.md)
-- [Workspace & memory](docs/guide/workspace.md) · [Search](docs/guide/search.md) · [Context Engine](docs/guide/context-engine.md)
-- Channels: [WhatsApp](docs/guide/whatsapp.md) · [Signal](docs/guide/signal.md) · [Slack](docs/guide/slack.md) · [Google Chat](docs/guide/google-chat.md)
-- [Web UI & API](docs/guide/web-ui-and-api.md) · [CLI Operations](docs/guide/cli-operations.md) · [CLI Reference](docs/guide/cli-reference.md)
+| Goal | Start here |
+|---|---|
+| Install and run it | [Getting Started](docs/guide/getting-started.md) · [PostgreSQL](docs/guide/postgresql.md) · [Windows](docs/guide/windows.md) · [Deployment](docs/guide/deployment.md) |
+| Make it yours | [Configuration](docs/guide/configuration.md) · [Customization](docs/guide/customization.md) · [Workspace & memory](docs/guide/workspace.md) |
+| Understand the security model | [Security](docs/guide/security.md) · [Governance](docs/guide/governance.md) · [Architecture](docs/guide/architecture.md) |
+| Put agents to work | [Tasks](docs/guide/tasks.md) · [Workflows](docs/guide/workflows.md) ([YAML reference](docs/guide/workflows-reference.md)) · [Scheduling](docs/guide/scheduling.md) · [Agents](docs/guide/agents.md) · [Projects & Git](docs/guide/projects-and-git.md) |
+| Give it knowledge | [Context Engine](docs/guide/context-engine.md) · [Search](docs/guide/search.md) |
+| Connect a chat channel | [WhatsApp](docs/guide/whatsapp.md) · [Signal](docs/guide/signal.md) · [Slack](docs/guide/slack.md) · [Google Chat](docs/guide/google-chat.md) |
+| Operate it | [Web UI & API](docs/guide/web-ui-and-api.md) · [CLI Operations](docs/guide/cli-operations.md) · [CLI Reference](docs/guide/cli-reference.md) |
+| Copy a complete setup | [Recipes](docs/guide/recipes/README.md), starting with the [Personal Assistant](docs/guide/recipes/00-personal-assistant.md): briefings, journaling, research, and reflection |
+| Build on the packages | SDK [Quick Start](docs/sdk/quick-start.md) · [Package Guide](docs/sdk/packages.md) · [Concepts](docs/sdk/concepts.md) · runnable [examples](examples/sdk/) |
 
-**Recipes** ([index](docs/guide/recipes/README.md)): start with the [Personal Assistant](docs/guide/recipes/00-personal-assistant.md), a complete setup with briefings, journaling, research, and reflection. Single-purpose recipes cover a [Morning Briefing](docs/guide/recipes/01-morning-briefing.md), [Daily Journal](docs/guide/recipes/02-daily-memory-journal.md), [Task Queue](docs/guide/recipes/03-scheduled-task-queue.md), [Knowledge Inbox](docs/guide/recipes/04-knowledge-inbox.md), [CRM Tracker](docs/guide/recipes/05-contact-crm-tracker.md), [Research Assistant](docs/guide/recipes/06-research-assistant.md), [Nightly Reflection](docs/guide/recipes/07-nightly-reflection.md), and [Crowd Coding](docs/guide/recipes/08-crowd-coding.md).
-
-**SDK**: build your own agent on DartClaw's packages, starting with the [Quick Start](docs/sdk/quick-start.md). Then see the [Package Guide](docs/sdk/packages.md), [Concepts](docs/sdk/concepts.md), [Architecture](docs/sdk/architecture.md), [Security](docs/sdk/security.md), and the runnable [examples](examples/sdk/).
+The [full guide index](docs/guide/README.md) lists every page.
 
 ## Project structure
 
@@ -248,24 +274,9 @@ dev/                     Contributor docs, architecture, fitness checks, dev too
 
 </details>
 
-## Development
+## Contributing
 
-```bash
-dart pub get
-dart run dev/tools/embed_assets.dart                                   # generates the embedded asset libraries lib/ imports
-dart pub get --directory dev/tools/mascot_favicon --enforce-lockfile   # standalone tool that dart analyze also covers
-dart analyze
-dart format --line-length=120 --output=none --set-exit-if-changed .
-bash dev/tools/test_workspace.sh                                      # the full test tier
-```
-
-GitHub `Checks` runs `Check` (dependencies, assets, format, analyze, architecture) and `PowerShell scripts` only.
-Tests, fitness and PostgreSQL run locally; the release check's `linux` gate runs local gates and container posture
-in a Lima Ubuntu VM on the same commit. A test regression fails the local `tests` gate while GitHub stays green.
-The final squash SHA needs both GitHub jobs green; local evidence carries through the release ledger's input
-comparison because the squash commit has the branch tip's Git tree.
-
-PostgreSQL contract tests run against a disposable PostgreSQL 14+ service. [Key Development Commands](dev/guidelines/KEY_DEVELOPMENT_COMMANDS.md) lists the faster tiers, single-test runs, and the CI-equivalent gate. Contributor docs live under [`dev/`](dev/).
+[CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the checks to run before a pull request, and how CI and the local gates divide the work. Contributor docs live under [`dev/`](dev/).
 
 ## Inspirations & influences
 

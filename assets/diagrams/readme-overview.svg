@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 576" width="1000" height="576" role="img" aria-labelledby="title desc">
+  <title id="title">DartClaw overview</title>
+  <desc id="desc">Work arrives over the web UI, REST API, CLI, chat channels, schedules and triggers. One Dart binary provides the assistant, the context engine and the software factory, enforces the boundaries, keeps the state, and drives Claude Code, Codex and ACP agents as child processes.</desc>
+  <style>
+
+    svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
+      --host:#40a02b; --host-d:#1f5c2a; --host-l:#2d7a1f; --ext:#e07c4f; --ext-d:#a8481c; --ext-l:#b5531f; --store:#179299; --store-d:#0f5f63; --store-l:#0e7377;
+      --sec:#d20f39; --sec-d:#9b0c2c; --sec-l:#b80d33; --chan:#8839ef; --chan-d:#5d23a8; --chan-l:#7027d4; --neu:#7c7f93; --neu-d:#4c4f69; --neu-l:#5c5f77; }
+    @media (prefers-color-scheme: dark) {
+      svg { --bg:#181825; --card:#1e1e2e; --ink:#cdd6f4; --ink2:#bac2de; --ink3:#9399b2; --rule:#45475a; --edge:#7f849c; --hi:#89b4fa; --on:#f5f7ff; --panel:#11111b; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
+        --host:#a6e3a1; --host-d:#2f6b3a; --host-l:#a6e3a1; --ext:#fab387; --ext-d:#8f4a24; --ext-l:#fab387; --store:#94e2d5; --store-d:#1f6460; --store-l:#94e2d5;
+        --sec:#f38ba8; --sec-d:#8a2c45; --sec-l:#f38ba8; --chan:#cba6f7; --chan-d:#5e3f94; --chan-l:#cba6f7; --neu:#9399b2; --neu-d:#45475a; --neu-l:#bac2de; }
+    }
+    text { fill: var(--ink); font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 12px; }
+    .mono, .kick, .badge text { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+    .bg { fill: var(--bg); }
+    .title { font-size: 21px; font-weight: 700; }
+    .lede { fill: var(--ink3); font-size: 13px; }
+    .kick { font-size: 10.5px; font-weight: 600; letter-spacing: .1em; fill: var(--kl, var(--ink3)); }
+    .k-host { --k:var(--host); --kd:var(--host-d); --kl:var(--host-l); }
+    .k-ext { --k:var(--ext); --kd:var(--ext-d); --kl:var(--ext-l); }
+    .k-store { --k:var(--store); --kd:var(--store-d); --kl:var(--store-l); }
+    .k-sec { --k:var(--sec); --kd:var(--sec-d); --kl:var(--sec-l); }
+    .k-chan { --k:var(--chan); --kd:var(--chan-d); --kl:var(--chan-l); }
+    .k-neu { --k:var(--neu); --kd:var(--neu-d); --kl:var(--neu-l); }
+    .band { fill: color-mix(in srgb, var(--k) 6%, var(--bg)); stroke: color-mix(in srgb, var(--k) 50%, var(--bg)); stroke-width: 1.4; stroke-dasharray: 7 5; }
+    .box { stroke-width: 1.5; }
+    .tint .box { fill: color-mix(in srgb, var(--k) 13%, var(--card)); stroke: var(--k); }
+    .line .box { fill: var(--card); stroke: var(--k); }
+    .ghost .box { fill: none; stroke: var(--k); stroke-dasharray: 5 4; }
+    .solid .box { fill: var(--kd); stroke: var(--kd); }
+    .name { font-size: 14.5px; font-weight: 700; }
+    .sub { font-size: 11.5px; fill: var(--ink2); }
+    .mono { font-size: 11.5px; fill: var(--ink2); }
+    .solid text { fill: var(--on); }
+    .solid .sub, .solid .mono { fill: var(--on); fill-opacity: .82; }
+    .badge rect { fill: none; stroke: var(--kl); stroke-width: 1.2; }
+    .badge text { font-size: 9.5px; font-weight: 700; letter-spacing: .06em; fill: var(--kl); text-anchor: middle; }
+    .solid .badge rect { stroke: var(--on); stroke-opacity: .7; }
+    .solid .badge text { fill: var(--on); }
+    .e path { fill: none; stroke: var(--ec, var(--edge)); stroke-width: var(--ew, 1.6px); marker-end: var(--em, url(#ah)); }
+    .e.main path { stroke: var(--ec, var(--host)); stroke-width: var(--ew, 2.4px); marker-end: var(--em, url(#ah-main)); }
+    .e.bad path { stroke: var(--ec, var(--sec)); marker-end: var(--em, url(#ah-bad)); }
+    .e.dash path { stroke-dasharray: 6 4; }
+    .el { font-size: 11px; fill: var(--ink2); paint-order: stroke; stroke: var(--halo, var(--bg)); stroke-width: 4px; stroke-linejoin: round; }
+    .in-host .el { --halo: color-mix(in srgb, var(--host) 6%, var(--bg)); }
+    .ah { fill: var(--edge); } .ah-main { fill: var(--host); } .ah-bad { fill: var(--sec); } .ah-hi { fill: var(--hi); }
+    .lg { font-size: 11px; fill: var(--ink2); }
+    .chip rect { fill: color-mix(in srgb, var(--k) 10%, var(--card)); stroke: var(--k); stroke-width: 1; }
+    .chip text { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 10px; font-weight: 600; fill: var(--kl); }
+    .step circle { fill: var(--kd); } .step text { fill: var(--on); font-size: 11px; font-weight: 700; text-anchor: middle; }
+    /* Interaction, effective only when the SVG is opened directly. */
+    .n { cursor: pointer; }
+    .n:hover .box, a:focus-visible .box { stroke: var(--hi); stroke-width: 2.8; }
+    .name2 { font-size: 13.5px; font-weight: 700; }
+    .bg { rx: 14px; }
+  </style>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path class="ah-main" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah-bad" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-hi" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ah-hi" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+
+  <rect class="bg" width="1000" height="576"/>
+  <text class="kick" x="24" y="32">OVERVIEW · ONE BINARY, THREE JOBS</text>
+  <text class="title" x="24" y="58">The agents you already use, run as one system</text>
+  <text class="lede" x="24" y="80">DartClaw sits between you and Claude Code, Codex or an ACP agent, and keeps the memory, the schedule and the boundaries.</text>
+
+  <g class="k-host"><rect class="band" x="16" y="206" width="968" height="216" rx="14"/><text class="kick" x="36" y="229">DARTCLAW · ONE AOT-COMPILED DART BINARY · NO NODE.JS, NO NPM</text></g>
+
+  <g class="edges">
+    <g class="e main"><path d="M177,166 V204"/><text class="el" x="186" y="190">requests</text></g>
+    <g class="e main"><path d="M500,166 V204"/><text class="el" x="509" y="190">messages</text></g>
+    <g class="e main"><path d="M823,166 V204"/><text class="el" x="832" y="190">jobs and events</text></g>
+    <g class="e main"><path d="M177,422 V458"/><text class="el" x="186" y="445">JSONL over stdio</text></g>
+    <g class="e main"><path d="M500,422 V458"/><text class="el" x="509" y="445">JSON-RPC over stdio</text></g>
+    <g class="e main"><path d="M823,422 V458"/><text class="el" x="832" y="445">ACP over stdio</text></g>
+  </g>
+
+  <a href="../../docs/guide/web-ui-and-api.md"><g class="n tint k-chan" id="ui"><title>Web UI, REST API and CLI: the same operations on three surfaces.</title>
+    <rect class="box" x="24" y="104" width="306" height="62" rx="9"/>
+    <text class="name" x="38" y="128">Web UI · REST API · CLI</text>
+    <text class="sub" x="38" y="150">live streaming, everything scriptable</text>
+  </g></a>
+  <a href="../../docs/guide/README.md"><g class="n tint k-chan" id="chat"><title>Chat channels: talk to the agent from your phone or a team channel.</title>
+    <rect class="box" x="347" y="104" width="306" height="62" rx="9"/>
+    <text class="name" x="361" y="128">Chat channels</text>
+    <text class="sub" x="361" y="150">WhatsApp · Signal · Slack · Google Chat</text>
+  </g></a>
+  <a href="../../docs/guide/scheduling.md"><g class="n tint k-chan" id="trig"><title>Scheduled jobs and external triggers start work without you.</title>
+    <rect class="box" x="670" y="104" width="306" height="62" rx="9"/>
+    <text class="name" x="684" y="128">Schedules and triggers</text>
+    <text class="sub" x="684" y="150">cron jobs · GitHub webhooks · CI</text>
+  </g></a>
+  <a href="../../docs/guide/agents.md"><g class="n solid k-host" id="assistant"><title>Assistant: sessions, channels and named agents.</title>
+    <rect class="box" x="36" y="242" width="300" height="102" rx="9"/>
+    <text class="name" x="50" y="266">Assistant</text>
+    <text class="sub" x="50" y="290">Chats in the web UI and on your phone,</text>
+    <text class="sub" x="50" y="307">named agents with their own persona</text>
+    <text class="sub" x="50" y="324">and memory, hand-offs between them.</text>
+  </g></a>
+  <a href="../../docs/guide/context-engine.md"><g class="n solid k-host" id="context"><title>Context engine: wiki, knowledge graph and memory.</title>
+    <rect class="box" x="350" y="242" width="300" height="102" rx="9"/>
+    <text class="name" x="364" y="266">Context engine</text>
+    <text class="sub" x="364" y="290">An agent-curated wiki, a knowledge graph</text>
+    <text class="sub" x="364" y="307">with history, and long-term memory.</text>
+    <text class="sub" x="364" y="324">Answers come with citations.</text>
+  </g></a>
+  <a href="../../docs/guide/workflows.md"><g class="n solid k-host" id="factory"><title>Software factory: workflows, tasks and a review queue.</title>
+    <rect class="box" x="664" y="242" width="300" height="102" rx="9"/>
+    <text class="name" x="678" y="266">Software factory</text>
+    <text class="sub" x="678" y="290">Workflows from spec to pull request,</text>
+    <text class="sub" x="678" y="307">background tasks, optional git worktrees,</text>
+    <text class="sub" x="678" y="324">and a review queue for the results.</text>
+  </g></a>
+  <a href="../../docs/guide/security.md"><g class="n tint k-sec" id="bounds"><title>Security boundaries enforced by the host, not by the prompt.</title>
+    <rect class="box" x="36" y="358" width="457" height="48" rx="9"/>
+    <text class="name2" x="50" y="378">Boundaries</text>
+    <text class="sub" x="50" y="398">guard chain · container isolation · Host Gateway · audit log</text>
+  </g></a>
+  <a href="../../docs/guide/workspace.md"><g class="n tint k-store" id="state"><title>State lives in PostgreSQL and in plain Markdown files.</title>
+    <rect class="box" x="507" y="358" width="457" height="48" rx="9"/>
+    <text class="name2" x="521" y="378">State</text>
+    <text class="sub" x="521" y="398">PostgreSQL · a Markdown workspace you can edit and version</text>
+  </g></a>
+  <a href="../../docs/guide/getting-started.md"><g class="n tint k-ext" id="claude"><title>Claude Code, driven as a child process.</title>
+    <rect class="box" x="24" y="460" width="306" height="62" rx="9"/>
+    <text class="name" x="38" y="484">Claude Code</text>
+    <text class="sub" x="38" y="506">your subscription or an API key</text>
+  </g></a>
+  <a href="../../docs/guide/getting-started.md"><g class="n tint k-ext" id="codex"><title>Codex, driven as a child process.</title>
+    <rect class="box" x="347" y="460" width="306" height="62" rx="9"/>
+    <text class="name" x="361" y="484">Codex</text>
+    <text class="sub" x="361" y="506">your subscription or an API key</text>
+  </g></a>
+  <a href="../../docs/guide/agents.md"><g class="n tint k-ext" id="acp"><title>Agent Client Protocol agents run on the host.</title>
+    <rect class="box" x="670" y="460" width="306" height="62" rx="9"/>
+    <text class="name" x="684" y="484">ACP agents</text>
+    <text class="sub" x="684" y="506">Goose and Vibe, verified host-only targets</text>
+  </g></a>
+  <g class="tint k-chan"><rect class="box" x="24" y="542" width="16" height="11" rx="3"/></g><text class="lg" x="47" y="552">how work arrives</text>
+  <g class="solid k-host"><rect class="box" x="174" y="542" width="16" height="11" rx="3"/></g><text class="lg" x="197" y="552">DartClaw</text>
+  <g class="tint k-sec"><rect class="box" x="270" y="542" width="16" height="11" rx="3"/></g><text class="lg" x="293" y="552">security boundary</text>
+  <g class="tint k-store"><rect class="box" x="418" y="542" width="16" height="11" rx="3"/></g><text class="lg" x="441" y="552">storage</text>
+  <g class="tint k-ext"><rect class="box" x="508" y="542" width="16" height="11" rx="3"/></g><text class="lg" x="531" y="552">agent binary DartClaw drives</text>
+</svg>

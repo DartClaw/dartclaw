@@ -1,5 +1,10 @@
 # Release Preparation
 
+**Shipping a version branch is releasing it.** `andthen:ship` on `feat/<version>` runs release preparation through
+the scope-frozen commit (release sequence step 1) before it publishes, because that branch merges only as the release.
+Its bundle deletion is the exported-bundle cleanup, done after the private PRD is consolidated
+(`../state/SPEC-LIFECYCLE.md`), and live or owner checks it cannot run are reported as holds.
+
 Start with the completed review evidence. Preparation normally consists of version pins and CHANGELOG, spec
 consolidation and cleanup, focused checks for subsequent changes, squash to `main`, and one push-triggered Checks
 run on that final commit. Do not repeat the full local or live suites merely because preparation or squashing
@@ -147,7 +152,7 @@ required by this release workflow. Maintainers record milestone status in the pr
   `dev/testing/UI-SMOKE-TEST.md` in one desktop browser. Add a narrow viewport for layout changes. Apply the
   [experimental-stage testing scope](TESTING-STRATEGY.md#verification-scope-at-the-experimental-stage).
 - Windows x64 release smoke: the tag workflow builds the archive from the tagged source, validates its layout, runs the deterministic Windows smoke against a native PostgreSQL 14+ service with provider turns disabled, and tests the installer against the staged archive. Live Claude and Codex turns are compatibility checks to repeat after relevant provider integration or protocol changes, not per-release publication inputs. When a provider interception path changes, its compatibility check must exercise at least one denied and one allowed operation for every claimed guard-mediated category; a conversational success alone is insufficient.
-- Distribution publication security: before widening or rotating `HOMEBREW_TAP_TOKEN`, confirm the `distribution-publication` environment requires approval and permits only `v*` tags, and confirm a repository ruleset restricts creation/deletion of `v*` tags. Store the secret on that environment, not at repository scope. The fine-grained PAT must select only `DartClaw/homebrew-dartclaw` and `DartClaw/scoop-dartclaw` with `contents:write`. Do not authorize the Scoop repository while either protection is absent.
+- Distribution publication security: before widening or rotating `HOMEBREW_TAP_TOKEN`, confirm the `distribution-publication` environment requires approval and permits only `v*` tags, and confirm a repository ruleset restricts creation/deletion of `v*` tags. Store the secret on that environment, not at repository scope. The fine-grained PAT must select only `DartClaw/homebrew-dartclaw` and `DartClaw/scoop-dartclaw` with `contents:write`. Do not authorize the Scoop repository while either protection is absent. The existing token scope is an operator-maintained invariant: routine releases do not ask to reconfirm it, and it is audited only after token rotation or widening, or a change to the environment or repository protections.
 - When installation guidance changes, confirm provider CLIs remain explicit operator prerequisites rather than Homebrew dependencies.
 - For changed container behavior, run the affected container integration file on **Linux Docker** and
   **Docker Desktop / OrbStack**; record engine, host OS, date, pass counts and any skips. A container-execution claim

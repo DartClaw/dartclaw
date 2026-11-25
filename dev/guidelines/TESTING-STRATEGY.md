@@ -14,6 +14,7 @@ persisted change, delivered message or response frame. A refactor that preserves
 - Give each behavior a named test that runs by itself. Table-drive cases with the same setup and assertions, naming each input or outcome so a failing row is selectable.
 - Use real collaborators and put doubles at the edge. A channel recipient, a retry count promised to a client, and a subprocess exit status are observable. Internal method order and private collection types can change freely.
 - Put the edge-case matrix at the cheapest layer that can distinguish success from failure. Exercise the assembled handler or runtime when wiring adds a risk the lower layer cannot see.
+- Put a test on non-trivial branching logic you add, even when no scenario covers it.
 - For a bug, run the regression against the broken behavior first. When rewriting an existing test, temporarily remove the behavior in isolation and check that the owning assertion fails. A rejected event followed by an accepted event on the same stream distinguishes filtering from a dead subscription.
 - Replace source-string scans for runtime behavior with executable assertions. Keep structural checks where the structure is the contract, such as package dependency direction or a published schema.
 - Preserve malformed inputs, legitimate inputs that must pass, denial cases, compatibility fixtures and boundary cases for guards, codecs, auth, storage, concurrency and workflow execution. Consolidate a duplicate only when the surviving test fails for the same regression.

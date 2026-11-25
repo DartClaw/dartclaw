@@ -4,8 +4,7 @@
 //   A public `class`, `enum`, `mixin`, `extension type` or `typedef` name
 //   declared in one member's `lib/` is not declared again in another member's.
 //   Two declarations of one name are two answers with no arbiter, and they
-//   drift — the second-implementation defect class in ADR-054 and in
-//   dev/guidelines/DEVELOPMENT-ARCHITECTURE-GUIDELINES.md § Review Defect Classes.
+//   drift — the second-implementation defect class in ADR-054.
 //
 // Scope is every workspace member with a `lib/`, **apps included**: scanning
 // `packages/` alone misses a duplicate that lands in the application.

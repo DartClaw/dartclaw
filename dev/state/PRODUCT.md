@@ -6,18 +6,20 @@
 
 ## Core Philosophy
 
-**Pragmatic, efficient, lean, lightweight, adaptable, and approachable.** They guide features, architecture, dependencies, user experience, and how DartClaw itself is developed.
+**Pragmatic, efficient, lean, lightweight, adaptable, and approachable.** They guide features, architecture, dependencies, user experience, and how DartClaw itself is developed. They are binding: a change that breaks one is a defect, not a matter of taste.
 
-- **Solve the real problem simply.** Choose the smallest solution that meets the need. Avoid over-engineering, speculative features, and unnecessary layers or configuration knobs. Cut scope before adding complexity; fix root causes instead of adding workarounds.
+- **Solve the real problem simply.** Choose the smallest solution that meets the need. Avoid over-engineering, speculative features, and unnecessary abstractions, layers, configuration knobs, or extension points. Cut scope before adding complexity: missing is cheap to add later, bloat is expensive to remove.
+- **Root causes over workarounds.** When something fights you, diagnose it or surface it; never paper over it with wrappers, fallbacks, retries, or special cases.
+- **Approachable over clever.** Plain, readable code beats elegant indirection, so the codebase stays small, auditable, and easy to pick up.
 - **Good enough for real use, not complete.** Build for the use cases actually run, first of all the maintainer's own. No feature has to cover every use case or every edge case. Development follows the same bar: short iterations, and process only where it has earned its place. The Completeness bar under Proportionality makes this decidable.
 - **Keep it lean and efficient.** Use few, justified dependencies. Minimize runtime overhead and unnecessary model calls; bound concurrency and model spending. Measure before adding performance machinery.
 - **Make setup and daily use straightforward.** Require little initial configuration, provide sensible defaults and actionable errors, and make permissions and operating state understandable.
 - **Build security into the system.** Offer OS-enforced isolation as an explicit opt-in where supported; apply least privilege, scoped credentials, and auditable actions. Guards add enforcement where the provider permits. Make weaker execution modes explicit, since coverage depends on provider, environment, and configuration.
 - **Build on each harness's strengths.** Use each harness's native protocols, tools, and skill conventions. Reuse their capabilities instead of rebuilding them in DartClaw.
-- **Delegate judgment; keep enforcement deterministic.** Models interpret content through declared schema or tool contracts. The host validates once and fails closed on invalid output, without repairing or inventing answers. Security decisions, resource limits, persistence invariants, protocols, channel formatting, and stop controls remain deterministic.
-- **Keep one authority per concern.** Extend the existing owner of a concern instead of adding competing parsers, validators, schemas, or policies. Keep ownership explicit and the codebase small enough to inspect.
+- **Delegate judgment; keep enforcement deterministic.** Models interpret content through declared schema or tool contracts. The host validates once and fails closed on invalid output; it never re-derives, repairs, defaults, or overrules a model-supplied value, and a value that fails its contract fails the step and is re-asked. No repair ladders, sentinel defaults, or prose scraping over model or user text. Security decisions, resource limits, persistence invariants, protocols, channel formatting, stop controls, and anything that must work while the model is wedged remain deterministic.
+- **Keep one authority per concern.** Extend the existing owner of a concern instead of adding a competing parser, validator, resolver, formatter, schema constant, or policy evaluator; prove the owner cannot carry the case first. Two implementations are two answers with no arbiter, and they drift.
 
-[ADR-054](../adrs/054-model-first-delegation-and-one-authority-per-concern.md) defines the model/host boundary and validation exemption. Dependency checks, prompt-surface tracking and per-package size ceilings ([ADR-033](../adrs/033-architectural-governance-via-fitness-functions.md)) keep the architecture auditable.
+[ADR-054](../adrs/054-model-first-delegation-and-one-authority-per-concern.md) holds the binding text of the last two rules: the model/host boundary, the deterministic-keeps carve-out, the one validation exemption, and the in-tree templates. Dependency checks, prompt-surface tracking and per-package size ceilings ([ADR-033](../adrs/033-architectural-governance-via-fitness-functions.md)) keep the architecture auditable.
 
 ## Deciding
 

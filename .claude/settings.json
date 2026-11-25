@@ -1,4 +1,17 @@
 {
+  "autoMemoryEnabled": false,
+  "enableArtifact": false,
+  "disableBundledSkills": true,
+  "disableClaudeAiConnectors": true,
+
+  "permissions": {
+    "deny": [
+      "mcp__Claude_Code_iOS_Simulator"
+    ],
+    "ask": [],
+    "allow": []
+  },
+
   "hooks": {
     "Stop": [
       {

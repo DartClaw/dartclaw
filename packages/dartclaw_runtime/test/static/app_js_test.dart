@@ -34,15 +34,15 @@ void main() {
       final core = File('$baseDir/htmx.min.js').readAsBytesSync();
       final sse = File('$baseDir/sse.js').readAsBytesSync();
 
-      expect(core, hasLength(36716));
+      expect(core, hasLength(37477));
       expect(
         sha384.convert(core).toString(),
-        '06f2690623bc2a1df512ab497b90d121e5ab1d69c21a4c32b4ab3d34a162f3a1e1c3de9d12a74433364378af621064dc',
+        'e8dcccc82761d3c519e1be0cd7b48924a40b7438a3c78cf622aa8a2ca0f443f3f308540ba45ba4de4a276345a0a9b4f2',
       );
-      expect(sse, hasLength(6240));
+      expect(sse, hasLength(5912));
       expect(
         sha384.convert(sse).toString(),
-        '061e0a78492367558b5aba7ce306e8f8be066961fd7d3aea16d828391cd387e7726fc35cc849acda7ea701bcdb3a191b',
+        'e7376a38e80423ec356ef0e116351e4b5558a4f2a47350c5738f969ef51ef38f4990ce2ed2cec949e1a92e89fbfec454',
       );
     });
 

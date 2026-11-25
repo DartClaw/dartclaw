@@ -166,8 +166,8 @@ Server-rendered HTML with declarative interactivity and no JavaScript build step
 | Layer | Technology |
 |-------|-----------|
 | Templates | Trellis 0.11 (`.html` with `tl:` attributes), auto-escaping, fragments |
-| Interactivity | HTMX 4.0.0 owns navigation, requests, swaps and out-of-band updates. Stimulus controllers (`static/controllers/dc_*_controller.js`, `data-controller="dc-*"`) own browser behaviour on server-rendered DOM |
-| Streaming | The bundled HTMX 4 `hx-sse` extension (`static/sse.js`, locally patched); named events feed awaited swaps |
+| Interactivity | HTMX 4.0.2 owns navigation, requests, swaps and out-of-band updates. Stimulus controllers (`static/controllers/dc_*_controller.js`, `data-controller="dc-*"`) own browser behaviour on server-rendered DOM |
+| Streaming | The bundled HTMX 4 `hx-sse` extension (`static/sse.js`); named events feed awaited swaps |
 | Markdown | marked.js and highlight.js, sanitized with DOMPurify |
 | Styling | `tokens.css` and `design-system.css`, then the app-only `app-tokens.css` and `app.css` |
 
@@ -175,7 +175,7 @@ Navigation swaps `#main-content` with out-of-band sidebar and topbar updates. `w
 returns a fragment for an `HX-Request` and a full page for a history restore, and each page's `.shell` root carries
 `hx-history-elt` so a history refetch restores the route-dependent regions together. The layout applies the loading
 indicator and `swap:none` for 4xx/5xx by inheritance, so ordinary form validation errors are status-200 fragments.
-Vendored assets are served same-origin; `static/VENDORS.md` records versions and local patches.
+Vendored assets are served same-origin; `static/VENDORS.md` records versions, sources and SRI hashes.
 
 `PageRegistry` registers dashboard pages and validates each page's routes at startup: a malformed, reserved or duplicate
 route is fatal rather than a request-time surprise. `system_pages.dart` registers Settings, Knowledge and the Knowledge

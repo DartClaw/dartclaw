@@ -1,274 +1,104 @@
+<!-- Everything above § DartClaw mirrors `guidelines/htmx.md` in the maintainer's home repo; put DartClaw-only rules under § DartClaw. -->
 # HTMX Guidelines
 
-High-level HTMX guidance. This is a policy document, not a reference manual.
-
-DartClaw vendors HTMX 4.0.0 and the matching bundled `hx-sse` extension. Use the version-specific upstream docs:
-
-- [HTMX 4 migration guide](https://four.htmx.org/migration-guide-htmx-4)
-- [HTMX swap API](https://four.htmx.org/reference/methods/htmx-swap)
-- [hx-sse extension](https://four.htmx.org/extensions/hx-sse.md)
+Policy for server-rendered HTMX UIs, not a reference: look up attributes in the docs for your major version, [four.htmx.org](https://four.htmx.org) for 4.x (latest 4.0.2, 2026-11-18) or [htmx.org](https://htmx.org/reference/) for 2.x. Everything outside § HTMX 4 holds for both, and the last section of a project copy is that project's own.
 
 
----
+## Principles
+
+- The server renders HTML; HTMX swaps it. No client-side JSON rendering.
+- Behavior is explicit on the element that owns it, not a broad global default.
+- The server generates every dynamic URL.
 
 
-## Core Principles
+## Navigation and History
 
-- Prefer server-rendered HTML over client-side JSON rendering when using HTMX
-- Prefer explicit behavior on elements over broad global behavior
-- Keep dynamic URLs server-generated
-- Keep this document short; do not duplicate the HTMX reference here
-
-
----
-
-
-## Recommended Patterns
-
-### Use Stimulus for browser behavior owned by DOM islands
-
-Stimulus is DartClaw's adopted browser interaction layer. HTMX keeps owning navigation, requests, swaps, and SSE-delivered fragments; Stimulus owns imperative behavior attached to server-rendered DOM.
-
-- Name controllers with the `dc-*` prefix in markup, matching files under `static/controllers/` (`data-controller="dc-chat"`).
-- Put setup and teardown in controller lifecycle methods: `connect()` attaches behavior, `disconnect()` releases timers, observers, and event subscriptions.
-- Use targets for owned elements (`data-dc-chat-target="input"`) instead of repeated DOM queries from global page modules.
-- Use values for typed configuration passed from Trellis templates (`data-dc-chat-session-id-value="..."`).
-- Use Stimulus actions for local event wiring (`data-action="submit->dc-chat#send"`).
-- Let HTMX swaps create and remove controllers naturally. `connect()` replaces the old manual `initAfterSwapReinit()` pattern after swaps and history restoration.
-
-### Navigation and history
-
-Use explicit links when you need predictable targets, swaps, and history behavior.
-
-```html
-<a href="/page"
-   hx-get="/page"
-   hx-target="#content"
-   hx-select="#content"
-   hx-swap="outerHTML"
-   hx-push-url="true">
-```
-
-Use `hx-boost` only when whole-page or whole-body behavior is actually desired. HTMX 4 restores history by
-refetching the page. Put `hx-history-elt` on the `.shell` root so the route-dependent `#topbar`, `#sidebar`,
-and `#restart-banner-slot` restore together with the single `#main-content`. A main-only boundary leaves stale
-page controls and navigation state. Test Back and Forward, including a failed refetch followed by recovery.
+- Write explicit links where targets, swaps, and history must be predictable:
+  `<a href="/page" hx-get="/page" hx-target="#content" hx-select="#content" hx-swap="outerHTML" hx-push-url="true">`.
+  `hx-select` pairs with `hx-swap="outerHTML"` so the selected root replaces the target, not nests in it.
+- `hx-boost` only where whole-page behavior is really wanted.
+- Put `hx-history-elt` on the root that holds everything route-dependent (navigation, toolbars, main content), so Back and Forward restore them together. A boundary around the main content alone leaves stale navigation state.
+- Test Back and Forward, including a failed history refetch followed by recovery.
 
 
-### If responses differ for HTMX vs direct navigation, handle that explicitly
+## Responses
 
-Do not key only on `HX-Request` if history restore must return a full page.
-
-Example:
-
-```dart
-bool wantsFragment(Request request) {
-  final isHx = request.headers['HX-Request'] == 'true';
-  final isHistoryRestore = request.headers['HX-History-Restore-Request'] == 'true';
-  return isHx && !isHistoryRestore;
-}
-```
-
-Also send:
-
-```http
-Vary: HX-Request
-```
+- **A history restore wants a full page.** Return a fragment only for `HX-Request: true` without `HX-History-Restore-Request: true`, and send `Vary: HX-Request` on every response that differs by request type.
+- **`hx-select` changes what is swapped, not what is sent.** Rendering the full page and selecting from it often keeps routing simpler than fragment-only routes; it does not cut payload.
+- **Redirect with `HX-Location`** (or `HX-Redirect` for a full load) on a 2xx after a mutation. HTMX never sees `HX-*` headers on a `3xx`, because the browser follows the redirect first.
+- **Error statuses are a decision, not a default.** HTMX 2 doesn't swap 4xx/5xx responses; HTMX 4 does (all but 204 and 304). Pick one policy on the layout and render validation errors as a 200 fragment.
+- **Polling stops when its element goes.** Put `hx-get` and `hx-trigger="every Ns"` on the fragment root and render that root only while polling is meaningful; hiding it keeps polling.
+- **Out-of-band state rides the same response** (`hx-swap-oob`) instead of a second fetch after a mutation.
 
 
-### Render full pages, then extract fragments when that keeps routing simple
+## Server-Sent Events
 
-`hx-select` changes what HTMX swaps. It does not reduce what the server sends.
+- An SSE endpoint sends `Content-Type: text/event-stream`, `Cache-Control: no-cache`, and `X-Accel-Buffering: no` (or proxies such as nginx buffer the stream).
+- Name a terminal event and close on it, so a finished stream does not reconnect.
 
-This pattern is often simpler than maintaining separate fragment-only routes:
 
-```html
-<a href="/page"
-   hx-get="/page"
-   hx-target="#content"
-   hx-select="#content">
-```
+## Assets
 
+- Pin HTMX and every extension to exact versions, vendored and served same-origin, with no CDN at runtime.
+- Record each asset's upstream URL, version, and real SRI hash beside it, so the vendored bytes stay verifiable once `integrity` is dropped from same-origin tags. Never copy a placeholder hash or version.
+
+
+## Security
+
+- HTMX inserts raw HTML: escape untrusted content on the server, and don't expect HTMX to sanitize anything.
+- No untrusted data in `hx-on` or `hx-vals='js:…'`; use them only for tiny, fully trusted behavior, and prefer external scripts to inline ones.
+- Keep requests same-origin. Turn HTMX processing off on islands of untrusted HTML: `hx-disable` in 2.x, `hx-ignore` in 4.x, where `hx-disable` now means what 2.x's `hx-disabled-elt` did.
+
+
+## HTMX 4
+
+Changes from 2.x that agents trained on 2.x get wrong ([what's new](https://four.htmx.org/docs/whats-new-in-htmx-4/)):
+
+- **No implicit attribute inheritance.** Add `:inherited` for a deliberate ancestor policy, for example on the layout:
+  `hx-indicator:inherited="#nav-progress" hx-status:4xx:inherited="swap:none" hx-status:5xx:inherited="swap:none"`.
+  Keep targets and swaps on their owning elements.
+- **Requests use `fetch()`, and history restore refetches the page** (no localStorage snapshot; the optional `hx-history-cache` extension caches in sessionStorage).
+- **Events use colons:** `htmx:before:request`, `htmx:after:request` (before the swap), `htmx:after:swap`, `htmx:after:settle` (per insertion, before `after:swap`), `htmx:finally:request`, `htmx:response:error`, `htmx:error`. Request state is in `event.detail.ctx`: `sourceElement`, `target`, `request.headers`, `response.status`, `response.headers` (a `Headers` object), `text`.
+- **Clean up in `finally:request`**, which also fires on cancellation and failure. If the source element was replaced, it fires on `document`, so a body listener misses it.
+- **`ctx.status === 'swapped'` doesn't mean HTTP success**; check `response.status` too.
+- **Scroll and focus.** Capture scroll intent before the swap and apply it after `after:swap`, out-of-band replacements included. Resolve the live target again before moving focus.
+- **A custom `htmx:confirm` handler** that prevents the default must call `event.detail.issueRequest()` or `event.detail.dropRequest()`; a cancelled dialog drops the request.
+- **`HX-Trigger` is dispatched after the swap**, and `HX-Trigger-After-Swap` is gone.
+- **SSE is the `hx-sse` extension, released with core:** pin both to the same exact version (2.x's `htmx-ext-sse` is versioned separately). Put `hx-sse:connect="/events"` and `hx-sse:close="done"` on the stream root. Named events dispatch DOM events (`htmx:sse:before:message`, with `detail.message.event` and `data`) instead of the removed `sse-swap`; a handler that swaps passes its `htmx.swap({...})` Promise to `detail.waitUntil(...)` to keep messages ordered. `htmx:sse:close` carries `detail.reason`. A refused initial connection may never enter that lifecycle, and the extension clears the 60-second request timeout once stream headers arrive.
+- **Script API:** `htmx.trigger(elt, name, detail)`, not `htmx.triggerEvent`.
+
+
+## DartClaw
+
+DartClaw vendors HTMX 4.0.0 and its matching hx-sse in `packages/dartclaw_runtime/lib/src/static/`. `VENDORS.md` there records the URLs, the checksums, and one patch to hx-sse: it cancels the reader with a handled Promise before aborting the fetch, so a terminal close raises no unhandled `AbortError`. `dev/tools/fitness/check_no_external_origins.sh` fails the build on any external origin in templates, served CSS, or the CSP.
+
+- **Stimulus** ([ADR-036](../adrs/036-web-ui-interaction-layer-stimulus-on-htmx.md)): HTMX owns navigation, requests, swaps, and SSE fragments; `dc-*` controllers own browser-local behavior, set up in `connect()` and torn down in `disconnect()`, so HTMX swaps create and remove them. Naming, registration, and attributes: `lib/src/static/controllers/CONVENTIONS.md`.
+- **Shell.** `hx-history-elt` sits on the `.shell` root, so `#topbar`, `#sidebar`, `#restart-banner-slot`, and `#main-content` restore together. `layout.html` inherits `#nav-progress` as the indicator and `swap:none` for 4xx and 5xx. `wantsFragment` (`web/web_utils.dart`) is the fragment-or-page test, and `auth/security_headers.dart` sends `Vary: HX-Request`. The shell controller derives forced history scrolling from the restore request's header, so unrelated polling can't consume a pending flag.
 
 ### Server-rendered fragment conventions for CRUD surfaces
 
-The contract every server-rendered mutating surface follows. `/settings` is the
-reference implementation (`lib/src/templates/settings_form.html` +
-`lib/src/web/settings/`).
+Every server-rendered mutating surface follows these seven points. `/settings` is the reference (`templates/settings_form.html`, `web/settings/`).
 
-1. **One `tl:fragment` per independently swappable surface**, whose root element
-   carries the `id` HTMX targets. The page template composes fragments and holds
-   no per-item markup.
-2. **Mutating routes live under the owning page's path** and take a
-   form-encoded body. A dashboard page declares them on itself
-   (`DashboardPage.declaredRoutes`, a list of `(method, path)`); the loop in
-   `web/web_routes.dart` registers each one through the same page handler and
-   the same HTML error wrapping as the page `GET`, and `PageRegistry.register`
-   refuses a declaration that hits a reserved pattern or a method-and-path
-   another page already claims. `lib/src/web/pages/projects_page.dart` is the
-   reference. Task and workflow pages also declare their detail and fragment
-   routes on this seam. Routes with no owning page (`POST /login`,
-   `POST /pairing/code`) stay hand-registered, as do the remaining legacy
-   routes (`POST /settings` and the audit fragments). Those are listed
-   in `_reservedRoutePatterns` with the method they occupy, so declaring one is
-   refused at registration rather than silently shadowed - `GET /settings` is
-   still the settings page's own route,
-   only `POST /settings` is taken. Adding a hand-registered route without its
-   reserved row is what re-opens the silent shadow: shelf_router answers with
-   the first matching handler, so the later declaration never runs.
-3. **A mutation answers with the re-rendered fragment at status 200 on both
-   success and validation failure.** Field-level errors render inside the
-   field's own `.form-error` with `aria-invalid` on the control, from the same
-   `ValidationError` list the JSON API returns. 4xx is reserved for auth or
-   route-level refusal. The layout explicitly inherits `hx-status:4xx="swap:none"` and
-   `hx-status:5xx="swap:none"`; HTMX 4 would otherwise swap those error bodies.
-4. **Cross-surface state rides the same response out of band** (`hx-swap-oob`) —
-   restart banner, counters, sidebar. Never a second fetch after a mutation.
-5. **Static `hx-*` attributes are hardcoded in markup; dynamic URLs come from
-   the render context via `tl:attr`.** `hx-select` always pairs with
-   `hx-swap="outerHTML"`.
-6. **Discard is native** — `<button type="reset">` restores the server-rendered
-   control defaults, so no client-side value cache exists to go stale. A section
-   with nothing to render uses the shared `emptyState` fragment, never an empty
-   container.
-7. **A mutation with no form field reports through the toast trigger.** A row
-   action (Remove, Fetch) has no control to carry a `.form-error`, so it answers
-   200 with the re-rendered list and an `HX-Trigger` carrying a `dc:toast` payload
-   (`web_utils.dart#toastTriggerHeader`). HTMX 4.0.0 dispatches this header after
-   the awaited swap; it does not support `HX-Trigger-After-Swap`. A domain refusal
-   also returns a fragment at 200, because the layout suppresses 4xx/5xx swaps.
+1. **One `tl:fragment` per independently swappable surface**, its root carrying the `id` HTMX targets. The page template composes fragments and holds no per-item markup.
+2. **Mutating routes live under the owning page's path** and take a form-encoded body, declared in `DashboardPage.declaredRoutes` (`web/pages/projects_page.dart` is the reference; the registration rules are in `packages/dartclaw_runtime/AGENTS.md`). A route registered by hand needs its row in `_reservedRoutePatterns` (`web/page_registry.dart`), or a page declaring the same method and path is silently shadowed: shelf_router answers with the first match.
+3. **A mutation answers 200 with the re-rendered fragment, on success and on validation failure.** Field errors render in the field's `.form-error`, with `aria-invalid` on the control, from the same `ValidationError` list the JSON API returns. 4xx is only for auth or route-level refusal, and the layout doesn't swap it.
+4. **Cross-surface state rides the same response out of band** (restart banner, counters, sidebar).
+5. **Static `hx-*` attributes are written in the markup; dynamic URLs come from the render context through `tl:attr`.** `hx-select` always pairs with `hx-swap="outerHTML"`.
+6. **Discard is native:** `<button type="reset">` restores the server-rendered defaults, so no client-side value cache can go stale. An empty section renders the shared `emptyState` fragment, never an empty container.
+7. **A mutation with no form field reports through the toast trigger.** A row action (Remove, Fetch) answers 200 with the re-rendered list and an `HX-Trigger` carrying a `dc:toast` payload (`toastTriggerHeader` in `web/web_utils.dart`). A domain refusal is a 200 fragment too.
 
-For a server-rendered polling surface, put `hx-get` and `hx-trigger="every Ns"`
-on the fragment root and render that root only while polling is meaningful.
-Removing the fragment stops HTMX polling; keeping it hidden does not.
+### Chat Streaming
 
+- The stream root is `#streaming-msg` with `hx-sse:connect` and `hx-sse:close="done"`. The server's event names are `delta`, `tool_use`, `tool_result`, `turn_cancelled`, `turn_error`, and `done`. The chat controller swaps each one through `detail.waitUntil(...)`, which keeps deltas, tool cards, out-of-band tool results, and the terminal event in order.
+- A connection failure after Send admitted the turn doesn't end the turn. Keep the input, follow the turn ID through the status endpoint, and keep Stop available while it can cancel. When the matching terminal status arrives, let the transcript refresh settle before allowing another send, so its swap can't overwrite the next stream; a failed refresh reports its error and restores the controls. Add no turn timeout of your own.
 
-### Use response headers for HTMX redirects, not `3xx`
+### Browser Verification
 
-For HTMX-triggered navigation after POST/DELETE/etc, prefer `HX-Location`.
-
-Do not rely on `HX-*` response headers on `3xx` responses. HTMX ignores them there.
-
-
-### Request lifecycle and explicit inheritance
-
-HTMX 4 does not implicitly inherit attributes. Use `:inherited` only for an intentional ancestor policy,
-for example `hx-indicator:inherited="#nav-progress"` and `hx-status:4xx:inherited="swap:none"` on the layout.
-Keep request targets and swaps explicit on their owning elements.
-
-Lifecycle names use colons: `htmx:before:request`, `htmx:after:swap`, `htmx:finally:request`,
-`htmx:response:error`, and `htmx:error`. Request state lives in `event.detail.ctx`: `sourceElement`,
-`target`, `response.status`, `response.headers` (a `Headers` object), and `text`.
-
-- `after:request` precedes the swap. Use `finally:request` for request cleanup, including cancellation and failure.
-  If the original source was replaced, HTMX dispatches `finally:request` on `document`; body listeners do not receive it.
-- A normal request's `ctx.status === 'swapped'` does not prove HTTP success; check the response status too.
-  Locally cancelled preflight and extension-owned streams do not follow that normal swap status path.
-- `after:settle` runs for each insertion before `after:swap`. Capture scroll intent before the swap and consume it
-  after the whole swap, including OOB replacements. Resolve the live target before moving focus.
-- The `htmx:confirm` adapter reads `ctx.confirm` and must call either `issueRequest()` or `dropRequest()` after
-  preventing default behavior. Cancelling a dialog must release the queued request without sending it.
-- Identify a history refetch from `ctx.request.headers['HX-History-Restore-Request']` in the swap event.
-  Derive forced history scrolling from that request, so unrelated polling cannot consume a pending flag.
-
-### Stream named events through hx-sse
-
-The core and bundled extension must have the same base version. DartClaw carries one recorded hx-sse 4.0.0
-cleanup correction: cancel the reader with a handled Promise before aborting the fetch, avoiding an unhandled
-AbortError on terminal close. `VENDORS.md` records the original and patched checksums.
-The stream root connects and names its terminal event:
-
-```html
-<div id="streaming-msg" hx-sse:connect="/events" hx-sse:close="done">
-  <div id="streaming-content"></div>
-  <div id="tool-container"></div>
-</div>
-```
-
-Named events dispatch DOM events instead of using the removed `sse-swap` attribute. The chat controller listens to
-`htmx:sse:before:message`, reads `detail.message.event`/`data`, and supplies its `htmx.swap({...})` Promise to
-`detail.waitUntil(...)`. This keeps delta insertion, tool cards, OOB tool results, and terminal handling ordered.
-The existing server event names remain `delta`, `tool_use`, `tool_result`, `turn_cancelled`, `turn_error`, and `done`.
-
-Use `htmx:sse:close`'s `detail.reason`, rather than the old event-detail shape. A refused initial connection may
-never enter the SSE lifecycle. If Send already admitted the turn, connection failure is not turn completion:
-retain input and observe the matching turn ID through the existing status endpoint, keeping Stop available when
-cancellable. Matching terminal status ends that restriction; let the transcript refresh attempt settle before
-permitting another send so its swap cannot overwrite the next stream. A failed refresh reports its error and restores
-controls. The extension clears HTMX's default 60-second request timer after accepting stream headers; do not add a separate turn timeout here.
-
-Required response headers:
-
-```http
-Content-Type: text/event-stream
-Cache-Control: no-cache
-X-Accel-Buffering: no
-```
-
-
----
-
-
-## Asset Rules
-
-- Pin HTMX and its bundled hx-sse extension to the same exact version
-- Vendor HTMX and its extensions under `lib/src/static/` and load them same-origin; DartClaw contacts no CDN at
-  runtime, and `dev/tools/fitness/check_no_external_origins.sh` fails the build if one reappears
-- Record the upstream URL and published SRI hash in `VENDORS.md` so vendored bytes stay verifiable once `integrity`
-  is absent from same-origin script tags
-- Keep version and asset policy documented near the actual asset-loading code
-- Do not put package-manager setup instructions here unless the repo actually uses them
-
-
----
-
-
-## Security Rules
-
-- HTMX swaps raw HTML; escape untrusted content on the server
-- Do not rely on HTMX to sanitize content
-- Avoid `hx-on` unless the behavior is tiny and fully trusted
-- Avoid `hx-vals='js:...'` unless needed
-- Prefer external JS over inline JS
-- Keep requests same-origin unless there is a strong reason not to
-- Consider `hx-disable` for untrusted HTML islands
-
-
----
-
-
-## Avoid
-
-- Defaulting to `hx-boost` everywhere
-- Returning fragments based only on `HX-Request` when history restore matters
-- Omitting `Vary: HX-Request` when responses differ by request type
-- Claiming `hx-select` reduces payload size
-- Copying placeholder SRI hashes or fake version strings
-- Treating this file as a substitute for the official HTMX docs
-- Using `htmx.triggerEvent(...)` instead of `htmx.trigger(...)`
-
-
----
-
-
-## Browser verification
-
-After changing this integration, regenerate embedded assets and run the explicit browser proof from the workspace root:
+After changing the HTMX integration, from the workspace root:
 
 ```sh
 dart run dev/tools/embed_assets.dart
 dart test --reporter=failures-only --run-skipped packages/dartclaw_runtime/test/integration/htmx4_browser_test.dart
 ```
 
-This uses real HTTP routes and a deterministic harness, with no provider credentials. Chrome or Chromium is required;
-set `CHROME_BIN` when it is outside the detected installation paths. An explicit run fails if the browser is missing.
-Screenshots default to `.agent_temp/htmx4-browser`; `DARTCLAW_HTMX4_ARTIFACT_DIR` overrides that directory.
-
-## Checklist
-
-- [ ] HTMX assets are pinned and use real SRI hashes where applicable
-- [ ] Navigation uses explicit HTMX behavior where predictability matters
-- [ ] Fragment/full-page routing handles history restore correctly
-- [ ] Responses that vary by `HX-Request` send `Vary: HX-Request`
-- [ ] SSE endpoints send the required stream headers
-- [ ] Untrusted data is not inserted into `hx-on` or `js:` expressions
+It drives real HTTP routes through a deterministic harness with no provider credentials, and needs Chrome or Chromium (`CHROME_BIN` when not auto-detected); an explicit run fails without one. Screenshots go to `.agent_temp/htmx4-browser`, or `DARTCLAW_HTMX4_ARTIFACT_DIR`.

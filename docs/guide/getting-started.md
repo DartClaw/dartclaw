@@ -62,7 +62,9 @@ For a host that only runs workflows, install the separate workflow binary (co-in
 brew install DartClaw/dartclaw/dartclaw-workflow
 dartclaw-workflow --version
 dartclaw-workflow init
-dartclaw-workflow run my-flow --json
+dartclaw-workflow run code-review --json \
+  --var TARGET="Review pull request #42 for regressions and missing tests" \
+  --var PR_NUMBER=42 --var PROJECT=my-project-id
 ```
 
 On Windows x64 the same binary installs from the public Scoop bucket with `scoop install dartclaw/dartclaw-workflow` –
@@ -119,32 +121,36 @@ All command examples below use `dartclaw`. If you have not installed it onto `PA
 The fastest path to a running DartClaw instance:
 
 ```bash
-# 1. Install PostgreSQL 14+, then have an administrator create the database and restricted runtime role.
-#    Follow docs/guide/postgresql.md; a container engine is not required.
+# 1. Install and start PostgreSQL 14+ (other platforms: docs/guide/postgresql.md).
+brew install postgresql@14
+brew services start postgresql@14
 
-# 2. Expose the runtime connection and set up the instance.
-export DARTCLAW_DATABASE_URL='postgresql://dartclaw:<password>@127.0.0.1:5432/dartclaw?sslmode=disable'
+# 2. Set up the instance. Accept "Create the PostgreSQL database now?": init creates the restricted
+#    "dartclaw" role, database and schema through your local administrator access, stores the generated
+#    connection, and bootstraps the schema.
 dartclaw init
 
-# 3. Bootstrap the empty current schema through the restricted role.
-CONFIG=~/.dartclaw/dartclaw.yaml
-dartclaw --config "$CONFIG" doctor --fix
-
-# 4. Store a provider credential against the instance step 2 just wrote.
+# 3. Store a provider credential against the instance step 2 just wrote.
 #    CONFIG is the path init printed — ~/.dartclaw/dartclaw.yaml unless you chose another instance directory.
+CONFIG=~/.dartclaw/dartclaw.yaml
 claude setup-token
 dartclaw --config "$CONFIG" auth claude
 
-# 5. Start the server
+# 4. Start the server
 dartclaw serve --config "$CONFIG"
 
-# 6. Open http://127.0.0.1:3333
+# 5. Open http://127.0.0.1:3333 and sign in with the token `dartclaw --config "$CONFIG" token show` prints.
 ```
 
-Step 4 is what lets container isolation work. A default install runs the agent on the host, where the `claude` CLI
+When init cannot act as a PostgreSQL administrator, for example on a managed service, it asks for an administrator
+URL or leaves provisioning to you: follow [PostgreSQL § Provision Manually](postgresql.md#provision-manually-as-an-administrator),
+export `DARTCLAW_DATABASE_URL`, rerun `dartclaw init`, then run `dartclaw --config "$CONFIG" doctor --fix` to bootstrap
+the schema.
+
+Step 3 is what lets container isolation work. A default install runs the agent on the host, where the `claude` CLI
 login also works, and `serve` logs a startup warning that the agent has full host access and guards are the only
 security boundary (advisory mode). To isolate agents, install Docker or Podman and add `container.enabled: true` to the
-config. A container cannot use the CLI login, so without the credential from step 4 `dartclaw doctor` fails
+config. A container cannot use the CLI login, so without the credential from step 3 `dartclaw doctor` fails
 `provider.claude.credential` and `dartclaw serve` refuses to start, naming the same remediation; it also refuses when
 no container runtime answers. See [Security § Container Isolation](security.md#container-isolation).
 
@@ -169,7 +175,7 @@ DartClaw's own credential store instead of `~/.codex`.
 `dartclaw init` is the primary setup command. It runs a Quick-track wizard in a terminal, or accepts all inputs via flags with `--non-interactive`. All preflight checks (provider binary, port, directory writability) run before any file is written, so an interrupted setup leaves nothing on disk. Re-running it against an existing instance shows current values as defaults.
 
 Re-run the same checks any time with `dartclaw doctor`. `doctor --fix` may create DartClaw objects only in an empty
-application schema; database/role/extension creation remains an administrator operation.
+application schema; creating the database and role is `init`'s provisioning step or an administrator operation.
 
 ```bash
 # Non-interactive setup (e.g. for scripts or CI)
@@ -200,8 +206,8 @@ does not perform. Verification does read that store, so an instance whose only c
 Setup reports one of two completion states:
 
 - `Status: verified` means local checks passed and the selected provider already has a credential DartClaw can resolve – an API key, a subscription credential stored by `dartclaw auth`, or the provider CLI's own login.
-- `Status: configured but unverified` means the instance still needs `doctor --fix` to bootstrap an empty PostgreSQL
-  schema, or provider verification was skipped or still needs login/API-key setup.
+- `Status: configured but unverified` means a manually provisioned instance still needs `doctor --fix` to bootstrap
+  an empty PostgreSQL schema, or provider verification was skipped or still needs login/API-key setup.
 
 Use `--launch foreground`, `--launch background`, or `--launch service` to start immediately after setup once the
 PostgreSQL schema is current. An empty schema defers launch until `doctor --fix` has bootstrapped it; the default

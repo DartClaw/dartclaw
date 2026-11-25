@@ -52,6 +52,21 @@ void main() {
   });
 
   group('SetupApply', () {
+    test('a provisioned database is configured by its named credential, never by URL', () async {
+      await SetupApply.apply(state, databaseCredential: 'dartclaw-postgres');
+
+      final yaml = loadYaml(File(p.join(tempDir.path, 'dartclaw.yaml')).readAsStringSync()) as Map;
+      expect(yaml['database'], {'credential': 'dartclaw-postgres'});
+    });
+
+    test('provisioning replaces an existing database.url reference', () async {
+      await SetupApply.apply(state);
+      await SetupApply.apply(state, databaseCredential: 'dartclaw-postgres');
+
+      final yaml = loadYaml(File(p.join(tempDir.path, 'dartclaw.yaml')).readAsStringSync()) as Map;
+      expect(yaml['database'], {'credential': 'dartclaw-postgres'});
+    });
+
     test('writes instance name, primary provider, and model to config', () async {
       await SetupApply.apply(state);
 

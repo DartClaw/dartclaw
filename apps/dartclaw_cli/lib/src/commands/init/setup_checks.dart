@@ -292,6 +292,7 @@ class SetupChecks {
     bool skipNetwork = false,
     bool skipPortCheck = false,
     bool workflowTrack = false,
+    bool bootstrapDatabase = false,
   }) async {
     final config = _loadConfig(configPath);
     final localCheck = await _runLocal(
@@ -305,7 +306,7 @@ class SetupChecks {
     );
     final databaseRows = workflowTrack
         ? const <DiagnosticRow>[]
-        : await _databaseReadiness(config, bootstrap: false, environment: Platform.environment);
+        : await _databaseReadiness(config, bootstrap: bootstrapDatabase, environment: Platform.environment);
     final localRows = [...localCheck.rows, ...databaseRows];
     final pendingBootstrap = databaseRows.any(
       (row) => row.id == 'database.schema' && row.status == DiagnosticStatus.fail && row.fixable,

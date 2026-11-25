@@ -27,6 +27,8 @@ export 'src/storage/postgres_backend_factory.dart' show postgresBackendFactory;
 export 'src/storage/postgres_backend.dart' show PostgresBackend, PostgresInterlock, PostgresStorageMessages;
 export 'src/storage/postgres_connection_posture.dart' show PostgresConnectionPosture, evaluatePostgresConnectionPosture;
 export 'src/storage/postgres_schema_gate.dart' show PostgresSchemaGate;
+export 'src/storage/postgres_provisioner.dart'
+    show PostgresAdminConnection, PostgresProvisioner, PostgresProvisioning, postgresAdminUrlEnvVar;
 export 'src/storage/postgres_dispatch_policy.dart'
     show PostgresDispatchAttempt, PostgresDispatchPolicy, PostgresServerFailure;
 export 'src/storage/schema_identity.dart' show SchemaColumn, SchemaIdentity, SchemaIndex, SchemaTable;

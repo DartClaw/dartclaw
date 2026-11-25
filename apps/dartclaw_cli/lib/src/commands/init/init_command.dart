@@ -3,10 +3,18 @@ import '../command_path.dart';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
+import 'package:dartclaw_core/dartclaw_core.dart'
+    show
+        NamedCredentialStore,
+        PostgresAdminConnection,
+        PostgresProvisioner,
+        PostgresProvisioning,
+        postgresAdminUrlEnvVar;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
 
+import '../auth/secret_input.dart';
 import '../config_loader.dart';
 import '../service/service_backend.dart';
 import 'setup_apply.dart';
@@ -37,6 +45,33 @@ typedef _SetupDefaults = ({
   bool contentGuardEnabled,
 });
 
+/// Creates the runtime role, database and schema through a one-time
+/// administrator connection: [adminUrl], or the local socket when null.
+typedef DatabaseProvisioner = Future<PostgresProvisioning> Function({
+  String? adminUrl,
+  String? storedRuntimeDsn,
+  bool resetPassword,
+  required Map<String, String> environment,
+});
+
+/// Named credential holding the runtime connection URL `init` provisions.
+const provisionedDatabaseCredential = 'dartclaw-postgres';
+
+/// Writes a resolved setup to disk. [databaseCredential] names the stored
+/// runtime connection when this run provisioned the database.
+typedef ApplySetup = Future<List<String>> Function(SetupState state, {String? databaseCredential});
+
+Future<PostgresProvisioning> _provisionPostgres({
+  String? adminUrl,
+  String? storedRuntimeDsn,
+  bool resetPassword = false,
+  required Map<String, String> environment,
+}) => PostgresProvisioner.provision(
+  adminUrl == null ? PostgresAdminConnection.local(environment) : PostgresAdminConnection.fromUrl(adminUrl),
+  storedRuntimeDsn: storedRuntimeDsn,
+  resetPassword: resetPassword,
+);
+
 abstract class _InitImpl extends Command<void> {
   @override
   String get description => 'Set up a DartClaw instance (config, workspace scaffold, onboarding)';
@@ -44,23 +79,29 @@ abstract class _InitImpl extends Command<void> {
   final bool workflowOnly;
   final Logger _logger;
   final SetupChecks _setupChecks;
-  final Future<List<String>> Function(SetupState) _applySetup;
+  final ApplySetup _applySetup;
   final Future<void> Function(String, SetupState)? _launchSetup;
   final void Function(String) _writeLine;
   final bool Function() _hasTerminal;
   final DartclawConfig? Function(String? configPath) _loadConfig;
   final ServiceBackend? _serviceBackend;
+  final DatabaseProvisioner _provisionDatabaseFn;
+  final Map<String, String> _environment;
+  final String? Function(String prompt) _readSecret;
 
   new({
     this.workflowOnly = false,
     Logger? logger,
     SetupChecks? setupChecks,
-    Future<List<String>> Function(SetupState)? applySetup,
+    ApplySetup? applySetup,
     Future<void> Function(String, SetupState)? launchSetup,
     void Function(String)? writeLine,
     bool Function()? hasTerminal,
     DartclawConfig? Function(String? configPath)? loadConfig,
     ServiceBackend? serviceBackend,
+    DatabaseProvisioner? provisionDatabase,
+    Map<String, String>? environment,
+    String? Function(String prompt)? readSecret,
   }) : _logger = logger ?? Logger(),
        _setupChecks = setupChecks ?? SetupChecks(),
        _applySetup = applySetup ?? SetupApply.apply,
@@ -68,7 +109,10 @@ abstract class _InitImpl extends Command<void> {
        _writeLine = writeLine ?? stdout.writeln,
        _hasTerminal = hasTerminal ?? (() => stdout.hasTerminal),
        _loadConfig = loadConfig ?? _defaultLoadConfig,
-       _serviceBackend = serviceBackend {
+       _serviceBackend = serviceBackend,
+       _provisionDatabaseFn = provisionDatabase ?? _provisionPostgres,
+       _environment = environment ?? Platform.environment,
+       _readSecret = readSecret ?? _readMaskedLine {
     argParser
       ..addFlag('workflow', help: 'Configure a minimal standalone workflow setup', negatable: false)
       ..addFlag('personalize', help: 'Re-seed conversational onboarding without rerunning full setup', negatable: false)
@@ -156,7 +200,24 @@ abstract class _InitImpl extends Command<void> {
       ..addOption('google-chat-audience', help: 'Google Chat JWT audience value', valueHelp: 'value')
       ..addFlag('container', help: 'Enable Docker container isolation (Full track)')
       ..addOption('container-image', help: 'Docker image for isolated agent execution', valueHelp: 'image')
-      ..addFlag('no-content-guard', help: 'Disable content guard (Full track; not recommended)', negatable: false);
+      ..addFlag('no-content-guard', help: 'Disable content guard (Full track; not recommended)', negatable: false)
+      ..addFlag(
+        'provision-database',
+        hide: workflowOnly,
+        defaultsTo: null,
+        help:
+            'Create the PostgreSQL role, database and schema through a one-time administrator connection '
+            '(the local socket, or \$$postgresAdminUrlEnvVar). Default: only when no database is configured '
+            'and DARTCLAW_DATABASE_URL is unset.',
+      )
+      ..addFlag(
+        'reset-database-password',
+        hide: workflowOnly,
+        negatable: false,
+        help:
+            'Give an existing "dartclaw" PostgreSQL role a new password and store it; needed when the role exists '
+            'but this instance has lost its stored connection.',
+      );
   }
 
   @override
@@ -215,10 +276,14 @@ abstract class _InitImpl extends Command<void> {
       _logger.warn(warning);
     }
 
+    final databaseCredential = state.workflowTrack
+        ? null
+        : await _provisionDatabase(state, existingConfig, interactive: !nonInteractive && isTerminal);
+
     final applyProgress = isTerminal ? _logger.progress('Applying setup') : null;
     final List<String> created;
     try {
-      created = await _applySetup(state);
+      created = await _applySetup(state, databaseCredential: databaseCredential);
       applyProgress?.complete('Done');
     } catch (error) {
       applyProgress?.fail('Setup failed');
@@ -247,6 +312,7 @@ abstract class _InitImpl extends Command<void> {
       skipNetwork: argResults!['skip-verify'] as bool,
       skipPortCheck: state.workflowTrack,
       workflowTrack: state.workflowTrack,
+      bootstrapDatabase: databaseCredential != null,
     );
     verifyProgress?.complete('Done');
 
@@ -301,6 +367,114 @@ abstract class _InitImpl extends Command<void> {
 
     await (_launchSetup ?? _handleLaunch)(launch, state);
   }
+
+  /// Provisions PostgreSQL when the run asks for it, answering the named
+  /// credential to configure, or `null` to keep the manual connection path.
+  ///
+  /// Runs before anything is written, so a refusal leaves no config that a
+  /// rerun would mistake for a configured database.
+  Future<String?> _provisionDatabase(
+    SetupState state,
+    DartclawConfig? existingConfig, {
+    required bool interactive,
+  }) async {
+    final resetPassword = argResults!['reset-database-password'] as bool;
+    final requested = argResults!['provision-database'] as bool? ?? (resetPassword ? true : null);
+    if (requested == false) return null;
+    if (requested == null && _hasDatabaseReference(existingConfig)) return null;
+    if (requested == null && interactive) {
+      _writeLine('');
+      _writeLine(
+        'DartClaw keeps its server data in PostgreSQL 14+. Setup can create a restricted "dartclaw" role, '
+        'database and schema now, using PostgreSQL administrator access once; that access is not saved.',
+      );
+      if (!_logger.confirm('Create the PostgreSQL database now?', defaultValue: true)) {
+        _writeManualDatabaseHint();
+        return null;
+      }
+    }
+
+    final credentialsDir = DartclawConfig.credentialsDirFor(state.instanceDir);
+    final stored = NamedCredentialStore.readOnly(
+      credentialsDir: credentialsDir,
+      environment: _environment,
+    ).read(provisionedDatabaseCredential);
+    final storedDsn = stored != null && stored.isApiKeyCredential ? stored.secret : null;
+    final fromEnvironment = _environment[postgresAdminUrlEnvVar]?.trim();
+    var adminUrl = fromEnvironment == null || fromEnvironment.isEmpty ? null : fromEnvironment;
+    while (true) {
+      try {
+        final result = await _provisionDatabaseFn(
+          adminUrl: adminUrl,
+          storedRuntimeDsn: storedDsn,
+          resetPassword: resetPassword,
+          environment: _environment,
+        );
+        if (result.runtimeDsn != storedDsn) {
+          NamedCredentialStore.open(
+            credentialsDir: credentialsDir,
+            environment: _environment,
+          ).write(provisionedDatabaseCredential, CredentialEntry(apiKey: result.runtimeDsn));
+        }
+        _writeLine(
+          result.changes.isEmpty
+              ? 'PostgreSQL: role, database and schema already in place at ${result.databaseIdentity}.'
+              : 'PostgreSQL: ${result.changes.join(', ')} at ${result.databaseIdentity}.',
+        );
+        _writeLine('  Runtime connection stored as the named credential "$provisionedDatabaseCredential".');
+        return provisionedDatabaseCredential;
+      } on StorageException catch (error) {
+        final adminAccess = _isAdminAccessFailure(error);
+        if (!interactive || !adminAccess) {
+          final provision = adminAccess
+              ? 'Set $postgresAdminUrlEnvVar to an administrator connection URL and rerun, or provision'
+              : 'Provision';
+          throw UsageException(
+            'PostgreSQL provisioning failed: ${error.message}\n'
+            '$provision the database yourself (docs/guide/postgresql.md) and rerun with DARTCLAW_DATABASE_URL set '
+            'or --no-provision-database.',
+            usage,
+          );
+        }
+        _logger.warn(error.message);
+        final entered = _readSecret(
+          'PostgreSQL administrator URL, e.g. postgresql://postgres:<password>@127.0.0.1:5432/postgres '
+          '(input is masked; leave empty to set up the database yourself):',
+        )?.trim();
+        if (entered == null || entered.isEmpty) {
+          _writeManualDatabaseHint();
+          return null;
+        }
+        adminUrl = entered;
+      }
+    }
+  }
+
+  /// Failures another administrator connection could fix, including a
+  /// malformed administrator URL, as opposed to a refusal about the objects.
+  static bool _isAdminAccessFailure(StorageException error) =>
+      error.operation == 'connect administrator' ||
+      error.operation == 'connect' ||
+      (error is StorageQueryException && const {'28P01', '28000', '42501'}.contains(error.sqlState));
+
+  /// A configured reference, or the exported variable today's config default
+  /// substitutes, means someone already provisioned a database.
+  bool _hasDatabaseReference(DartclawConfig? existingConfig) {
+    final exported = _environment['DARTCLAW_DATABASE_URL'];
+    if (exported != null && exported.trim().isNotEmpty) return true;
+    final database = existingConfig?.database;
+    return database != null && (database.url != null || database.credential != null);
+  }
+
+  void _writeManualDatabaseHint() {
+    _writeLine(
+      'Database provisioning skipped. Provision PostgreSQL yourself (docs/guide/postgresql.md), '
+      'export DARTCLAW_DATABASE_URL, and rerun dartclaw init.',
+    );
+  }
+
+  static String? _readMaskedLine(String prompt) =>
+      readSecretLine(const StdinSecretTerminal(), prompt: prompt, writePrompt: stdout.writeln);
 
   Future<void> _runPersonalize(DartclawConfig? existingConfig) async {
     final state = _personalizationState(existingConfig);
@@ -1144,6 +1318,9 @@ class InitCommand extends _InitImpl {
     super.hasTerminal,
     super.loadConfig,
     super.serviceBackend,
+    super.provisionDatabase,
+    super.environment,
+    super.readSecret,
   });
 }
 
@@ -1161,6 +1338,9 @@ class SetupAliasCommand extends _InitImpl {
     super.hasTerminal,
     super.loadConfig,
     super.serviceBackend,
+    super.provisionDatabase,
+    super.environment,
+    super.readSecret,
   });
 
   @override

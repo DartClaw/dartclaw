@@ -65,6 +65,7 @@ run_plain_lane() {
       test/storage/contract/postgres_backend_contract_test.dart \
       test/storage/postgres_backend_live_test.dart \
       test/storage/postgres_schema_gate_live_test.dart \
+      test/storage/postgres_provisioner_live_test.dart \
       test/storage/postgres_interlock_live_test.dart \
       test/storage/sqlite_to_postgres_migration_live_test.dart \
       test/storage/index_reconciler_postgres_live_test.dart \

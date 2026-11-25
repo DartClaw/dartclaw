@@ -55,10 +55,61 @@ Start-Service (Get-Service 'postgresql*' | Select-Object -First 1).Name
 Run SQL through the installed **SQL Shell (psql)**. The installer-created Windows service owns the server lifecycle;
 DartClaw does not need a container engine.
 
-## Provision as an Administrator
+## Provision the Database
 
-Installation and administrative provisioning are separate from runtime use. Connect as a PostgreSQL administrator
-and create one restricted login plus its database:
+Provisioning is separate from runtime use: an administrator creates one restricted login, a database it owns and the
+`dartclaw` schema, and DartClaw connects as that login from then on. `dartclaw init` does this for you when it can
+reach the server as an administrator; otherwise run the statements under
+[Provision Manually](#provision-manually-as-an-administrator).
+
+### With `dartclaw init`
+
+On a server installation with no `database.url` or `database.credential` configured and `DARTCLAW_DATABASE_URL`
+unset, `dartclaw init` provisions the database before it writes any file:
+
+1. It opens one administrator connection: `DARTCLAW_DATABASE_ADMIN_URL` when set, otherwise the local server's Unix
+   socket as your OS user, which is the access a Homebrew install gives you (`psql postgres` works). `PGHOST` (a
+   socket directory), `PGPORT` and `PGUSER` override the socket defaults (`/tmp` or `/var/run/postgresql`, port 5432)
+   as they do for `psql`. The administrator URL is held under the same [TLS rules](#connection-security) as the
+   runtime URL.
+2. It refuses a server older than PostgreSQL 14, then creates the same objects as the manual statements below: a
+   `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION` login role `dartclaw` with a generated 32-character password,
+   the `dartclaw` database it owns, the `dartclaw` schema it owns, and `REVOKE CREATE ON SCHEMA public FROM PUBLIC`.
+   The password is sent as a SCRAM-SHA-256 verifier computed by DartClaw, so the plaintext never reaches the server
+   or its log.
+3. It stores the runtime URL as the named credential `dartclaw-postgres` (`<data_dir>/credentials/named/`, owner-only)
+   and writes `database.credential: dartclaw-postgres`. For a socket administrator connection the runtime URL is
+   `127.0.0.1:<port>` with `sslmode=disable`; for an administrator URL it keeps that URL's host, port and `sslmode`.
+4. Its verification step bootstraps the empty application schema through the runtime role, so no `doctor --fix`
+   step follows.
+
+The administrator connection is closed when provisioning ends and is never written to the config, the credential
+store or a log. Interactively, `init` asks before provisioning; when the local connection fails it asks for an
+administrator URL through a masked prompt, and an empty answer keeps the manual path. Non-interactively, a failure
+stops `init` before anything is written.
+
+```bash
+# Scripted install against a server reached over TCP; the variable is read once and not stored.
+DARTCLAW_DATABASE_ADMIN_URL='postgresql://postgres:<admin-password>@127.0.0.1:5432/postgres?sslmode=disable' \
+  dartclaw init --non-interactive --provider claude --auth-claude oauth --model-claude sonnet
+```
+
+Rerunning is safe. Existing objects are detected and kept, a `dartclaw` role with a stored connection is reused with
+its password unchanged, and objects created by a run that then fails are dropped again. `init` refuses, naming the
+object, when the role exists with elevated attributes or the database or schema belongs to another role. When the
+role exists but the instance has lost its stored connection, for example after deleting `~/.dartclaw`, `init`
+refuses rather than resetting the password silently; rerun with `--reset-database-password` to give the role a new
+password and store it.
+
+`--no-provision-database` skips provisioning and writes `database.url: ${DARTCLAW_DATABASE_URL}` as before;
+`--provision-database` provisions even when a database reference is already configured. On Debian or Ubuntu the
+`postgres` superuser authenticates by peer only, and an EDB install on Windows uses a password: pass that
+administrator as `DARTCLAW_DATABASE_ADMIN_URL`, or provision manually. A managed service whose administrator
+cannot create roles or databases fails with SQLSTATE `42501`; provision it manually.
+
+### Provision Manually as an Administrator
+
+Connect as a PostgreSQL administrator and create one restricted login plus its database:
 
 ```sql
 CREATE ROLE dartclaw
@@ -97,7 +148,8 @@ non-superuser runtime role that owns its application namespace, and optional pgv
 
 ## Configure the Connection
 
-Supply exactly one connection reference. An environment-substituted URL is the usual choice:
+`dartclaw init` writes the reference itself when it provisions. After manual provisioning, supply exactly one
+connection reference. An environment-substituted URL is the usual choice:
 
 ```yaml
 database:
@@ -160,11 +212,11 @@ records.
 
 ## Initialize and Check Readiness
 
-Run `dartclaw init` to record the connection reference as part of initial setup. It remains usable before the database
-is configured and reports missing, unreachable, authentication, TLS-posture, version, permission, and schema failures
-separately.
+Run `dartclaw init` to provision the database or record the connection reference as part of initial setup. It reports
+missing, unreachable, authentication, TLS-posture, version, permission, and schema failures separately. When it
+provisioned the database in that run, it also bootstraps the empty schema.
 
-After the administrator has created the role, database, and namespace, bootstrap an empty current schema:
+After manual provisioning, bootstrap an empty current schema:
 
 ```bash
 dartclaw doctor
@@ -174,7 +226,7 @@ dartclaw doctor
 
 `doctor --fix` uses the same `PostgresSchemaGate` as the runtime and may create DartClaw's objects only when the
 application namespace is empty. It never creates a server, database, role, or extension, never resets a populated
-schema, and never needs the administrator credential. A compatible current schema is left unchanged; a partial,
+schema, and never needs the administrator credential; only `init`'s provisioning step uses one. A compatible current schema is left unchanged; a partial,
 foreign, or incompatible schema refuses.
 
 Help, version, init, configuration validation, and other database-independent commands remain available when
@@ -294,7 +346,10 @@ skip the importer, and accept that the old relational records do not move.
 
 | Failure | Response |
 |---|---|
-| Connection reference is missing | Add exactly one `database.url` or `database.credential`; database-independent commands remain available |
+| Connection reference is missing | Rerun `dartclaw init --provision-database`, or add exactly one `database.url` or `database.credential`; database-independent commands remain available |
+| `init` finds no local PostgreSQL socket | Start the server, set `PGHOST`/`PGPORT`, or set `DARTCLAW_DATABASE_ADMIN_URL` |
+| `init` reports role `dartclaw` already exists without a stored connection | Rerun with `--reset-database-password`, or store the existing URL with `dartclaw secrets set dartclaw-postgres --type api-key` |
+| `init` reports SQLSTATE `42501` | The administrator may not create roles or databases; use a superuser connection or provision manually |
 | PostgreSQL is unreachable | Restore the native service, network, DNS, or credentials, then rerun `dartclaw doctor` |
 | Runtime role is a superuser | Re-provision a restricted login; the warning does not grant permission to use an administrator credential at runtime |
 | Runtime role lacks schema permissions | Make it owner of its application schema; do not grant superuser, role-creation, database-creation, or extension-creation rights |

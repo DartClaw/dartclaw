@@ -12,6 +12,7 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/server.dart'
     show ServerCoreDeps, ServerObservabilityDeps, ServerTaskDeps, ServerTurnDeps, ServerWebDeps;
 import 'package:dartclaw_runtime/src/server_composition.dart';
+import 'package:dartclaw_runtime/src/task/workflow_run_control.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show WorkflowDefinition, WorkflowRun, WorkflowStep, WorkflowVariable;
@@ -23,6 +24,7 @@ import 'package:test/test.dart';
 
 import '../api/workflow_test_support.dart';
 import '../execution_coordinator_test_support.dart';
+import '../guard_audit_test_support.dart';
 
 const _chromeCandidates = [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -390,7 +392,15 @@ agent:
         eventBus: eventBus,
       ),
       observability: ServerObservabilityDeps(eventBus: eventBus, sseBroadcast: sseBroadcast),
-      web: ServerWebDeps(workflowService: workflows, workflowDefinitionSource: definitions),
+      web: ServerWebDeps(
+        workflowService: workflows,
+        workflowDefinitionSource: definitions,
+        workflowRunControl: WorkflowRunControl(
+          workflows: workflows,
+          isAdmin: (_) => true,
+          auditLogger: RecordingGuardAuditLogger(),
+        ),
+      ),
     );
     var rejectStreamRequests = false;
     var rejectNextHistoryRestore = false;
@@ -435,7 +445,7 @@ agent:
         document.querySelector('#token-input').value = 'browser-proof-token';
         document.querySelector('.login-form').requestSubmit();
       })()''');
-      await page.waitFor("window.htmx && window.htmx.version === '4.0.0' && document.querySelector('#chat-form')");
+      await page.waitFor("window.htmx && window.htmx.version === '4.0.2' && document.querySelector('#chat-form')");
       expect(await page.evaluate("document.querySelectorAll('#messages .msg').length"), 200);
       await page.evaluate('document.fonts.ready');
       await Future<void>.delayed(const Duration(milliseconds: 400));
@@ -1269,7 +1279,7 @@ agent:
       final embeddedHttp = await shelf_io.serve(embeddedServer.handler, InternetAddress.loopbackIPv4, 0);
       try {
         await page.navigate('http://${embeddedHttp.address.address}:${embeddedHttp.port}/settings');
-        await page.waitFor("window.htmx?.version === '4.0.0' && document.querySelector('#main-content')");
+        await page.waitFor("window.htmx?.version === '4.0.2' && document.querySelector('#main-content')");
         expect(
           await page.evaluate(
             '''[...document.scripts].every((script) => !script.src || new URL(script.src).origin === location.origin)''',

@@ -13,14 +13,13 @@ DartClaw is a security-conscious AI agent runtime. A Dart host coordinates state
 | `claude` CLI | Stable channel | Agent binary — default provider (see [Deployment § Maintaining Agent Binaries](deployment.md#maintaining-agent-binaries) for update guidance) |
 | `codex` CLI | Current release | Agent binary — optional, for OpenAI models (see [Deployment § Maintaining Agent Binaries](deployment.md#maintaining-agent-binaries) for update guidance) |
 | Goose or Vibe | Latest | Optional ACP agent binaries; install only when configured under `harness.acp.agents` |
-| PostgreSQL | 14+ | Required for the server; standalone workflows use local files |
+| PostgreSQL | 14+ | Required for the server; the Homebrew formula installs `postgresql@18` unless you pass `--without-postgresql@18`. Standalone workflows use local files |
 
 Install DartClaw first, then install and verify provider CLIs separately. This example uses Homebrew on macOS/Linux;
 see [Windows](windows.md) for native Windows installation and support boundaries.
 
 ```bash
-brew tap DartClaw/dartclaw
-brew install dartclaw
+brew install DartClaw/dartclaw/dartclaw
 dartclaw --version
 
 # Provider CLI — Claude (default provider; delayed stable channel recommended)
@@ -51,10 +50,14 @@ one week behind latest and skips releases with major regressions.
 Use Homebrew on macOS/Linux:
 
 ```bash
-brew tap DartClaw/dartclaw
-brew install dartclaw
+brew install DartClaw/dartclaw/dartclaw
 dartclaw --version
 ```
+
+The fully qualified name taps `DartClaw/dartclaw` and trusts the formula in one step; Homebrew refuses formulae from
+an untrusted third-party tap, so `brew tap` followed by a bare `brew install dartclaw` needs
+`brew trust --formula DartClaw/dartclaw/dartclaw` first. The formula also installs `postgresql@18` as a recommended
+dependency; add `--without-postgresql@18` when DartClaw will use an existing, managed or remote server.
 
 For a host that only runs workflows, install the separate workflow binary (co-installable with `dartclaw`):
 
@@ -121,13 +124,14 @@ All command examples below use `dartclaw`. If you have not installed it onto `PA
 The fastest path to a running DartClaw instance:
 
 ```bash
-# 1. Install and start PostgreSQL 14+ (other platforms: docs/guide/postgresql.md).
-brew install postgresql@14
-brew services start postgresql@14
+# 1. Install DartClaw; Homebrew pulls in postgresql@18 (other platforms: docs/guide/postgresql.md).
+brew install DartClaw/dartclaw/dartclaw
 
-# 2. Set up the instance. Accept "Create the PostgreSQL database now?": init creates the restricted
-#    "dartclaw" role, database and schema through your local administrator access, stores the generated
-#    connection, and bootstraps the schema.
+# 2. Set up the instance. If the claude CLI is missing, init stops before writing anything and prints its
+#    install command. Accept "Start it now with brew services start postgresql@18?" and
+#    "Create the PostgreSQL database now?": init starts the server once, creates the restricted "dartclaw"
+#    role, database and schema through your local administrator access, stores the generated connection,
+#    and bootstraps the schema.
 dartclaw init
 
 # 3. Store a provider credential against the instance step 2 just wrote.

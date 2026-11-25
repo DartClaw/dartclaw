@@ -7,8 +7,7 @@ macOS and Linux; on native Windows, run `dartclaw serve` in a terminal or under 
 
 ```bash
 # 1. Install DartClaw
-brew tap DartClaw/dartclaw
-brew install dartclaw
+brew install DartClaw/dartclaw/dartclaw
 dartclaw --version
 
 # 2. Verify provider CLIs separately
@@ -89,8 +88,7 @@ directory untouched.
 Use Homebrew for macOS/Linux releases:
 
 ```bash
-brew tap DartClaw/dartclaw
-brew install dartclaw
+brew install DartClaw/dartclaw/dartclaw
 dartclaw --version
 ```
 

@@ -4,6 +4,7 @@ import 'package:args/command_runner.dart';
 import 'package:dartclaw_core/dartclaw_core.dart'
     show NamedCredentialStore, PostgresProvisioning, postgresAdminUrlEnvVar;
 import 'package:dartclaw_cli/src/commands/init/init_command.dart';
+import 'package:dartclaw_cli/src/commands/init/local_postgres_service.dart';
 import 'package:dartclaw_cli/src/commands/init/setup_checks.dart';
 import 'package:dartclaw_cli/src/commands/init/setup_state.dart';
 import 'package:dartclaw_cli/src/commands/service/service_backend.dart';
@@ -988,8 +989,10 @@ void main() {
     late _RecordingChecks checks;
     late List<String?> appliedCredentials;
     late List<String> output;
+    late _FakeLocalPostgres localPostgres;
 
     setUp(() {
+      localPostgres = _FakeLocalPostgres();
       instanceDir = Directory.systemTemp.createTempSync('init_provision_test_');
       provisioner = _ProvisionRecorder();
       checks = _RecordingChecks();
@@ -1014,6 +1017,7 @@ void main() {
       environment: environment,
       provisionDatabase: provisioner.call,
       readSecret: readSecret,
+      localPostgres: localPostgres,
       loadConfig: (_) => existingConfig,
       writeLine: output.add,
       applySetup: (state, {databaseCredential}) async {
@@ -1143,6 +1147,71 @@ void main() {
       expect(output.join('\n'), isNot(contains('TypedSecretX9')));
     });
 
+    test('interactively, an installed but stopped local server is started once and provisioning retried', () async {
+      localPostgres.command = ['brew', 'services', 'start', 'postgresql@18'];
+      provisioner.failures.add(
+        StorageConnectionException(operation: 'connect administrator', guidance: 'No local PostgreSQL socket.'),
+      );
+      final logger = _SetupPromptLogger();
+
+      await (CommandRunner<void>('dartclaw', 'test')..addCommand(
+            command(terminal: true, logger: logger, readSecret: (_) => fail('must not ask for an administrator URL')),
+          ))
+          .run(['init', '--instance-dir', instanceDir.path]);
+
+      expect(logger.prompts, contains(contains('Start it now with "brew services start postgresql@18"?')));
+      expect(localPostgres.started, [
+        ['brew', 'services', 'start', 'postgresql@18'],
+      ]);
+      expect(provisioner.calls, hasLength(2));
+      expect(appliedCredentials, [provisionedDatabaseCredential]);
+    });
+
+    test('a server that does not come up falls through to the administrator URL prompt', () async {
+      localPostgres
+        ..command = ['brew', 'services', 'start', 'postgresql@18']
+        ..startSucceeds = false;
+      provisioner.failures.add(
+        StorageConnectionException(operation: 'connect administrator', guidance: 'No local PostgreSQL socket.'),
+      );
+      final prompts = <String>[];
+
+      await (CommandRunner<void>('dartclaw', 'test')..addCommand(
+            command(
+              terminal: true,
+              logger: _SetupPromptLogger(),
+              readSecret: (prompt) {
+                prompts.add(prompt);
+                return '';
+              },
+            ),
+          ))
+          .run(['init', '--instance-dir', instanceDir.path]);
+
+      expect(localPostgres.started, hasLength(1));
+      expect(prompts, hasLength(1));
+      expect(appliedCredentials, [null]);
+    });
+
+    test('non-interactively, a stopped local server is named with its start command, never started', () async {
+      localPostgres.command = ['brew', 'services', 'start', 'postgresql@18'];
+      provisioner.failures.add(
+        StorageConnectionException(operation: 'connect administrator', guidance: 'No local PostgreSQL socket.'),
+      );
+
+      await expectLater(
+        run(command()),
+        throwsA(
+          isA<UsageException>().having(
+            (e) => e.message,
+            'message',
+            contains('installed but not running; start it with "brew services start postgresql@18"'),
+          ),
+        ),
+      );
+      expect(localPostgres.started, isEmpty);
+    });
+
     test('interactively, a malformed administrator URL is asked for again', () async {
       provisioner.failures
         ..add(StorageConnectionException(operation: 'connect administrator', guidance: 'No local socket.'))
@@ -1216,5 +1285,20 @@ class _ProvisionRecorder {
           ? const ['created role dartclaw', 'created database dartclaw', 'created schema dartclaw']
           : const [],
     );
+  }
+}
+
+class _FakeLocalPostgres implements LocalPostgresService {
+  List<String>? command;
+  bool startSucceeds = true;
+  final started = <List<String>>[];
+
+  @override
+  Future<List<String>?> startCommand() async => command;
+
+  @override
+  Future<bool> start(List<String> command) async {
+    started.add(command);
+    return startSucceeds;
   }
 }

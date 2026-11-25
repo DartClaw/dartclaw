@@ -6,8 +6,9 @@ full-text search and needs neither pgvector nor an embedding provider. Hybrid se
 both prerequisites.
 
 PostgreSQL is operated separately from DartClaw. A native service is the default setup on macOS, Linux, and Windows;
-a managed service or a container remains an operator choice. DartClaw does not bundle, install, supervise, or upgrade
-the database server.
+a managed service or a container remains an operator choice. The Homebrew formula installs `postgresql@18` as a
+recommended dependency and `dartclaw init` may start it once; DartClaw does not bundle, supervise, or upgrade the
+database server.
 
 ## Install a Native Service
 
@@ -20,13 +21,18 @@ SHOW server_version;
 
 ### macOS with Homebrew
 
+The `dartclaw` formula installs `postgresql@18` as a recommended dependency, and `dartclaw init` offers to start it
+with `brew services start postgresql@18` when no local server answers. To install or start it yourself:
+
 ```bash
-brew install postgresql@14
-brew services start postgresql@14
-"$(brew --prefix postgresql@14)/bin/pg_isready"
+brew install postgresql@18
+brew services start postgresql@18
+"$(brew --prefix postgresql@18)/bin/pg_isready"
 ```
 
-Homebrew runs the service as the signed-in user. Add the formula's `bin` directory to `PATH` if `psql` is not found.
+Homebrew runs the service as the signed-in user, and launchd keeps it running across restarts; DartClaw never stops
+or supervises it. The versioned formulae are keg-only: add `$(brew --prefix postgresql@18)/bin` to `PATH` if `psql`
+is not found. Pass `--without-postgresql@18` to `brew install` when DartClaw will use another server.
 
 ### Debian or Ubuntu
 
@@ -84,9 +90,12 @@ unset, `dartclaw init` provisions the database before it writes any file:
    step follows.
 
 The administrator connection is closed when provisioning ends and is never written to the config, the credential
-store or a log. Interactively, `init` asks before provisioning; when the local connection fails it asks for an
+store or a log. Interactively, `init` asks before provisioning. When no local socket answers and a Homebrew `postgresql@<major>`
+(14 or newer) is installed, it offers to start the newest one with `brew services start` and waits up to 30 seconds
+for `pg_isready`; it starts the server once and hands it to the OS service manager. Otherwise it asks for an
 administrator URL through a masked prompt, and an empty answer keeps the manual path. Non-interactively, a failure
-stops `init` before anything is written.
+stops `init` before anything is written, naming the `brew services start` command when a stopped Homebrew server is
+installed; `init` never starts a service without asking.
 
 ```bash
 # Scripted install against a server reached over TCP; the variable is read once and not stored.

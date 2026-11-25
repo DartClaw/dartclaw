@@ -17,6 +17,7 @@ import 'package:path/path.dart' as p;
 import '../auth/secret_input.dart';
 import '../config_loader.dart';
 import '../service/service_backend.dart';
+import 'local_postgres_service.dart';
 import 'setup_apply.dart';
 import 'setup_checks.dart';
 import 'setup_state.dart';
@@ -88,6 +89,7 @@ abstract class _InitImpl extends Command<void> {
   final DatabaseProvisioner _provisionDatabaseFn;
   final Map<String, String> _environment;
   final String? Function(String prompt) _readSecret;
+  final LocalPostgresService _localPostgres;
 
   new({
     this.workflowOnly = false,
@@ -102,6 +104,7 @@ abstract class _InitImpl extends Command<void> {
     DatabaseProvisioner? provisionDatabase,
     Map<String, String>? environment,
     String? Function(String prompt)? readSecret,
+    LocalPostgresService? localPostgres,
   }) : _logger = logger ?? Logger(),
        _setupChecks = setupChecks ?? SetupChecks(),
        _applySetup = applySetup ?? SetupApply.apply,
@@ -112,7 +115,8 @@ abstract class _InitImpl extends Command<void> {
        _serviceBackend = serviceBackend,
        _provisionDatabaseFn = provisionDatabase ?? _provisionPostgres,
        _environment = environment ?? Platform.environment,
-       _readSecret = readSecret ?? _readMaskedLine {
+       _readSecret = readSecret ?? _readMaskedLine,
+       _localPostgres = localPostgres ?? HomebrewPostgresService() {
     argParser
       ..addFlag('workflow', help: 'Configure a minimal standalone workflow setup', negatable: false)
       ..addFlag('personalize', help: 'Re-seed conversational onboarding without rerunning full setup', negatable: false)
@@ -402,6 +406,8 @@ abstract class _InitImpl extends Command<void> {
     final storedDsn = stored != null && stored.isApiKeyCredential ? stored.secret : null;
     final fromEnvironment = _environment[postgresAdminUrlEnvVar]?.trim();
     var adminUrl = fromEnvironment == null || fromEnvironment.isEmpty ? null : fromEnvironment;
+    var offeredStart = false;
+    var notRunning = '';
     while (true) {
       try {
         final result = await _provisionDatabaseFn(
@@ -425,10 +431,33 @@ abstract class _InitImpl extends Command<void> {
         return provisionedDatabaseCredential;
       } on StorageException catch (error) {
         final adminAccess = _isAdminAccessFailure(error);
+        if (error.operation == 'connect administrator' && adminUrl == null && !offeredStart) {
+          offeredStart = true;
+          final startCommand = await _localPostgres.startCommand();
+          if (startCommand != null) {
+            final shown = startCommand.join(' ');
+            if (!interactive) {
+              notRunning = 'PostgreSQL is installed but not running; start it with "$shown" and rerun, or ';
+            } else if (_logger.confirm(
+              'PostgreSQL is installed but not running. Start it now with "$shown"?',
+              defaultValue: true,
+            )) {
+              final progress = _logger.progress('Starting PostgreSQL');
+              if (await _localPostgres.start(startCommand)) {
+                progress.complete('PostgreSQL is running');
+                continue;
+              }
+              progress.fail('PostgreSQL did not start; check "brew services info ${startCommand.last}"');
+            }
+          }
+        }
         if (!interactive || !adminAccess) {
-          final provision = adminAccess
-              ? 'Set $postgresAdminUrlEnvVar to an administrator connection URL and rerun, or provision'
-              : 'Provision';
+          const setAdminUrl = 'to an administrator connection URL and rerun, or provision';
+          final provision = !adminAccess
+              ? 'Provision'
+              : notRunning.isEmpty
+              ? 'Set $postgresAdminUrlEnvVar $setAdminUrl'
+              : '${notRunning}set $postgresAdminUrlEnvVar $setAdminUrl';
           throw UsageException(
             'PostgreSQL provisioning failed: ${error.message}\n'
             '$provision the database yourself (docs/guide/postgresql.md) and rerun with DARTCLAW_DATABASE_URL set '
@@ -1321,6 +1350,7 @@ class InitCommand extends _InitImpl {
     super.provisionDatabase,
     super.environment,
     super.readSecret,
+    super.localPostgres,
   });
 }
 
@@ -1341,6 +1371,7 @@ class SetupAliasCommand extends _InitImpl {
     super.provisionDatabase,
     super.environment,
     super.readSecret,
+    super.localPostgres,
   });
 
   @override

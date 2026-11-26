@@ -144,8 +144,8 @@ String workflowDetailPageTemplate({
   final definitionName = run['definitionName']?.toString() ?? 'Workflow';
   final topbar = pageTopbarTemplate(
     title: 'Workflow: $definitionName',
-    backHref: '/workflows',
-    backLabel: 'Back to Workflows',
+    backHref: '/runs',
+    backLabel: 'Back to Runs',
     restartBannerHtml: restartBannerHtml,
   );
   final runStatus = run['statusValue'] as WorkflowRunStatus;
@@ -260,7 +260,7 @@ String workflowDetailPageTemplate({
     'emptyStepsHtml': emptyStateTemplate(
       title: 'No steps defined',
       body: 'This run has no pipeline steps to display.',
-      actionHtml: '<a class="btn btn-primary" href="/workflows">View workflow runs</a>',
+      actionHtml: '<a class="btn btn-primary" href="/runs">View runs</a>',
     ),
     'hasPauseBanner': pauseBanner != null,
     'pauseBannerClass': pauseBanner?.cssClass,

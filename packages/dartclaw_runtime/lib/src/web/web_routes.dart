@@ -143,6 +143,7 @@ Router webRoutes(
       showMemory: visibility.showMemory,
       showScheduling: visibility.showScheduling,
       showTasks: visibility.showTasks,
+      hasTaskService: taskService != null,
       showWorkflows: workflowService != null,
     );
   }

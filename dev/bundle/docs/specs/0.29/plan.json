@@ -291,9 +291,10 @@
       "dependsOn": [
         "S06"
       ],
-      "status": "in-progress",
+      "status": "done",
       "fis": "s07-work-navigation-and-list-consolidation.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08", "TI09", "TI10", "TI11"],
+      "verified": {"at": "2026-11-26T16:36Z", "summary": "mise check -> exit=0, PASS summary: 18/18 checks passed, +30: All tests passed!; dart test packages/dartclaw_runtime -> exit=0, +5979 ~29: All other tests passed!; dart test dev/fitness -> exit=0, +122: All tests passed!"},
       "scope": "The sidebar gains a Work group, always expanded in the fixed part of the rail above the project scope: Runs, Workflows, and Waiting on you with a count of tasks in review (workflow child tasks included) plus runs awaiting approval, which opens the runs list filtered to waiting; a page registered in the group, such as the improvement inbox later, appears in it. Tasks and Workflows leave the System menu, and entries follow the existing visibility rules. What the group replaces is removed: the Tasks list page redirects to the runs list and its Execution Capacity panel goes with it (the New Task dialog and task detail stay, registered whenever the task service exists), the Workflows page keeps its definitions and launch forms and loses its run list, the New Task dialog loses its workflow tab, and the rail's live Running and Workflows sections and the two count badges go. The conversations' attention button reads \"N chats waiting on you\". Built to the wireframe and the design system, including the mobile drawer. Impact – schema: none; packages: `dartclaw_runtime` (sidebar template and its Dart, page registry and pages, Tasks and Workflows pages and templates, sidebar-state and SSE payloads, client controllers and CSS); docs: design system notes for the rail if a component changes, the web UI architecture doc, the user guide's web UI, tasks and workflows pages, wireframe deviations, CHANGELOG.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.29/prd.md#fr5-work-first-navigation",

@@ -30,13 +30,13 @@ void main() {
         id,
         "action=push_back&comment=${Uri.encodeQueryComponent("Read the project's skills first")}",
       );
-      expect(pushed.headers['HX-Location'], '/tasks');
+      expect(pushed.headers['HX-Location'], '/runs');
       expect((await stack.tasks.get(id))!.status, TaskStatus.running);
       await stack.tasks.transition(id, TaskStatus.review);
       final acceptedAt = DateTime.now().toUtc();
       final accepted = await stack.review(id, 'action=accept');
       final doneAt = DateTime.now().toUtc();
-      expect(accepted.headers['HX-Location'], '/tasks');
+      expect(accepted.headers['HX-Location'], '/runs');
       expect((await stack.tasks.get(id))!.status, TaskStatus.accepted);
 
       final rows = jsonDecode((await stack.cli(['list', '--task', id, '--json'])).join('\n')) as List;
@@ -228,8 +228,7 @@ final _emptySidebar = (
   groupChannels: <SidebarSession>[],
   activeEntries: <SidebarSession>[],
   archivedEntries: <SidebarSession>[],
-  activeTasks: <SidebarActiveTask>[],
-  activeWorkflows: <SidebarActiveWorkflow>[],
+  waitingCount: 0,
   showChannels: true,
   tasksEnabled: false,
   activeSessionId: null,

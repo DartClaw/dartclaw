@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 630" width="1000" height="630" role="img" aria-labelledby="title desc">
   <title id="title">Live task delivery: events to the UI</title>
-  <desc id="desc">Task, project, turn-wait, workflow and runner events are fired on the in-process EventBus. The task SSE route subscribes to them for each connected client, adds task_progress snapshots from TaskProgressTracker and execution_capacity straight from RunnerObserver, and streams the lot to the Web UI. Trace summaries are read per request, not streamed.</desc>
+  <desc id="desc">Task, project, turn-wait, workflow and runner events are fired on the in-process EventBus. The task SSE route subscribes to them for each connected client, adds task_progress snapshots from TaskProgressTracker and a runner snapshot from RunnerObserver at connect, and streams the lot to the Web UI; status and run frames carry the Work group's waitingCount. Trace summaries are read per request, not streamed.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -89,7 +89,7 @@
 
   <text class="kick" x="24" y="32">DATA FLOW · EventBus → GET /api/tasks/events</text>
   <text class="title" x="24" y="58">Live task delivery: events to the UI</text>
-  <text class="lede" x="24" y="80">One stream per client. Runner capacity bypasses the EventBus and goes straight to the stream.</text>
+  <text class="lede" x="24" y="80">One stream per client. Status and run frames carry the Work group's waitingCount.</text>
 
   <g class="k-host"><rect class="band" x="16" y="100" width="210" height="354" rx="14"/><text class="kick" x="32" y="122">EVENT PRODUCERS</text></g>
 
@@ -101,7 +101,7 @@
     <g class="e  f-bus t-tracker"><path d="M456,166 H542"/><text class="el" x="499" y="159" text-anchor="middle">task events</text></g>
     <g class="e main f-bus t-sse"><path d="M456,290 H542"/><text class="el" x="499" y="283" text-anchor="middle">events</text></g>
     <g class="e  f-tracker t-sse"><path d="M667,198 V234"/><text class="el" x="675" y="221" text-anchor="start">task_progress</text></g>
-    <g class="e dash f-observer t-sse"><path d="M214,430 H500 V352 H542"/><text class="el" x="357" y="423" text-anchor="middle">capacityChanges, direct</text></g>
+    <g class="e dash f-observer t-sse"><path d="M214,430 H500 V352 H542"/><text class="el" x="357" y="423" text-anchor="middle">snapshot at connect</text></g>
     <g class="e main f-sse t-ui"><path d="M790,306 H858"/><text class="el" x="824" y="299" text-anchor="middle">SSE</text></g>
     <g class="e dash f-traces t-ui"><path d="M790,452 H918 V378"/><text class="el" x="852" y="445" text-anchor="middle">per request</text></g>
   </g>
@@ -124,15 +124,15 @@
     <rect class="box" x="28" y="294" width="186" height="64" rx="9"/>
     <text class="name" x="40" y="317">other producers</text>
     <text class="sub" x="40" y="335">ProjectService, turn waits,</text>
-    <text class="sub" x="40" y="351">workflow runs and steps</text>
-    <g class="d"><text class="p1" x="36" y="582"><tspan class="b">other producers</tspan> · ProjectStatusChangedEvent, TurnWaitStateChangedEvent, WorkflowRunStatusChangedEvent and WorkflowStepCompletedEvent</text><text class="p2" x="36" y="602">The task stream forwards them as project_status, turn_wait_state and workflow_sidebar_update.</text></g>
+    <text class="sub" x="40" y="351">workflow run status</text>
+    <g class="d"><text class="p1" x="36" y="582"><tspan class="b">other producers</tspan> · ProjectStatusChangedEvent, TurnWaitStateChangedEvent and WorkflowRunStatusChangedEvent</text><text class="p2" x="36" y="602">The task stream forwards them as project_status, turn_wait_state and workflow_sidebar_update.</text></g>
   </g>
   <a href="../task-execution-architecture.md#76-runnerobserver"><g class="n tint k-host" id="observer">
     <rect class="box" x="28" y="374" width="186" height="64" rx="9"/>
     <text class="name mono-name" x="40" y="397">RunnerObserver</text>
     <text class="sub" x="40" y="415">RunnerStateChangedEvent;</text>
-    <text class="sub" x="40" y="431">capacityChanges stream</text>
-    <g class="d"><text class="p1" x="36" y="582"><tspan class="b">RunnerObserver</tspan> · fires RunnerStateChangedEvent on the EventBus; the SSE route subscribes to its capacityChanges stream directly</text><text class="p2" x="36" y="602">Metrics and capacity are in memory and reset on restart.</text></g>
+    <text class="sub" x="40" y="431">runner snapshot</text>
+    <g class="d"><text class="p1" x="36" y="582"><tspan class="b">RunnerObserver</tspan> · fires RunnerStateChangedEvent on the EventBus; the SSE route reads its runner snapshot for the connected frame</text><text class="p2" x="36" y="602">Metrics and capacity are in memory and reset on restart.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#73-observability-pipeline"><g class="n solid k-host" id="bus">
     <rect class="box" x="316" y="134" width="140" height="224" rx="9"/>
@@ -156,17 +156,17 @@
     <text class="sub" x="556" y="277">connected snapshot, then:</text>
     <text class="sub" x="556" y="293">task_status_changed, task_event,</text>
     <text class="sub" x="556" y="309">task_progress, runner_state,</text>
-    <text class="sub" x="556" y="325">execution_capacity, project_status,</text>
-    <text class="sub" x="556" y="341">turn_wait_state,</text>
-    <text class="sub" x="556" y="357">workflow_sidebar_update</text>
-    <g class="d"><text class="p1" x="36" y="582"><tspan class="b">GET /api/tasks/events</tspan> · the first frame is connected: review count, active tasks and workflows, runner snapshot and projects</text><text class="p2" x="36" y="602">api/task_sse_routes.dart. Each client holds its own subscriptions, cancelled when it disconnects.</text></g>
+    <text class="sub" x="556" y="325">project_status, turn_wait_state,</text>
+    <text class="sub" x="556" y="341">workflow_sidebar_update;</text>
+    <text class="sub" x="556" y="357">waitingCount on status frames</text>
+    <g class="d"><text class="p1" x="36" y="582"><tspan class="b">GET /api/tasks/events</tspan> · the first frame is connected: waitingCount, runner snapshot and projects</text><text class="p2" x="36" y="602">api/task_sse_routes.dart. Each client holds its own subscriptions, cancelled when it disconnects.</text></g>
   </g></a>
   <g class="n tint k-chan" id="ui">
     <rect class="box" x="860" y="236" width="116" height="140" rx="9"/>
     <text class="name" x="872" y="259">Web UI</text>
     <text class="sub" x="872" y="277">task pages,</text>
-    <text class="sub" x="872" y="293">dashboard,</text>
-    <text class="sub" x="872" y="309">sidebar</text>
+    <text class="sub" x="872" y="293">runs list,</text>
+    <text class="sub" x="872" y="309">Work count</text>
     <g class="d"><text class="p1" x="36" y="582"><tspan class="b">Web UI</tspan> · consumes the task SSE stream for live status, timeline and progress</text><text class="p2" x="36" y="602">Trace summaries are read per request from GET /api/traces, not streamed.</text></g>
   </g>
   <a href="../task-execution-architecture.md#8-turn-traces"><g class="n tint k-host" id="traces">

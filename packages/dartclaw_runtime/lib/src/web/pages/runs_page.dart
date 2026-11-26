@@ -1,8 +1,10 @@
 import 'package:dartclaw_core/dartclaw_core.dart' show PromptJobRunRepository;
 import 'package:shelf/shelf.dart';
 
+import '../../runs/run_status_bucket.dart';
 import '../../runs/runs_list_query.dart';
 import '../../templates/runs.dart';
+import '../../templates/sidebar.dart' show workNavFragment;
 import '../dashboard_page.dart';
 import '../web_utils.dart';
 
@@ -22,11 +24,14 @@ class RunsPage extends DashboardPage {
   @override
   String get route => '/runs';
 
-  @override
-  String get title => 'Runs';
+  /// The nav label the task and workflow run detail pages mark as current.
+  static const navigationTitle = 'Runs';
 
   @override
-  String? get icon => 'play';
+  String get title => navigationTitle;
+
+  @override
+  String? get icon => 'tasks';
 
   @override
   String get navGroup => 'work';
@@ -47,16 +52,25 @@ class RunsPage extends DashboardPage {
     ).page(status: status, background: background, page: requestedPage);
     final actions = (newTask: _showTasks, runWorkflow: context.workflowService != null);
 
+    final navItems = context.navItems(activePage: title);
+
     if (_wantsRunsContent(request)) {
+      // The Work group rides along out of band, so a filter change moves its current marking.
+      final workNav = workNavFragment(
+        navItems: navItems,
+        waitingCount: page.waitingCount,
+        waitingActive: status == RunStatusBucket.waitingOnYou,
+        outOfBand: true,
+      );
       return Response.ok(
-        runsContentFragment(page: page, status: status, background: background, actions: actions),
+        '${runsContentFragment(page: page, status: status, background: background, actions: actions)}$workNav',
         headers: htmlHeaders,
       );
     }
     return Response.ok(
       runsPageTemplate(
         sidebarData: await context.sidebar.build(),
-        navItems: context.navItems(activePage: title),
+        navItems: navItems,
         page: page,
         status: status,
         background: background,

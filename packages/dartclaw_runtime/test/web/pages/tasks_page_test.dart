@@ -98,7 +98,7 @@ void main() {
       expect(await response.readAsString(), contains('Running'));
     });
 
-    test('S03 cancel route cleans the worktree and active turn before returning to the filtered list', () async {
+    test('S03 cancel route cleans the worktree and active turn before returning to the runs list', () async {
       final tasks = TaskService(InMemoryTaskRepository());
       final worktrees = RecordingWorktreeManager();
       final guard = TaskFileGuard();
@@ -124,10 +124,7 @@ void main() {
         taskFileGuard: guard,
       );
       final context = _context(tasks: tasks, actions: actions);
-      final detail = await page.handler(
-        Request('GET', Uri.parse('http://localhost/tasks/task-1?status=running&include=workflow')),
-        context,
-      );
+      final detail = await page.handler(Request('GET', Uri.parse('http://localhost/tasks/task-1')), context);
       final detailBody = await detail.readAsString();
       final renderedAction = RegExp(r'action="([^"]*/cancel[^"]*)"')
           .firstMatch(detailBody)!
@@ -137,14 +134,14 @@ void main() {
       final response = await page.handler(Request('POST', Uri.parse('http://localhost$renderedAction')), context);
 
       expect(response.statusCode, 200);
-      expect(response.headers['HX-Location'], '/tasks?status=running&include=workflow');
+      expect(response.headers['HX-Location'], '/runs');
       expect((await tasks.get('task-1'))!.status, TaskStatus.cancelled);
       expect(worktrees.cleanedTaskIds, ['task-1']);
       expect(guard.hasRegistration('task-1'), isFalse);
       expect(turns.cancelledSessions, ['session-1']);
     });
 
-    test('S04 review actions redirect on accept and keep empty push-back inline', () async {
+    test('S04 an accept from task detail lands on the runs list, and empty push-back stays inline', () async {
       final tasks = TaskService(InMemoryTaskRepository());
       addTearDown(tasks.dispose);
       await tasks.create(
@@ -167,16 +164,7 @@ void main() {
       await tasks.transition('push-back', TaskStatus.review);
       final context = _context(tasks: tasks);
 
-      final list = await page.handler(
-        Request('GET', Uri.parse('http://localhost/tasks?status=review&include=workflow')),
-        context,
-      );
-      final listBody = await list.readAsString();
-      final renderedDetail = RegExp(r'href="([^"]*/tasks/accept[^"]*)"')
-          .firstMatch(listBody)!
-          .group(1)!
-          .replaceAll('&amp;', '&');
-      final detail = await page.handler(Request('GET', Uri.parse('http://localhost$renderedDetail')), context);
+      final detail = await page.handler(Request('GET', Uri.parse('http://localhost/tasks/accept')), context);
       final detailBody = await detail.readAsString();
       final renderedReview = RegExp(r'action="([^"]*/review[^"]*)"')
           .firstMatch(detailBody)!
@@ -191,7 +179,7 @@ void main() {
         ),
         context,
       );
-      expect(accepted.headers['HX-Location'], '/tasks?status=review&include=workflow');
+      expect(accepted.headers['HX-Location'], '/runs');
       expect((await tasks.get('accept'))!.status, TaskStatus.accepted);
 
       final refused = await page.handler(
@@ -229,7 +217,7 @@ void main() {
 
       final accepted = await page.handler(review('accept', 'action=accept'), context);
 
-      expect(accepted.headers['HX-Location'], '/tasks');
+      expect(accepted.headers['HX-Location'], '/runs');
       final row = tasks.handed.single!;
       expect((row.resolver.kind, row.resolver.surface, row.resolver.id), (ReviewResolverKind.admin, 'web', null));
       expect((row.taskId, row.resolution, row.text), ('accept', ReviewFeedbackResolution.accept, ''));
@@ -281,7 +269,7 @@ void main() {
       }
     });
 
-    test('create dialog is rendered on demand with independent forms', () async {
+    test('create dialog is the single-task form, even with workflow definitions loaded', () async {
       final definitions = InMemoryDefinitionSource([
         WorkflowDefinition(
           name: 'implement-story',
@@ -307,12 +295,10 @@ void main() {
       expect(body, contains('id="new-task-dialog"'));
       expect(body, contains('id="new-task-panel"'));
       expect(body, contains('hx-post="/tasks/create"'));
-      expect(body, contains('role="tab" aria-selected="true"'));
-      expect(body, contains('role="tabpanel" aria-labelledby="new-task-tab-single"'));
-      expect(body, contains('implement-story'));
-      expect(body, contains('hx-post="/api/workflows/run-form"'));
-      expect(RegExp(r'<input[^>]*name="var_FEATURE"[^>]*aria-required="true"').hasMatch(body), isTrue);
-      expect(RegExp(r'<input[^>]*name="var_FEATURE"[^>]* required').hasMatch(body), isFalse);
+      expect(body, isNot(contains('role="tablist"')));
+      expect(body, isNot(contains('role="tab"')));
+      expect(body, isNot(contains('implement-story')));
+      expect(body, isNot(contains('/api/workflows/run-form')));
       for (final name in const ['title', 'description']) {
         final control = RegExp('<(?:input|textarea)[^>]*name="$name"[^>]*>').firstMatch(body)?.group(0);
         expect(control, isNotNull, reason: name);
@@ -659,12 +645,10 @@ void main() {
       }
     });
 
-    test('appears in sidebar nav items', () {
+    test('stays out of sidebar navigation', () {
       final registry = PageRegistry()..register(page);
-      final navItems = registry.navItems(activePage: 'Tasks');
-      expect(navItems, isNotEmpty);
-      expect(navItems.first.label, 'Tasks');
-      expect(navItems.first.active, isTrue);
+      expect(registry.navItems(activePage: 'Tasks'), isEmpty);
+      expect(registry.resolve('/tasks'), same(page));
     });
 
     test('PageContext accepts taskService and eventBus fields', () {
@@ -683,89 +667,44 @@ void main() {
       expect(context.eventBus, isNull);
     });
 
-    test('S05 declared status filter preserves workflow inclusion after task categories retired', () async {
+    test('S07 the Tasks list URLs answer 302 to the runs list, with or without a query', () async {
+      final tasks = TaskService(InMemoryTaskRepository());
+      addTearDown(tasks.dispose);
+      await tasks.create(id: 'in-review', title: 'In review', description: 'Review me', autoStart: true);
+      await tasks.transition('in-review', TaskStatus.running);
+      await tasks.transition('in-review', TaskStatus.review);
+      final context = _context(tasks: tasks);
+
+      for (final path in const ['/tasks', '/tasks?status=review&include=workflow']) {
+        final response = await page.handler(Request('GET', Uri.parse('http://localhost$path')), context);
+        expect(response.statusCode, 302, reason: path);
+        expect(response.headers['location'], '/runs', reason: path);
+      }
+      final dialog = await page.handler(Request('GET', Uri.parse('http://localhost/tasks/new')), context);
+      expect(await dialog.readAsString(), contains('id="new-task-dialog"'));
+      final detail = await page.handler(Request('GET', Uri.parse('http://localhost/tasks/in-review')), context);
+      expect(detail.statusCode, 200);
+      expect(await detail.readAsString(), contains('data-task-id="in-review"'));
+    });
+
+    test('S12 a workflow child task renders its detail where tasks are hidden, and /tasks still redirects', () async {
       final tasks = TaskService(InMemoryTaskRepository());
       addTearDown(tasks.dispose);
       await tasks.create(
-        id: 'coding-review',
-        title: 'Coding review',
-        description: 'Worktree task',
-        configJson: const {'needsWorktree': true},
+        id: 'child-1',
+        title: 'Implement step',
+        description: 'Workflow child',
         autoStart: true,
+        workflowRunId: 'run-1',
       );
-      await tasks.transition('coding-review', TaskStatus.running);
-      await tasks.transition('coding-review', TaskStatus.review);
-      final response = await page.handler(
-        Request('GET', Uri.parse('http://localhost/tasks?status=review&include=workflow')),
-        _context(tasks: tasks),
-      );
-      final body = await response.readAsString();
+      final context = _context(tasks: tasks);
 
-      expect(body, contains('Coding review'));
-      expect(body, contains('name="include" value="workflow"'));
-      expect(RegExp(r'<option value="review"[^>]*selected').hasMatch(body), isTrue);
-      expect(body, contains('hx-get="/tasks"'));
-      expect(body, contains('hx-include="closest form"'));
-    });
-
-    test('default review list excludes workflow-owned review tasks and exposes toggle', () async {
-      final taskService = TaskService(InMemoryTaskRepository());
-      addTearDown(() async {
-        await taskService.dispose();
-      });
-
-      await taskService.create(
-        id: 'task-review-normal',
-        title: 'Normal review task',
-        description: 'Review me',
-        configJson: const {'needsWorktree': false},
-        autoStart: true,
-      );
-      await taskService.transition('task-review-normal', TaskStatus.running);
-      await taskService.transition('task-review-normal', TaskStatus.review);
-
-      await taskService.create(
-        id: 'task-review-workflow',
-        title: 'Workflow review task',
-        description: 'Workflow-owned review artifact',
-        autoStart: true,
-        workflowRunId: 'run-123',
-        configJson: const {
-          'needsWorktree': true,
-          '_workflowGit': {'worktree': 'per-map-item', 'promotion': 'merge'},
-        },
-      );
-      await taskService.transition('task-review-workflow', TaskStatus.running);
-      await taskService.transition('task-review-workflow', TaskStatus.review);
-
-      final context = PageContext(
-        sessions: _StubSessionService(),
-        taskService: taskService,
-        goalService: null,
-        eventBus: null,
-        sidebarData: () async => _emptySidebarData,
-        restartBannerHtml: () => '',
-        buildNavItems: ({required String activePage}) => [],
-      );
-
-      final response = await page.handler(
-        Request('GET', Uri.parse('http://localhost/tasks?status=review&type=research')),
-        context,
-      );
-      final body = await response.readAsString();
-      expect(body, contains('Normal review task'));
-      expect(body, isNot(contains('Workflow review task')));
-      expect(body, contains('Show workflow artifacts'));
-      expect(body, isNot(contains('type=research')));
-
-      final includeResponse = await page.handler(
-        Request('GET', Uri.parse('http://localhost/tasks?status=review&include=workflow')),
-        context,
-      );
-      final includeBody = await includeResponse.readAsString();
-      expect(includeBody, contains('Normal review task'));
-      expect(includeBody, contains('Workflow review task'));
-      expect(includeBody, contains('Hide workflow artifacts'));
+      final detail = await page.handler(Request('GET', Uri.parse('http://localhost/tasks/child-1')), context);
+      expect(detail.statusCode, 200);
+      expect(await detail.readAsString(), contains('Implement step'));
+      final list = await page.handler(Request('GET', Uri.parse('http://localhost/tasks')), context);
+      expect(list.statusCode, 302);
+      expect(list.headers['location'], '/runs');
     });
   });
 }
@@ -776,8 +715,7 @@ final _emptySidebarData = (
   groupChannels: <SidebarSession>[],
   activeEntries: <SidebarSession>[],
   archivedEntries: <SidebarSession>[],
-  activeTasks: <SidebarActiveTask>[],
-  activeWorkflows: <SidebarActiveWorkflow>[],
+  waitingCount: 0,
   showChannels: true,
   tasksEnabled: false,
   activeSessionId: null,

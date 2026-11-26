@@ -84,19 +84,6 @@ String statusBadgeTemplate({required String variant, required String text, Strin
   );
 }
 
-/// Status pill — the heavier sibling of [statusBadgeTemplate], for table cells
-/// and card footers.
-///
-/// [variant] maps to `status-pill--{variant}` (`live`, `error`, `warning`,
-/// `info`). [dot] adds a leading `status-dot--{dot}`, as above.
-String statusPillTemplate({required String variant, required String text, String? dot}) {
-  return templateLoader.trellis.renderFragment(
-    templateLoader.source('components'),
-    fragment: 'statusPill',
-    context: {'variant': variant, 'text': text, 'dot': dot},
-  );
-}
-
 /// Simple metric card with colored accent.
 ///
 /// [color] maps to `card-metric--{color}` CSS class (e.g., `accent`, `info`,

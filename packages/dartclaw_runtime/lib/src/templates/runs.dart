@@ -33,7 +33,7 @@ String runsHref({RunStatusBucket? status, bool background = false, int page = 1}
 /// What the page around the list offers: the New task dialog and the Workflows page.
 typedef RunsPageActions = ({bool newTask, bool runWorkflow});
 
-/// The full runs page, shell included.
+/// The full runs page, shell included; [status] waiting marks Waiting on you, not Runs, in the Work group.
 String runsPageTemplate({
   required SidebarData sidebarData,
   required List<NavItem> navItems,
@@ -48,7 +48,12 @@ String runsPageTemplate({
     templateLoader.source('runs'),
     fragment: 'runs',
     context: {
-      'sidebar': buildSidebar(sidebarData: sidebarData, navItems: navItems, appName: appName),
+      'sidebar': buildSidebar(
+        sidebarData: sidebarData,
+        navItems: navItems,
+        waitingActive: status == RunStatusBucket.waitingOnYou,
+        appName: appName,
+      ),
       'topbar': pageTopbarTemplate(title: 'Runs', restartBannerHtml: restartBannerHtml),
       'contentHtml': runsContentFragment(page: page, status: status, background: background, actions: actions),
     },

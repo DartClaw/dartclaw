@@ -5,74 +5,8 @@
   <main id="main-content" tabindex="-1" class="content-area print-in">
     <div class="content-inner content-inner--wide workflow-list-page" data-controller="dc-workflows">
 
-      <!-- Filters -->
-      <div class="workflow-filters card">
-        <div class="workflow-filter-row">
-          <div class="workflow-filter-group">
-            <div id="workflow-status-filter-label" class="form-label t-caption tracking-caps">Status</div>
-            <nav class="tabs" aria-labelledby="workflow-status-filter-label">
-              <a tl:each="opt : ${statusOptions}"
-                 tl:classappend="${opt.active} ? 'active' : ''"
-                 class="tab t-label"
-                 tl:attr="href=${opt.href},hx-get=${opt.href},aria-current=${opt.active} ? 'page' : null"
-                 hx-target="#main-content" hx-select="#main-content" hx-swap="outerHTML"
-                 hx-push-url="true" hx-select-oob="#topbar,#restart-banner-slot,#sidebar"
-                 tl:text="${opt.label}">All</a>
-            </nav>
-          </div>
-          <div class="workflow-filter-group">
-            <label class="form-label t-caption tracking-caps" for="workflow-definition-filter">Workflow</label>
-            <form method="get" action="/workflows">
-              <input tl:if="${activeStatusFilter}" type="hidden" name="status" tl:attr="value=${activeStatusFilter}">
-              <select class="form-select" id="workflow-definition-filter" name="definition"
-                      hx-get="/workflows" hx-trigger="change" hx-include="closest form" hx-target="#main-content"
-                      hx-select="#main-content" hx-swap="outerHTML" hx-push-url="true">
-                <option value="">All workflows</option>
-                <option tl:each="def : ${definitionOptions}"
-                        tl:attr="value=${def.value},selected=${def.selected} ? 'selected' : null"
-                        tl:text="${def.label}">workflow</option>
-              </select>
-            </form>
-          </div>
-        </div>
-      </div>
-
-      <!-- Runs list -->
-      <section id="workflow-runs-list" class="workflow-runs-section" aria-labelledby="workflow-runs-title">
-        <h2 id="workflow-runs-title" class="section-label t-caption tracking-caps">Workflow Runs</h2>
-        <div tl:if="${hasRuns}" class="workflow-runs-stack">
-          <a tl:each="run : ${runs}" tl:attr="href=${run.href},hx-get=${run.href}"
-               class="card run-card print-in" tl:classappend="${run.attention} ? 'run-card--attention' : ''"
-               hx-target="#main-content" hx-select="#main-content" hx-swap="outerHTML"
-               hx-push-url="true" hx-select-oob="#topbar,#restart-banner-slot,#sidebar">
-              <div class="card-header">
-                <span class="status-dot" tl:classappend="${run.dotClass}" aria-hidden="true"></span>
-                <span class="t-heading" tl:text="${run.definitionName}">implement-story</span>
-                <span class="run-card-step t-caption">
-                  <tl:block tl:if="${run.hasStepCount}"><span tl:text="${run.completedSteps}">3</span>/<span tl:text="${run.totalSteps}">6</span> steps</tl:block>
-                  <span tl:unless="${run.hasStepCount}" class="value-absent"></span>
-                </span>
-                <span tl:classappend="${run.statusBadgeClass}" class="status-badge"
-                      tl:text="${run.statusLabel}">running</span>
-              </div>
-              <div tl:if="${run.hasStepCount}" class="card-body">
-                <div class="meter">
-                  <div class="meter-fill" tl:classappend="${run.meterFillClass}"
-                       tl:attr="style='width: ' + ${run.progressPercent} + '%'"></div>
-                </div>
-              </div>
-              <div class="card-footer t-caption">
-                <span tl:attr="title=${run.startedAtIso}"
-                      tl:text="${run.startedAtDisplay}">2h ago</span>
-                <span tl:text="${run.tokensDisplay}">12.4K tokens</span>
-              </div>
-          </a>
-        </div>
-        <tl:block tl:unless="${hasRuns}" tl:utext="${emptyRunsHtml}"></tl:block>
-      </section>
-
       <!-- Definition browser -->
-      <section tl:fragment="workflowDefinitions" id="workflow-definitions" class="workflow-definitions-section"
+      <section id="workflow-definitions" class="workflow-definitions-section"
         aria-labelledby="available-workflows-title">
         <div tl:if="${hasDefinitions}">
           <h2 id="available-workflows-title" class="section-label t-caption tracking-caps">Available Workflows</h2>

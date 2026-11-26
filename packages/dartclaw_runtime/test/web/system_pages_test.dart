@@ -2,6 +2,7 @@ import 'package:dartclaw_core/dartclaw_core.dart' show SessionService;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/web/pages/runs_page.dart';
+import 'package:dartclaw_runtime/src/web/pages/tasks_page.dart';
 import 'package:dartclaw_runtime/src/web/system_pages.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
@@ -13,16 +14,13 @@ void main() {
   tearDownAll(resetTemplates);
 
   group('registerSystemDashboardPages', () {
-    test('defaults register all 8 functional pages without duplicating the Knowledge timeline in nav', () {
+    test('defaults register the functional pages without duplicating the Knowledge timeline in nav', () {
       final registry = PageRegistry();
 
       registerSystemDashboardPages(registry);
 
-      expect(registry.pages, hasLength(8));
-      expect(
-        _labels(registry),
-        containsAll(<String>['Health', 'Settings', 'Memory', 'Knowledge', 'Scheduling', 'Tasks', 'Runs']),
-      );
+      expect(registry.pages, hasLength(7));
+      expect(_labels(registry), ['Health', 'Settings', 'Memory', 'Knowledge', 'Scheduling', 'Runs']);
       expect(_labels(registry), isNot(contains('Timeline')));
       expect(registry.resolve('/knowledge/timeline'), isNotNull);
       expect(_labels(registry).where((label) => label == 'Settings'), hasLength(1));
@@ -43,22 +41,47 @@ void main() {
       expect(_labels(registry), ['Settings', 'Knowledge']);
     });
 
-    test('showTasks false omits Tasks', () {
-      final registry = PageRegistry();
+    test('S12 the task pages register wherever the task service exists, shown or hidden, and never in nav', () {
+      for (final showTasks in const [true, false]) {
+        final registry = PageRegistry();
+        registerSystemDashboardPages(registry, showTasks: showTasks, hasTaskService: true);
+        expect(registry.resolve('/tasks'), isA<TasksPage>(), reason: 'showTasks=$showTasks');
+        expect(_labels(registry), isNot(contains('Tasks')), reason: 'showTasks=$showTasks');
+      }
 
-      registerSystemDashboardPages(registry, showTasks: false);
-
-      expect(_labels(registry), isNot(contains('Tasks')));
-      expect(_labels(registry), isNot(contains('Runs')), reason: 'neither tasks nor workflows are shown');
-      expect(_labels(registry), containsAll(<String>['Health', 'Settings', 'Memory', 'Knowledge', 'Scheduling']));
+      final withoutService = PageRegistry();
+      registerSystemDashboardPages(withoutService, hasTaskService: false);
+      expect(withoutService.resolve('/tasks'), isNull);
     });
 
-    test('showHealth false and showMemory false keep Settings, knowledge pages, Scheduling, and Tasks', () {
+    test('S03 the Work group follows the visibility flags, with no Tasks entry under any of them', () {
+      List<String> work({required bool showTasks, required bool showWorkflows}) {
+        final registry = PageRegistry();
+        registerSystemDashboardPages(
+          registry,
+          showTasks: showTasks,
+          hasTaskService: true,
+          showWorkflows: showWorkflows,
+        );
+        final items = registry.navItems(activePage: '');
+        expect(items.map((item) => item.label), isNot(contains('Tasks')));
+        return [
+          for (final item in items)
+            if (item.navGroup == 'work') item.label,
+        ];
+      }
+
+      expect(work(showTasks: false, showWorkflows: true), ['Runs', 'Workflows']);
+      expect(work(showTasks: true, showWorkflows: false), ['Runs']);
+      expect(work(showTasks: false, showWorkflows: false), isEmpty);
+    });
+
+    test('showHealth false and showMemory false keep Settings, knowledge pages, Scheduling, and Runs', () {
       final registry = PageRegistry();
 
       registerSystemDashboardPages(registry, showHealth: false, showMemory: false);
 
-      expect(_labels(registry), containsAll(<String>['Settings', 'Knowledge', 'Scheduling', 'Tasks', 'Runs']));
+      expect(_labels(registry), containsAll(<String>['Settings', 'Knowledge', 'Scheduling', 'Runs']));
       expect(_labels(registry), isNot(contains('Health')));
       expect(_labels(registry), isNot(contains('Memory')));
     });
@@ -79,22 +102,24 @@ void main() {
       expect(neither.resolve('/runs'), isNull);
     });
 
-    test('Runs registers last, in the work group', () {
+    test('Runs registers before Workflows, both in the work group, after the System pages', () {
       final registry = PageRegistry();
 
-      registerSystemDashboardPages(registry, showWorkflows: true);
+      registerSystemDashboardPages(registry, hasTaskService: true, showWorkflows: true);
 
-      expect(_labels(registry), [
-        'Health',
-        'Settings',
-        'Memory',
-        'Knowledge',
-        'Scheduling',
-        'Tasks',
-        'Workflows',
-        'Runs',
-      ]);
-      expect(registry.navItems(activePage: '').singleWhere((item) => item.label == 'Runs').navGroup, 'work');
+      final items = registry.navItems(activePage: '');
+      expect(
+        [for (final item in items) (item.label, item.navGroup)],
+        [
+          ('Health', 'system'),
+          ('Settings', 'system'),
+          ('Memory', 'system'),
+          ('Knowledge', 'system'),
+          ('Scheduling', 'system'),
+          ('Runs', 'work'),
+          ('Workflows', 'work'),
+        ],
+      );
     });
 
     test('knowledge parent and timeline routes coexist while exact duplicate collides', () {
@@ -153,8 +178,7 @@ Future<String> _render(DashboardPage page) async {
         groupChannels: <SidebarSession>[],
         activeEntries: <SidebarSession>[],
         archivedEntries: <SidebarSession>[],
-        activeTasks: <SidebarActiveTask>[],
-        activeWorkflows: <SidebarActiveWorkflow>[],
+        waitingCount: 0,
         showChannels: false,
         tasksEnabled: false,
         activeSessionId: null,

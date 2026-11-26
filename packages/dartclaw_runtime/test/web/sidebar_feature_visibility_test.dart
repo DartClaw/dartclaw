@@ -53,7 +53,7 @@ void main() {
       );
 
       expect(visibility.showChannels, isFalse);
-      expect(_labels(registry), ['Health', 'Settings', 'Memory', 'Knowledge', 'Scheduling', 'Tasks', 'Runs']);
+      expect(_labels(registry), ['Health', 'Settings', 'Memory', 'Knowledge', 'Scheduling', 'Runs']);
     });
 
     test('config-free callers do not infer a workspace', () {
@@ -67,7 +67,7 @@ void main() {
         showTasks: visibility.showTasks,
       );
 
-      expect(_labels(registry), ['Health', 'Settings', 'Knowledge', 'Tasks', 'Runs']);
+      expect(_labels(registry), ['Health', 'Settings', 'Knowledge', 'Runs']);
     });
 
     test('Tasks follows container and enabled-channel entry points, not configured disabled channels', () {

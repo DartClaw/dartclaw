@@ -42,8 +42,9 @@ abstract class DashboardPage {
 
   /// Logical navigation group for this page.
   ///
-  /// Pages in the `system` group render under the System section in the
-  /// sidebar. Other groups render under Extensions.
+  /// `system` pages render in the sidebar's System menu, `work` pages in its
+  /// Work group (in registration order, with the derived Waiting on you entry
+  /// after Runs and Workflows), and any other group under Extensions.
   String get navGroup;
 
   /// Handles an incoming request for this page.

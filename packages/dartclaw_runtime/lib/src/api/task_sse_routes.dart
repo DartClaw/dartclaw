@@ -10,23 +10,20 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         EventBus,
         ProjectService,
         ProjectStatusChangedEvent,
-        Task,
         TaskEventCreatedEvent,
         TaskEventKind,
-        TaskStatus,
         TaskStatusChangedEvent,
         TurnWaitStateChangedEvent,
-        WorkflowRunStatusChangedEvent,
-        WorkflowStepCompletedEvent;
+        WorkflowRunStatusChangedEvent;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowService;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
+import '../runs/runs_list_query.dart';
 import '../task/runner_observer.dart';
 import '../task/task_progress_tracker.dart';
 import '../task/task_service.dart';
 import '../task/tool_call_summary.dart';
-import '../sidebar_live_state.dart';
 import '../templates/task_event_display.dart';
 import 'sse_broadcast.dart';
 
@@ -35,12 +32,14 @@ import 'sse_broadcast.dart';
 /// `GET /api/tasks/events` streams [TaskStatusChangedEvent],
 /// [RunnerStateChangedEvent], [ProjectStatusChangedEvent],
 /// [TaskProgressSnapshot] (task_progress), [TaskEventCreatedEvent]
-/// (task_event), and workflow sidebar updates to connected clients via
+/// (task_event), and workflow run status changes to connected clients via
 /// Server-Sent Events.
 ///
-/// When [workflows] is provided, the SSE stream also includes
-/// `activeWorkflows` in the `connected` payload and sends
-/// `workflow_sidebar_update` events on workflow state changes.
+/// The `connected` and `task_status_changed` frames, every
+/// `workflow_sidebar_update` frame and `GET /api/tasks/sidebar-state` carry
+/// `waitingCount`, the Work group's Waiting on you count over [tasks] and
+/// [workflows]. A `workflow_sidebar_update` frame is sent on each run status
+/// change when [workflows] is provided, and carries `runId` and `newStatus`.
 Router taskSseRoutes(
   TaskService tasks,
   EventBus eventBus, {
@@ -50,39 +49,18 @@ Router taskSseRoutes(
   WorkflowService? workflows,
 }) {
   final router = Router();
-  Future<List<Task>> visibleReviewTasks() async =>
-      (await tasks.list(status: TaskStatus.review)).where((task) => !task.isWorkflowOwnedGitTask).toList();
+  final waiting = RunsListQuery(tasks: tasks, workflows: workflows);
 
   router.get('/api/tasks/sidebar-state', (Request request) async {
-    final reviewTasks = await visibleReviewTasks();
-    final payload = <String, dynamic>{
-      'reviewCount': reviewTasks.length,
-      'activeTasks': (await buildActiveSidebarTasks(tasks)).map(sidebarActiveTaskToJson).toList(),
-      if (workflows != null)
-        'activeWorkflows': (await buildActiveSidebarWorkflows(
-          workflows,
-          tasks,
-        )).map(sidebarActiveWorkflowToJson).toList(),
-    };
-
+    final payload = {'waitingCount': await waiting.waitingCount()};
     return Response.ok(jsonEncode(payload), headers: {'Content-Type': 'application/json'});
   });
 
   router.get('/api/tasks/events', (Request request) async {
     final controller = StreamController<List<int>>();
 
-    // Send initial connected message with current review count and agent snapshot.
-    final reviewTasks = await visibleReviewTasks();
-    final connectedPayload = <String, dynamic>{
-      'type': 'connected',
-      'reviewCount': reviewTasks.length,
-      'activeTasks': (await buildActiveSidebarTasks(tasks)).map(sidebarActiveTaskToJson).toList(),
-      if (workflows != null)
-        'activeWorkflows': (await buildActiveSidebarWorkflows(
-          workflows,
-          tasks,
-        )).map(sidebarActiveWorkflowToJson).toList(),
-    };
+    // Send initial connected message with the current waiting count and agent snapshot.
+    final connectedPayload = <String, dynamic>{'type': 'connected', 'waitingCount': await waiting.waitingCount()};
     if (observer != null) {
       final capacity = observer.capacityStatus;
       connectedPayload['runners'] = {
@@ -100,8 +78,6 @@ Router taskSseRoutes(
 
     // Subscribe to task status change events.
     final taskSub = eventBus.on<TaskStatusChangedEvent>().listen((event) async {
-      final reviewCount = (await visibleReviewTasks()).length;
-      final activeTasks = (await buildActiveSidebarTasks(tasks)).map(sidebarActiveTaskToJson).toList();
       final payload = <String, dynamic>{
         'type': 'task_status_changed',
         'taskId': event.taskId,
@@ -109,13 +85,7 @@ Router taskSseRoutes(
         'newStatus': event.newStatus.name,
         'trigger': event.trigger,
         'timestamp': event.timestamp.toIso8601String(),
-        'reviewCount': reviewCount,
-        'activeTasks': activeTasks,
-        if (workflows != null)
-          'activeWorkflows': (await buildActiveSidebarWorkflows(
-            workflows,
-            tasks,
-          )).map(sidebarActiveWorkflowToJson).toList(),
+        'waitingCount': await waiting.waitingCount(),
       };
       final data = jsonEncode(payload);
       if (!controller.isClosed) {
@@ -133,12 +103,6 @@ Router taskSseRoutes(
       });
       if (!controller.isClosed) {
         controller.add(sseDataFrame(data));
-      }
-    });
-
-    final capacitySub = observer?.capacityChanges.listen((capacity) {
-      if (!controller.isClosed) {
-        controller.add(sseDataFrame(jsonEncode({'type': 'execution_capacity', 'capacity': capacity.toJson()})));
       }
     });
 
@@ -207,40 +171,15 @@ Router taskSseRoutes(
       }
     });
 
-    // Subscribe to workflow run status changes for sidebar updates.
+    // The frame keeps its sidebar-era name: the open runs list refreshes on it by `runId`.
     StreamSubscription<WorkflowRunStatusChangedEvent>? workflowStatusSub;
     if (workflows != null) {
       workflowStatusSub = eventBus.on<WorkflowRunStatusChangedEvent>().listen((event) async {
-        final activeWorkflows = (await buildActiveSidebarWorkflows(
-          workflows,
-          tasks,
-        )).map(sidebarActiveWorkflowToJson).toList();
-        final isTerminal = event.newStatus.terminal;
         final data = jsonEncode({
           'type': 'workflow_sidebar_update',
-          'activeWorkflows': activeWorkflows,
-          'notification': isTerminal,
           'runId': event.runId,
           'newStatus': event.newStatus.name,
-        });
-        if (!controller.isClosed) {
-          controller.add(sseDataFrame(data));
-        }
-      });
-    }
-
-    // Subscribe to workflow step completions for sidebar step progress updates.
-    StreamSubscription<WorkflowStepCompletedEvent>? workflowStepSub;
-    if (workflows != null) {
-      workflowStepSub = eventBus.on<WorkflowStepCompletedEvent>().listen((event) async {
-        final activeWorkflows = (await buildActiveSidebarWorkflows(
-          workflows,
-          tasks,
-        )).map(sidebarActiveWorkflowToJson).toList();
-        final data = jsonEncode({
-          'type': 'workflow_sidebar_update',
-          'activeWorkflows': activeWorkflows,
-          'notification': false,
+          'waitingCount': await waiting.waitingCount(),
         });
         if (!controller.isClosed) {
           controller.add(sseDataFrame(data));
@@ -252,13 +191,11 @@ Router taskSseRoutes(
     controller.onCancel = () {
       taskSub.cancel();
       runnerSub.cancel();
-      capacitySub?.cancel();
       projectSub.cancel();
       progressSub?.cancel();
       taskEventSub.cancel();
       turnWaitSub.cancel();
       workflowStatusSub?.cancel();
-      workflowStepSub?.cancel();
     };
 
     return sseResponse(controller.stream, headers: eventStreamHeadersNoBuffer);

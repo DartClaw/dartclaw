@@ -23,7 +23,6 @@ const _entryMotionTemplates = {
   'signal_pairing.html',
   'source_view.html',
   'task_detail.html',
-  'tasks.html',
   'whatsapp_pairing.html',
   'wiki_document.html',
   'workflow_detail.html',

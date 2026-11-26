@@ -12,8 +12,12 @@ The interface has three main areas:
 ┌──────────────┬──────────────────────────────┐
 │ ❯ DartClaw   │ Title · context · provider   │
 │ Search  ⌘K ✎ │        state  🔍 🔔 ⋯        │
-│ Agent       ⚙├──────────────────────────────┤
-│ n waiting    │                              │
+│ Work         ├──────────────────────────────┤
+│  Runs        │                              │
+│  Workflows   │                              │
+│  Waiting   3 │                              │
+│ Agent       ⚙│                              │
+│ n chats wait │                              │
 │ ┌──────────┐ │  Chat Area                   │
 │ │ Chats    ⏱│ │  (messages + streaming)      │
 │ │ Title    ●│ │                              │
@@ -37,7 +41,7 @@ brings it back.
 - **Triage**: The inbox keeps creation order stable while showing unread, running, waiting, done, failed and local-draft state. Settle completed and fully read conversations to move them into the paged Settled tail; Restore returns them to their original place. New work restores a settled conversation automatically.
 - **Filter, scope and group**: **View options** offers *Show* (All · Unread · Waiting on you · Running · Failed · Drafts on this device) and grouping where relevant. Project scopes and filters appear only when an explicit project is registered. These are per-device view state: they never change stored order or the conversation's next context.
 - **Bulk settle**: **Select conversations** in the same menu reveals a checkbox on every row and a bulk bar with the selection count, a clear action and **Settle**. Each member settles against the revision the row was rendered with, so the result reports per-conversation acceptance. Escape leaves select mode.
-- **Waiting count**: A **n waiting on you** row appears above the list only while something is blocked on you, and jumps to the next such conversation.
+- **Waiting count**: A **N chats waiting on you** row ("1 chat waiting on you" at one) appears above the list only while a conversation is blocked on you, and jumps to the next such conversation.
 - **Settle and archive**: Settling is reversible inbox organization; the conversation stays writable and searchable. Archiving is a read-only historical lifecycle used by reset and maintenance, remains searchable under the archived filter, and appears in the separate Archived subsection.
 - **Attention**: The topbar bell pages durable completion, failure and input-request events, grouped into **Blocked on you** and **Finished**. A row links back to the exact transcript record; hovering or focusing it reveals approve, reject and dismiss, and the approval actions appear only while the underlying request remains pending. Opening the panel marks the newest unread item per conversation as read.
 - **Rename**: For non-workspace conversations, edit the title in the topbar, then press Enter or move focus away to save. The main workspace conversation keeps the fixed **Agent** identity and general context. Beside the title, a context crumb names a project only for a project chat, followed by provider and model; a badge reports its state.
@@ -54,6 +58,7 @@ brings it back.
   contains visible redacted messages, UTC timestamps, branch lineage, and an attachment availability manifest. It never
   embeds attachment bytes. The downloaded file is a deliberate durable copy.
 - **Archived sessions**: Sessions archived by maintenance appear in a collapsible "Archived (N)" subsection at the bottom of the sidebar. Expand/collapse state persists in localStorage. Most of them come from the daily reset, which archives every workspace, channel and scheduled conversation at `sessions.reset_hour` and starts a fresh one under the same key — set it to `-1` to keep those conversations running instead.
+- **Work group**: Below the search row, always expanded and never scrolled away, the **Work** group holds **Runs** (the runs list, `/runs`), **Workflows** (definitions and launch forms) and **Waiting on you**, which opens the runs list filtered to waiting and counts the tasks in review (workflow child tasks included) plus the runs awaiting approval. The count is hidden at 0 and stays current while the page is open. An entry shows only where its feature is available: Runs and Waiting on you while tasks are shown or the workflow service exists, Workflows while the workflow service exists. Task and workflow run detail pages mark Runs and offer **Back to Runs**; `/tasks` redirects to the runs list.
 - **System pages**: Use the bottom-left **System** disclosure to open administration and runtime pages, including **Add project**. When one is active, its name remains visible in the collapsed trigger.
 - **Workflow tools**: Ask the agent to list or start a workflow, or to check, approve, send back for changes or cancel one; it calls `workflow_list`, `workflow_run`, `workflow_status`, `workflow_resume`, `workflow_request_changes` or `workflow_cancel`
 - **Session cost**: Available only when every recorded turn has provider-reported cost. Missing, partial, and older records without this evidence show cost as unavailable; an explicitly reported zero remains zero. Token counts remain available independently.
@@ -986,7 +991,7 @@ Global SSE stream for system-level events (e.g., `server_restart`). Separate fro
 GET /api/tasks/events
 ```
 
-Task/dashboard clients receive JSON Server-Sent Events. Existing event types include `connected`, `task_status_changed`, `runner_state`, `project_status`, `task_progress`, `task_event`, and `workflow_sidebar_update`. Turn wait-state updates are delivered on the same stream as `turn_wait_state`, using the same authoritative `wait_reason` and `can_cancel` semantics as `GET /api/sessions/:id/turn-status`:
+Task/dashboard clients receive JSON Server-Sent Events. Existing event types include `connected`, `task_status_changed`, `runner_state`, `project_status`, `task_progress`, `task_event`, and `workflow_sidebar_update` (a run status change, with `runId` and `newStatus`). The `connected`, `task_status_changed` and `workflow_sidebar_update` frames carry `waitingCount`, the rail's Waiting on you count; `GET /api/tasks/sidebar-state` returns the same count as `{"waitingCount": n}`. Turn wait-state updates are delivered on the same stream as `turn_wait_state`, using the same authoritative `wait_reason` and `can_cancel` semantics as `GET /api/sessions/:id/turn-status`:
 
 `runner_state` reflects coordinator lease events and currently observed runners. Worker IDs are runtime identities, not
 static pool slots; configured/effective/active/queued/cached/quarantined counts come from the same lease snapshot.

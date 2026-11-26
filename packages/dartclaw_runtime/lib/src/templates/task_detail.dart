@@ -39,19 +39,17 @@ String taskDetailPageTemplate({
   String? reviewError,
   String reviewComment = '',
   bool reviewOpen = false,
-  String actionQuery = '',
 }) {
   final sidebar = buildSidebar(sidebarData: sidebarData, navItems: navItems, appName: appName);
   final title = task['title']?.toString() ?? 'Task';
   final topbar = pageTopbarTemplate(
     title: 'Task: $title',
-    backHref: '/tasks',
-    backLabel: 'Back to Tasks',
+    backHref: '/runs',
+    backLabel: 'Back to Runs',
     restartBannerHtml: restartBannerHtml,
   );
-  // Same normalisation the task list groups by, so a status cannot read one way
-  // in the table and another here — and an unrecognised one is never presented
-  // as a draft, which would offer a Start button for a task nobody can start.
+  // An unrecognised status is never presented as a draft, which would offer a
+  // Start button for a task nobody can start.
   final statusName = taskStatusKey(task['status']);
   final statusPresentation = taskStatusPresentation(task['status']);
   final isDraft = statusName == 'draft';
@@ -67,7 +65,6 @@ String taskDetailPageTemplate({
   final hasSession = task['sessionId'] != null && (task['sessionId'] as String).isNotEmpty;
   final pushBackCount = (task['pushBackCount'] as num?)?.toInt() ?? 0;
   final showPushBackWarning = pushBackCount >= 3;
-  final actionQuerySuffix = actionQuery.isEmpty ? '' : '?$actionQuery';
   final bindingItems = (bindings ?? const <Map<String, dynamic>>[])
       .map(
         (binding) => {
@@ -223,9 +220,9 @@ String taskDetailPageTemplate({
     'initialActivity': initialActivity ?? 'Starting...',
     'initialProgressLabel': initialProgressLabel,
     'initialProgressPct': initialProgressPct,
-    'startAction': '/tasks/${task['id']}/start$actionQuerySuffix',
-    'cancelAction': '/tasks/${task['id']}/cancel$actionQuerySuffix',
-    'reviewAction': '/tasks/${task['id']}/review$actionQuerySuffix',
+    'startAction': '/tasks/${task['id']}/start',
+    'cancelAction': '/tasks/${task['id']}/cancel',
+    'reviewAction': '/tasks/${task['id']}/review',
     'reviewError': reviewError,
     'reviewComment': reviewComment,
     'reviewOpen': reviewOpen,

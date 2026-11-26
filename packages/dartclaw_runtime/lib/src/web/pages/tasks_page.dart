@@ -19,7 +19,7 @@ import '../../templates/tasks.dart';
 import '../dashboard_page.dart';
 import '../web_utils.dart';
 import '../../api/api_helpers.dart';
-import '../../templates/workflow_list.dart';
+import 'runs_page.dart';
 
 final _log = Logger('TasksPage');
 
@@ -28,21 +28,10 @@ String _first(Map<String, List<String>> fields, String name) {
   return values == null || values.isEmpty ? '' : values.first;
 }
 
-List<Task> _filterReviewQueueTasks(List<Task> tasks, {required bool includeWorkflowOwned}) {
-  if (includeWorkflowOwned) return tasks;
-  return tasks.where((task) => task.status != TaskStatus.review || !task.isWorkflowOwnedGitTask).toList();
-}
-
-String _tasksListHref({String? status, required bool includeWorkflowOwned}) {
-  final params = <String, String>{};
-  if (status != null && status.isNotEmpty) params['status'] = status;
-  if (includeWorkflowOwned) params['include'] = 'workflow';
-  final query = Uri(queryParameters: params.isEmpty ? null : params).query;
-  return query.isEmpty ? '/tasks' : '/tasks?$query';
-}
-
-/// Renders the tasks dashboard page.
-class TasksPage extends DashboardPage {
+/// The task pages: the New Task dialog, task detail and its actions. `/tasks` itself redirects to the runs list.
+///
+/// Registered wherever the task service exists, outside navigation; task detail marks Runs as the current entry.
+class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
   @override
   String get route => '/tasks';
 
@@ -77,8 +66,11 @@ class TasksPage extends DashboardPage {
       return _handleDetailPage(pathSegments[1], request, context);
     }
 
-    return _handleListPage(request, context);
+    // The runs list replaced the Tasks list; no in-app link carries a Tasks filter, so the query is dropped.
+    return Response.found(_runsLocation);
   }
+
+  static const _runsLocation = '/runs';
 
   Future<Response> _handleAction(String taskId, String action, Request request, PageContext context) async {
     final actions = context.taskActionService;
@@ -101,7 +93,7 @@ class TasksPage extends DashboardPage {
     };
     if (result is TaskActionSuccess) {
       if (action == 'start') return _handleDetailPage(taskId, request, context);
-      return Response.ok('', headers: {...htmlHeaders, 'HX-Location': _tasksLocation(request)});
+      return Response.ok('', headers: {...htmlHeaders, 'HX-Location': _runsLocation});
     }
 
     final refusal = result as TaskActionRefused;
@@ -117,20 +109,10 @@ class TasksPage extends DashboardPage {
     );
   }
 
-  String _tasksLocation(Request request) {
-    final query = request.url.query;
-    return query.isEmpty ? '/tasks' : '/tasks?$query';
-  }
-
   Future<Response> _handleCreateDialog(PageContext context) async {
     final options = await _createDialogOptions(context);
-    final definitions = workflowDefinitionViewModels(context.definitionSource?.listSummaries() ?? const []);
     return Response.ok(
-      taskCreateDialogFragment(
-        goalOptions: options.goals,
-        projectOptions: options.projects,
-        workflowDefinitions: definitions,
-      ),
+      taskCreateDialogFragment(goalOptions: options.goals, projectOptions: options.projects),
       headers: htmlHeaders,
     );
   }
@@ -250,111 +232,6 @@ class TasksPage extends DashboardPage {
           },
       ],
     );
-  }
-
-  Future<Response> _handleListPage(Request request, PageContext context) async {
-    final params = request.url.queryParameters;
-    final statusFilter = TaskStatus.values.asNameMap()[params['status']];
-    final includeWorkflowOwned = params['include'] == 'workflow';
-    final activeListQuery = Uri.parse(
-      _tasksListHref(status: statusFilter?.name, includeWorkflowOwned: includeWorkflowOwned),
-    ).query;
-    final defaultProvider = ProviderIdentity.normalize(context.config?.agent.provider);
-
-    final taskService = context.taskService;
-    List<Task> tasks;
-    if (taskService != null) {
-      tasks = await taskService.list(status: statusFilter);
-      tasks = _filterReviewQueueTasks(tasks, includeWorkflowOwned: includeWorkflowOwned);
-    } else {
-      tasks = [];
-    }
-
-    // Resolve project data for project selector and task list.
-    final projectService = context.projectService;
-    Map<String, String> projectNames = {};
-    bool showProjectColumn = false;
-    if (projectService != null) {
-      final allProjects = await projectService.getAll();
-      final externalProjects = allProjects.where((p) => p.id != '_local').toList();
-      showProjectColumn = externalProjects.isNotEmpty;
-      projectNames = {for (final p in allProjects) p.id: p.name};
-    }
-
-    final goals = context.goalService != null ? await context.goalService!.list() : const <Goal>[];
-    final goalTitles = <String, String>{for (final goal in goals) goal.id: goal.title};
-
-    // Count review tasks for badge (always unfiltered).
-    int reviewCount;
-    if (taskService != null && statusFilter != TaskStatus.review) {
-      reviewCount = _filterReviewQueueTasks(
-        await taskService.list(status: TaskStatus.review),
-        includeWorkflowOwned: false,
-      ).length;
-    } else if (statusFilter == TaskStatus.review) {
-      reviewCount = tasks.length;
-    } else {
-      reviewCount = 0;
-    }
-
-    final workflowReviewToggleHref = _tasksListHref(
-      status: params['status'],
-      includeWorkflowOwned: !includeWorkflowOwned,
-    );
-
-    final taskEvents = <String, List<TaskEvent>>{};
-    final taskEventService = context.taskEventService;
-    if (taskEventService != null) {
-      for (final task in tasks) {
-        taskEvents[task.id] = await taskEventService.listForTask(task.id);
-      }
-    }
-
-    // Runner metrics and lease-derived worker capacity.
-    final observer = context.runnerObserver;
-    List<Map<String, dynamic>>? runners;
-    Map<String, dynamic>? executionCapacity;
-    if (observer != null) {
-      runners = observer.metrics.map((m) => m.toJson()).toList();
-      final capacity = observer.capacityStatus;
-      executionCapacity = {
-        'runnerCount': capacity.runnerCount,
-        'configured': capacity.configured,
-        'effective': capacity.effective,
-        'active': capacity.active,
-        'available': capacity.available,
-        'queued': capacity.queued,
-        'cached': capacity.cached,
-        'quarantined': capacity.quarantined,
-        'primaryActive': capacity.primaryActive,
-      };
-    }
-
-    final sidebarData = await context.sidebar.build();
-    final page = tasksPageTemplate(
-      sidebarData: sidebarData,
-      navItems: context.navItems(activePage: title),
-      tasks: tasks
-          .map((task) => _taskToMap(task, goalTitle: goalTitles[task.goalId], defaultProvider: defaultProvider))
-          .toList(),
-      statusFilter: params['status'],
-      reviewCount: reviewCount,
-      restartBannerHtml: context.restartBannerHtml(),
-      appName: context.appName,
-      runners: runners,
-      executionCapacity: executionCapacity,
-      defaultProvider: defaultProvider,
-      projectNames: projectNames,
-      showProjectColumn: showProjectColumn,
-      progressTracker: context.progressTracker,
-      taskEvents: taskEvents,
-      showWorkflowReviewToggle: statusFilter == TaskStatus.review,
-      includeWorkflowOwned: includeWorkflowOwned,
-      activeListQuery: activeListQuery,
-      workflowReviewToggleHref: workflowReviewToggleHref,
-    );
-
-    return Response.ok(page, headers: htmlHeaders);
   }
 
   Future<Response> _handleDetailPage(
@@ -495,7 +372,7 @@ class TasksPage extends DashboardPage {
         : null;
     final page = taskDetailPageTemplate(
       sidebarData: sidebarData,
-      navItems: context.navItems(activePage: title),
+      navItems: context.navItems(activePage: RunsPage.navigationTitle),
       task: _taskToDetailMap(task, goalTitle: goal?.title, defaultProvider: defaultProvider),
       artifacts: artifactMaps,
       bindings: _lookupBindings(context.threadBindingStore, taskId),
@@ -513,7 +390,6 @@ class TasksPage extends DashboardPage {
       reviewError: reviewError,
       reviewComment: reviewComment,
       reviewOpen: reviewOpen,
-      actionQuery: request.url.query,
     );
 
     return Response.ok(

@@ -29,6 +29,10 @@ import 'pages/tasks_page.dart';
 import 'pages/workflows_page.dart';
 
 /// Registers the built-in system [DashboardPage]s with [registry].
+///
+/// [hasTaskService] registers the task pages (New Task dialog, task detail, the `/tasks` redirect) whatever
+/// [showTasks] says; [showTasks] keys the runs page's New task action, and with [showWorkflows] decides whether the
+/// runs page is registered. Runs registers before Workflows, which sets their order in the Work group.
 void registerSystemDashboardPages(
   PageRegistry registry, {
   HealthService? healthService,
@@ -60,6 +64,7 @@ void registerSystemDashboardPages(
   bool showMemory = true,
   bool showScheduling = true,
   bool showTasks = true,
+  bool hasTaskService = false,
   bool showWorkflows = false,
   ProjectService? projectService,
   PromptJobRunRepository? promptJobRuns,
@@ -134,16 +139,16 @@ void registerSystemDashboardPages(
       ),
     );
   }
-  if (showTasks) {
+  if (hasTaskService) {
     registry.register(TasksPage());
   }
   if (projectService != null) {
     registry.register(ProjectsPage());
   }
-  if (showWorkflows) {
-    registry.register(WorkflowsPage());
-  }
   if (showTasks || showWorkflows) {
     registry.register(RunsPage(promptJobRuns: promptJobRuns, showTasks: showTasks));
+  }
+  if (showWorkflows) {
+    registry.register(WorkflowsPage());
   }
 }

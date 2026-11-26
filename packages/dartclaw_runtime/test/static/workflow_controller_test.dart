@@ -74,11 +74,7 @@ globalThis.htmx = {
   trigger() {},
 };
 
-let source = await readFile(new URL(process.argv[1]), 'utf8');
-source = source.replace(
-  "import { updateRunningWorkflowsSection } from './sidebar_sections.js';",
-  'const updateRunningWorkflowsSection = (items) => items;',
-);
+const source = await readFile(new URL(process.argv[1]), 'utf8');
 const module = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 const controller = new module.default();
 controller.connect();
@@ -138,11 +134,7 @@ globalThis.document = {
 };
 globalThis.Stimulus = { Controller: class {} };
 
-let source = await readFile(new URL(process.argv[1]), 'utf8');
-source = source.replace(
-  "import { updateRunningWorkflowsSection } from './sidebar_sections.js';",
-  'const updateRunningWorkflowsSection = (items) => items;',
-);
+const source = await readFile(new URL(process.argv[1]), 'utf8');
 const module = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 const controller = new module.default();
 

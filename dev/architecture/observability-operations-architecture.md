@@ -236,27 +236,26 @@ All live UI updates use Server-Sent Events, not WebSocket: it works through reve
 
 | Endpoint | Scope |
 |----------|-------|
-| `GET /api/tasks/events` | Tasks, runners, capacity, projects, workflow sidebar |
+| `GET /api/tasks/events` | Tasks, runners, projects, run status, the Work group's waiting count |
 | `GET /api/events` | Global `SseBroadcast` (system signals) |
 | `GET /api/sessions/<id>/stream?turn=<turnId>` | One turn's chat stream |
 | `GET /api/workflows/runs/<id>/events` | One workflow run (wire format in [Workflow Architecture](workflow-architecture.md)) |
 | `GET /api/agent-executions/events` | `agent_execution_status_changed` |
-| `GET /api/tasks/sidebar-state` | JSON snapshot of the same sidebar state |
+| `GET /api/tasks/sidebar-state` | JSON snapshot of the waiting count (`{"waitingCount": n}`) |
 
 ### Task stream (`GET /api/tasks/events`)
 
-The first frame is `connected` with the review count, active tasks, runners plus capacity, projects and active workflows; clients then apply deltas. Frames carry a `type` field.
+The first frame is `connected` with `waitingCount`, runners plus capacity, and projects; clients then apply deltas. Frames carry a `type` field. `waitingCount` is `RunsListQuery.waitingCount()` (tasks in review, workflow child tasks included, plus runs awaiting approval), the rail's Work group count.
 
 | `type` | Trigger |
 |--------|---------|
-| `task_status_changed` | `TaskStatusChangedEvent` (also re-sends review count, active tasks, active workflows) |
+| `task_status_changed` | `TaskStatusChangedEvent` (also carries `waitingCount`) |
 | `runner_state` | `RunnerStateChangedEvent` (`runnerId`, `state`, `currentTaskId`) |
-| `execution_capacity` | `RunnerObserver.capacityChanges` |
 | `project_status` | `ProjectStatusChangedEvent` |
 | `task_progress` | `TaskProgressTracker` |
-| `task_event` | `TaskEventCreatedEvent`, with compact icon/text for the dashboard |
+| `task_event` | `TaskEventCreatedEvent`, with compact icon/text fields |
 | `turn_wait_state` | `TurnWaitStateChangedEvent` (waiting or stuck, reason, can-cancel) |
-| `workflow_sidebar_update` | `WorkflowRunStatusChangedEvent`, `WorkflowStepCompletedEvent` |
+| `workflow_sidebar_update` | `WorkflowRunStatusChangedEvent` (`runId`, `newStatus`, `waitingCount`); the name predates the Work group, and the runs list refreshes on it |
 
 `task_progress` snapshots are throttled to one per second per task. `TaskProgressTracker` internals are in [Task & Execution Architecture](task-execution-architecture.md) § 7 (Task Events and Live Progress).
 

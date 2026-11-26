@@ -940,8 +940,8 @@ A run started anywhere else (the web form, the API, the CLI, a schedule) posts t
 The awaiting-approval post of a run on Google Chat or Slack carries **Approve** and **Reject** buttons. Approve resumes
 the run; Reject cancels it, with no feedback (use the run page or API to cancel with feedback). A gate that names a `revise` step (see [Request changes](#request-changes)) adds a third button, **Request changes**: on Slack it opens a modal and on Google Chat a dialog with a feedback field, and only an admin sender gets the form. Only a sender listed
 under `governance.admin_senders` can resolve an approval; anyone else is told so (as an ephemeral reply on Slack, in the click response on Google Chat) and the buttons stay. An
-empty `admin_senders` list makes every sender an admin, which in a group channel means every member can approve or
-reject runs, so list the approvers before you rely on buttons in a shared space. See
+empty `admin_senders` list lets every sender resolve an approval (recorded as `channel`, not `admin`), which in a group
+channel means every member can approve or reject runs, so list the approvers before you rely on buttons in a shared space. See
 [Governance](governance.md#admin-senders). Each button works once: after a resolution, from any surface, the post is
 edited to say who resolved it and when ("Approved by Ana at 14:05 UTC"), and a run that ends with the approval
 unresolved (an approval timeout) edits it to "No longer pending". WhatsApp and Signal posts have no buttons.
@@ -956,6 +956,17 @@ Every resolution from a button, a tool or the web is written to the audit log (g
 ### Request changes
 
 Where a gate names a `revise` step, a reviewer who finds the plan weak can ask for changes instead of rejecting the run: the run goes back to that step with the feedback, runs the steps after it, and pauses at the same gate again, up to the gate's `maxRevisions` (default 3). Every step completed before the `revise` step is kept. The run page shows a feedback field beside Approve and Reject; Slack opens a modal and Google Chat a dialog from the post's **Request changes** button; WhatsApp and Signal use the `workflow_request_changes` tool; `POST /api/workflows/runs/<id>/request-changes` takes `{"feedback": "..."}`. At the limit the post and the page say so and offer only Approve and Reject. To review the built-in plan before any story starts, run `implement-prd` with `PLAN_REVIEW=true` (see [`approval` Steps](workflows-reference.md#approval-steps) for the YAML).
+
+Every round of a gate is kept. Each approve, reject and request for changes is stored as one
+[review feedback](tasks.md#review-feedback) row with who resolved it, the run, the step, the gate's revision round and
+the trimmed feedback, whether it came from the run page, the API, the CLI, a chat button or an agent tool. A
+resolution from the run page, the HTTP API or the connected CLI records resolver `admin` with surface `web`. A Slack or
+Google Chat button records its channel and sender, as `admin` when a non-empty `governance.admin_senders` lists the
+sender and as `channel` otherwise. `workflow_resume`, `workflow_cancel` and `workflow_request_changes` record an
+`agent` row with the chat turn's channel and sender, and a `workflow.approvals` policy approval (`auto`) records
+`system`. An approval timeout and a standalone (`--standalone`) run keep none. `<step>.approval.feedback` holds only the
+latest round, so read every round with `dartclaw feedback list --run <id>`. The row is written with the gate's update:
+if it cannot be written, the resolution does not take effect and the gate stays pending with its timeout.
 
 ### Web launch forms
 
@@ -1085,7 +1096,22 @@ Role usage:
 
 ### Improvement Proposals
 
-Start one run per project, optionally over a time range:
+The improvement workflow reads two kinds of signal for one project. The first is
+[review feedback](tasks.md#review-feedback) of resolver kind `admin`: reviews and gate rounds from the web UI, the CLI,
+the HTTP API, and channel senders listed in a non-empty `governance.admin_senders`. The second is host-recorded
+failures (failed runs and steps, task errors, task retries), each by its kind, run, step and time, never its
+error text. It never reads chat feedback from other senders or an `agent` row, so what an agent wrote through its own tools
+never feeds a proposal. A pattern becomes a proposal only when at least 3 distinct runs cite it, and each proposal
+becomes one of three outcomes: a pull request, an issue draft or a patch draft. You resolve them in the improvement
+inbox ([Resolving improvement proposals](#resolving-improvement-proposals)). To see whether a merged change helped,
+compare interventions and tokens before and after the merge with `dartclaw metrics` over two ranges:
+
+```bash
+dartclaw metrics --project acme --since 2026-10-01T00:00:00Z --until 2026-11-01T00:00:00Z
+dartclaw metrics --project acme --since 2026-11-01T00:00:00Z
+```
+
+Start one run per project by hand, optionally over a time range; nothing in DartClaw starts it for you:
 
 ```bash
 dartclaw workflow run propose-improvements --var PROJECT=acme

@@ -1,3 +1,5 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show ProposalTargetKind;
+
 import 'workflow_definition.dart' show OutputConfig, OutputFormat;
 
 import 'output_resolver.dart';
@@ -95,7 +97,7 @@ OutputResolver _withSchemaKey(OutputResolver resolver, String fieldName) {
 }
 
 /// Built-in schema preset declarations.
-const schemaPresetValues = [
+final schemaPresetValues = [
   verdictPreset,
   storySpecsPreset,
   nonNegativeIntegerPreset,
@@ -239,8 +241,9 @@ const reviewReportPathPreset = SchemaPreset(
 
 /// Proposals the host reads at run completion: a step declaring this preset binds read-only to the workflow project,
 /// and the run hands its value to the host's improvement intake. Consumed by the host like [verdictPreset], so it is a
-/// preset rather than an inline schema.
-const improvementProposalsPreset = SchemaPreset(
+/// preset rather than an inline schema. Its target kinds are the proposal record's own, so the engine names no
+/// framework (ADR-041).
+final improvementProposalsPreset = SchemaPreset(
   name: 'improvement_proposals',
   format: OutputFormat.json,
   defaultResolver: InlineOutput(schemaKey: 'improvement_proposals'),
@@ -273,12 +276,12 @@ const improvementProposalsPreset = SchemaPreset(
               'properties': {
                 'kind': {
                   'type': 'string',
-                  'enum': ['project_file', 'andthen_skill'],
-                  'description': 'project_file for a file in the project; andthen_skill for an installed skill.',
+                  'enum': [for (final kind in ProposalTargetKind.values) kind.wireName],
+                  'description': 'project_file for a file in the project; the other kind for an installed skill.',
                 },
                 'value': {
                   'type': 'string',
-                  'description': 'The project-relative POSIX path, or the skill name such as andthen:plan.',
+                  'description': 'The project-relative POSIX path, or the skill\'s `<plugin>:<name>` reference.',
                 },
               },
             },

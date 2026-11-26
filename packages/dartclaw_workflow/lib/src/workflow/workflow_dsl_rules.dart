@@ -338,5 +338,5 @@ abstract final class WorkflowDslRules {
     WorkflowRequiredOutputRule('gating_findings_count', OutputFormat.json, 'gating_findings_count'),
   ];
 
-  static const outputShorthandValues = [...OutputFormat.values, ...schemaPresetValues];
+  static final outputShorthandValues = [...OutputFormat.values, ...schemaPresetValues];
 }

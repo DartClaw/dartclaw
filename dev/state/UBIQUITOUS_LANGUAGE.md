@@ -150,13 +150,13 @@ Owned by [task-execution-architecture.md](../architecture/task-execution-archite
 | Task Project ID | Persisted `Task.projectId` naming the project checkout a task runs against, set directly by a standalone task and derived from the workflow's project binding otherwise | task project, project field, repoId |
 | Task Executor | Orchestrates lifecycle: dequeue, acquire worker, execute turn, cleanup, notify | task runner |
 | Task Service | CRUD service with atomic status transitions and optimistic locking | task manager, task repository |
-| Worktree | Isolated git worktree for a task with `needsWorktree: true`, at `<workspaceDir>/.dartclaw/worktrees/<taskId>/`, keyed by task UUID (a workflow-owned worktree by `wf-<token>`, a hash of the run id, plus `-map-<i>` per map item) | sandbox directory, work directory |
+| Worktree | Isolated git worktree for a task with `needsWorktree: true`, under `<workspaceDir>/.dartclaw/worktrees/`, keyed by task UUID or, for a workflow-owned one, `wf-<token>` | sandbox directory, work directory |
 | Diff | Computed difference between a worktree and the main branch (`DiffGenerator` → `DiffResult`) | file changes, patch |
 | Merge | Applying worktree changes to the project base branch (`MergeExecutor` → `MergeSuccess` or `MergeConflict`), distinct from workflow Promotion | git merge, integration |
 | Task Review | A lifecycle decision applied through the task UI, HTTP API, or `task_review` tool to a task identified by its full ID | review action, review decision |
-| Review Feedback | One append-only `review_feedback` row recording a review round: a Task Review's resolution (`accept`, `reject`, `push_back`) or a gate's (`approved`, `rejected`, `changes_requested`), its comment, resolver kind (`admin`, `channel`, `agent`, `mcp`, `system`, `unknown`), surface and time, committed with the status change it records | review log, review history, feedback event |
+| Review Feedback | One append-only `review_feedback` row per round of a Task Review or approval gate: resolution, comment, resolver kind, surface and time, committed with the status change | review log, review history, feedback event |
 | Scheduled Job | Recurring or one-shot job definition (`ScheduledJob`: id, schedule type, delivery mode, `ScheduledJobType` `prompt`, `task` or `shell`), the scheduling entity rather than a `Task` | cron job, trigger, timer |
-| Prompt-Job Run | One `prompt_job_runs` record per fire of a prompt Scheduled Job that had a prompt to run, retries included: job id, start, end, status (`running`, `completed`, `failed`), the last attempt's session and error, and token totals; a record a stopped server left `running` reads `failed` | cron run, job execution, fire log |
+| Prompt-Job Run | One `prompt_job_runs` record per fire of a prompt Scheduled Job, retries included: job id, start, end, status, the last attempt's error and token totals | cron run, job execution, fire log |
 | Schedule Type | The three schedule kinds a Scheduled Job can carry: `cron`, `interval`, `once` | frequency, recurrence, trigger type |
 | Cron Expression | Parsed 5-field `minute hour dom month dow` expression with `*`, ranges, lists and steps, driving next-fire computation for `ScheduleType.cron` | cron string, cron schedule |
 | Delivery Mode | How a finished Scheduled Job's result reaches the operator: `announce` (broadcast plus DM targets), `webhook` (HTTP POST), `none` | notification type, output mode |
@@ -196,7 +196,7 @@ Owned by [workflow-architecture.md](../architecture/workflow-architecture.md) (A
 | Workflow Run Artifact | Persistent, post-hoc queryable record of a workflow run event (outcome, inputs/outputs, metadata), such as a per-step output or a Resolution Attempt record | run artifact, structured artifact |
 | Run Origin | Where a Task or Workflow Run was started (`RunOrigin`), set by the host once: a `surface` (incl. `mcp`, `unknown`), chat channel fields, and a run's starter | run source, trigger, creator, task origin |
 | Approval Interaction | The durable single-use `WorkflowApprovalInteraction` binding one chat post, step and nonce so that post can resolve one pending approval | approval button, approval token, approval callback |
-| Improvement Proposal | One `improvement_proposals` record the host's intake raised for a project once a pattern (name plus target: a project file or an AndThen skill) has at least 3 distinct cited runs, all taken from the signals supplied to the citing run, with a workflow run's child tasks counting as it: problem, fix, cited runs, state (`open`, `approved`, `rejected`), kind once published (`pull_request`, `issue_draft`, `patch_draft`); a pattern under 3 is a held-back pattern | improvement suggestion, recommendation, proposed fix |
+| Improvement Proposal | One `improvement_proposals` record the host's intake raises once a pattern has 3 distinct cited runs: problem, fix, target, cited runs, state and published kind | improvement suggestion, recommendation, proposed fix |
 
 ## Knowledge & Memory
 
@@ -324,8 +324,10 @@ Owned by [observability-operations-architecture.md](../architecture/observabilit
 | Project | Project Registry | `Project` – the git checkout record and its clone lifecycle | Workflow Orchestration | `WorkflowDefinition.project` – the authoring field binding steps to a checkout |
 | Tool | Tool Surface | An MCP tool published to provider binaries or consumed from an external server | Provider Mediation | A Canonical Tool Taxonomy name (`shell`, `file_read`, …) |
 | Drain | Workflow Orchestration | Cancelling and re-queueing in-flight foreach iterations on Serialize-remaining | Runtime Governance | `/resume (drain queue)` – replaying the paused message queue |
+| Waiting on you | Conversation & Session | A chat with an Attention Event blocked on the owner, counted by the "N chats waiting on you" button | Task & Review | A task in review or a workflow run awaiting approval, counted by the Work group and a runs list filter |
 
 ## Changelog
+- 2026-11-26: Added the 0.29 terms Review Feedback, Prompt-Job Run and Improvement Proposal and the Overloaded Terms row Waiting on you; cut those rows and Worktree to under 200 characters.
 - 2026-11-26: Run Origin covers tasks as well as runs (`RunOrigin`), with the `mcp` surface and a run's starter; Sender Attribution names it.
 - 2026-10-16: Cut every row to one sentence under 200 characters, moved mechanism to the owning docs each section now names, and corrected Memory Role, Memory Provenance, Default Branch, Parallel Group, Loop Escalation, Resolution Verification, Story Branch and Integration Branch against the code.
 - 2026-10-07: Added Run Origin, Run Thread, Threaded Channel and Approval Interaction; Channel and Thread name Slack.

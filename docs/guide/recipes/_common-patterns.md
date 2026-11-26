@@ -209,7 +209,7 @@ Once your assistant is running, use these built-in tools to verify it's working:
 
 - **Health Dashboard** (`/health-dashboard`) -- server uptime, guard audit log (recent blocks), system status. Check here first if something seems wrong
 - **Memory Dashboard** (`/memory`) -- canonical role counts, bounded prompt-index usage, observation coverage, and search index status. Use it to verify journal observations and curated topic entries without treating the index file as the data body
-- **Task Dashboard** (`/tasks`) -- active and completed tasks, review queue. Shows task execution status if you're using the task system
+- **Runs** (`/runs`) -- tasks, workflow runs and scheduled runs in one list, with what waits on your review first. Shows task execution status if you're using the task system
 - **Settings** (`/settings`) -- channel connection status, guard configuration, scheduling job list. Verify channels are connected and jobs are registered
 
 ### Logs
@@ -234,7 +234,7 @@ The runner metrics API shows per-runner activity:
 - `GET /api/runners` -- list all runners with status (idle/busy) and turn counts
 - `GET /api/runners/<id>` -- detailed metrics for a specific runner
 
-The `/tasks` page shows a harness overview section with real-time runner status.
+`dartclaw runners list` (and `dartclaw runners show <id>`) prints the same runner status in a terminal.
 
 ### Periodic health check
 

@@ -6,7 +6,7 @@ integrate them. This document owns context **ids**, used by architecture/domain 
 [System Architecture](system-architecture.md); this map says where each context lives, not how packages depend on each
 other.
 
-**Current through**: 0.28.2
+**Current through**: 0.29.0
 
 > **Contexts are linguistic boundaries, not packages.** DartClaw has 14 packages, one app and 15 contexts, mapped
 > many-to-many. `dartclaw_runtime` alone hosts eight contexts, while `dartclaw_core` hosts runtime fragments and the
@@ -115,7 +115,7 @@ with notes.
 | `conversation-session` | `operator-interface` | **Published Language** | Revisioned conversation snapshots, history records, inbox entries, attention events and command availability are server-owned projections consumed by web clients |
 | `knowledge-memory` | `conversation-session` | **Open Host Service** | Named-agent sessions use their pinned principal for ordinary memory and search; `context_research` is the explicit owner-knowledge grant |
 | `task-review` | `channel-integration` | **Customer/Supplier** | Task lifecycle notifications return through channel delivery; `ChannelTaskBridge` owns only deterministic inbound routing |
-| `task-review` | `workflow-orchestration` | **Customer/Supplier** | Workflow steps create tasks carrying engine-computed execution declarations; the authored step type stays on workflow execution metadata (ADR-023, ADR-024) |
+| `task-review` | `workflow-orchestration` | **Customer/Supplier** | Workflow steps create tasks carrying engine-computed execution declarations; the authored step type stays on workflow execution metadata (ADR-023, ADR-024). Approval gates record their rounds through task-review's one Review Feedback writer, and the improvement workflow reads that record only through `improvement_signals` |
 | `workflow-orchestration` | `operator-interface` | **Open Host Service** | Inverted: the engine publishes `WorkflowGitPort` / `WorkflowTurnAdapter`; server and CLI adapt to them (ADR-034) |
 | `project-registry` | `task-review` | **Open Host Service** | `Task.projectId` is the consumer-side name |
 | `project-registry` | `workflow-orchestration` | **Open Host Service** | `WorkflowDefinition.project` is the second consumer-side name for the same upstream, deliberately a distinct term |
@@ -157,10 +157,10 @@ carries the full disambiguation.
 | `guarding-audit` | **Audit** (guard evidence vs. observability trace), Guard Verdict, egress guard, Tool Approval Request |
 | `turn-orchestration` | **Turn**, **Worker**, **Context** (context window vs. Workflow Context vs. Context Engine), Execution Lease, Execution Fingerprint, Logical Agent |
 | `runtime-governance` | **Budget** (governance daily tokens vs. workflow step budget), Emergency Control, Loop Detector |
-| `conversation-session` | **Session** (record vs. platform chat thread), Session Key, Session Scope, Cursor, Workspace Binding, Conversation Attempt, Effective Context, Attention Event, Action Availability, Temporary Conversation |
+| `conversation-session` | **Session** (record vs. platform chat thread), **Waiting on you** (chats vs. work), Session Key, Session Scope, Cursor, Workspace Binding, Conversation Attempt, Effective Context, Attention Event, Action Availability, Temporary Conversation |
 | `channel-integration` | **Thread** (platform thread vs. Dart threading), **Message** (channel DTO vs. persisted record), Thread Binding, Sender Attribution |
-| `task-review` | **Merge** (task-to-main vs. workflow Promotion), Worktree, Task Project ID, Scheduled Job (not a Task) |
-| `workflow-orchestration` | **Context**, **Drain**, **Project** (Workflow Project vs. Task Project ID), Promotion Conflict, Serialize-remaining |
+| `task-review` | **Merge** (task-to-main vs. workflow Promotion), **Waiting on you** (work vs. chats), Worktree, Task Project ID, Scheduled Job (not a Task), Review Feedback (written by tasks and gates alike) |
+| `workflow-orchestration` | **Context**, **Drain**, **Project** (Workflow Project vs. Task Project ID), Promotion Conflict, Serialize-remaining, Run Origin (tasks and runs alike) |
 | `knowledge-memory` | **Context Engine** (synthesis layer, explicitly not the turn context assembler), Canonical Memory Entry, Memory Locator, Search Index, citation packet |
 | `tool-surface` | **Tool** (MCP tool vs. canonical taxonomy name), outbound MCP client, `surface_tools` |
 | `project-registry` | **Project**: three distinct senses across contexts, separated in the glossary |

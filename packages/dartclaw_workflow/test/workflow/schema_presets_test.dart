@@ -1,3 +1,4 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show ProposalTargetKind;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:test/test.dart';
 
@@ -521,6 +522,14 @@ void main() {
         isEmpty,
       );
       expect(validator.validate({'proposals': <Object?>[]}, schema), isEmpty);
+    });
+
+    test('offers exactly the target kinds the proposal record stores', () {
+      final target =
+          (((schema['properties'] as Map)['proposals'] as Map)['items'] as Map)['properties']['target'] as Map;
+      expect((target['properties'] as Map)['kind']['enum'], [
+        for (final kind in ProposalTargetKind.values) kind.wireName,
+      ]);
     });
 
     test('rejects a proposal with no target, and an unknown target kind', () {

@@ -201,7 +201,7 @@ choice. Keep the room informed about what you are changing and what needs human 
 2. Invite participants to the Space and explain that the room shares one agent session.
 3. Confirm the facilitator is listed in `governance.admin_senders`.
 4. Ask the agent to list available workflows and tasks. Confirm its tool results appear in the room.
-5. Make one disposable task request and verify it appears on `/tasks` before beginning the session.
+5. Make one disposable task request and verify it appears on the runs list (`/runs`) before beginning the session.
 
 ### Running the session
 

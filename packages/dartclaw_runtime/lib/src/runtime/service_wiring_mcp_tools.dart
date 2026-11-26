@@ -46,6 +46,10 @@ Future<OutboundMcpPool?> _registerMcpTools(
   // Registered whatever the store, as the binding tools are: the standalone file store has no feedback record, and
   // the tool reports that at call time.
   server.registerTool(FeedbackListTool(feedback: storage.reviewFeedbackRepository));
+  // Registered whatever the store, like feedback_list: without the PostgreSQL proposal record it answers
+  // improvement_not_enabled at call time.
+  final improvement = ImprovementWiring.of(storage);
+  server.registerTool(ImprovementSignalsTool(signals: improvement.signals, proposals: improvement.proposals));
   // Orchestration and content tools. They take no session, channel or caller
   // argument, which is what makes them answer the same way to a chat turn and a
   // cron turn — and is why a containerized lane reaches exactly what the host

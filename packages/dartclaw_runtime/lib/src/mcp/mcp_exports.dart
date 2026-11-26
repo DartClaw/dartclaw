@@ -57,3 +57,4 @@ export 'wiki_write_tool.dart' show WikiWriteTool, wikiWritePrincipal;
 export 'workflow_run_control_tools.dart'
     show WorkflowCancelTool, WorkflowRequestChangesTool, WorkflowResumeTool, WorkflowStatusTool;
 export 'workflow_tools.dart' show WorkflowListTool, WorkflowRunTool;
+export 'improvement_signals_tool.dart' show ImprovementSignalsTool;

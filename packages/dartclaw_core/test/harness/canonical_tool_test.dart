@@ -20,6 +20,7 @@ void main() {
       expect(CanonicalTool.taskList.stableName, 'task_list');
       expect(CanonicalTool.reviewList.stableName, 'review_list');
       expect(CanonicalTool.feedbackList.stableName, 'feedback_list');
+      expect(CanonicalTool.improvementSignals.stableName, 'improvement_signals');
       expect(CanonicalTool.taskBind.stableName, 'task_bind');
       expect(CanonicalTool.taskUnbind.stableName, 'task_unbind');
       expect(CanonicalTool.workflowResume.stableName, 'workflow_resume');
@@ -48,6 +49,7 @@ void main() {
       expect(CanonicalTool.fromName('task_list'), CanonicalTool.taskList);
       expect(CanonicalTool.fromName('review_list'), CanonicalTool.reviewList);
       expect(CanonicalTool.fromName('feedback_list'), CanonicalTool.feedbackList);
+      expect(CanonicalTool.fromName('improvement_signals'), CanonicalTool.improvementSignals);
       expect(CanonicalTool.fromName('task_bind'), CanonicalTool.taskBind);
       expect(CanonicalTool.fromName('task_unbind'), CanonicalTool.taskUnbind);
       expect(CanonicalTool.fromName('workflow_resume'), CanonicalTool.workflowResume);

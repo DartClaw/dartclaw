@@ -211,6 +211,7 @@ endpoint is in [Control Protocol](control-protocol.md). Tools are registered at 
 | Agents | `sessions_spawn`, `sessions_send` |
 | Tasks | `task_create`, `task_list`, `review_list`, `task_review`, `task_bind`, `task_unbind`, `feedback_list` |
 | Workflows | `workflow_run`, `workflow_list`, `workflow_status`, `workflow_resume`, `workflow_cancel`, `workflow_request_changes` |
+| Improvement | `improvement_signals`: the calling run's project's `admin` feedback and host-recorded failures, under a fixed filter |
 | Scheduling and media | `schedule_upsert`, `schedule_list`, `attach_media` |
 | Web | `web_fetch`; `brave_search` and `tavily_search` when that provider is enabled with an API key |
 | Onboarding | `onboarding_complete`, registered only while `ONBOARDING.md` exists |

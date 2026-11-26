@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 944" width="1000" height="944" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1094" width="1000" height="1094" role="img" aria-labelledby="title desc">
   <title id="title">Entities and reference enforcement</title>
-  <desc id="desc">Entity map of the task, execution, workflow, review feedback, prompt-job run and session records. Arrows point from the referencing row to the row it names. Four references are PostgreSQL foreign keys: tasks to agent_executions, workflow_step_executions to tasks and to agent_executions, and task_artifacts to tasks. Every other reference, including those into the session files and projects.json, is an unconstrained string id.</desc>
+  <desc id="desc">Entity map of the task, execution, workflow, review feedback, prompt-job run, improvement proposal and session records. Arrows point from the referencing row to the row it names. Four references are PostgreSQL foreign keys: tasks to agent_executions, workflow_step_executions to tasks and to agent_executions, and task_artifacts to tasks. Every other reference, including those into the session files and projects.json, is an unconstrained string id.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -84,19 +84,19 @@
     <marker id="ah-hi" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ah-hi" d="M0,0 L10,5 L0,10 z"/></marker>
   </defs>
 
-  <rect class="bg" width="1000" height="944"/>
+  <rect class="bg" width="1000" height="1094"/>
   <!-- Details panel: painted first so node details (.d) draw on top -->
-  <rect class="panel" x="16" y="848" width="968" height="80" rx="12"/>
-  <text class="panel-kick" x="36" y="872">DETAILS</text>
-  <g class="d0"><text class="p1" x="36" y="896">Hover an entity for its key fields and what a reference to it does on delete; its edges light up. Click it to open its section.</text><text class="p2" x="36" y="916">Inside a rendered document this image is static. Click it to open the interactive SVG.</text></g>
+  <rect class="panel" x="16" y="998" width="968" height="80" rx="12"/>
+  <text class="panel-kick" x="36" y="1022">DETAILS</text>
+  <g class="d0"><text class="p1" x="36" y="1046">Hover an entity for its key fields and what a reference to it does on delete; its edges light up. Click it to open its section.</text><text class="p2" x="36" y="1066">Inside a rendered document this image is static. Click it to open the interactive SVG.</text></g>
 
   <text class="kick" x="24" y="32">ENTITY MAP · PostgreSQL TABLES AND FILE STORES</text>
   <text class="title" x="24" y="58">Entities and reference enforcement</text>
   <text class="lede" x="24" y="80">Only four references are enforced foreign keys; every dashed edge is a string id that can dangle.</text>
 
   <g class="k-neu"><rect class="band" x="16" y="228" width="220" height="320" rx="14"/><text class="kick" x="32" y="250">FILES · UNDER &lt;data_dir&gt;</text></g>
-  <g class="k-store"><rect class="band" x="252" y="116" width="732" height="690" rx="14"/><text class="kick" x="268" y="138">POSTGRESQL · TABLES</text></g>
-  <text class="lg" x="700" y="832" text-anchor="start">N:1 reads many rows to one; 0..1 is a nullable column</text>
+  <g class="k-store"><rect class="band" x="252" y="116" width="732" height="840" rx="14"/><text class="kick" x="268" y="138">POSTGRESQL · TABLES</text></g>
+  <text class="lg" x="700" y="982" text-anchor="start">N:1 reads many rows to one; 0..1 is a nullable column</text>
 
   <g class="edges">
     <g class="e  f-artifacts t-tasks"><path d="M465,222 V260"/><text class="el" x="473" y="238" text-anchor="start">task_id · N:1</text><text class="el" x="473" y="251" text-anchor="start">FK · CASCADE</text></g>
@@ -117,7 +117,7 @@
     <text class="name mono-name" x="352" y="173">task_artifacts</text>
     <text class="mono" x="352" y="191">id · name · kind · path</text>
     <text class="mono" x="352" y="207">task_id</text>
-    <g class="d"><text class="p1" x="36" y="896"><tspan class="b">task_artifacts</tspan> · artifact record: kind is diff, document, data, branch or pr; path is an absolute file or a URL or branch name</text><text class="p2" x="36" y="916">Rows cascade with the task; the files under tasks/&lt;taskId&gt;/artifacts/ do not, so artifact retention can no longer reach a deleted task.</text></g>
+    <g class="d"><text class="p1" x="36" y="1046"><tspan class="b">task_artifacts</tspan> · artifact record: kind is diff, document, data, branch or pr; path is an absolute file or a URL or branch name</text><text class="p2" x="36" y="1066">Rows cascade with the task; the files under tasks/&lt;taskId&gt;/artifacts/ do not, so artifact retention can no longer reach a deleted task.</text></g>
   </g></a>
   <a href="../data-model.md#34-tables"><g class="n tint k-store" id="goals">
     <rect class="box" x="720" y="150" width="250" height="72" rx="9"/>
@@ -125,7 +125,7 @@
     <text class="name mono-name" x="732" y="173">goals</text>
     <text class="mono" x="732" y="191">id · title · mission</text>
     <text class="mono" x="732" y="207">parent_goal_id · max_tokens</text>
-    <g class="d"><text class="p1" x="36" y="896"><tspan class="b">goals</tspan> · parent_goal_id is a soft id, and GoalService allows two levels</text><text class="p2" x="36" y="916">Deleting a goal leaves the tasks that name it; goal lookups then return null.</text></g>
+    <g class="d"><text class="p1" x="36" y="1046"><tspan class="b">goals</tspan> · parent_goal_id is a soft id, and GoalService allows two levels</text><text class="p2" x="36" y="1066">Deleting a goal leaves the tasks that name it; goal lookups then return null.</text></g>
   </g></a>
   <a href="../data-model.md#34-tables"><g class="n solid k-store" id="tasks">
     <rect class="box" x="340" y="262" width="250" height="122" rx="9"/>
@@ -136,7 +136,7 @@
     <text class="mono" x="352" y="335">goal_id · project_id</text>
     <text class="mono" x="352" y="351">config_json · worktree_json</text>
     <g class="chip k-store"><rect x="352" y="360" width="150" height="16" rx="8"/><text x="359" y="372">→ workflow_runs · soft</text></g>
-    <g class="d"><text class="p1" x="36" y="896"><tspan class="b">tasks</tspan> · lifecycle record; version increments on every update and update matches on (id, version)</text><text class="p2" x="36" y="916">updateIfStatus also matches the expected status and returns false on a lost race; no row locks. A task reaches its session only via its execution.</text></g>
+    <g class="d"><text class="p1" x="36" y="1046"><tspan class="b">tasks</tspan> · lifecycle record; version increments on every update and update matches on (id, version)</text><text class="p2" x="36" y="1066">updateIfStatus also matches the expected status and returns false on a lost race; no row locks. A task reaches its session only via its execution.</text></g>
   </g></a>
   <a href="../data-model.md#34-tables"><g class="n tint k-store" id="wfstep">
     <rect class="box" x="720" y="262" width="250" height="100" rx="9"/>
@@ -146,7 +146,7 @@
     <text class="mono" x="732" y="319">agent_execution_id  FK</text>
     <text class="mono" x="732" y="335">workflow_run_id · step_index</text>
     <text class="mono" x="732" y="351">step_id · structured_output_json</text>
-    <g class="d"><text class="p1" x="36" y="896"><tspan class="b">workflow_step_executions</tspan> · workflow-only metadata of a step task, one row per task (primary key task_id)</text><text class="p2" x="36" y="916">Two enforced foreign keys; workflow_run_id is a soft id. Deleting a terminal task removes this row but leaves the AgentExecution it points at.</text></g>
+    <g class="d"><text class="p1" x="36" y="1046"><tspan class="b">workflow_step_executions</tspan> · workflow-only metadata of a step task, one row per task (primary key task_id)</text><text class="p2" x="36" y="1066">Two enforced foreign keys; workflow_run_id is a soft id. Deleting a terminal task removes this row but leaves the AgentExecution it points at.</text></g>
   </g></a>
   <a href="../data-model.md#34-tables"><g class="n tint k-store" id="agent">
     <rect class="box" x="340" y="424" width="250" height="100" rx="9"/>
@@ -156,7 +156,7 @@
     <text class="mono" x="352" y="481">workspace_dir · container_json</text>
     <text class="mono" x="352" y="497">budget_tokens · started_at</text>
     <text class="mono" x="352" y="513">session_id</text>
-    <g class="d"><text class="p1" x="36" y="896"><tspan class="b">agent_executions</tspan> · the runtime primitive under both tasks and workflow steps</text><text class="p2" x="36" y="916">session_id is a soft id to a session directory and can dangle once the session is deleted; deleting a task does not delete this row.</text></g>
+    <g class="d"><text class="p1" x="36" y="1046"><tspan class="b">agent_executions</tspan> · the runtime primitive under both tasks and workflow steps</text><text class="p2" x="36" y="1066">session_id is a soft id to a session directory and can dangle once the session is deleted; deleting a task does not delete this row.</text></g>
   </g></a>
   <a href="../data-model.md#34-tables"><g class="n tint k-store" id="events">
     <rect class="box" x="340" y="564" width="250" height="96" rx="9"/>
@@ -165,7 +165,7 @@
     <text class="mono" x="352" y="605">task_events: task_id · kind</text>
     <text class="mono" x="352" y="621">turns: task_id · session_id</text>
     <g class="chip k-neu"><rect x="352" y="636" width="150" height="16" rx="8"/><text x="359" y="648">task_id → tasks · soft</text></g>
-    <g class="d"><text class="p1" x="36" y="896"><tspan class="b">task_events · turns</tspan> · task_events is the append-only timeline (awaited insert); turns holds one trace per task turn (fire-and-forget insert)</text><text class="p2" x="36" y="916">Neither has a foreign key, so rows survive deletion of the task or session. Both are unbounded: no retention policy applies.</text></g>
+    <g class="d"><text class="p1" x="36" y="1046"><tspan class="b">task_events · turns</tspan> · task_events is the append-only timeline (awaited insert); turns holds one trace per task turn (fire-and-forget insert)</text><text class="p2" x="36" y="1066">Neither has a foreign key, so rows survive deletion of the task or session. Both are unbounded: no retention policy applies.</text></g>
   </g></a>
   <a href="../data-model.md#34-tables"><g class="n tint k-store" id="wfruns">
     <rect class="box" x="720" y="564" width="250" height="88" rx="9"/>
@@ -174,7 +174,7 @@
     <text class="mono" x="732" y="605">id · definition_name · status</text>
     <text class="mono" x="732" y="621">definition_json (snapshot)</text>
     <text class="mono" x="732" y="637">context_json · origin_json</text>
-    <g class="d"><text class="p1" x="36" y="896"><tspan class="b">workflow_runs</tspan> · definition_json is the definition snapshot taken at start; context_json is the status and context snapshot</text><text class="p2" x="36" y="916">The full WorkflowContext is also written to workflows/runs/&lt;runId&gt;/context.json. origin_json is written once by insert and never updated.</text></g>
+    <g class="d"><text class="p1" x="36" y="1046"><tspan class="b">workflow_runs</tspan> · definition_json is the definition snapshot taken at start; context_json is the status and context snapshot</text><text class="p2" x="36" y="1066">The full WorkflowContext is also written to workflows/runs/&lt;runId&gt;/context.json. origin_json is written once by insert and never updated.</text></g>
   </g></a>
   <a href="../data-model.md#34-tables"><g class="n tint k-store" id="feedback">
     <rect class="box" x="720" y="692" width="250" height="96" rx="9"/>
@@ -183,7 +183,7 @@
     <text class="mono" x="732" y="733">id · resolution · text</text>
     <text class="mono" x="732" y="749">resolver_kind · surface</text>
     <g class="chip k-neu"><rect x="732" y="764" width="150" height="16" rx="8"/><text x="739" y="776">task_id → tasks · soft</text></g>
-    <g class="d"><text class="p1" x="36" y="896"><tspan class="b">review_feedback</tspan> · one append-only row per task review or gate resolution, committed with the status change it records</text><text class="p2" x="36" y="916">No foreign key and nothing updates or deletes a row, so feedback survives deletion of its task or run. Unbounded, like task_events.</text></g>
+    <g class="d"><text class="p1" x="36" y="1046"><tspan class="b">review_feedback</tspan> · one append-only row per task review or gate resolution, committed with the status change it records</text><text class="p2" x="36" y="1066">No foreign key and nothing updates or deletes a row, so feedback survives deletion of its task or run. Unbounded, like task_events.</text></g>
   </g></a>
   <a href="../data-model.md#34-tables"><g class="n tint k-store" id="jobruns">
     <rect class="box" x="340" y="692" width="250" height="96" rx="9"/>
@@ -192,7 +192,17 @@
     <text class="mono" x="352" y="733">id · job_id · status · error</text>
     <text class="mono" x="352" y="749">started_at · ended_at · tokens</text>
     <g class="chip k-neu"><rect x="352" y="764" width="186" height="16" rx="8"/><text x="359" y="776">session_id → sessions · soft</text></g>
-    <g class="d"><text class="p1" x="36" y="896"><tspan class="b">prompt_job_runs</tspan> · one record per scheduled prompt-job fire that had a prompt, retries included; ScheduleService is its only writer</text><text class="p2" x="36" y="916">No foreign key: session_id names a cron session pruning can remove. A record still running at serve start is marked failed. Unbounded.</text></g>
+    <g class="d"><text class="p1" x="36" y="1046"><tspan class="b">prompt_job_runs</tspan> · one record per scheduled prompt-job fire that had a prompt, retries included; ScheduleService is its only writer</text><text class="p2" x="36" y="1066">No foreign key: session_id names a cron session pruning can remove. A record still running at serve start is marked failed. Unbounded.</text></g>
+  </g></a>
+  <a href="../data-model.md#34-tables"><g class="n tint k-store" id="improvement">
+    <rect class="box" x="340" y="820" width="250" height="120" rx="9"/>
+    <line class="hr" x1="350" y1="850" x2="580" y2="850"/>
+    <text class="name mono-name" x="352" y="843">improvement_proposals</text>
+    <text class="mono" x="352" y="868">pattern · target · state · kind</text>
+    <text class="mono" x="352" y="884">+ improvement_held_patterns</text>
+    <text class="mono" x="352" y="900">+ improvement_signal_reads</text>
+    <g class="chip k-neu"><rect x="352" y="912" width="186" height="16" rx="8"/><text x="359" y="924">run ids → runs, tasks · soft</text></g>
+    <g class="d"><text class="p1" x="36" y="1046"><tspan class="b">improvement_*</tspan> · proposals raised from 3+ distinct runs, held-back patterns per project, each improvement run's supply</text><text class="p2" x="36" y="1066">No foreign key, so citations outlive deleted runs. The watermark is the latest completed supply's read_until.</text></g>
   </g></a>
   <a href="../data-model.md#instance-local-and-small-stores"><g class="n tint k-store" id="projects">
     <rect class="box" x="32" y="262" width="188" height="66" rx="9"/>
@@ -200,7 +210,7 @@
     <g class="badge"><rect x="170" y="273" width="40" height="16" rx="8"/><text x="190" y="285">FILE</text></g>
     <text class="sub" x="44" y="303">runtime-created only</text>
     <text class="sub" x="44" y="319">keyed by project id</text>
-    <g class="d"><text class="p1" x="36" y="896"><tspan class="b">projects.json</tspan> · runtime-created projects only, one object keyed by project id (atomicWriteJson of the full registry)</text><text class="p2" x="36" y="916">Config-defined projects and the implicit _local project are not persisted; a database-to-file reference cannot be a foreign key.</text></g>
+    <g class="d"><text class="p1" x="36" y="1046"><tspan class="b">projects.json</tspan> · runtime-created projects only, one object keyed by project id (atomicWriteJson of the full registry)</text><text class="p2" x="36" y="1066">Config-defined projects and the implicit _local project are not persisted; a database-to-file reference cannot be a foreign key.</text></g>
   </g></a>
   <a href="../data-model.md#sessions-and-messages"><g class="n tint k-store" id="sessions">
     <rect class="box" x="32" y="424" width="188" height="106" rx="9"/>
@@ -210,9 +220,9 @@
     <text class="mono" x="44" y="481">&lt;uuid&gt;/messages.ndjson</text>
     <text class="mono" x="44" y="497">&lt;uuid&gt;/conversation/</text>
     <text class="mono" x="44" y="513">&lt;uuid&gt;/attachments/</text>
-    <g class="d"><text class="p1" x="36" y="896"><tspan class="b">sessions/</tspan> · session record with nested conversationState, NDJSON transcript, attachments</text><text class="p2" x="36" y="916">Message append requires the directory to exist (checked in code). Protection of task sessions from pruning is by convention (SessionType.task).</text></g>
+    <g class="d"><text class="p1" x="36" y="1046"><tspan class="b">sessions/</tspan> · session record with nested conversationState, NDJSON transcript, attachments</text><text class="p2" x="36" y="1066">Message append requires the directory to exist (checked in code). Protection of task sessions from pruning is by convention (SessionType.task).</text></g>
   </g></a>
-  <g transform="translate(24,822)">
+  <g transform="translate(24,972)">
     <g class="tint k-store"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">table or file</text>
     <g class="solid k-store"><rect class="box" x="124.60000000000001" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="146.60000000000002" y="10">focal record</text>
     <g class="e "><path d="M243.0,6 H275.0"/></g><text class="lg" x="283.0" y="10">foreign key, enforced</text>

@@ -480,4 +480,8 @@ final class _RecordingTaskEventService implements TaskEventService {
     firstRunningCalls.add(taskIds.toList());
     return _inner.firstRunningTimes(taskIds);
   }
+
+  @override
+  Future<List<TaskEvent>> listByKind(TaskEventKind kind, {String? detailsContaining}) =>
+      _inner.listByKind(kind, detailsContaining: detailsContaining);
 }

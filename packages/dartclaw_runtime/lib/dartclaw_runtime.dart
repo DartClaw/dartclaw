@@ -61,3 +61,15 @@ export 'src/scheduling/scheduling_exports.dart';
 export 'src/session/session_exports.dart';
 export 'src/task/task_exports.dart';
 export 'src/ui_exports.dart';
+export 'src/improvement/improvement_intake.dart'
+    show
+        ImprovementIntake,
+        ImprovementIntakeReport,
+        ProposalCandidate,
+        ProposalDuplicate,
+        ProposalHeldBack,
+        ProposalOutcome,
+        ProposalRaised,
+        ProposalRefusal,
+        ProposalRefused;
+export 'src/improvement/improvement_signal_reader.dart' show ImprovementSignalBatch, ImprovementSignalReader;

@@ -66,6 +66,7 @@ import '../task/workflow_run_notification_subscriber.dart';
 import 'channel_agent_binding.dart';
 import 'channel_wiring.dart';
 import 'harness_wiring.dart';
+import 'improvement_wiring.dart';
 import 'scheduling_wiring.dart';
 import 'security_wiring.dart';
 import 'storage_wiring.dart';

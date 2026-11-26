@@ -6,6 +6,7 @@ import 'package:test/test.dart';
 
 import '../first_running_times_case.dart';
 import 'database_backend_contract.dart';
+import 'improvement_proposal_contract.dart';
 
 final _instant = DateTime.parse('2026-09-09T10:11:12.000Z');
 
@@ -752,6 +753,8 @@ void repositoryContractGroups(ContractBackend Function() current) {
       expect(await repository.list(const PromptJobRunFilter(), limit: 1000), hasLength(500));
     });
   });
+
+  improvementProposalContractGroup(current);
 }
 
 /// Every [PromptJobRun] field, so a comparison names the one that differs.

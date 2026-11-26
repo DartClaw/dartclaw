@@ -50,6 +50,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
   final events = TaskEventService(backend);
   final feedback = ReviewFeedbackRepository(backend);
   final promptJobRuns = PromptJobRunRepository(backend);
+  final proposals = ImprovementProposalRepository(backend);
   final turns = TurnTraceService(backend);
   final transactor = DatabaseExecutionRepositoryTransactor(backend);
 
@@ -293,6 +294,45 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
     }
   }
 
+  // Each proposal under its own fixed id and existence check. Inside the seed's transaction, so only
+  // `insertProposal`: the repository's resolving methods open a transaction of their own.
+  Future<void> insertImprovementProposals() async {
+    for (final fixture in _improvementProposals) {
+      if (await proposals.getProposal(fixture.id) != null) continue;
+      final createdAt = timestamp.subtract(fixture.ago);
+      DateTime? after(Duration? delay) => delay == null ? null : createdAt.add(delay);
+      await proposals.insertProposal(
+        ImprovementProposal(
+          id: fixture.id,
+          projectId: 'visual-demo',
+          runId: visualImprovementProposerRunId,
+          pattern: fixture.pattern,
+          problem: fixture.problem,
+          fix: fixture.fix,
+          target: fixture.target,
+          citedRuns: [
+            for (final (i, (id, kind)) in fixture.cited.indexed)
+              CitedRun(
+                id: id,
+                kind: kind,
+                signalAt: createdAt.subtract(Duration(hours: 3 - i)),
+              ),
+          ],
+          evidenceCount: fixture.cited.length,
+          kind: fixture.kind,
+          url: fixture.url,
+          draftBody: fixture.draftBody,
+          state: fixture.state,
+          remoteStatus: fixture.remoteStatus,
+          // Only a pull request's state is refreshed from GitHub.
+          stateRefreshedAt: fixture.kind == ImprovementProposalKind.pullRequest ? after(fixture.resolvedAfter) : null,
+          createdAt: createdAt,
+          resolvedAt: after(fixture.resolvedAfter),
+        ),
+      );
+    }
+  }
+
   // Rows on tasks that may predate them, so each has its own id and existence check rather than its task fixture's.
   Future<void> insertTurnsAndStatusEvents() async {
     final seeded = [
@@ -360,6 +400,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
         );
       }
     }
+    await insertImprovementProposals();
     await insertTurnsAndStatusEvents();
   });
 }
@@ -686,5 +727,90 @@ const List<_WorkflowFixture> _workflows = [
         createdBy: null,
       ),
     ],
+  ),
+];
+
+/// The improvement run every seeded proposal names as its proposer; the improvement workflow's fixture seeds its row.
+const visualImprovementProposerRunId = '77777777-7777-4777-8777-777777777777';
+
+typedef _ProposalFixture = ({
+  String id,
+  Duration ago,
+  String pattern,
+  String problem,
+  String fix,
+  ProposalTarget target,
+  List<(String, CitedRunKind)> cited,
+  ImprovementProposalKind kind,
+  String? url,
+  String? draftBody,
+  ImprovementProposalState state,
+  String? remoteStatus,
+  Duration? resolvedAfter,
+});
+
+/// One open issue draft, one approved merged pull request and one rejected patch draft for `visual-demo`, each citing
+/// three of the seeded runs.
+const List<_ProposalFixture> _improvementProposals = [
+  (
+    id: '7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a01',
+    ago: Duration(hours: 1),
+    pattern: 'plan approved without a migration story',
+    problem: 'Plans that change the schema reach approval with the migration folded into a feature story.',
+    fix: 'Ask the planner to split every schema change into its own migration story before the plan gate.',
+    target: ProposalTarget(kind: ProposalTargetKind.andthenSkill, value: 'andthen:plan'),
+    cited: [
+      ('66666666-6666-4666-8666-666666666666', CitedRunKind.workflow),
+      ('11111111-1111-4111-8111-111111111111', CitedRunKind.workflow),
+      ('87b864c0-8b04-4003-b189-03d0ea1781ad', CitedRunKind.task),
+    ],
+    kind: ImprovementProposalKind.issueDraft,
+    url: null,
+    draftBody:
+        '## Split schema changes into a migration story\n\nThree runs had their plan sent back for a migration '
+        'folded into a feature story. Ask `andthen:plan` to give each schema change its own story.',
+    state: ImprovementProposalState.open,
+    remoteStatus: null,
+    resolvedAfter: null,
+  ),
+  (
+    id: '7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a02',
+    ago: Duration(days: 2),
+    pattern: 'skills not read first',
+    problem: "The implementer starts editing before it reads the project's skills.",
+    fix: 'Open the implement skill with a step that reads `.agents/skills` before the first edit.',
+    target: ProposalTarget(kind: ProposalTargetKind.projectFile, value: '.agents/skills/implement/SKILL.md'),
+    cited: [
+      ('87b864c0-8b04-4003-b189-03d0ea1781ad', CitedRunKind.task),
+      ('22222222-2222-4222-8222-222222222222', CitedRunKind.workflow),
+      ('157dc0bb-7c00-4a3a-8d26-8a99d4b7aad6', CitedRunKind.task),
+    ],
+    kind: ImprovementProposalKind.pullRequest,
+    url: 'https://github.com/visual-demo/app/pull/42',
+    draftBody: null,
+    state: ImprovementProposalState.approved,
+    remoteStatus: 'merged',
+    resolvedAfter: Duration(hours: 20),
+  ),
+  (
+    id: '7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a03',
+    ago: Duration(days: 4),
+    pattern: 'review remediation on a dirty tree',
+    problem: 'Remediation steps fail when the working tree already holds conflicting changes.',
+    fix: 'Have the code-review workflow check the tree is clean before its remediate step.',
+    target: ProposalTarget(kind: ProposalTargetKind.projectFile, value: 'workflows/code-review.yaml'),
+    cited: [
+      ('33333333-3333-4333-8333-333333333333', CitedRunKind.workflow),
+      ('35deacb6-7c33-47db-8dc6-4bf1a2a68dc8', CitedRunKind.task),
+      ('8e7eeab8-8e32-4f14-8687-0378f4591b2e', CitedRunKind.task),
+    ],
+    kind: ImprovementProposalKind.patchDraft,
+    url: null,
+    draftBody:
+        '--- a/workflows/code-review.yaml\n+++ b/workflows/code-review.yaml\n@@\n   - id: remediate\n'
+        '+    entryGate: git.clean == true\n',
+    state: ImprovementProposalState.rejected,
+    remoteStatus: null,
+    resolvedAfter: Duration(days: 1),
   ),
 ];

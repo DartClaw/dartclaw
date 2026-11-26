@@ -179,6 +179,9 @@ class StorageWiring {
 
   /// The prompt-job run record; `null` in standalone runs, which compose no scheduler.
   PromptJobRunRepository? get promptJobRuns => _promptJobRuns;
+
+  /// The prepared PostgreSQL task backend of a hosted composition; `null` in standalone runs.
+  DatabaseBackend? get hostedTaskBackend => _standaloneMode ? null : _taskBackend;
   TaskEventService get taskEventService => _taskEventService;
   TaskEventRecorder get taskEventRecorder => _taskEventRecorder;
   TurnStateStore get turnStateStore => _turnStateStore;

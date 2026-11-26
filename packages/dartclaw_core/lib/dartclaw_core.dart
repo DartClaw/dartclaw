@@ -46,6 +46,21 @@ export 'src/storage/webhook_delivery_store.dart'
 export 'src/storage/review_feedback_repository.dart' show ReviewFeedbackFilter, ReviewFeedbackRepository;
 export 'src/storage/prompt_job_run.dart' show PromptJobRun, PromptJobRunFilter, PromptJobRunStatus;
 export 'src/storage/prompt_job_run_repository.dart' show PromptJobRunRepository;
+export 'src/improvement/improvement_proposal.dart'
+    show
+        CitedRun,
+        CitedRunKind,
+        HeldBackPattern,
+        ImprovementProposal,
+        ImprovementProposalKind,
+        ImprovementProposalState,
+        ImprovementSignal,
+        ImprovementSignalKind,
+        ProposalTarget,
+        ProposalTargetKind,
+        SignalSupply,
+        normalizePattern;
+export 'src/storage/improvement_proposal_repository.dart' show ImprovementProposalRepository;
 export 'src/storage/task_event_service.dart' show TaskEventService;
 export 'src/storage/turn_trace_service.dart' show TaskSessionTokens, TurnTraceService, TraceQueryResult;
 export 'src/storage/session_service.dart' show SessionService, SessionServiceObserver, ConversationRevisionMismatch;

@@ -86,7 +86,10 @@ run_plain_lane() {
       test/integration/runs_list_postgres_live_test.dart \
       test/integration/workspace_memory_postgres_live_test.dart \
       test/task/task_service_review_feedback_postgres_live_test.dart \
-      test/task/workflow_gate_feedback_postgres_live_test.dart
+      test/task/workflow_gate_feedback_postgres_live_test.dart \
+      test/improvement/improvement_signal_reader_postgres_live_test.dart \
+      test/improvement/improvement_intake_postgres_live_test.dart \
+      test/mcp/improvement_signals_tool_postgres_live_test.dart
   )
 
   (

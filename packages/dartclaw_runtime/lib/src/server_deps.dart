@@ -122,6 +122,9 @@ class ServerTaskDeps {
   final TurnTraceService? traceService;
   final ReviewFeedbackRepository? reviewFeedbackRepository;
   final PromptJobRunRepository? promptJobRuns;
+
+  /// The run metrics report; set only where review feedback is stored.
+  final RunMetricsQuery? runMetrics;
   final TaskEventService? taskEventService;
   final TaskEventRecorder? taskEventRecorder;
   final TaskProgressTracker? progressTracker;
@@ -145,6 +148,7 @@ class ServerTaskDeps {
     this.traceService,
     this.reviewFeedbackRepository,
     this.promptJobRuns,
+    this.runMetrics,
     TaskEventService? taskEventService,
     TaskEventRecorder? taskEventRecorder,
     TaskProgressTracker? progressTracker,

@@ -125,6 +125,22 @@ DartclawServer _composeRuntimeServer(
     harnessFactory: harnessFactory,
     nativeSkills: _nativeSkillResolver(dataDir: ctx.dataDir, introspector: skillIntrospector),
   );
+
+  // Interventions are review feedback rows, which only hosted storage keeps.
+  final reviewFeedback = storage.reviewFeedbackRepository;
+  final promptJobRuns = storage.promptJobRuns;
+  final runMetrics = reviewFeedback == null || promptJobRuns == null
+      ? null
+      : RunMetricsQuery(
+          tasks: storage.taskRepository,
+          runs: storage.workflowRunRepository,
+          promptJobRuns: promptJobRuns,
+          taskEvents: storage.taskEventService,
+          turns: storage.traceService,
+          feedback: reviewFeedback,
+          kv: storage.kvService,
+        );
+
   return composeServer(
     core: ServerCoreDeps(
       sessions: storage.sessions,
@@ -180,6 +196,7 @@ DartclawServer _composeRuntimeServer(
       traceService: storage.traceService,
       reviewFeedbackRepository: storage.reviewFeedbackRepository,
       promptJobRuns: storage.promptJobRuns,
+      runMetrics: runMetrics,
       taskEventService: storage.taskEventService,
       executionDrainer: task.drainExecutions,
       eventBus: ctx.eventBus,

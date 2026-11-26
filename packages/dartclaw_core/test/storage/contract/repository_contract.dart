@@ -357,6 +357,55 @@ void repositoryContractGroups(ContractBackend Function() current) {
       expect(result.summary.totalDurationMs, 5500);
       await service.dispose();
     });
+
+    test('taskSessionTokens sums each asked task per session and provider in one read', () async {
+      final service = TurnTraceService(current().backend);
+      for (final (id, task, session, provider, tokens) in [
+        ('turn-1', 'task-a', 'session-1', 'claude', (1000, 200, 500, 50)),
+        ('turn-2', 'task-a', 'session-1', 'claude', (3_000_000_000, 7, 0, 1)),
+        ('turn-3', 'task-a', 'session-2', 'codex', (2000, 300, 0, 0)),
+        ('turn-4', 'task-b', 'session-3', null, (4000, 600, 1000, 0)),
+        ('turn-5', 'task-c', 'session-4', 'claude', (9, 9, 9, 9)),
+        ('turn-6', null, 'session-1', 'claude', (9, 9, 9, 9)),
+      ]) {
+        await service.insert(
+          TurnTrace(
+            id: id,
+            sessionId: session,
+            taskId: task,
+            provider: provider,
+            startedAt: _instant,
+            endedAt: _instant.add(const Duration(seconds: 1)),
+            inputTokens: tokens.$1,
+            outputTokens: tokens.$2,
+            cacheReadTokens: tokens.$3,
+            cacheWriteTokens: tokens.$4,
+          ),
+        );
+      }
+
+      expect(
+        await service.taskSessionTokens(['task-a', 'task-b', 'task-none']),
+        unorderedEquals([
+          for (final (task, session, provider, input, output, cacheRead, cacheWrite) in [
+            ('task-a', 'session-1', 'claude', 3_000_001_000, 207, 500, 51),
+            ('task-a', 'session-2', 'codex', 2000, 300, 0, 0),
+            ('task-b', 'session-3', null, 4000, 600, 1000, 0),
+          ])
+            TaskSessionTokens(
+              taskId: task,
+              sessionId: session,
+              provider: provider,
+              inputTokens: input,
+              outputTokens: output,
+              cacheReadTokens: cacheRead,
+              cacheWriteTokens: cacheWrite,
+            ),
+        ]),
+      );
+      expect(await TurnTraceService(_NoQueryBackend()).taskSessionTokens(const []), isEmpty);
+      await service.dispose();
+    });
   });
 
   group('[contract:repository.kg_fact] production service', () {
@@ -733,3 +782,9 @@ Task _task({String id = 'task-1', String? agentExecutionId, Map<String, dynamic>
       agentExecutionId: agentExecutionId,
       projectId: 'project-1',
     );
+
+/// Fails any use, proving a read answered without touching the database.
+final class _NoQueryBackend implements DatabaseBackend {
+  @override
+  Never noSuchMethod(Invocation invocation) => throw StateError('Unexpected database use: ${invocation.memberName}');
+}

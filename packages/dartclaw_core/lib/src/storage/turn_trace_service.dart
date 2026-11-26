@@ -192,6 +192,72 @@ class TurnTraceService {
     return TraceQueryResult(traces: traces, summary: summary);
   }
 
+  /// The token sums of the turns of each of [taskIds], one per task, session and provider.
+  ///
+  /// One statement for the whole set; an empty set returns nothing without a query.
+  Future<List<TaskSessionTokens>> taskSessionTokens(Iterable<String> taskIds) async {
+    final ids = taskIds.toSet().toList();
+    if (ids.isEmpty) return const [];
+    final fileStore = _fileStore;
+    if (fileStore != null) {
+      return fileStore.read((state) {
+        final sums = <(String, String, String?), List<int>>{};
+        for (final row in (state['traces'] as Map<String, dynamic>).values) {
+          final trace = TurnTrace.fromJson(Map<String, dynamic>.from(row as Map));
+          final taskId = trace.taskId;
+          if (taskId == null || !ids.contains(taskId)) continue;
+          final sum = sums.putIfAbsent((taskId, trace.sessionId, trace.provider), () => [0, 0, 0, 0]);
+          sum[0] += trace.inputTokens;
+          sum[1] += trace.outputTokens;
+          sum[2] += trace.cacheReadTokens;
+          sum[3] += trace.cacheWriteTokens;
+        }
+        return [
+          for (final MapEntry(key: (taskId, sessionId, provider), value: sum) in sums.entries)
+            TaskSessionTokens(
+              taskId: taskId,
+              sessionId: sessionId,
+              provider: provider,
+              inputTokens: sum[0],
+              outputTokens: sum[1],
+              cacheReadTokens: sum[2],
+              cacheWriteTokens: sum[3],
+            ),
+        ];
+      });
+    }
+    final sums = <TaskSessionTokens>[];
+    for (var start = 0; start < ids.length; start += _maxBindParameters) {
+      final chunk = ids.sublist(start, (start + _maxBindParameters).clamp(0, ids.length));
+      // Cast because PostgreSQL widens a BIGINT sum to NUMERIC.
+      final rows = await _backend!.query(
+        'SELECT task_id, session_id, provider, '
+        'CAST(SUM(input_tokens) AS BIGINT) AS input_tokens, CAST(SUM(output_tokens) AS BIGINT) AS output_tokens, '
+        'CAST(SUM(cache_read_tokens) AS BIGINT) AS cache_read_tokens, '
+        'CAST(SUM(cache_write_tokens) AS BIGINT) AS cache_write_tokens '
+        'FROM turns WHERE task_id IN (${List.filled(chunk.length, '?').join(', ')}) '
+        'GROUP BY task_id, session_id, provider',
+        chunk,
+      );
+      sums.addAll([
+        for (final row in rows)
+          TaskSessionTokens(
+            taskId: row['task_id'] as String,
+            sessionId: row['session_id'] as String,
+            provider: row['provider'] as String?,
+            inputTokens: row['input_tokens'] as int,
+            outputTokens: row['output_tokens'] as int,
+            cacheReadTokens: row['cache_read_tokens'] as int,
+            cacheWriteTokens: row['cache_write_tokens'] as int,
+          ),
+      ]);
+    }
+    return sums;
+  }
+
+  /// PostgreSQL's limit on the bind parameters of one statement.
+  static const _maxBindParameters = 65535;
+
   /// Returns aggregate summary for a specific task (no individual traces).
   Future<TurnTraceSummary> summaryForTask(String taskId) async {
     final result = await query(taskId: taskId, limit: 0, offset: 0);
@@ -266,6 +332,48 @@ class TurnTraceService {
   } catch (_) {
     return (records: const [], count: 0, failedCount: 0);
   }
+}
+
+/// The summed tokens of one task's turns in one session on one provider.
+final class TaskSessionTokens {
+  const new({
+    required this.taskId,
+    required this.sessionId,
+    required this.provider,
+    required this.inputTokens,
+    required this.outputTokens,
+    required this.cacheReadTokens,
+    required this.cacheWriteTokens,
+  });
+
+  final String taskId;
+  final String sessionId;
+  final String? provider;
+
+  /// Fresh input tokens, without cache reads, as [TurnTrace.inputTokens] stores them.
+  final int inputTokens;
+  final int outputTokens;
+  final int cacheReadTokens;
+  final int cacheWriteTokens;
+
+  @override
+  bool operator ==(Object other) =>
+      other is TaskSessionTokens &&
+      other.taskId == taskId &&
+      other.sessionId == sessionId &&
+      other.provider == provider &&
+      other.inputTokens == inputTokens &&
+      other.outputTokens == outputTokens &&
+      other.cacheReadTokens == cacheReadTokens &&
+      other.cacheWriteTokens == cacheWriteTokens;
+
+  @override
+  int get hashCode =>
+      Object.hash(taskId, sessionId, provider, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens);
+
+  @override
+  String toString() =>
+      'TaskSessionTokens($taskId, $sessionId, $provider, $inputTokens/$outputTokens/$cacheReadTokens/$cacheWriteTokens)';
 }
 
 /// Result of a trace query: traces + summary aggregates.

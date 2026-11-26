@@ -9,6 +9,7 @@ import 'commands/feedback/feedback_command.dart';
 import 'commands/google_auth_command.dart';
 import 'commands/init/init_command.dart';
 import 'commands/jobs/jobs_command.dart';
+import 'commands/metrics_command.dart';
 import 'commands/projects/projects_command.dart';
 import 'commands/rebuild_index_command.dart';
 import 'commands/runners/runners_command.dart';
@@ -39,6 +40,7 @@ DartclawRunner buildDartclawRunner() => DartclawRunner()
   ..addCommand(GoogleAuthCommand())
   ..addCommand(InitCommand())
   ..addCommand(JobsCommand())
+  ..addCommand(MetricsCommand())
   ..addCommand(SetupAliasCommand())
   ..addCommand(ProjectsCommand())
   ..addCommand(ServiceCommand())

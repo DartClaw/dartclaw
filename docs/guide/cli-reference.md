@@ -499,6 +499,37 @@ or relative `30m`, `2h`, `7d`). `--limit` defaults to the server's 50 and caps a
 `--resolver-kind` is a usage error (exit 64) that lists the allowed values. No match prints `No feedback found.`, or
 `[]` with `--json`. Requires a server on PostgreSQL storage.
 
+## Metrics
+
+### `metrics`
+
+```bash
+dartclaw metrics
+dartclaw metrics --since 7d
+dartclaw metrics --since 2026-11-01T00:00:00Z --until 2026-11-15T00:00:00Z --project acme --kind workflow
+dartclaw metrics --json
+```
+
+Prints human interventions, start → accepted (task) or start → completed (workflow run) time, tokens and estimated USD
+for each top-level task, workflow run and scheduled prompt-job fire created in the range, newest first, then a totals
+line. A workflow run's child tasks are summed into its row, never listed. The table has the columns KIND, ID, TITLE,
+PROJECT, STATUS, CREATED, INTERVENTIONS, TIME, IN_TOKENS, OUT_TOKENS, CACHE_R, CACHE_W and USD; `--json` prints the
+server's report from [`GET /api/metrics/runs`](web-ui-and-api.md#run-metrics). Nothing is stored: each figure is
+derived from review feedback rows, task status events, turns, run timestamps, prompt-job run records and the
+providers' session cost estimates when the command runs.
+
+- `--since`/`--until`: inclusive, ISO-8601 or relative `30m`, `2h`, `7d`; the default range is the last 30 days to now.
+- `--project`: tasks bound to the project and workflow runs whose `PROJECT` is it; prompt-job fires have no project, so
+  none are listed.
+- `--kind`: `task`, `workflow` or `prompt_job`. Any other value is a usage error (exit 64) that lists the allowed values.
+
+A metric whose input is missing reads `n/a` for that row alone and is left out of that metric's total; the totals line
+says how many rows each total excluded, and gives the time total as a sum with the mean over the rows it counted.
+Prompt-job fires show tokens only. USD reads `partial` when some of a row's turns reported no estimate and
+`not reported` when none did, never `$0`. `dartclaw metrics --help` prints the definition of each metric; the
+[tasks guide](tasks.md#run-outcome-metrics) explains them. No match prints `No runs found.` with zero totals, or an
+empty `rows` list with `--json`. Requires a server on PostgreSQL storage.
+
 ## Search and Index
 
 ### `search download-model`

@@ -52,18 +52,7 @@ void main() {
       tasks,
       'task-1',
       title: 'Fix login',
-      configJson: {
-        'origin': TaskOrigin(
-          channelType: ChannelType.whatsapp.name,
-          sessionKey: SessionKey.dmPerChannelContact(
-            channelType: ChannelType.whatsapp.name,
-            peerId: 'sender@s.whatsapp.net',
-          ),
-          recipientId: 'sender@s.whatsapp.net',
-          contactId: 'sender@s.whatsapp.net',
-          sourceMessageId: 'msg-1',
-        ).toJson(),
-      },
+      origin: channelOrigin(channelType: ChannelType.whatsapp, recipientId: 'sender@s.whatsapp.net'),
       worktreeJson: const {
         'path': '/tmp/worktree',
         'branch': 'dartclaw/task-task-1',

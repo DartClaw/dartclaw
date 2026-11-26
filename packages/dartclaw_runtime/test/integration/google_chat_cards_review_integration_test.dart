@@ -65,14 +65,8 @@ void main() {
       title: 'Fix login',
       description: 'Review the final patch.',
       autoStart: true,
-      configJson: {
-        'needsWorktree': true,
-        'origin': TaskOrigin(
-          channelType: ChannelType.googlechat.name,
-          sessionKey: SessionKey.dmPerChannelContact(channelType: ChannelType.googlechat.name, peerId: 'spaces/AAA'),
-          recipientId: 'spaces/AAA',
-        ).toJson(),
-      },
+      origin: channelOrigin(channelType: ChannelType.googlechat, recipientId: 'spaces/AAA'),
+      configJson: {'needsWorktree': true},
       now: DateTime.parse('2026-03-13T10:00:00Z'),
     );
     await tasks.transition(task.id, TaskStatus.running);

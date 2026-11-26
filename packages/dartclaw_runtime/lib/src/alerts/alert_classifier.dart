@@ -161,21 +161,22 @@ AlertClassification _credentialAlert(CredentialHealthChangedEvent event, String 
   },
 );
 
-/// Returns `true` if a failed task with the given [configJson] should generate
-/// an alert (D19 non-channel filter).
+/// Returns `true` if a failed task started at [origin] should generate an
+/// alert (D19 non-channel filter).
 ///
 /// Suppresses alerts for tasks that originated from a DM or group channel
 /// session — these are already notified via [TaskNotificationSubscriber].
-/// Tasks with no [TaskOrigin] (web/cron/API origin) are always alerted.
+/// Tasks with no chat origin ([RunOrigin.chat]: web, cron, API, MCP, unknown)
+/// are always alerted.
 ///
 /// On [SessionKey.parse] failure (malformed sessionKey), fails open: returns
 /// `true` so the alert is delivered rather than silently dropped.
-bool shouldAlertTaskFailure(Map<String, dynamic> configJson) {
-  final origin = TaskOrigin.fromConfigJson(configJson);
-  if (origin == null) return true;
+bool shouldAlertTaskFailure(RunOrigin origin) {
+  final chat = origin.chat;
+  if (chat == null) return true;
 
   try {
-    final key = SessionKey.parse(origin.sessionKey);
+    final key = SessionKey.parse(chat.sessionKey);
     return key.scope != 'dm' && key.scope != 'group';
   } on FormatException {
     return true; // fail-open: malformed key → alert

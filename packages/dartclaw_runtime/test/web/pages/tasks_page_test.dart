@@ -359,6 +359,8 @@ void main() {
       expect(created.configJson['allowedTools'], ['shell', 'web_search']);
       expect(created.configJson['reviewMode'], 'mandatory');
       expect(created.configJson['needsWorktree'], isTrue);
+      expect(created.origin, const RunOrigin(surface: 'web'));
+      expect(created.createdBy, 'operator');
     });
 
     test('task form refusal stays inline with submitted values and creates nothing', () async {

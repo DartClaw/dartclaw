@@ -120,7 +120,7 @@ void main() {
     test('push_back invokes PushBackFeedbackDelivery callback', () async {
       await putTaskInReview(tasks, 'task-1', title: 'Fix login', sessionKey: 'agent:main:task:task-1');
       final deliveries = <(String taskId, String feedback)>[];
-      final origins = <TaskOrigin>[];
+      final origins = <RunOrigin>[];
       final service = TaskReviewService(
         tasks: tasks,
 
@@ -138,6 +138,32 @@ void main() {
       expect(deliveries.single.$2, 'revise the auth logic');
       expect(origins.single.sessionKey, 'agent:main:task:task-1');
       expect(origins.single.channelType, 'whatsapp');
+    });
+
+    test('push_back of a task with no chat origin invokes no PushBackFeedbackDelivery', () async {
+      await putTaskInReview(
+        tasks,
+        'task-1',
+        title: 'Fix login',
+        origin: const RunOrigin(surface: 'web', sessionKey: 'agent:main:web:abc'),
+      );
+      var deliveries = 0;
+      final service = TaskReviewService(
+        tasks: tasks,
+        pushBackFeedbackDelivery: ({required taskId, required origin, required feedback}) async => deliveries++,
+      );
+
+      final result = await service.review(
+        'task-1',
+        'push_back',
+        comment: "read the project's skills first",
+        trigger: 'user',
+      );
+
+      expect(result, const TypeMatcher<ReviewSuccess>());
+      expect(deliveries, 0);
+      expect((await tasks.get('task-1'))!.status, TaskStatus.running);
+      expect((await tasks.get('task-1'))!.configJson['pushBackComment'], "read the project's skills first");
     });
 
     test('push_back proceeds even when PushBackFeedbackDelivery callback throws', () async {

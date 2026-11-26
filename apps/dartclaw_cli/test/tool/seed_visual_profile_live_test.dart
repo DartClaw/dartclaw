@@ -50,6 +50,32 @@ void main() {
         unorderedEquals([WorkflowRunStatus.completed, WorkflowRunStatus.failed, WorkflowRunStatus.awaitingApproval]),
       );
 
+      const slack = RunOrigin(
+        surface: 'slack',
+        channelType: 'slack',
+        recipientId: 'C0VISUAL',
+        sessionKey: 'agent:main:group:slack:C0VISUAL',
+        senderId: 'U0VISUAL',
+      );
+      final origins = {
+        for (final id in [
+          '35deacb6-7c33-47db-8dc6-4bf1a2a68dc8',
+          '157dc0bb-7c00-4a3a-8d26-8a99d4b7aad6',
+          '8e7eeab8-8e32-4f14-8687-0378f4591b2e',
+        ])
+          id: (tasksById[id]!.origin, tasksById[id]!.createdBy),
+        for (final run in runs) run.status.name: (run.origin, run.origin.starter),
+      };
+      expect(origins, {
+        '35deacb6-7c33-47db-8dc6-4bf1a2a68dc8': (slack, 'U0VISUAL'),
+        '157dc0bb-7c00-4a3a-8d26-8a99d4b7aad6': (const RunOrigin(surface: 'mcp'), 'agent'),
+        '8e7eeab8-8e32-4f14-8687-0378f4591b2e': (RunOrigin.unknown, null),
+        'completed': (const RunOrigin(surface: 'web', starter: 'operator'), 'operator'),
+        'failed': (const RunOrigin(surface: 'github', starter: 'github'), 'github'),
+        'awaitingApproval': (const RunOrigin(surface: 'cli', starter: 'operator'), 'operator'),
+      });
+      expect(origins.values.map((origin) => origin.$1.surface).where((s) => s != 'unknown').toSet().length, 5);
+
       final sessions = await _taskSessions(dataDir);
       expect(sessions.keys, unorderedEquals(tasksById.keys));
       expect(

@@ -1,4 +1,4 @@
-import 'package:dartclaw_core/dartclaw_core.dart' show WorkflowTaskService;
+import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin, WorkflowTaskService;
 import 'package:logging/logging.dart';
 
 import 'review_finding_derivations.dart' show asInteger;
@@ -100,8 +100,10 @@ Iterable<Map<Object?, Object?>> _stepOutputs(
 ///
 /// The draft is an ordinary task: no `workflowRunId`, so review lists, accept/merge and workflow git
 /// cleanup leave it alone. It never starts itself, since its text is model-written and may derive
-/// from untrusted content. A task already holding the derived id counts as created. Returns `null`
-/// after logging when creation fails: a follow-up must not fail a completed run, and is not retried.
+/// from untrusted content. Its origin is its run's surface alone: no channel fields or sender, so it
+/// is never notified to or delegated as the chat requester. A task already holding the derived id
+/// counts as created. Returns `null` after logging when creation fails: a follow-up must not fail a
+/// completed run, and is not retried.
 Future<WorkflowFollowUp?> createFollowUpDraft({
   required WorkflowRun run,
   required List<FollowUpFinding> findings,
@@ -118,6 +120,7 @@ Future<WorkflowFollowUp?> createFollowUpDraft({
         createdBy: 'workflow',
         projectId: projectId,
         configJson: {'followUpOfRunId': run.id},
+        origin: RunOrigin(surface: run.origin.surface),
       );
     }
     return (taskId: taskId, count: findings.length);

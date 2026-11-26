@@ -7,14 +7,13 @@ import 'dart:io';
 
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory, TaskRepository;
+import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory, RunOrigin, TaskRepository;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         ProviderAuthPreflight,
         SkillIntrospector,
         WorkflowExclusion,
         WorkflowPreflightException,
-        WorkflowRunOrigin,
         WorkflowRunRepository,
         WorkflowStepExecutionRepository;
 import 'package:path/path.dart' as p;
@@ -332,7 +331,7 @@ class WorkflowRunCommand extends Command<void> {
           allowDirtyLocalPath: allowDirtyLocalPath,
           inline: inline,
           approvals: approvals,
-          origin: const WorkflowRunOrigin(surface: 'cli'),
+          origin: const RunOrigin(surface: 'cli', starter: 'operator'),
         ),
       );
       _exitFn(standaloneWorkflowExitCode(finalRun.status));

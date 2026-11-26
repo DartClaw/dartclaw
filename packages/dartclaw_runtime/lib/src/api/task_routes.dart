@@ -63,8 +63,10 @@ Router taskRoutes(
     try {
       final body = await readJsonObject(request);
       if (body.error != null) return body.error!;
+      final marker = parseSurfaceMarker(body.value!['surface']);
+      if (marker.error != null) return marker.error!;
 
-      final result = await effectiveCreationService.create(body.value!);
+      final result = await effectiveCreationService.create(body.value!, origin: RunOrigin(surface: marker.surface!));
       return switch (result) {
         TaskCreated(:final task) => jsonResponse(201, task.toJson()),
         TaskCreationRefused(:final message, :final field, :final key) => errorResponse(400, 'INVALID_INPUT', message, {

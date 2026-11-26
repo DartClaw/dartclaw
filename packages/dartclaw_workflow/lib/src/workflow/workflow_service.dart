@@ -8,6 +8,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         EventBus,
         KvService,
         MessageService,
+        RunOrigin,
         Task,
         TaskStatus,
         WorkflowApprovalResolvedEvent,
@@ -22,7 +23,6 @@ import 'workflow_definition.dart'
         WorkflowGitWorktreeStrategy,
         WorkflowTaskType;
 import 'workflow_run.dart' show WorkflowExecutionCursor, WorkflowExecutionCursorNodeType, WorkflowRun;
-import 'workflow_run_origin.dart' show WorkflowRunOrigin;
 import 'workflow_run_repository.dart' show WorkflowRunRepository, WorkflowRunChangeSource, WorkflowRunOwnershipLost;
 
 import 'package:logging/logging.dart';
@@ -222,7 +222,7 @@ class WorkflowService {
   Future<WorkflowRun> start(
     WorkflowDefinition definition,
     Map<String, String> variables, {
-    required WorkflowRunOrigin origin,
+    required RunOrigin origin,
     String? projectId,
     bool allowDirtyLocalPath = false,
     bool inline = false,

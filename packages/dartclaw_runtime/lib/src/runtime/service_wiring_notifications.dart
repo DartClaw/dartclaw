@@ -159,7 +159,7 @@ Future<({ChannelType channelType, String recipientId, String? threadId})?> _reso
   for (final task in tasks) {
     if (task.sessionId != sessionId) continue;
 
-    final origin = TaskOrigin.fromConfigJson(task.configJson);
+    final origin = task.origin.chat;
     if (origin == null) continue;
 
     final channelType = ChannelType.values.asNameMap()[origin.channelType];

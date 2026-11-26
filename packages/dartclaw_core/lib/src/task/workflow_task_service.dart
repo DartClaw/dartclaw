@@ -1,3 +1,4 @@
+import 'run_origin.dart';
 import 'task.dart';
 import 'task_artifact.dart';
 import 'task_status.dart';
@@ -8,6 +9,9 @@ abstract interface class WorkflowTaskService {
   Future<Task?> get(String id);
 
   /// Creates a task.
+  ///
+  /// [origin] is where the task was started, and the only source of its stored origin: an `origin` key in
+  /// [configJson] is dropped, and [RunOrigin.unknown] stores none.
   Future<Task> create({
     required String id,
     required String title,
@@ -28,6 +32,7 @@ abstract interface class WorkflowTaskService {
     Map<String, dynamic> configJson = const {},
     DateTime? now,
     String trigger = 'system',
+    RunOrigin origin = RunOrigin.unknown,
   });
 
   /// Applies a lifecycle transition.

@@ -188,7 +188,8 @@ and keeps waiting for the terminal state; a second exits immediately with 1.
 `pause`, `resume`, `cancel` and `retry` POST to `/api/workflows/runs/<id>/<verb>` in connected mode. `workflow runs` is
 connected-only. With `--standalone` they drive the in-process engine under the same `/health` guard and `--force`
 rule; they never silently fall back to local state. Standalone `workflow run` calls `WorkflowService.start(...)` with
-`WorkflowRunOrigin(surface: 'cli')` on the headless runtime.
+`RunOrigin(surface: 'cli', starter: 'operator')` on the headless runtime. `dartclaw tasks create` sends the `surface: cli`
+marker, so its task records origin `cli`.
 
 ## 7. Workflow Trigger Surfaces
 

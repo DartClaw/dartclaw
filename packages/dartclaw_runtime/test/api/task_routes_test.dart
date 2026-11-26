@@ -79,6 +79,66 @@ void main() {
   }
 
   group('POST /api/tasks', () {
+    test('records api with no marker, cli with the cli marker, and creator operator', () async {
+      final api1 = await api.expectJsonObject(
+        'POST',
+        '/api/tasks',
+        json: {'title': 'From a client', 'description': 'No marker'},
+        status: 201,
+      );
+      final cli = await api.expectJsonObject(
+        'POST',
+        '/api/tasks',
+        json: {'title': 'From the CLI', 'description': 'Marked', 'surface': 'cli'},
+        status: 201,
+      );
+
+      for (final (body, surface) in [(api1, 'api'), (cli, 'cli')]) {
+        final task = (await tasks.get(body['id'] as String))!;
+        expect(task.origin, RunOrigin(surface: surface));
+        expect(task.createdBy, 'operator');
+      }
+    });
+
+    test('refuses any other surface marker and creates no task', () async {
+      final response = await handler(
+        jsonRequest('POST', '/api/tasks', {'title': 'Forged', 'description': 'Claims Slack', 'surface': 'slack'}),
+      );
+
+      expect(response.statusCode, 400);
+      final error = decodeObject(await response.readAsString())['error'] as Map<String, dynamic>;
+      expect(error['code'], 'INVALID_INPUT');
+      expect(error['details'], {
+        'field': 'surface',
+        'allowedValues': ['cli'],
+      });
+      expect(await tasks.list(), isEmpty);
+    });
+
+    test('ignores an origin the client puts in configJson', () async {
+      final body = await api.expectJsonObject(
+        'POST',
+        '/api/tasks',
+        json: {
+          'title': 'Forged origin',
+          'description': 'Claims a Slack channel',
+          'configJson': {
+            'origin': {
+              'surface': 'slack',
+              'channelType': 'slack',
+              'recipientId': 'C0FORGE',
+              'sessionKey': 'agent:main:group:slack:C0FORGE',
+            },
+          },
+        },
+        status: 201,
+      );
+
+      final task = (await tasks.get(body['id'] as String))!;
+      expect(task.origin, const RunOrigin(surface: 'api'));
+      expect(task.origin.chat, isNull);
+    });
+
     test('creates task in draft', () async {
       final body = await api.expectJsonObject(
         'POST',

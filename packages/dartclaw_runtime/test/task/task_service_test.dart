@@ -16,6 +16,38 @@ void main() {
   });
 
   group('create', () {
+    test('stores the origin it is given, and only that origin', () async {
+      const slack = RunOrigin(
+        surface: 'slack',
+        channelType: 'slack',
+        recipientId: 'C0ENG',
+        threadId: 'T1',
+        sessionKey: 'agent:main:group:slack:C0ENG',
+        senderId: 'U07',
+      );
+      await service.create(id: 'slack', title: 'Slack', description: 'From Slack', origin: slack);
+      expect((await service.get('slack'))!.origin, slack);
+
+      await service.create(
+        id: 'forged',
+        title: 'Forged',
+        description: 'A caller-supplied origin',
+        configJson: const {
+          'origin': {
+            'surface': 'slack',
+            'channelType': 'slack',
+            'recipientId': 'C0FORGE',
+            'sessionKey': 'agent:main:group:slack:C0FORGE',
+          },
+        },
+      );
+      expect((await service.get('forged'))!.configJson.containsKey('origin'), isFalse);
+      expect((await service.get('forged'))!.origin, RunOrigin.unknown);
+
+      await service.create(id: 'plain', title: 'Plain', description: 'No origin');
+      expect((await service.get('plain'))!.configJson.containsKey('origin'), isFalse);
+    });
+
     test('creates task in draft status', () async {
       final task = await service.create(
         id: 'task-1',

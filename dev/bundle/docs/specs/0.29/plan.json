@@ -212,9 +212,10 @@
       "id": "S04",
       "name": "One Run Origin",
       "dependsOn": [],
-      "status": "in-progress",
+      "status": "done",
       "fis": "s04-one-run-origin.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08", "TI09", "TI10"],
+      "verified": {"at": "2026-11-26T07:00Z", "summary": "mise check -> exit=0, PASS summary: 18/18 checks passed., +29: All tests passed!"},
       "scope": "A task carries one run origin of the shape workflow runs already use, recorded when the task is created and replacing `TaskOrigin` in `configJson['origin']`; push-back delivery, notifications, alerts and provenance read it. The origin type moves out of `dartclaw_workflow` to where tasks can use it, gains the `mcp` surface for a task or run started through an MCP client, and carries a starter for workflow runs; a task's starter is its `created_by`. The host sets a task's origin itself and ignores one supplied by an API client. A record that predates origins reads as unknown. Seeds tasks and runs with origins across at least four surfaces on `visual`. Impact – schema: none (origin stays JSON in the existing columns); packages: `dartclaw_core` (the origin type and task model, a public API move), `dartclaw_workflow` (uses the moved type), `dartclaw_runtime` (task creation, MCP task and workflow tools, the five origin readers), `apps/dartclaw_cli` (seed tool); docs: glossary row Run Origin extended to tasks, the task and workflow architecture docs, SDK docs for the moved type, CHANGELOG.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.29/prd.md#fr6-one-runs-list",

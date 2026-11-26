@@ -132,7 +132,6 @@ export 'src/channel/channel_review.dart'
         ChannelReviewMergeConflict,
         ChannelReviewError,
         ChannelReviewHandler;
-export 'src/channel/task_origin.dart' show TaskOrigin;
 export 'src/channel/text_chunking.dart' show TextChunkSlice, chunkNativeChatMarkup, chunkText, chunkTextSlices;
 export 'src/channel/standard_markdown_converter.dart' show convertStandardMarkdownToNativeChatMarkup;
 export 'src/channel/typing_lease_tracker.dart' show TypingLeaseTracker, TypingTransport;
@@ -326,6 +325,7 @@ export 'src/agents/tool_policy_cascade.dart' show ToolPolicyCascade, ToolPolicyG
 // Tasks
 export 'src/task/goal.dart' show Goal;
 export 'src/task/goal_repository.dart' show GoalRepository;
+export 'src/task/run_origin.dart' show RunOrigin;
 export 'src/task/task.dart' show Task, TaskLegacyRefusal;
 export 'src/task/task_artifact.dart' show ArtifactKind, TaskArtifact;
 export 'src/task/task_event.dart' show TaskEvent, TaskEventKind;

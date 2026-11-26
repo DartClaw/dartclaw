@@ -116,6 +116,11 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
               title: fixture.title,
               description: fixture.description,
               acceptanceCriteria: fixture.acceptanceCriteria,
+              configJson: {
+                // The fixture writes the stored row directly, bypassing the task service that sets an origin.
+                if (fixture.origin != RunOrigin.unknown) 'origin': fixture.origin.toJson(),
+              },
+              createdBy: fixture.createdBy,
               createdAt: createdAt,
               agentExecutionId: execution.id,
               workflowRunId: stepExecution?.workflowRunId,
@@ -201,6 +206,7 @@ WorkflowRun _workflowRun(_WorkflowFixture fixture, WorkflowDefinition definition
       _ => approvalIndex! + 1,
     },
     errorMessage: approval == null ? fixture.errorMessage : 'approval required: ${approval.id}',
+    origin: fixture.origin,
   );
 }
 
@@ -219,6 +225,8 @@ typedef _TaskFixture = ({
   String? stepId,
   String? acceptanceCriteria,
   String? artifact,
+  RunOrigin origin,
+  String? createdBy,
 });
 
 const List<_TaskFixture> _standaloneTasks = [
@@ -231,6 +239,14 @@ const List<_TaskFixture> _standaloneTasks = [
     stepId: null,
     acceptanceCriteria: 'Produce a concise markdown document.',
     artifact: 'answer.md',
+    origin: RunOrigin(
+      surface: 'slack',
+      channelType: 'slack',
+      recipientId: 'C0VISUAL',
+      sessionKey: 'agent:main:group:slack:C0VISUAL',
+      senderId: 'U0VISUAL',
+    ),
+    createdBy: 'U0VISUAL',
   ),
   (
     id: '157dc0bb-7c00-4a3a-8d26-8a99d4b7aad6',
@@ -241,6 +257,8 @@ const List<_TaskFixture> _standaloneTasks = [
     stepId: null,
     acceptanceCriteria: 'Should provide a clear way to start the task.',
     artifact: null,
+    origin: RunOrigin(surface: 'mcp'),
+    createdBy: 'agent',
   ),
   (
     id: '8e7eeab8-8e32-4f14-8687-0378f4591b2e',
@@ -251,6 +269,8 @@ const List<_TaskFixture> _standaloneTasks = [
     stepId: null,
     acceptanceCriteria: null,
     artifact: null,
+    origin: RunOrigin.unknown,
+    createdBy: null,
   ),
 ];
 
@@ -261,6 +281,7 @@ typedef _WorkflowFixture = ({
   Map<String, String> variables,
   Map<String, dynamic> context,
   String? errorMessage,
+  RunOrigin origin,
   List<_TaskFixture> tasks,
 });
 
@@ -280,6 +301,7 @@ const List<_WorkflowFixture> _workflows = [
       'step.re-review.outcome': 'skipped',
     },
     errorMessage: null,
+    origin: RunOrigin(surface: 'web', starter: 'operator'),
     tasks: [
       (
         id: '42222222-2222-4222-8222-000000000010',
@@ -290,6 +312,8 @@ const List<_WorkflowFixture> _workflows = [
         stepId: 'ship',
         acceptanceCriteria: null,
         artifact: 'session-export-spec.md',
+        origin: RunOrigin.unknown,
+        createdBy: null,
       ),
     ],
   ),
@@ -300,6 +324,7 @@ const List<_WorkflowFixture> _workflows = [
     variables: {'TARGET': 'Workflow card spacing'},
     context: {},
     errorMessage: 'Remediate Findings failed: the working tree contains conflicting changes.',
+    origin: RunOrigin(surface: 'github', starter: 'github'),
     tasks: [
       (
         id: '43333333-3333-4333-8333-000000000005',
@@ -310,6 +335,8 @@ const List<_WorkflowFixture> _workflows = [
         stepId: 'review-code',
         acceptanceCriteria: null,
         artifact: 'workflow-card-review.md',
+        origin: RunOrigin.unknown,
+        createdBy: null,
       ),
       (
         id: 'c27b0349-b3ef-44ee-b6ae-6fc004c662d0',
@@ -320,6 +347,8 @@ const List<_WorkflowFixture> _workflows = [
         stepId: 'remediate',
         acceptanceCriteria: null,
         artifact: null,
+        origin: RunOrigin.unknown,
+        createdBy: null,
       ),
     ],
   ),
@@ -330,6 +359,7 @@ const List<_WorkflowFixture> _workflows = [
     variables: {'FEATURE': 'Welcome dashboard', 'PLAN_REVIEW': 'true'},
     context: {'plan': 'plan-summary.md'},
     errorMessage: null,
+    origin: RunOrigin(surface: 'cli', starter: 'operator'),
     tasks: [
       (
         id: '8d9f1f64-81a1-4ac1-be99-0dead1379c02',
@@ -340,6 +370,8 @@ const List<_WorkflowFixture> _workflows = [
         stepId: 'discover-plan-state',
         acceptanceCriteria: null,
         artifact: null,
+        origin: RunOrigin.unknown,
+        createdBy: null,
       ),
       (
         id: '41111111-1111-4111-8111-000000000010',
@@ -350,6 +382,8 @@ const List<_WorkflowFixture> _workflows = [
         stepId: 'plan',
         acceptanceCriteria: null,
         artifact: 'plan-summary.md',
+        origin: RunOrigin.unknown,
+        createdBy: null,
       ),
     ],
   ),

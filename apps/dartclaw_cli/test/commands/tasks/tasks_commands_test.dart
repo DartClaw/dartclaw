@@ -93,6 +93,7 @@ void main() {
       expect(request.body, contains('"projectId":"proj-1"'));
       expect(request.body, contains('"provider":"codex"'));
       expect(request.body, contains('"autoStart":true'));
+      expect(request.body, contains('"surface":"cli"'));
       expect(output.single, contains('Created task task-1'));
     });
 

@@ -1,3 +1,4 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show Task, TaskStatus, workflowFollowUp;
 import 'package:dartclaw_workflow/src/workflow/follow_up_draft.dart' show createFollowUpDraft, workflowFollowUpTaskId;
@@ -159,6 +160,28 @@ void main() {
       expect(draft.description, contains('feature/validate'));
       expect(draft.configJson['followUpOfRunId'], run.id);
       expect(workflowFollowUp(run), (taskId: draft.id, count: 2));
+    });
+
+    test('a draft from a Slack-started run records the Slack surface with no channel fields or sender', () async {
+      final trace = await driver.executeBuiltInWorkflow(
+        workflowFileName: 'code-review.yaml',
+        variables: variables,
+        origin: const RunOrigin(
+          surface: 'slack',
+          channelType: 'slack',
+          recipientId: 'C0ENG',
+          threadId: 'T1',
+          sessionKey: 'agent:main:group:slack:C0ENG',
+          senderId: 'U07',
+        ),
+        responseForStep: (queued) async =>
+            StubResponse(outputs: review(queued, [finding('low', 'b.dart:2')], gating: 0)),
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+      final draft = (await drafts()).single;
+      expect(draft.origin, const RunOrigin(surface: 'slack'));
+      expect(draft.origin.chat, isNull);
     });
 
     test('S02: a remediated review lists only the final verdict', () async {

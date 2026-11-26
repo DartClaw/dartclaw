@@ -15,7 +15,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowDefinition,
         WorkflowDefinitionSource,
         WorkflowRun,
-        WorkflowRunOrigin,
         WorkflowService,
         WorkflowStep,
         WorkflowVariable;
@@ -173,7 +172,7 @@ void main() {
 
     test('shows workflow runs when runs exist', () async {
       final def = _makeDefinition();
-      await workflows.start(def, const {}, origin: WorkflowRunOrigin.unknown);
+      await workflows.start(def, const {}, origin: RunOrigin.unknown);
 
       final context = _makeContext(workflowService: workflows, taskService: tasks);
       final response = await page.handler(_get('/workflows'), context);
@@ -203,7 +202,7 @@ void main() {
 
     test('status filter passes to service query', () async {
       final def = _makeDefinition();
-      await workflows.start(def, const {}, origin: WorkflowRunOrigin.unknown);
+      await workflows.start(def, const {}, origin: RunOrigin.unknown);
       final paused = (await workflows.list()).first;
       await workflows.pause(paused.id);
 
@@ -216,7 +215,7 @@ void main() {
 
     test('definition filter passes to service query', () async {
       final def = _makeDefinition(name: 'fix-bug');
-      await workflows.start(def, const {}, origin: WorkflowRunOrigin.unknown);
+      await workflows.start(def, const {}, origin: RunOrigin.unknown);
 
       final context = _makeContext(workflowService: workflows, taskService: tasks);
       // Filter for a different definition — should return no runs.
@@ -322,7 +321,7 @@ void main() {
 
     test('returns 200 with workflow HTML for known run', () async {
       final def = _makeDefinition();
-      await workflows.start(def, const {}, origin: WorkflowRunOrigin.unknown);
+      await workflows.start(def, const {}, origin: RunOrigin.unknown);
       final runs = await workflows.list();
       expect(runs, isNotEmpty);
       final runId = runs.first.id;
@@ -337,7 +336,7 @@ void main() {
 
     test('renders step cards for all definition steps', () async {
       final def = _makeDefinition();
-      await workflows.start(def, const {}, origin: WorkflowRunOrigin.unknown);
+      await workflows.start(def, const {}, origin: RunOrigin.unknown);
       final runs = await workflows.list();
       final runId = runs.first.id;
 
@@ -601,7 +600,7 @@ void main() {
     });
 
     test('returns 400 for out-of-range step index', () async {
-      await workflows.start(_makeDefinition(), const {}, origin: WorkflowRunOrigin.unknown);
+      await workflows.start(_makeDefinition(), const {}, origin: RunOrigin.unknown);
       final runId = (await workflows.list()).first.id;
       final context = _makeContext(workflowService: workflows, taskService: tasks);
       final response = await page.handler(_get('/workflows/$runId/steps/2'), context);
@@ -623,7 +622,7 @@ void main() {
 
     test('returns step detail fragment for known run', () async {
       final def = _makeDefinition();
-      await workflows.start(def, const {}, origin: WorkflowRunOrigin.unknown);
+      await workflows.start(def, const {}, origin: RunOrigin.unknown);
       final runs = await workflows.list();
       final runId = runs.first.id;
 
@@ -637,7 +636,7 @@ void main() {
 
   group('WorkflowsPage step card fragment', () {
     test('matches the full page card and carries progress out of band', () async {
-      await workflows.start(_makeDefinition(), const {}, origin: WorkflowRunOrigin.unknown);
+      await workflows.start(_makeDefinition(), const {}, origin: RunOrigin.unknown);
       final runId = (await workflows.list()).first.id;
       final context = _makeContext(workflowService: workflows, taskService: tasks);
       final full = await (await page.handler(_get('/workflows/$runId'), context)).readAsString();
@@ -659,7 +658,7 @@ void main() {
     });
 
     test('refuses an out-of-range card like the step detail route', () async {
-      await workflows.start(_makeDefinition(), const {}, origin: WorkflowRunOrigin.unknown);
+      await workflows.start(_makeDefinition(), const {}, origin: RunOrigin.unknown);
       final runId = (await workflows.list()).first.id;
       final context = _makeContext(workflowService: workflows, taskService: tasks);
 

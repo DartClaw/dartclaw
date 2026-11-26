@@ -9,7 +9,7 @@ import 'package:dartclaw_runtime/src/mcp/workflow_tools.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeGuard, InMemoryTaskRepository;
 import 'package:dartclaw_workflow/testing.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowDefinition, WorkflowDefinitionSource, WorkflowRun, WorkflowRunOrigin, WorkflowStep, WorkflowVariable;
+    show WorkflowDefinition, WorkflowDefinitionSource, WorkflowRun, WorkflowStep, WorkflowVariable;
 import 'package:test/test.dart';
 
 import 'package:dartclaw_runtime/src/task/workflow_start_precondition_exception.dart';
@@ -134,13 +134,14 @@ void main() {
 
       expect(
         workflows.lastOrigin,
-        const WorkflowRunOrigin(
+        const RunOrigin(
           surface: 'googlechat',
           channelType: 'googlechat',
           recipientId: 'spaces/AAA',
           threadId: 'spaces/AAA/threads/T1',
           sessionKey: 'agent:main:group:googlechat:spaces%2FAAA',
           senderId: 'users/42',
+          starter: 'agent',
         ),
       );
     });
@@ -150,7 +151,7 @@ void main() {
 
       toolResult(await callTool(hostHarness(() => webTurn), 'workflow_run', arguments: runArguments));
 
-      expect(workflows.lastOrigin, const WorkflowRunOrigin(surface: 'web', sessionKey: 'agent:main:web:abc'));
+      expect(workflows.lastOrigin, const RunOrigin(surface: 'web', sessionKey: 'agent:main:web:abc', starter: 'agent'));
     });
 
     test('a scheduled prompt turn records cron and nothing else', () async {
@@ -162,16 +163,16 @@ void main() {
         ),
       );
 
-      expect(workflows.lastOrigin, const WorkflowRunOrigin(surface: 'cron'));
+      expect(workflows.lastOrigin, const RunOrigin(surface: 'cron', starter: 'agent'));
     });
 
-    test('a caller that is running no turn records api, whatever the lane', () async {
+    test('a caller that is running no turn records mcp, whatever the lane', () async {
       toolResult(await callTool(passingHandler(), 'workflow_run', arguments: runArguments));
-      expect(workflows.lastOrigin, const WorkflowRunOrigin(surface: 'api'));
+      expect(workflows.lastOrigin, const RunOrigin(surface: 'mcp', starter: 'agent'));
 
       workflows.lastOrigin = null;
       toolResult(await callTool(hostHarness(() => null), 'workflow_run', arguments: runArguments));
-      expect(workflows.lastOrigin, const WorkflowRunOrigin(surface: 'api'));
+      expect(workflows.lastOrigin, const RunOrigin(surface: 'mcp', starter: 'agent'));
 
       workflows.lastOrigin = null;
       await WorkflowRunTool(
@@ -181,7 +182,7 @@ void main() {
         runArguments,
         const McpCallerContext(authorityId: mcpStewardPrincipal, sourceEvent: 'test:no-turn'),
       );
-      expect(workflows.lastOrigin, const WorkflowRunOrigin(surface: 'api'));
+      expect(workflows.lastOrigin, const RunOrigin(surface: 'mcp', starter: 'agent'));
     });
 
     test('origin-like arguments are refused as unknown arguments and start nothing', () async {
@@ -234,7 +235,7 @@ void main() {
         senderId: 'users/alice',
       );
 
-      final origins = <WorkflowRunOrigin?>[];
+      final origins = <RunOrigin?>[];
       for (final turn in [alice, bob, null]) {
         active = turn;
         toolResult(await callTool(handler, 'workflow_run', arguments: runArguments));
@@ -243,7 +244,8 @@ void main() {
 
       expect(origins.map((origin) => origin?.senderId), ['users/alice', 'users/bob', null]);
       expect(origins.map((origin) => origin?.threadId), ['spaces/AAA/threads/T1', 'spaces/AAA/threads/T2', null]);
-      expect(origins.last?.surface, 'api');
+      expect(origins.last?.surface, 'mcp');
+      expect(origins.map((origin) => origin?.starter), ['agent', 'agent', 'agent']);
     });
   });
 

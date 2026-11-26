@@ -16,6 +16,10 @@ loader *currently* tolerates is a live inventory, not history, and lives in *Dep
 
 ## [0.29.0] - 2026-11-26
 
+### Changed
+
+- Every task now records where it was started, as workflow runs already did: the web form records `web`, `POST /api/tasks` `api`, `dartclaw tasks create` `cli`, a scheduled task `cron`, Google Chat `/new` its space and sender, and `task_create` the calling turn's surface (with channel, recipient, thread, session key and sender for a chat turn). A task or run started by an MCP client running no turn now records `mcp` (a `workflow_run` call with no turn recorded `api`), and a task or run stored earlier reads as `unknown`. The server sets the origin: `POST /api/tasks` drops an `origin` key from `configJson`, so a client can no longer make a task notify, or push back into, a chat it names. The body accepts `"surface": "cli"` and answers any other `surface` with `400 INVALID_INPUT`. A run's origin also names its starter (`operator`, `github` or `agent`); a run started before 0.29 has no `starter` key. Tasks stored by 0.28.1 keep their chat notifications and push-back delivery ([Web UI and API](docs/guide/web-ui-and-api.md#tasks)). SDK: `TaskOrigin` and `WorkflowRunOrigin` are replaced by `RunOrigin` in `dartclaw_core`, read through `Task.origin`; `TaskService.create` and `WorkflowTaskService.create` take `origin:`, `TaskCreationService.create` requires it, and `shouldAlertTaskFailure` takes a `RunOrigin`.
+
 
 ## [0.28.2] - 2026-11-20
 

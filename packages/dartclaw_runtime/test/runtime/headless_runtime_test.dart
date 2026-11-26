@@ -24,8 +24,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowGitWorktreeStrategy,
         WorkflowStep,
         WorkflowVariable,
-        WorkflowRun,
-        WorkflowRunOrigin;
+        WorkflowRun;
 import 'package:dartclaw_workflow/testing.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
@@ -225,7 +224,7 @@ steps:
         ],
       ),
       const {},
-      origin: WorkflowRunOrigin.unknown,
+      origin: RunOrigin.unknown,
     );
     final taskDeadline = DateTime.now().add(const Duration(seconds: 5));
     while ((await runtime.taskService.list()).every((task) => task.workflowRunId != run.id) &&
@@ -325,7 +324,7 @@ steps:
         });
     addTearDown(sub.cancel);
 
-    final run = await wired.workflowService.start(definition!, const {}, origin: WorkflowRunOrigin.unknown);
+    final run = await wired.workflowService.start(definition!, const {}, origin: RunOrigin.unknown);
     final event = await failed.future.timeout(const Duration(seconds: 5));
 
     expect(event.runId, run.id);
@@ -449,7 +448,7 @@ steps:
       () => wired.workflowService.start(definition, const {
         'PROJECT': 'alpha',
         'BRANCH': 'feature/local',
-      }, origin: WorkflowRunOrigin.unknown),
+      }, origin: RunOrigin.unknown),
       throwsA(
         isA<WorkflowStartPreconditionException>().having(
           (error) => error.message,
@@ -477,7 +476,7 @@ steps:
       () => wired.workflowService.start(definition, const {
         'PROJECT': 'alpha',
         'BRANCH': '--upload-pack=/tmp/pwn',
-      }, origin: WorkflowRunOrigin.unknown),
+      }, origin: RunOrigin.unknown),
       throwsFormatException,
     );
   });
@@ -496,9 +495,7 @@ steps:
 
     final definition = branchGuardDefinition();
 
-    final run = await wired.workflowService.start(definition, const {
-      'PROJECT': 'alpha',
-    }, origin: WorkflowRunOrigin.unknown);
+    final run = await wired.workflowService.start(definition, const {'PROJECT': 'alpha'}, origin: RunOrigin.unknown);
     expect(run.variablesJson['BRANCH'], 'feature/local');
   });
 
@@ -537,7 +534,7 @@ steps:
           createdTask = await wired.taskService.get(event.taskId);
         });
 
-    final run = await wired.workflowService.start(definition, const {}, origin: WorkflowRunOrigin.unknown);
+    final run = await wired.workflowService.start(definition, const {}, origin: RunOrigin.unknown);
     await waitFor(() => createdTask != null);
     await sub.cancel();
 
@@ -818,7 +815,7 @@ steps:
         final run = await runtime.workflowService.start(definition, const {
           'PROJECT': '_local',
           'BRANCH': 'runtime-feature',
-        }, origin: WorkflowRunOrigin.unknown);
+        }, origin: RunOrigin.unknown);
         expect(run.variablesJson['BRANCH'], 'runtime-feature');
         expect(Directory.current.path, isNot(runtimeCwd.path));
         expect(runtime.projectService.localProject?.localPath, runtimeCwd.path);
@@ -844,7 +841,7 @@ steps:
           ],
         );
 
-        final run = await runtime.workflowService.start(definition, const {}, origin: WorkflowRunOrigin.unknown);
+        final run = await runtime.workflowService.start(definition, const {}, origin: RunOrigin.unknown);
         expect(run.variablesJson['PROJECT'], '_local');
 
         WorkflowRun? settled;
@@ -916,7 +913,7 @@ steps:
         () => wired.workflowService.start(
           branchGuardDefinition(projectRequired: false),
           const {},
-          origin: WorkflowRunOrigin.unknown,
+          origin: RunOrigin.unknown,
         ),
         throwsA(
           isA<StateError>().having((error) => error.message, 'message', contains('this runtime has no local one')),
@@ -948,7 +945,7 @@ steps:
       expect(await wired.projectService.get('_local'), isNull);
       expect((await wired.projectService.getAll()).map((project) => project.id), isNot(contains('_local')));
       await expectLater(
-        () => wired.workflowService.start(definition, const {'PROJECT': '_local'}, origin: WorkflowRunOrigin.unknown),
+        () => wired.workflowService.start(definition, const {'PROJECT': '_local'}, origin: RunOrigin.unknown),
         throwsA(
           isA<ArgumentError>().having(
             (error) => '${error.message}',
@@ -1063,7 +1060,7 @@ steps:
             await wired.taskService.transition(event.taskId, TaskStatus.accepted);
           });
       addTearDown(sub.cancel);
-      final run = await wired.workflowService.start(definition, const {}, origin: WorkflowRunOrigin.unknown);
+      final run = await wired.workflowService.start(definition, const {}, origin: RunOrigin.unknown);
       runId = run.id;
       final current = await wired.workflowService.get(run.id);
       if (current?.status == WorkflowRunStatus.completed && !completion.isCompleted) {
@@ -1157,7 +1154,7 @@ steps:
         final run = await runtime.workflowService.start(definition, const {
           'PROJECT': 'alpha',
           'BRANCH': 'main',
-        }, origin: WorkflowRunOrigin.unknown);
+        }, origin: RunOrigin.unknown);
         final deadline = DateTime.now().add(const Duration(seconds: 5));
         while (DateTime.now().isBefore(deadline)) {
           final updated = await runtime.workflowService.get(run.id);
@@ -1248,7 +1245,7 @@ steps:
           WorkflowStep(id: 'gate', name: 'Gate', taskType: WorkflowTaskType.approval, prompts: ['Approve?']),
         ],
       );
-      final run = await wired.workflowService.start(definition, const {}, origin: WorkflowRunOrigin.unknown);
+      final run = await wired.workflowService.start(definition, const {}, origin: RunOrigin.unknown);
       final deadline = DateTime.now().add(const Duration(seconds: 5));
       while (DateTime.now().isBefore(deadline)) {
         final updated = await wired.workflowService.get(run.id);

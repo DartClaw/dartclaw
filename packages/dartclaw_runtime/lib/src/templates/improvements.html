@@ -1,0 +1,129 @@
+<div tl:fragment="improvements" class="shell" hx-history-elt>
+  <div tl:utext="${sidebar}">sidebar</div>
+  <div class="shell-main">
+  <tl:block tl:utext="${topbar}"></tl:block>
+  <main id="main-content" tabindex="-1" class="content-area print-in" data-controller="dc-improvements">
+    <tl:block tl:utext="${contentHtml}">improvements content</tl:block>
+  </main>
+  </div>
+</div>
+
+<div tl:fragment="improvementsContent" class="content-inner improvements-page" id="improvements-content">
+  <tl:block tl:if="${bannerHtml}" tl:utext="${bannerHtml}">banner</tl:block>
+
+  <section class="card improvements-strip" aria-label="Approval rate">
+    <div class="improvements-rate">
+      <span class="t-metric" tl:text="${rate.figure}">60%</span>
+      <span class="t-caption improvements-muted">Approval rate</span>
+    </div>
+    <div class="improvements-rate-detail">
+      <span tl:text="${rate.detail}">3 approved &divide; 5 resolved</span>
+      <div class="meter" role="img" tl:classappend="${rate.empty} ? 'meter--empty' : ''" tl:attr="aria-label=${rate.label}"><div tl:unless="${rate.empty}" class="meter-fill" tl:attr="style=${rate.fillStyle}"></div></div>
+    </div>
+    <span tl:if="${refreshNote}" class="t-caption improvements-muted improvements-refreshed" tl:text="${refreshNote}">PR state from GitHub &middot; refreshed 14:32</span>
+  </section>
+
+  <nav class="tabs improvements-tabs" aria-label="Proposal tabs">
+    <a tl:each="tab : ${tabs}" class="tab" tl:classappend="${tab.current} ? 'active' : ''"
+       tl:attr="href=${tab.href},hx-get=${tab.href},aria-current=${tab.current} ? 'page' : null"
+       hx-target="#improvements-content" hx-swap="outerHTML" hx-push-url="true" tl:text="${tab.label}">Needs review (3)</a>
+  </nav>
+
+  <tl:block tl:if="${emptyHtml}" tl:utext="${emptyHtml}">empty state</tl:block>
+
+  <div tl:unless="${emptyHtml}" class="improvements-list">
+    <tl:block tl:each="card : ${cards}" tl:utext="${card}">proposal card</tl:block>
+  </div>
+</div>
+
+<article tl:fragment="proposalCard" class="card improvements-proposal" tl:attr="id=${domId}">
+  <div class="improvements-proposal-head">
+    <h2 class="t-heading" tl:text="${problem}">Implementation starts before the project's skills are read</h2>
+    <span tl:if="${badge}" class="status-badge" tl:classappend="${badge.variant}" tl:text="${badge.text}">PR #212 open</span>
+  </div>
+  <p class="improvements-fix"><span class="improvements-label t-caption tracking-caps">Fix</span><span tl:text="${fix}">Add an instruction.</span></p>
+  <dl class="improvements-facts">
+    <div class="improvements-fact">
+      <dt class="improvements-label t-caption tracking-caps">Target</dt>
+      <dd><span tl:text="${targetLabel}">Project file</span> <code tl:text="${targetValue}">workflows/implement-story.yaml</code></dd>
+    </div>
+    <div class="improvements-fact">
+      <dt class="improvements-label t-caption tracking-caps">Project</dt>
+      <dd tl:text="${projectName}">website</dd>
+    </div>
+    <div class="improvements-fact">
+      <dt class="improvements-label t-caption tracking-caps">Raised</dt>
+      <dd><span tl:attr="title=${raisedIso}" tl:text="${raisedLabel}">2d ago</span> <span aria-hidden="true">&middot;</span> <a tl:if="${proposer.href}" tl:attr="href=${proposer.href}" tl:text="${proposer.label}">improvement-proposals run</a><span tl:unless="${proposer.href}" class="improvements-muted">deleted run</span></dd>
+    </div>
+    <div class="improvements-fact">
+      <dt class="improvements-label t-caption tracking-caps">Evidence</dt>
+      <dd>
+        <details class="improvements-evidence">
+          <summary class="chip chip--ref" tl:text="${evidenceLabel}">3 runs</summary>
+          <ul class="improvements-runs">
+            <li tl:each="run : ${citations}">
+              <tl:block tl:if="${run.href}">
+                <span class="chip" tl:text="${run.kindLabel}">Task</span>
+                <a tl:attr="href=${run.href}" tl:text="${run.title}">Add retry to webhook sender</a>
+                <span class="t-caption improvements-muted improvements-run-date" tl:text="${run.date}">18 Nov</span>
+              </tl:block>
+              <span tl:unless="${run.href}" class="improvements-muted">deleted run</span>
+            </li>
+          </ul>
+        </details>
+      </dd>
+    </div>
+  </dl>
+
+  <details tl:if="${draft}" class="improvements-draft">
+    <summary tl:text="${draft.summary}">View draft</summary>
+    <div class="card-sunken improvements-draft-body">
+      <tl:block tl:if="${draft.title}">
+        <span class="improvements-label t-caption tracking-caps">Title</span>
+        <h3 class="t-label" tl:text="${draft.title}">Review skill reports style nits as gating findings</h3>
+      </tl:block>
+      <pre class="improvements-draft-text" data-dc-improvements-target="body" tl:text="${draft.body}">Draft body</pre>
+      <div tl:if="${draft.copy}"><button class="btn btn-ghost btn-sm" type="button" data-icon="copy" data-action="click->dc-improvements#copy">Copy</button></div>
+    </div>
+  </details>
+
+  <div tl:if="${actions.pr}" class="improvements-actions">
+    <a tl:if="${actions.prHref}" class="btn btn-ghost" target="_blank" rel="noopener noreferrer" title="Opens the PR on GitHub"
+       tl:attr="href=${actions.prHref}" tl:text="${actions.prLabel}">Open PR #212</a>
+    <span class="t-caption improvements-muted">Approve by merging the PR; close it to reject.</span>
+  </div>
+  <div tl:if="${actions.prMissing}" class="improvements-actions">
+    <span class="t-caption improvements-muted">The PR was deleted or moved. Dismiss the proposal to clear it.</span>
+    <button class="btn btn-ghost" type="button" tl:attr="hx-get=${dismissViewHref}" hx-target="closest article" hx-swap="outerHTML">Dismiss</button>
+  </div>
+  <div tl:if="${actions.issue}" class="improvements-actions">
+    <button class="btn" type="button" tl:attr="hx-get=${filedViewHref}" hx-target="closest article" hx-swap="outerHTML">Mark as filed</button>
+    <button class="btn btn-ghost" type="button" tl:attr="hx-get=${dismissViewHref}" hx-target="closest article" hx-swap="outerHTML">Dismiss</button>
+  </div>
+  <div tl:if="${actions.patch}" class="improvements-actions">
+    <button class="btn" type="button" tl:attr="hx-post=${appliedHref}" hx-target="#improvements-content" hx-swap="outerHTML">Mark as applied</button>
+    <button class="btn btn-ghost" type="button" tl:attr="hx-get=${dismissViewHref}" hx-target="closest article" hx-swap="outerHTML">Dismiss</button>
+  </div>
+
+  <form tl:if="${filedForm}" class="improvements-filed-form" novalidate
+        tl:attr="hx-post=${filedHref}" hx-target="#improvements-content" hx-swap="outerHTML">
+    <div class="form-field">
+      <label class="form-label t-caption tracking-caps" tl:attr="for=${filedForm.inputId}">Issue URL (optional)</label>
+      <div class="improvements-filed-row">
+        <input type="url" name="issue_url" class="form-input" placeholder="https://github.com/IT-HUSET/andthen/issues/…"
+               tl:attr="id=${filedForm.inputId},value=${filedForm.value},aria-invalid=${filedForm.invalid},aria-describedby=${filedForm.errorId}">
+        <button class="btn btn-primary" type="submit">Mark as filed</button>
+        <button class="btn btn-ghost" type="button" tl:attr="hx-get=${plainViewHref}" hx-target="closest article" hx-swap="outerHTML">Cancel</button>
+      </div>
+      <div class="form-error t-caption" tl:attr="id=${filedForm.errorId}" tl:text="${filedForm.error}"></div>
+    </div>
+  </form>
+
+  <div tl:if="${dismissConfirm}" class="delete-confirm-bar improvements-confirm" role="alert">
+    <span class="confirm-msg">Dismiss this proposal? It moves to Resolved as rejected.</span>
+    <button class="btn btn-danger-fill" type="button" tl:attr="hx-post=${dismissHref}" hx-target="#improvements-content" hx-swap="outerHTML">Dismiss</button>
+    <button class="btn btn-ghost" type="button" tl:attr="hx-get=${plainViewHref}" hx-target="closest article" hx-swap="outerHTML">Cancel</button>
+  </div>
+
+  <p tl:if="${resolution}" class="improvements-resolution"><span class="improvements-label t-caption tracking-caps">Resolution</span><span tl:text="${resolution.before}">Filed as </span><a tl:if="${resolution.href}" target="_blank" rel="noopener noreferrer" tl:attr="href=${resolution.href}" tl:text="${resolution.linkText}">IT-HUSET/andthen issue 87</a><span tl:if="${resolution.plainLink}" tl:text="${resolution.linkText}">link</span><span tl:text="${resolution.after}"> on 15 Nov</span></p>
+</article>

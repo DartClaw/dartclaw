@@ -181,8 +181,8 @@ Vendored assets are served same-origin; `static/VENDORS.md` records versions, so
 
 `PageRegistry` registers dashboard pages and validates each page's routes at startup: a malformed, reserved or duplicate
 route is fatal rather than a request-time surprise. `system_pages.dart` registers Settings, Knowledge and the Knowledge
-timeline always; Health, Memory, Scheduling, Projects, Runs and Workflows depend on the active services and
-configuration. The task pages (the New Task dialog, task detail and its actions) register wherever the task service
+timeline always; Health, Memory, Scheduling, Projects, Runs, Workflows and Improvements depend on the active services
+and configuration. The task pages (the New Task dialog, task detail and its actions) register wherever the task service
 exists, outside navigation, and `GET /tasks` answers 302 to `/runs`. SDK hosts add pages with
 `DartclawServer.registerDashboardPage`.
 
@@ -216,6 +216,16 @@ reversed custom range with 400 before querying, calls `RunMetricsQuery.run` once
 report through the pure `runMetricsView`: the cards and the totals row cover the whole report, and the table slices 25
 rows per page in memory. Labels and definitions come from `runMetricDefinitions`, and the n/a reasons are derived from
 each row's kind and status. Its controls target `#run-metrics-content`, so the List tab's live refresh leaves it alone.
+
+`ImprovementsPage` (`/improvements`, `work`, registered after Workflows wherever the workflow service exists and the
+task store keeps proposals) renders a snapshot from `ImprovementInbox` (`improvement/improvement_inbox.dart`), the one
+authority that changes a proposal's state. Each load of either tab reads every open pull-request proposal through
+`PrCreator.readPullRequestState`, concurrently and bounded by that client's 5-second read timeout, and records each
+answer through `ImprovementProposalRepository.recordPullRequestState`; an unavailable read records nothing, and the
+page shows the last known state with a banner. The page's declared routes serve a card's filed form or dismiss
+confirmation (`GET /improvements/<id>`) and the filed, applied and dismiss actions, which settle through
+`resolveDraft` (or `recordPullRequestState` for a PR GitHub no longer finds) and answer the `#improvements-content`
+fragment, re-read without a GitHub call, with a toast.
 
 ---
 

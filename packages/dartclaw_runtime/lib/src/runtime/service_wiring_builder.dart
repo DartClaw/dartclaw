@@ -120,6 +120,7 @@ DartclawServer _composeRuntimeServer(
   config_tools.ConfigWriter configWriter,
   HarnessFactory harnessFactory,
   SkillIntrospector? skillIntrospector,
+  PrCreator? prCreatorOverride,
 ) {
   final commandCatalog = HumanCommandCatalog(
     harnessFactory: harnessFactory,
@@ -139,6 +140,19 @@ DartclawServer _composeRuntimeServer(
           turns: storage.traceService,
           feedback: reviewFeedback,
           kv: storage.kvService,
+        );
+
+  // Proposals live on the hosted task backend only, so a file-store composition has no inbox.
+  final proposals = ImprovementWiring.of(storage).proposals;
+  final improvementInbox = proposals == null
+      ? null
+      : ImprovementInbox(
+          proposals: proposals,
+          // The client workflow publish opens PRs with, so an injected one (a test's loopback GitHub) serves both.
+          pullRequests: prCreatorOverride ?? task.prCreator,
+          projects: project.projectService,
+          tasks: storage.taskService,
+          workflows: workflowService,
         );
 
   return composeServer(
@@ -197,6 +211,7 @@ DartclawServer _composeRuntimeServer(
       reviewFeedbackRepository: storage.reviewFeedbackRepository,
       promptJobRuns: storage.promptJobRuns,
       runMetrics: runMetrics,
+      improvementInbox: improvementInbox,
       taskEventService: storage.taskEventService,
       executionDrainer: task.drainExecutions,
       eventBus: ctx.eventBus,

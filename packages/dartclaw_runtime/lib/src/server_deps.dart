@@ -125,6 +125,9 @@ class ServerTaskDeps {
 
   /// The run metrics report; set only where review feedback is stored.
   final RunMetricsQuery? runMetrics;
+
+  /// The improvement inbox; set only where proposals are stored.
+  final ImprovementInbox? improvementInbox;
   final TaskEventService? taskEventService;
   final TaskEventRecorder? taskEventRecorder;
   final TaskProgressTracker? progressTracker;
@@ -149,6 +152,7 @@ class ServerTaskDeps {
     this.reviewFeedbackRepository,
     this.promptJobRuns,
     this.runMetrics,
+    this.improvementInbox,
     TaskEventService? taskEventService,
     TaskEventRecorder? taskEventRecorder,
     TaskProgressTracker? progressTracker,
@@ -283,6 +287,7 @@ void registerServerSystemPages(
   required WorkflowService? workflowService,
   required ProjectService? projectService,
   required PromptJobRunRepository? promptJobRuns,
+  required ImprovementInbox? improvementInbox,
   required DartclawConfig? config,
   required SidebarFeatureVisibility visibility,
 }) {
@@ -329,6 +334,7 @@ void registerServerSystemPages(
     projectService: projectService,
     promptJobRuns: promptJobRuns,
     runMetrics: server._tasks.runMetrics,
+    improvementInbox: improvementInbox,
   );
 }
 

@@ -238,6 +238,8 @@ Credentials are referenced, never copied: a project stores `credentialsRef`, and
 
 `PrCreator.create` calls the GitHub REST API directly (no `gh` CLI): `POST /repos/{owner}/{repo}/pulls` (title from the task, body from description, acceptance criteria and any notes, base `project.defaultBranch`, `draft` from `project.pr`), then `POST …/issues/{n}/labels` for `project.pr.labels`. It returns `PrCreated`, or `PrCreationFailed` for an incompatible credential, non-GitHub remote, missing token, or API error. A label failure after the PR exists still reports `PrCreationFailed` and names the PR URL.
 
+`PrCreator.readPullRequestState` reads one PR for the improvement inbox: it parses `https://github.com/{owner}/{repo}/pull/{n}` and sends `GET /repos/{owner}/{repo}/pulls/{n}` with the headers `create` sends and the project's token, checked by the same rule. 200 with `merged: true` reads `PullRequestStateRead('merged')`, with `state: closed` `closed`, with `state: open` `open`; 404, or a URL that is no github.com pull request URL, reads `not_found`, the latter with no request. A missing or unusable credential (no request), 401, 403, any other status, a malformed body, a connection error or the read timeout (5 seconds, a constructor parameter, applied to the connection and each response step) read `PullRequestStateUnavailable`, so the caller keeps the last known state.
+
 ---
 
 ## 6. Review

@@ -55,6 +55,7 @@ import '../server.dart'
 import '../server_composition.dart';
 import '../conversation/human_command_catalog.dart';
 import '../conversation/product_conversation_search.dart';
+import '../improvement/improvement_inbox.dart' show ImprovementInbox;
 import '../memory/memory_admin_service.dart';
 import '../mcp/context_research_tool.dart' show sourceLinkerFor;
 import '../mcp/knowledge_write_gate.dart';
@@ -866,6 +867,7 @@ class _RuntimeAssembly {
           configWriter,
           harnessFactory,
           skillIntrospector,
+          prCreatorOverride,
         ),
       );
       ctx.bindServer(server);

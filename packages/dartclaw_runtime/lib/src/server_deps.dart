@@ -328,6 +328,7 @@ void registerServerSystemPages(
     showWorkflows: workflowService != null,
     projectService: projectService,
     promptJobRuns: promptJobRuns,
+    runMetrics: server._tasks.runMetrics,
   );
 }
 

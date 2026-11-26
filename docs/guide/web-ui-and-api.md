@@ -146,6 +146,13 @@ brings it back.
 - **Redirect**: Successful launches navigate directly to `/workflows/<runId>`
 - **Other trigger surfaces**: Agent tools and the GitHub PR webhook share the same launch service – see [Workflow Triggers](workflows.md#workflow-triggers) for the full surface
 
+**Run metrics** (`/runs/metrics`)
+- **Metrics tab**: The Runs page carries a **List | Metrics** tab bar wherever the metrics are available (PostgreSQL storage, where review feedback is kept); both tabs keep the same **New task** and **Run workflow** actions, and the rail marks Runs on both
+- **Filters**: Range chips (**Last 7 days**, **Last 30 days**, the default, **Last 90 days** and **Custom**), a project select and a kind select (tasks, workflow runs, scheduled runs). A custom range takes whole server-local days, both inclusive, and applies with **Apply**; an unparsable date, or a From after To, is refused with a warning naming the field. Each change updates the URL, so a filtered view can be bookmarked
+- **Cards**: Human interventions, Start → accepted and Tokens each show the range's total, the per-run figure, the metric's definition and how many runs it left out and why; the Tokens card adds the in / out / cache split and the estimated USD
+- **Table**: One row per top-level task, workflow run and scheduled run, newest first, 25 to a page, with a totals row over the whole range. A workflow run's child tasks are summed into its row. A missing input reads n/a with its reason (for example `n/a (in review)` or `n/a (no turns)`), and a row or total whose provider reported no cost reads "not reported", never `$0.00`
+- **Same figures in a terminal**: `dartclaw metrics` ([CLI reference](cli-reference.md#metrics)) and `GET /api/metrics/runs` return the same rows and totals; [Run outcome metrics](tasks.md#run-outcome-metrics) defines each metric
+
 **Settings** (`/settings`)
 - **Every registered config field**: the form is generated from DartClaw's config field registry, so every key the loader honours — except channel settings (their own detail pages) and guard rules (the guard editor below) — has a control, with the key's own description as help text
 - **Server-rendered values**: the page arrives with the current values already in it; there is no loading state and no separate config fetch

@@ -2501,10 +2501,11 @@ select.form-select.channel-mode-select-hidden {
 }
 
 /* === Runs list ===
-   The one table that restacks at 768px and below: each row becomes a labelled
-   block read from its cells' data-label, as the owner-approved wireframe draws
-   it. Canon's .data-table scrolls sideways in .table-wrap instead, and every
-   other table keeps that; hoist this only if a second list needs it. */
+   The Runs tables (List and Metrics tabs, both .runs-table) restack at 768px
+   and below: each row becomes a labelled block read from its cells'
+   data-label, as the owner-approved wireframes draw it. Canon's .data-table
+   scrolls sideways in .table-wrap instead, and every other table keeps that;
+   hoist this only if a table outside Runs needs it. */
 
 .runs-toolbar .chip-row { flex: 1 1 auto; min-width: 0; }
 .runs-toggle {
@@ -2526,6 +2527,8 @@ select.form-select.channel-mode-select-hidden {
 .runs-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .runs-kind { gap: var(--sp-1); }
 .runs-title { overflow-wrap: anywhere; }
+/* Canon's .data-table td colour out-specifies .value-absent, so an n/a or dash cell would read as a value. */
+.runs-table td.value-absent { color: var(--fg-sub0); }
 .runs-sub { color: var(--fg-sub0); overflow-wrap: anywhere; }
 .runs-none-body { padding: var(--sp-6) var(--sp-3); text-align: center; color: var(--fg-sub0); }
 .runs-none-body p { margin: 0 0 var(--sp-3); }
@@ -2535,6 +2538,7 @@ select.form-select.channel-mode-select-hidden {
   .runs-table thead { display: none; }
   .runs-table,
   .runs-table tbody,
+  .runs-table tfoot,
   .runs-table tr,
   .runs-table td { display: block; width: 100%; }
   .runs-table tr { padding: var(--sp-2) var(--sp-3); border-bottom: var(--border); }
@@ -2564,6 +2568,60 @@ select.form-select.channel-mode-select-hidden {
   /* Canon's touch tier gives every .chip a 44px floor; these name a thing and take no tap. */
   .runs-table span.chip { min-height: 22px; }
   .runs-table td.value-absent:empty::before { content: attr(data-label); }
+}
+
+/* === Run metrics (the Runs page's Metrics tab) ===
+   Canon's .card-metric centres one figure; these cards carry five lines, so
+   they align left. Canon's .data-table has no tfoot rule, so the totals band is
+   page-local. Neither is hoisted until a second surface needs it. */
+
+.run-metrics-filters .run-metrics-range { flex-wrap: wrap; }
+.run-metrics-dates { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.run-metrics-date { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--fg-sub0); }
+.run-metrics-count { margin-left: auto; color: var(--fg-sub0); white-space: nowrap; }
+/* Canon's enhanced select fills its row; in this toolbar each select keeps a share of one line. */
+.run-metrics-filters .custom-select,
+.run-metrics-filters > select.form-select { flex: 0 1 13rem; width: auto; min-width: 10rem; }
+
+.card-metric.run-metrics-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  text-align: left;
+}
+.run-metrics-card .metric-value { margin-bottom: 0; font-variant-numeric: tabular-nums; }
+.run-metrics-defs {
+  margin-top: var(--sp-1);
+  padding-top: var(--sp-2);
+  border-top: var(--border);
+  color: var(--fg-sub0);
+}
+.run-metrics-def { margin: 0; }
+.run-metrics-def + .run-metrics-def { margin-top: var(--sp-1); }
+.run-metrics-def-label { font-weight: var(--weight-bold); color: var(--fg-sub1); }
+.run-metrics-excluded { color: var(--fg-sub1); }
+
+.run-metrics-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.run-metrics-table tfoot td {
+  font-weight: var(--weight-bold);
+  border-top: 2px solid var(--bg-surface1);
+  border-bottom: 0;
+}
+.run-metrics-footnote { margin: 0; text-align: center; color: var(--fg-sub0); }
+
+@media (max-width: 768px) {
+  .run-metrics-count { margin-left: 0; flex-basis: 100%; white-space: normal; }
+  .run-metrics-filters .custom-select,
+  .run-metrics-filters > select.form-select { flex: 1 1 140px; }
+  .run-metrics-date { flex: 1 1 140px; }
+  .run-metrics-date input { flex: 1 1 auto; min-width: 0; }
+  .run-metrics-date > span { min-width: 2.5em; }
+  /* Restacked, the totals are one block: the band's rule goes on the row, not on every cell. */
+  .run-metrics-table tfoot td { border-top: 0; }
+  .run-metrics-table tfoot tr { border-top: 2px solid var(--bg-surface1); }
+  .run-metrics-table tfoot td:empty { display: none; }
+  /* A label plus a long total ("2.4M / 276.0K / 796.0K (1 excluded)") outgrows 375px unless it may wrap. */
+  .run-metrics-table td.num { white-space: normal; }
 }
 
 /* === Workflow Management Page === */

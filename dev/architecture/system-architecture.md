@@ -172,9 +172,11 @@ Server-rendered HTML with declarative interactivity and no JavaScript build step
 | Styling | `tokens.css` and `design-system.css`, then the app-only `app-tokens.css` and `app.css` |
 
 Navigation swaps `#main-content` with out-of-band sidebar and topbar updates. `wantsFragment()` (`web/web_utils.dart`)
-returns a fragment for an `HX-Request` and a full page for a history restore, and each page's `.shell` root carries
-`hx-history-elt` so a history refetch restores the route-dependent regions together. The layout applies the loading
-indicator and `swap:none` for 4xx/5xx by inheritance, so ordinary form validation errors are status-200 fragments.
+returns a fragment for an `HX-Request` and a full page for a history restore; a page whose own controls swap a narrower
+root keys on that root with `wantsFragmentFor()`, because a sidebar navigation is an `HX-Request` too. Each page's
+`.shell` root carries `hx-history-elt` so a history refetch restores the route-dependent regions together. The layout
+applies the loading indicator and `swap:none` for 4xx/5xx by inheritance, so ordinary form validation errors are
+status-200 fragments; the run metrics filter form alone overrides it for its 400 refusal (`hx-status:400:inherited`).
 Vendored assets are served same-origin; `static/VENDORS.md` records versions, sources and SRI hashes.
 
 `PageRegistry` registers dashboard pages and validates each page's routes at startup: a malformed, reserved or duplicate
@@ -205,6 +207,15 @@ task in review, workflow child tasks included, or a run awaiting approval); wait
 first, and paging is server-side. Filter, toggle and pager requests target `#runs-content`, which the page answers as a
 fragment; the shell's task-stream handler re-fetches it the same way on a `task_status_changed` frame or a
 `workflow_sidebar_update` frame carrying a `runId`.
+
+`RunMetricsPage` (`/runs/metrics`) is the Runs page's Metrics tab, registered with `RunsPage` only where
+`ServerTaskDeps.runMetrics` is set (PostgreSQL storage); `RunsPage` then renders the shared `runsHead` fragment's
+List | Metrics tab bar, and the page, outside navigation, marks Runs as current. It parses `range`, `from`, `to`,
+`project`, `kind` and `page` into a `RunMetricsFilter` (`runs/run_metrics_view.dart`), refusing an unparsable or
+reversed custom range with 400 before querying, calls `RunMetricsQuery.run` once in process and shapes the unpaged
+report through the pure `runMetricsView`: the cards and the totals row cover the whole report, and the table slices 25
+rows per page in memory. Labels and definitions come from `runMetricDefinitions`, and the n/a reasons are derived from
+each row's kind and status. Its controls target `#run-metrics-content`, so the List tab's live refresh leaves it alone.
 
 ---
 

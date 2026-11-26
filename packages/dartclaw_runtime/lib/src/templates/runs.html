@@ -9,8 +9,16 @@
   </div>
 </div>
 
-<div tl:fragment="runsContent" class="content-inner content-inner--wide runs-page" id="runs-content">
+<tl:block tl:fragment="runsHead">
   <tl:block tl:utext="${pageHeaderHtml}">page header</tl:block>
+  <nav tl:if="${tabs}" class="tabs" aria-label="Runs views">
+    <a tl:each="tab : ${tabs}" class="tab t-label" tl:classappend="${tab.current} ? 'active' : ''"
+       tl:attr="href=${tab.href},aria-current=${tab.current}" tl:text="${tab.label}">List</a>
+  </nav>
+</tl:block>
+
+<div tl:fragment="runsContent" class="content-inner content-inner--wide runs-page" id="runs-content">
+  <tl:block tl:utext="${headHtml}">page head</tl:block>
 
   <tl:block tl:unless="${hasAnyRecord}" tl:utext="${emptyStateHtml}">empty state</tl:block>
 

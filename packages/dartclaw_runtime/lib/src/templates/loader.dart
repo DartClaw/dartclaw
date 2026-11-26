@@ -39,6 +39,7 @@ const expectedTemplates = [
   'workflow_step_detail',
   'workflow_list',
   'runs',
+  'run_metrics',
 ];
 
 TemplateLoaderService? _templateLoader;

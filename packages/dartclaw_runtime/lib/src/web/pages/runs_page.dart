@@ -13,13 +13,15 @@ import '../web_utils.dart';
 /// Query parameters: `status` (`running`, `waiting`, `failed` or `completed`; anything else lists every row),
 /// `background=1`, and the 1-based `page`, clamped to the last page.
 class RunsPage extends DashboardPage {
-  /// [showTasks] alone decides whether the page offers New task.
-  new({PromptJobRunRepository? promptJobRuns, required bool showTasks})
+  /// [showTasks] alone decides whether the page offers New task; [metricsTab] adds the List | Metrics tab bar.
+  new({PromptJobRunRepository? promptJobRuns, required bool showTasks, bool metricsTab = false})
     : _promptJobRuns = promptJobRuns,
-      _showTasks = showTasks;
+      _showTasks = showTasks,
+      _metricsTab = metricsTab;
 
   final PromptJobRunRepository? _promptJobRuns;
   final bool _showTasks;
+  final bool _metricsTab;
 
   @override
   String get route => '/runs';
@@ -54,7 +56,7 @@ class RunsPage extends DashboardPage {
 
     final navItems = context.navItems(activePage: title);
 
-    if (_wantsRunsContent(request)) {
+    if (wantsFragmentFor(request, 'runs-content')) {
       // The Work group rides along out of band, so a filter change moves its current marking.
       final workNav = workNavFragment(
         navItems: navItems,
@@ -62,10 +64,14 @@ class RunsPage extends DashboardPage {
         waitingActive: status == RunStatusBucket.waitingOnYou,
         outOfBand: true,
       );
-      return Response.ok(
-        '${runsContentFragment(page: page, status: status, background: background, actions: actions)}$workNav',
-        headers: htmlHeaders,
+      final content = runsContentFragment(
+        page: page,
+        status: status,
+        background: background,
+        actions: actions,
+        metricsTab: _metricsTab,
       );
+      return Response.ok('$content$workNav', headers: htmlHeaders);
     }
     return Response.ok(
       runsPageTemplate(
@@ -75,15 +81,11 @@ class RunsPage extends DashboardPage {
         status: status,
         background: background,
         actions: actions,
+        metricsTab: _metricsTab,
         restartBannerHtml: context.restartBannerHtml(),
         appName: context.appName,
       ),
       headers: htmlHeaders,
     );
   }
-
-  /// A request swapping `#runs-content` itself gets that fragment alone. A sidebar navigation is an HTMX request
-  /// too, but it targets `#main-content` and selects from the full page, so it keys on the target, not the header.
-  static bool _wantsRunsContent(Request request) =>
-      wantsFragment(request) && (request.headers['HX-Target']?.endsWith('#runs-content') ?? false);
 }

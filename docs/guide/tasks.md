@@ -367,8 +367,8 @@ See [Scheduling](scheduling.md) for the broader scheduler model.
 
 ### Run outcome metrics
 
-`dartclaw metrics` ([CLI reference](cli-reference.md#metrics)) and `GET /api/metrics/runs`
-([API](web-ui-and-api.md#run-metrics)) show, for each top-level task, workflow run and scheduled prompt-job fire created
+`dartclaw metrics` ([CLI reference](cli-reference.md#metrics)), `GET /api/metrics/runs`
+([API](web-ui-and-api.md#run-metrics)) and the Runs page's Metrics tab ([Web UI](web-ui-and-api.md#features)) show, for each top-level task, workflow run and scheduled prompt-job fire created
 in a time range (the last 30 days by default), four figures derived when you ask, with nothing stored:
 
 | Metric | Definition |

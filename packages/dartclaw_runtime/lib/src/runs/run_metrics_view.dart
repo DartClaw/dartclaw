@@ -96,23 +96,11 @@ RunMetricsRequest parseRunMetricsRequest(
   final to = toText == null ? null : _parseDay(toText);
   final shownFrom = fromText ?? _isoDay(defaultStart);
   final shownTo = toText ?? _isoDay(localNow);
-  if (fromText != null && from == null) {
-    return request(
-      from: shownFrom,
-      to: shownTo,
-      refusal: (field: 'from', message: 'From must be a date written as YYYY-MM-DD.'),
-    );
-  }
-  if (toText != null && to == null) {
-    return request(
-      from: shownFrom,
-      to: shownTo,
-      refusal: (field: 'to', message: 'To must be a date written as YYYY-MM-DD.'),
-    );
-  }
-  if (from != null && to != null && from.isAfter(to)) {
-    return request(from: shownFrom, to: shownTo, refusal: (field: 'from', message: 'From must not be after To.'));
-  }
+  RunMetricsRequest refuse(String field, String message) =>
+      request(from: shownFrom, to: shownTo, refusal: (field: field, message: message));
+  if (fromText != null && from == null) return refuse('from', 'From must be a date written as YYYY-MM-DD.');
+  if (toText != null && to == null) return refuse('to', 'To must be a date written as YYYY-MM-DD.');
+  if (from != null && to != null && from.isAfter(to)) return refuse('from', 'From must not be after To.');
   return request(
     from: shownFrom,
     to: shownTo,
@@ -347,18 +335,10 @@ RunMetricsRowView _rowView(RunMetricsRow row, Map<String, String> projects) {
       final Duration duration => _value(formatRunDuration(duration)),
       null => _notApplicable(row, _timeReason),
     },
-    tokens: tokens == null
-        ? _notApplicable(row, _tokensReason)
-        : _value(
-            '${formatCompactCount(tokens.input)} / ${formatCompactCount(tokens.output)} / '
-            '${formatCompactCount(_cache(tokens))}',
-          ),
+    tokens: tokens == null ? _notApplicable(row, _tokensReason) : _value(_tokenSplit(tokens)),
     usd: switch (row.usd) {
       null => (text: 'n/a', absent: true),
-      (state: _, estimate: null) => _value('not reported'),
-      (:final state, estimate: final double estimate) => _value(
-        '${_dollars(estimate)}${state == RunUsdState.partial ? ' partial' : ''}',
-      ),
+      final RunUsd usd => _value(_usd(usd)),
     },
   );
 }
@@ -367,8 +347,8 @@ RunMetricCell _value(String text) => (text: text, absent: false);
 
 /// A scheduled run reads plain n/a where it has no such metric at all; every other n/a names its reason.
 RunMetricCell _notApplicable(RunMetricsRow row, String Function(RunMetricsRow) reason) {
-  final isScheduledGap = row.kind == .promptJob && reason(row) == _scheduled;
-  return (text: isScheduledGap ? 'n/a' : 'n/a (${reason(row)})', absent: true);
+  final why = reason(row);
+  return (text: row.kind == .promptJob && why == _scheduled ? 'n/a' : 'n/a ($why)', absent: true);
 }
 
 const _scheduled = 'scheduled';
@@ -412,19 +392,15 @@ String _interventionsTotal(RunMetricsTotals totals) =>
 String _timeTotal(RunMetricsTotals totals) =>
     totals.duration.counted == 0 ? 'n/a' : formatRunDuration(totals.duration.sum);
 
-String _tokensTotal(RunMetricsTotals totals) {
-  if (totals.tokens.counted == 0) return 'n/a';
-  final sum = totals.tokens.sum;
-  return '${formatCompactCount(sum.input)} / ${formatCompactCount(sum.output)} / ${formatCompactCount(_cache(sum))}';
-}
+String _tokensTotal(RunMetricsTotals totals) => totals.tokens.counted == 0 ? 'n/a' : _tokenSplit(totals.tokens.sum);
 
 /// The report prices only rows with tokens, so with none counted its `reported` $0.00 is no figure at all.
-String _usdTotal(RunMetricsTotals totals) {
-  final (:state, :estimate) = totals.usd;
-  if (totals.tokens.counted == 0) return 'n/a';
-  if (estimate == null) return 'not reported';
-  return '${_dollars(estimate)}${state == .partial ? ' partial' : ''}';
-}
+String _usdTotal(RunMetricsTotals totals) => totals.tokens.counted == 0 ? 'n/a' : _usd(totals.usd);
+
+String _usd(RunUsd usd) => switch (usd) {
+  (state: _, estimate: null) => 'not reported',
+  (:final state, estimate: final double estimate) => '${_dollars(estimate)}${state == .partial ? ' partial' : ''}',
+};
 
 String _usdLine(RunMetricsTotals totals) {
   final (:state, :estimate) = totals.usd;
@@ -439,6 +415,10 @@ String _usdLine(RunMetricsTotals totals) {
 String _counted(String total, int excluded) => excluded == 0 || total == 'n/a' ? total : '$total ($excluded excluded)';
 
 int _cache(RunTokens tokens) => tokens.cacheRead + tokens.cacheWrite;
+
+String _tokenSplit(RunTokens tokens) =>
+    '${formatCompactCount(tokens.input)} / ${formatCompactCount(tokens.output)} / '
+    '${formatCompactCount(_cache(tokens))}';
 
 int _tokenTotal(RunTokens tokens) => tokens.input + tokens.output + _cache(tokens);
 

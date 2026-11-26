@@ -5,7 +5,8 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
 import 'package:logging/logging.dart';
 
 import '../project/project_auth_support.dart' show GitHubRepositoryRef, describeProjectAuth;
-import '../runtime/workflow_git_support.dart' show commitWorkflowFileOnBranch, deleteWorkflowLocalBranch;
+import '../runtime/workflow_git_support.dart'
+    show WorkflowFileCommit, commitWorkflowFileOnBranch, deleteWorkflowLocalBranch;
 import '../task/execution_surface.dart' show isExecutionSurfacePath;
 
 /// Pushes [branch] of [projectId] and opens [pullRequest] for it, recording both as artifacts of [runId].
@@ -35,6 +36,8 @@ enum ImprovementDraftReason {
 
   new(this.wireName);
 }
+
+typedef _Patch = ({String diff, String baseRef});
 
 /// How one proposal was published: [kind] is `null` when the proposal was no longer open and unpublished.
 typedef ImprovementPublication = ({ImprovementProposalKind? kind, String? url, ImprovementDraftReason? draftReason});
@@ -94,7 +97,7 @@ final class ImprovementPublisher {
     final branch = _branchFor(proposal);
     try {
       final String baseRef;
-      final ({String revision, String diff}) commit;
+      final WorkflowFileCommit commit;
       try {
         baseRef = await _projectService.resolveWorkflowBaseRef(project);
         commit = await commitWorkflowFileOnBranch(
@@ -183,7 +186,7 @@ final class ImprovementPublisher {
     ImprovementProposal proposal,
     ImprovementDraftReason reason,
     String detail, {
-    ({String diff, String baseRef})? patch,
+    _Patch? patch,
     String? content,
   }) async {
     final publication = await _draft(
@@ -216,7 +219,7 @@ final class ImprovementPublisher {
     ImprovementProposal proposal,
     ImprovementDraftReason reason,
     String detail, {
-    ({String diff, String baseRef})? patch,
+    _Patch? patch,
     String? content,
   }) => [
     _title(proposal),

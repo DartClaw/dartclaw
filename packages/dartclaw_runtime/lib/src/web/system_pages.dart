@@ -155,14 +155,10 @@ void registerSystemDashboardPages(
   }
   if (showTasks || showWorkflows) {
     registry.register(RunsPage(promptJobRuns: promptJobRuns, showTasks: showTasks, metricsTab: runMetrics != null));
-  }
-  if ((showTasks || showWorkflows) && runMetrics != null) {
-    registry.register(RunMetricsPage(query: runMetrics, showTasks: showTasks));
+    if (runMetrics != null) registry.register(RunMetricsPage(query: runMetrics, showTasks: showTasks));
   }
   if (showWorkflows) {
     registry.register(WorkflowsPage());
-  }
-  if (showWorkflows && improvementInbox != null) {
-    registry.register(ImprovementsPage(improvementInbox));
+    if (improvementInbox != null) registry.register(ImprovementsPage(improvementInbox));
   }
 }

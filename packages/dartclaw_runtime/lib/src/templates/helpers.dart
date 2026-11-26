@@ -82,11 +82,8 @@ String formatRelativeTime(DateTime dateTime) {
 }
 
 /// The absolute short date in server-local time: `d MMM` inside [now]'s calendar year, `d MMM yyyy` outside it.
-String formatShortDate(DateTime dateTime, {required DateTime now}) {
-  final local = dateTime.toLocal();
-  final date = '${local.day} ${_shortMonths[local.month - 1]}';
-  return local.year == now.toLocal().year ? date : '$date ${local.year}';
-}
+String formatShortDate(DateTime dateTime, {required DateTime now}) =>
+    formatDayMonthYear(dateTime, withYear: dateTime.toLocal().year != now.toLocal().year);
 
 /// [formatRelativeTime] over an ISO-8601 string, returning `''` for a null or
 /// unparseable input so a template can render the absent treatment instead.

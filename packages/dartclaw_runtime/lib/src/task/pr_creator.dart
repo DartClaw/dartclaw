@@ -202,19 +202,21 @@ class PrCreator {
         try {
           payload = jsonDecode(response.body);
         } on FormatException {
-          return const PullRequestStateUnavailable('GitHub returned a malformed pull request body');
+          return _malformedPullRequest;
         }
         return switch (payload) {
           {'merged': true} => const PullRequestStateRead('merged'),
           {'state': 'closed'} => const PullRequestStateRead('closed'),
           {'state': 'open'} => const PullRequestStateRead('open'),
-          _ => const PullRequestStateUnavailable('GitHub returned a malformed pull request body'),
+          _ => _malformedPullRequest,
         };
       case final status:
         _log.warning('GitHub pull request read for $url answered HTTP $status');
         return PullRequestStateUnavailable('GitHub returned HTTP $status');
     }
   }
+
+  static const _malformedPullRequest = PullRequestStateUnavailable('GitHub returned a malformed pull request body');
 
   /// [project]'s GitHub repository and the request headers carrying its token, or why it has no usable token.
   _GitHubAccess _projectAccess(Project project) {

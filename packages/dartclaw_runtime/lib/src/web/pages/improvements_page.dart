@@ -58,7 +58,7 @@ class ImprovementsPage extends DashboardPage {
         ? ImprovementsTab.resolved
         : ImprovementsTab.needsReview;
     final snapshot = await _inbox.load();
-    if (_wantsContent(request)) {
+    if (wantsFragmentFor(request, 'improvements-content')) {
       return Response.ok(
         improvementsContentFragment(snapshot: snapshot, tab: tab),
         headers: htmlHeaders,
@@ -149,9 +149,4 @@ class ImprovementsPage extends DashboardPage {
   };
 
   static const _invalidIssueUrl = 'Enter a full https:// URL, or leave it empty.';
-
-  /// A tab swapping `#improvements-content` gets that fragment alone. A sidebar navigation is an HTMX request too,
-  /// but it targets `#main-content` and selects from the full page, so it keys on the target, not the header.
-  static bool _wantsContent(Request request) =>
-      wantsFragment(request) && (request.headers['HX-Target']?.endsWith('improvements-content') ?? false);
 }

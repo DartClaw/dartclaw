@@ -114,13 +114,16 @@ String improvementsContentFragment({
       },
       'cards': [
         for (final item in items)
-          proposalCardFragment(
-            item,
-            now: now,
-            mode: filedForm?.id == item.proposal.id ? ProposalCardMode.filed : ProposalCardMode.plain,
-            filedValue: filedForm?.id == item.proposal.id ? filedForm!.value : '',
-            filedError: filedForm?.id == item.proposal.id ? filedForm!.error : null,
-          ),
+          switch (filedForm) {
+            (:final id, :final value, :final error) when id == item.proposal.id => proposalCardFragment(
+              item,
+              now: now,
+              mode: ProposalCardMode.filed,
+              filedValue: value,
+              filedError: error,
+            ),
+            _ => proposalCardFragment(item, now: now),
+          },
       ],
     },
   );
@@ -163,7 +166,7 @@ String proposalCardFragment(
       },
       'targetValue': proposal.target.value,
       'projectName': item.projectName,
-      'raisedLabel': open ? formatRelativeTime(proposal.createdAt) : _date(proposal.createdAt, now),
+      'raisedLabel': open ? formatRelativeTime(proposal.createdAt) : formatShortDate(proposal.createdAt, now: now),
       'raisedIso': proposal.createdAt.toUtc().toIso8601String(),
       'proposer': {
         'href': item.proposerRun?.href,
@@ -179,7 +182,7 @@ String proposalCardFragment(
               CitedRunKind.task => 'Task',
               CitedRunKind.workflow => 'Workflow run',
             },
-            'date': _date(citation.signalAt, now),
+            'date': formatShortDate(citation.signalAt, now: now),
           },
       ],
       'draft': switch ((kind, body)) {
@@ -251,7 +254,7 @@ String _pullRequestBadge(ImprovementInboxItem item, String prName) {
 /// The resolution line: text before the link, the link itself, and text after it.
 Map<String, String?> _resolution(ImprovementProposal proposal, String prName, DateTime now) {
   final resolvedAt = proposal.resolvedAt;
-  final date = resolvedAt == null ? '' : _date(resolvedAt, now);
+  final date = resolvedAt == null ? '' : formatShortDate(resolvedAt, now: now);
   final approved = proposal.state == ImprovementProposalState.approved;
   final url = proposal.url;
   Map<String, String?> line(String before, {String? linkText, String after = ''}) => {
@@ -311,8 +314,6 @@ String _clock(DateTime time) {
   final local = time.toLocal();
   return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
 }
-
-String _date(DateTime time, DateTime now) => formatShortDate(time, now: now);
 
 /// The first line of the stored body, without a Markdown heading marker the draft opens with.
 String _draftTitle(String body) => body.split('\n').first.trim().replaceFirst(RegExp(r'^#+\s*'), '');

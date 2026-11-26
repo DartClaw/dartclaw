@@ -301,7 +301,7 @@ void main() {
       expect(full.body, contains('hx-get="/improvements?tab=resolved"'));
       expect(full.body, contains('hx-target="#improvements-content" hx-swap="outerHTML" hx-push-url="true"'));
 
-      final swap = await send('GET', '/improvements?tab=resolved', htmx: true, target: 'improvements-content');
+      final swap = await send('GET', '/improvements?tab=resolved', htmx: true, target: 'div#improvements-content');
       expect(swap.status, 200);
       expect(swap.body, startsWith('<div class="content-inner improvements-page" id="improvements-content">'));
       expect(swap.body, isNot(contains('<!DOCTYPE html>')));

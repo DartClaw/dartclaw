@@ -22,6 +22,9 @@ bool isImprovementTargetPath(String path) {
   };
 }
 
+/// An admitted proposal entry: its index in the run's output, its intake candidate and its project file's content.
+typedef _AdmittedEntry = ({int index, ProposalCandidate candidate, String? content});
+
 final _andthenSkillName = RegExp(r'^andthen:[a-z0-9]+(?:-[a-z0-9]+)*$');
 
 /// Completes an improvement run on the host: refuses what may not reach the intake, decides the rest through
@@ -43,7 +46,7 @@ final class ImprovementRunCompletion {
   /// normalized pattern and target.
   Future<Map<String, Object?>> record(WorkflowRun run, List<Map<String, Object?>> proposals) async {
     final refused = <Map<String, Object?>>[];
-    final admitted = <({int index, ProposalCandidate candidate, String? content})>[];
+    final admitted = <_AdmittedEntry>[];
     for (final (index, entry) in proposals.indexed) {
       switch (_admit(entry)) {
         case _Admitted(:final candidate, :final content):
@@ -149,10 +152,7 @@ final class ImprovementRunCompletion {
   }
 
   /// The admitted entry a repeated intake's stored [proposal] came from.
-  static ({int index, ProposalCandidate candidate, String? content})? _matching(
-    List<({int index, ProposalCandidate candidate, String? content})> admitted,
-    ImprovementProposal proposal,
-  ) => admitted
+  static _AdmittedEntry? _matching(List<_AdmittedEntry> admitted, ImprovementProposal proposal) => admitted
       .where(
         (entry) =>
             normalizePattern(entry.candidate.pattern) == proposal.pattern &&

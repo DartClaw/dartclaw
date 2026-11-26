@@ -134,8 +134,9 @@ class ImprovementInbox {
         ? await Future.wait([for (final proposal in openPullRequests) _refresh(proposal, at)])
         : const <bool>[];
     final failed = [
-      for (final (index, proposal) in openPullRequests.indexed)
-        if (refresh && !answered[index]) proposal,
+      if (refresh)
+        for (final (index, proposal) in openPullRequests.indexed)
+          if (!answered[index]) proposal,
     ];
 
     final names = <String, String>{};

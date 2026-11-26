@@ -502,7 +502,7 @@
         "S11",
         "S13"
       ],
-      "status": "pending",
+      "status": "in-progress",
       "fis": "s14-user-docs-and-release-proof.md",
       "completedTaskIds": [],
       "scope": "The milestone's user-facing documents and its release check. The user guide's workflows, tasks, scheduling and web UI pages and the guide index describe the feedback record, run metrics, the improvement workflow and inbox, the Work navigation and the runs list as shipped, with no story ids. The architecture docs' \"Current through\" markers, the glossary rows (Run Origin, Review Feedback, Improvement Proposal) and the 0.29 CHANGELOG section are complete, and the wireframe deviations are recorded. The full release check passes on the branch: all tests including integration, zero analyzer warnings, the format check, the UI smoke test, and the architecture and package size checks, with any size breach trimmed or given a reviewed exception note. The 0.29.0 pin and CHANGELOG section exist from the branch cut; tagging, release receipts and private-repo updates (ROADMAP, feature comparison) stay with release preparation. Impact – schema: none; packages: none beyond a trim a size check forces; docs: user guide pages and index, architecture markers, glossary, CHANGELOG.",

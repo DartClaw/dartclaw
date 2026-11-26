@@ -471,7 +471,7 @@
         "S11",
         "S12"
       ],
-      "status": "pending",
+      "status": "in-progress",
       "fis": "s13-seeded-factory-data-and-screen-proof.md",
       "completedTaskIds": [],
       "scope": "Closes FR9 and the screens' proof on the `visual` profile. The seed's live test asserts that every seeded kind renders on its page: feedback rounds, origins across four surfaces, prompt-job runs with one failed, turns with tokens, and open, approved and rejected proposals. Seeding a database that already holds the seed leaves one copy of every kind. The four screens (runs list, metrics, Work navigation, improvement inbox) are captured at desktop and mobile viewports and checked against their wireframes and the design system, the UI smoke test passes, and the runs list and metrics page render within 500 ms at p95 with the seed plus 1,000 synthetic runs. Impact – schema: none; packages: `apps/dartclaw_cli` (seed tool and its live test), `dev/testing` (visual profile, smoke test); docs: `dev/testing/README.md`, the visual validation guideline if a capture step changes, wireframe deviations, CHANGELOG only if user-visible.",

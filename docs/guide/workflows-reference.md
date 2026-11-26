@@ -150,6 +150,7 @@ Compound expressions split on `||` into OR groups and on `&&` inside each group.
 | `task_list` | Listing tasks |
 | `review_list` | Listing the tasks awaiting review |
 | `feedback_list` | Listing review feedback rows |
+| `improvement_signals` | Reading the calling run's project's owner feedback and recorded failures, for improvement proposals |
 | `task_bind` | Binding a named channel thread to a task session |
 | `task_unbind` | Removing a task's thread bindings |
 | `mcp_call` | Other tools routed through an MCP server |
@@ -167,7 +168,7 @@ declared in `providers.claude.permissions.allow` or its structured `settings` bl
 `mcp__github__*`; it never broadens the policy to the rejected `mcp__*` rule. User, project, and managed Claude settings
 still participate according to Claude's settings precedence.
 
-DartClaw's own fetch, configured search, memory, and task MCP tools are recognized by exact server/tool identity and evaluate as `web_fetch`, `web_search`, `memory_apply`, `memory_observe`, `memory_search`, `memory_read`, `task_create`, `task_review`, `task_list`, `review_list`, `feedback_list`, `task_bind`, or `task_unbind`. A step allowlist containing only `mcp_call` therefore does not admit them; list the required semantic categories explicitly.
+DartClaw's own fetch, configured search, memory, and task MCP tools are recognized by exact server/tool identity and evaluate as `web_fetch`, `web_search`, `memory_apply`, `memory_observe`, `memory_search`, `memory_read`, `task_create`, `task_review`, `task_list`, `review_list`, `feedback_list`, `improvement_signals`, `task_bind`, or `task_unbind`. A step allowlist containing only `mcp_call` therefore does not admit them; list the required semantic categories explicitly.
 
 One Claude-specific gotcha: under the non-interactive permission mode workflow steps run with, Claude's `Edit` and `NotebookEdit` tools are hard-denied unless the step grants `file_edit` — `file_write` alone permits creating files but not in-place edits of existing ones.
 

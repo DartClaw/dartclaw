@@ -77,6 +77,34 @@ class TaskEventService {
     }
   }
 
+  /// Events of [kind] across every task, oldest first.
+  ///
+  /// [detailsContaining] keeps only events whose stored details text contains it: a prefilter, so the caller still
+  /// reads the decoded details. Details that are not a JSON object decode as empty, as for every other read here.
+  Future<List<TaskEvent>> listByKind(TaskEventKind kind, {String? detailsContaining}) async {
+    final fileStore = _fileStore;
+    if (fileStore != null) {
+      return fileStore.read((state) {
+        final events = (state['events'] as Map<String, dynamic>).values
+            .map((row) => TaskEvent.fromJson(Map<String, dynamic>.from(row as Map)))
+            .where(
+              (event) =>
+                  event.kind == kind &&
+                  (detailsContaining == null || jsonEncode(event.details).contains(detailsContaining)),
+            )
+            .toList();
+        events.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+        return events;
+      });
+    }
+    final rows = await _backend!.query(
+      'SELECT id, task_id, timestamp, kind, details FROM task_events WHERE kind = ?'
+      '${detailsContaining == null ? '' : ' AND details LIKE ?'} ORDER BY timestamp ASC, id ASC',
+      [kind.name, if (detailsContaining != null) '%$detailsContaining%'],
+    );
+    return rows.map(_eventFromRow).toList();
+  }
+
   /// Returns the count of events for a task, optionally filtered by kind.
   Future<int> countForTask(String taskId, {TaskEventKind? kind}) async {
     final fileStore = _fileStore;

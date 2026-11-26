@@ -261,6 +261,7 @@
 - **A checklist item naming a recorder in another story has no owner.** Verify the artifact exists before relying on it; absence is a gate defect.
 - **Cross-story deferral can land a seam nowhere.** Chained "story X owns it" deferrals shipped a type whose only `throw` was a fake – grep the producer before done.
 - **rg-verify spec deletion lists.** "Zero usage"/"only consumer is X" claims need `rg` proof against shipped assets (workflow YAMLs, templates).
+- **`git grep` skips untracked files, so an emptiness Verify passes vacuously on a story's new files.** `test -z "$(git grep -n 'insertProposal(' …)"` stayed green while the new caller was uncommitted; add `--untracked` or run it after staging.
 - **A doc-task `Verify` must fail on the pre-change tree.** `rg -q` clauses matched a bare word or spanned two paths – dry-run each `cmd:` Verify for non-zero exit; one path per clause.
 - **`schemas/dartclaw.schema.json` is nested; a dotted key path never appears in it.** Match the leaf under its parent block or rely on `--check`.
 

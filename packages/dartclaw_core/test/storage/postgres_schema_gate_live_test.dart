@@ -204,6 +204,21 @@ void main() {
           'prompt_job_runs_pkey',
         ]);
         expect(await backend.query('SELECT id FROM prompt_job_runs'), isEmpty);
+        final improvementIndexes = await backend.query('''
+          SELECT indexname FROM pg_indexes
+          WHERE schemaname = current_schema() AND tablename LIKE 'improvement_%' ORDER BY indexname
+        ''');
+        expect(improvementIndexes.map((row) => row['indexname']), [
+          'idx_improvement_held_patterns_pattern',
+          'idx_improvement_proposals_pattern',
+          'idx_improvement_proposals_project_state',
+          'idx_improvement_proposals_run',
+          'idx_improvement_signal_reads_project',
+          'improvement_held_patterns_pkey',
+          'improvement_proposals_pkey',
+          'improvement_signal_reads_pkey',
+        ]);
+        await _expectNoImprovementRows(backend);
 
         final repeat = FailingDatabaseBackend(backend, failAt: 1);
         await PostgresSchemaGate.prepare(repeat, databaseIdentity: backend.databaseIdentity);
@@ -229,6 +244,18 @@ void main() {
         'prompt_job_runs missing one of its indexes': [
           ..._additionDdl('prompt_job_runs'),
           'DROP INDEX idx_prompt_job_runs_started',
+        ],
+        'improvement_proposals missing one of its indexes': [
+          ..._additionDdl('improvement_proposals'),
+          'DROP INDEX idx_improvement_proposals_pattern',
+        ],
+        'improvement_held_patterns missing its unique index': [
+          ..._additionDdl('improvement_held_patterns'),
+          'DROP INDEX idx_improvement_held_patterns_pattern',
+        ],
+        'improvement_signal_reads missing its index': [
+          ..._additionDdl('improvement_signal_reads'),
+          'DROP INDEX idx_improvement_signal_reads_project',
         ],
         'absent marker': ['DROP TABLE dartclaw_schema'],
         'empty marker': ['DELETE FROM dartclaw_schema'],
@@ -275,6 +302,14 @@ void main() {
             'missing or mismatched index idx_prompt_job_runs_job',
             'missing or mismatched index idx_prompt_job_runs_status',
             'missing or mismatched index idx_prompt_job_runs_started',
+            'missing table improvement_proposals',
+            'missing or mismatched index idx_improvement_proposals_project_state',
+            'missing or mismatched index idx_improvement_proposals_run',
+            'missing or mismatched index idx_improvement_proposals_pattern',
+            'missing table improvement_held_patterns',
+            'missing or mismatched index idx_improvement_held_patterns_pattern',
+            'missing table improvement_signal_reads',
+            'missing or mismatched index idx_improvement_signal_reads_project',
           ]),
         );
         expect(error.action, contains('dartclaw serve'));
@@ -294,8 +329,9 @@ void main() {
         await PostgresSchemaGate.prepare(recording, databaseIdentity: backend.databaseIdentity);
         statementCount = recording.executeCount;
       });
-      // review_feedback and its four indexes, prompt_job_runs and its three, then four backfilled push-backs.
-      expect(statementCount, 13);
+      // review_feedback and its four indexes, prompt_job_runs and its three, improvement_proposals and its three,
+      // improvement_held_patterns and improvement_signal_reads with one each, then four backfilled push-backs.
+      expect(statementCount, 21);
 
       for (var failAt = 1; failAt <= statementCount; failAt++) {
         await withPostgresBackend((backend, _) async {
@@ -317,11 +353,12 @@ void main() {
           await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
           expect(await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter()), hasLength(4));
           expect(await backend.query('SELECT id FROM prompt_job_runs'), isEmpty);
+          await _expectNoImprovementRows(backend);
         });
       }
     });
 
-    for (final (label, executes) in [('reading the push-backs', 9), ('re-validating', 13)]) {
+    for (final (label, executes) in [('reading the push-backs', 17), ('re-validating', 21)]) {
       test('a failure while $label rolls the transition back', () async {
         await withPostgresBackend((backend, _) async {
           await _prepareReleasedStore(backend);
@@ -390,6 +427,9 @@ Future<void> _prepareReleasedStore(PostgresBackend backend) async {
   await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
   await backend.execute('DROP TABLE review_feedback');
   await backend.execute('DROP TABLE prompt_job_runs');
+  await backend.execute('DROP TABLE improvement_proposals');
+  await backend.execute('DROP TABLE improvement_held_patterns');
+  await backend.execute('DROP TABLE improvement_signal_reads');
   await backend.execute(
     '''
     INSERT INTO tasks (id, title, description, type, status, created_at, project_id)
@@ -425,8 +465,14 @@ Future<List<List<Map<String, Object?>>>> _releasedRows(PostgresBackend backend) 
 ];
 
 List<String> _additionDdl(String table) => SchemaIdentity.tasks.bootstrapStatements
-    .where((sql) => sql.contains(RegExp('^CREATE (TABLE|INDEX \\w+ ON) $table\\b')))
+    .where((sql) => sql.contains(RegExp('^CREATE (TABLE|(UNIQUE )?INDEX \\w+\\s+ON) $table\\b')))
     .toList(growable: false);
+
+Future<void> _expectNoImprovementRows(PostgresBackend backend) async {
+  for (final table in ['improvement_proposals', 'improvement_held_patterns', 'improvement_signal_reads']) {
+    expect(await backend.query('SELECT * FROM $table'), isEmpty, reason: table);
+  }
+}
 
 Future<List<Map<String, Object?>>> _fullCatalog(PostgresBackend backend) => backend.query('''
   SELECT 'column' AS kind, table_name || '.' || column_name AS name,

@@ -59,8 +59,9 @@ const _orchestrationMcpTools = {
 /// container posture.
 const _knowledgeMcpTools = {'context_research'};
 
-/// The review feedback read. Mapped like the task listings, so a containerized lane reaches the same record.
-const _feedbackMcpTools = {'feedback_list'};
+/// The feedback reads: the review feedback listing and the improvement run's signals. Mapped like the task listings,
+/// so a containerized lane reaches the same records.
+const _feedbackMcpTools = {'feedback_list', 'improvement_signals'};
 
 /// Own-MCP tools that are deliberately unreachable over the container bridge.
 const _unbridgedOwnMcpTools = {

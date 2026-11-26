@@ -49,8 +49,14 @@ void main() {
     }
   });
 
-  test('review feedback and prompt-job run records outlive what they name: no foreign key', () {
-    for (final table in ['review_feedback', 'prompt_job_runs']) {
+  test('review feedback, prompt-job run and improvement records outlive what they name: no foreign key', () {
+    for (final table in [
+      'review_feedback',
+      'prompt_job_runs',
+      'improvement_proposals',
+      'improvement_held_patterns',
+      'improvement_signal_reads',
+    ]) {
       final create = SchemaIdentity.tasks.bootstrapStatements.where(
         (statement) => statement.startsWith('CREATE TABLE $table '),
       );

@@ -236,6 +236,45 @@ const _taskTables = [
     SchemaColumn('cache_read_tokens', 'INTEGER', notNull: true, defaultValue: '0'),
     SchemaColumn('cache_write_tokens', 'INTEGER', notNull: true, defaultValue: '0'),
   ]),
+  SchemaTable('improvement_proposals', [
+    SchemaColumn('id', 'TEXT', primaryKey: true),
+    SchemaColumn('project_id', 'TEXT', notNull: true),
+    SchemaColumn('run_id', 'TEXT', notNull: true),
+    SchemaColumn('pattern', 'TEXT', notNull: true),
+    SchemaColumn('problem', 'TEXT', notNull: true),
+    SchemaColumn('fix', 'TEXT', notNull: true),
+    SchemaColumn('target_kind', 'TEXT', notNull: true),
+    SchemaColumn('target', 'TEXT', notNull: true),
+    SchemaColumn('cited_runs_json', 'TEXT', notNull: true),
+    SchemaColumn('evidence_count', 'INTEGER', notNull: true),
+    SchemaColumn('state', 'TEXT', notNull: true, defaultValue: "'open'"),
+    SchemaColumn('kind', 'TEXT'),
+    SchemaColumn('url', 'TEXT'),
+    SchemaColumn('draft_body', 'TEXT'),
+    SchemaColumn('remote_status', 'TEXT'),
+    SchemaColumn('state_refreshed_at', 'TEXT'),
+    SchemaColumn('created_at', 'TEXT', notNull: true),
+    SchemaColumn('resolved_at', 'TEXT'),
+  ]),
+  SchemaTable('improvement_held_patterns', [
+    SchemaColumn('id', 'TEXT', primaryKey: true),
+    SchemaColumn('project_id', 'TEXT', notNull: true),
+    SchemaColumn('pattern', 'TEXT', notNull: true),
+    SchemaColumn('target_kind', 'TEXT', notNull: true),
+    SchemaColumn('target', 'TEXT', notNull: true),
+    SchemaColumn('problem', 'TEXT', notNull: true, defaultValue: "''"),
+    SchemaColumn('cited_runs_json', 'TEXT', notNull: true, defaultValue: "'[]'"),
+    SchemaColumn('last_rejected_at', 'TEXT'),
+    SchemaColumn('updated_at', 'TEXT', notNull: true),
+  ]),
+  SchemaTable('improvement_signal_reads', [
+    SchemaColumn('run_id', 'TEXT', primaryKey: true),
+    SchemaColumn('project_id', 'TEXT', notNull: true),
+    SchemaColumn('read_until', 'TEXT', notNull: true),
+    SchemaColumn('supplied_json', 'TEXT', notNull: true),
+    SchemaColumn('read_at', 'TEXT', notNull: true),
+    SchemaColumn('completed_at', 'TEXT'),
+  ]),
 ];
 
 const _taskIndexes = [
@@ -267,6 +306,21 @@ const _taskIndexes = [
   SchemaIndex('idx_prompt_job_runs_job', 'prompt_job_runs', ['job_id']),
   SchemaIndex('idx_prompt_job_runs_status', 'prompt_job_runs', ['status']),
   SchemaIndex('idx_prompt_job_runs_started', 'prompt_job_runs', ['started_at']),
+  SchemaIndex('idx_improvement_proposals_project_state', 'improvement_proposals', ['project_id', 'state']),
+  SchemaIndex('idx_improvement_proposals_run', 'improvement_proposals', ['run_id']),
+  SchemaIndex('idx_improvement_proposals_pattern', 'improvement_proposals', [
+    'project_id',
+    'pattern',
+    'target_kind',
+    'target',
+  ]),
+  SchemaIndex('idx_improvement_held_patterns_pattern', 'improvement_held_patterns', [
+    'project_id',
+    'pattern',
+    'target_kind',
+    'target',
+  ], unique: true),
+  SchemaIndex('idx_improvement_signal_reads_project', 'improvement_signal_reads', ['project_id', 'completed_at']),
 ];
 
 const _taskBootstrap = [
@@ -341,6 +395,24 @@ const _taskBootstrap = [
   'CREATE INDEX idx_prompt_job_runs_job ON prompt_job_runs(job_id)',
   'CREATE INDEX idx_prompt_job_runs_status ON prompt_job_runs(status)',
   'CREATE INDEX idx_prompt_job_runs_started ON prompt_job_runs(started_at)',
+  // No foreign key on the three improvement tables: a proposal keeps its cited runs after they are deleted.
+  '''CREATE TABLE improvement_proposals (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, run_id TEXT NOT NULL,
+    pattern TEXT NOT NULL, problem TEXT NOT NULL, fix TEXT NOT NULL, target_kind TEXT NOT NULL, target TEXT NOT NULL,
+    cited_runs_json TEXT NOT NULL, evidence_count bigint NOT NULL, state TEXT NOT NULL DEFAULT 'open', kind TEXT,
+    url TEXT, draft_body TEXT, remote_status TEXT, state_refreshed_at TEXT, created_at TEXT NOT NULL,
+    resolved_at TEXT)''',
+  'CREATE INDEX idx_improvement_proposals_project_state ON improvement_proposals(project_id, state)',
+  'CREATE INDEX idx_improvement_proposals_run ON improvement_proposals(run_id)',
+  '''CREATE INDEX idx_improvement_proposals_pattern
+    ON improvement_proposals(project_id, pattern, target_kind, target)''',
+  '''CREATE TABLE improvement_held_patterns (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, pattern TEXT NOT NULL,
+    target_kind TEXT NOT NULL, target TEXT NOT NULL, problem TEXT NOT NULL DEFAULT '',
+    cited_runs_json TEXT NOT NULL DEFAULT '[]', last_rejected_at TEXT, updated_at TEXT NOT NULL)''',
+  '''CREATE UNIQUE INDEX idx_improvement_held_patterns_pattern
+    ON improvement_held_patterns(project_id, pattern, target_kind, target)''',
+  '''CREATE TABLE improvement_signal_reads (run_id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
+    read_until TEXT NOT NULL, supplied_json TEXT NOT NULL, read_at TEXT NOT NULL, completed_at TEXT)''',
+  'CREATE INDEX idx_improvement_signal_reads_project ON improvement_signal_reads(project_id, completed_at)',
 ];
 
 const _searchTables = [

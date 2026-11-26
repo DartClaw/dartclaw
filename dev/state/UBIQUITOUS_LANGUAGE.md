@@ -196,6 +196,7 @@ Owned by [workflow-architecture.md](../architecture/workflow-architecture.md) (A
 | Workflow Run Artifact | Persistent, post-hoc queryable record of a workflow run event (outcome, inputs/outputs, metadata), such as a per-step output or a Resolution Attempt record | run artifact, structured artifact |
 | Run Origin | Where a Task or Workflow Run was started (`RunOrigin`), set by the host once: a `surface` (incl. `mcp`, `unknown`), chat channel fields, and a run's starter | run source, trigger, creator, task origin |
 | Approval Interaction | The durable single-use `WorkflowApprovalInteraction` binding one chat post, step and nonce so that post can resolve one pending approval | approval button, approval token, approval callback |
+| Improvement Proposal | One `improvement_proposals` record the host's intake raised for a project once a pattern (name plus target: a project file or an AndThen skill) has at least 3 distinct cited runs, all taken from the signals supplied to the citing run, with a workflow run's child tasks counting as it: problem, fix, cited runs, state (`open`, `approved`, `rejected`), kind once published (`pull_request`, `issue_draft`, `patch_draft`); a pattern under 3 is a held-back pattern | improvement suggestion, recommendation, proposed fix |
 
 ## Knowledge & Memory
 

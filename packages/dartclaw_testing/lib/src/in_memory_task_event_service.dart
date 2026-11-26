@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dartclaw_core/dartclaw_core.dart';
 
 import 'unused_database_backend.dart';
@@ -41,6 +43,19 @@ final class InMemoryTaskEventService extends TaskEventService {
       if (current == null || event.timestamp.isBefore(current)) earliest[event.taskId] = event.timestamp;
     }
     return earliest;
+  }
+
+  @override
+  Future<List<TaskEvent>> listByKind(TaskEventKind kind, {String? detailsContaining}) async {
+    _ensureOpen();
+    return _events
+        .where(
+          (event) =>
+              event.kind == kind &&
+              (detailsContaining == null || jsonEncode(event.details).contains(detailsContaining)),
+        )
+        .toList()
+      ..sort((left, right) => left.timestamp.compareTo(right.timestamp));
   }
 
   void _ensureOpen() {

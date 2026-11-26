@@ -375,9 +375,10 @@
         "S02",
         "S03"
       ],
-      "status": "in-progress",
+      "status": "done",
       "fis": "s10-improvement-signals-and-proposal-intake.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08", "TI09"],
+      "verified": {"at": "2026-11-26T16:29Z", "summary": "dart test --run-skipped -t integration --concurrency=1 test/improvement test/mcp/improvement_signals_tool_postgres_live_test.dart (dartclaw_runtime) -> exit=0, +17: All tests passed!; plain-lane core/runtime/cli live suites and contract_groups_check passed, mise check exit=0, dart test dev/fitness +122 passed."},
       "scope": "The host side of the improvement workflow, proven by tests without a workflow run. A read-only MCP tool whose filter the host fixes returns, for one project, the feedback rows of resolver kind `admin` and the host-recorded failures (failed runs and steps, task errors, task retries, each as kind, run, step and time with no error text) newer than that project's watermark, and remembers which signals it gave the calling run. An intake accepts a run's proposals and enforces the rules the model must not: cited runs are distinct, come from the signals supplied to that run and number at least 3, with a workflow run's child tasks counting as their parent; a pattern below 3 is held back per project and gains citing runs across later runs; an open proposal for the same pattern and target blocks a new one; a rejected pattern needs 3 citing runs newer than the rejection. It stores accepted proposals, records each refusal and held-back pattern for the run report, and advances the watermark only when a run completes. Seeds one open, one approved and one rejected proposal on `visual`. Impact – schema: new proposal, held-back pattern and watermark tables inside the admitted transition; packages: `dartclaw_core` (tables, repositories, contract groups), `dartclaw_runtime` (signals reader and tool, intake, wiring in its own file), `dartclaw_kernel` only if the tool needs a canonical tool entry, `apps/dartclaw_cli` (seed tool); docs: glossary row Improvement Proposal, the workflow and MCP architecture docs, CHANGELOG.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.29/prd.md#fr3-improvement-proposal-workflow",

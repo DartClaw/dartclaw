@@ -24,6 +24,9 @@ abstract final class PostgresSchemaGate {
   static const List<_SchemaAddition> _transitionAdditions = [
     (table: 'review_feedback', data: _backfillPushBacks),
     (table: 'prompt_job_runs', data: null),
+    (table: 'improvement_proposals', data: null),
+    (table: 'improvement_held_patterns', data: null),
+    (table: 'improvement_signal_reads', data: null),
   ];
   static final _memoryTable = SchemaTable('memory_chunks', [
     ...SchemaIdentity.search.tables.firstWhere((table) => table.name == 'memory_chunks').columns,
@@ -189,7 +192,7 @@ abstract final class PostgresSchemaGate {
       for (final addition in _transitionAdditions) {
         final indexes = _additionIndexes(addition).map((index) => index.name).toSet();
         for (final sql in SchemaIdentity.tasks.bootstrapStatements) {
-          final index = RegExp(r'^CREATE INDEX (\w+) ').firstMatch(sql)?.group(1);
+          final index = RegExp(r'^CREATE (?:UNIQUE )?INDEX (\w+)\s').firstMatch(sql)?.group(1);
           if (sql.startsWith('CREATE TABLE ${addition.table} ') || indexes.contains(index)) {
             await tx.execute(sql);
           }

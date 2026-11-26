@@ -1094,7 +1094,9 @@ is an ordinary `WARNING`, so a `logging.level` above that suppresses it along wi
 | `GET /knowledge/source?t=<token>` | One cited wiki page or knowledge graph fact, read-only and without navigation. Needs no session: the signed token is the credential, and every refusal is the same 404 as the wiki view's. A missing or invalid token counts as a failed authentication from that address (the same limit as the API's), and past it the route answers `429` |
 | `GET /static/*` | Static assets (CSS, JS, vendored libraries) |
 
-The inbox API uses `conversation_revision` on every mutation so two viewers cannot silently overwrite one another.
+The inbox API uses `conversation_revision` on every mutation so two viewers cannot silently overwrite one another:
+a stale revision answers `409 STALE_CONVERSATION_REVISION`, while a read marker that already covers the request answers
+`200` with `"accepted": false` and code `ALREADY_READ`.
 `GET /api/inbox` returns stable active or settled pages and complete counts; `POST /api/inbox/settle`,
 `POST /api/inbox/:id/restore`, and `POST /api/inbox/:id/read` update membership and foreground read boundaries.
 `GET /api/attention` returns durable attention events; its `/read`, `/dismiss`, and `/action` endpoints keep feed

@@ -1,7 +1,7 @@
 # Visual Validation Workflow — DartClaw
 
 Project-specific conventions for running visual validation of the DartClaw web UI.
-Use this alongside `dev/testing/UI-SMOKE-TEST.md` which defines the actual test cases (TC-01…TC-31). _"Run the UI
+Use this alongside `dev/testing/UI-SMOKE-TEST.md` which defines the actual test cases (TC-01…TC-34). _"Run the UI
 smoke test"_ means `bash dev/testing/profiles/plain/run.sh`, then those cases. Other seeded environments (`channels`,
 `governance`, `visual`, `workflows`) and the AI-native scenarios are in `dev/testing/README.md`.
 
@@ -110,11 +110,13 @@ When a test requires verifying a CSS-driven visual (gradient, animation, overlay
 Run after loading each page:
 
 ```js
-// No errors expected — any error is a FAIL, except TC-12's expected main-document 404
+// No errors expected — any error is a FAIL, except the expected main-document 404 (TC-12) and 400 (TC-33)
 ```
 
 Use `list_console_messages` and flag any `error`-level entries as P2 issues minimum. TC-12's expected
-main-document 404 entry is the sole exception; subresource, script, API, and all other errors still fail.
+main-document 404 and TC-33 step 3's main-document 400 are the only exceptions; subresource, script, API, and all
+other errors still fail. `agent-browser console` misses network-level `Failed to load resource` entries; read them
+through chrome-devtools MCP or another CDP client.
 
 ## Report Format
 

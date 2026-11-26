@@ -2655,6 +2655,8 @@ select.form-select.channel-mode-select-hidden {
   .runs-table td.value-absent:empty::after { content: '\2013'; }
   /* Canon's touch tier gives every .chip a 44px floor; these name a thing and take no tap. */
   .runs-table span.chip { min-height: 22px; }
+  /* The title is a restacked row's one way to its page, so it takes the touch floor. */
+  .runs-table .runs-title { display: flex; align-items: center; min-height: 44px; }
   .runs-table td.value-absent:empty::before { content: attr(data-label); }
 }
 
@@ -3967,6 +3969,10 @@ body:has(.sidebar-resize-handle[data-dragging]) { cursor: col-resize; user-selec
   list-style: none;
 }
 .sidebar-project > summary::-webkit-details-marker { display: none; }
+/* Declared after the 30px rule above, which would otherwise override canon's touch floor. */
+@media (max-width: 768px), (pointer: coarse) {
+  .sidebar-project > summary { min-height: 44px; }
+}
 .sidebar-project > summary:hover { background: color-mix(in srgb, var(--bg-surface0) 50%, transparent); }
 .sidebar-project > summary > .identicon { width: 14px; height: 14px; font-size: 8px; border-radius: 3px; margin-right: 6px; }
 .sidebar-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

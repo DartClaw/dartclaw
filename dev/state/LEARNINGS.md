@@ -87,6 +87,7 @@
 
 - **`tl:if="${x > 0}"` fails smoke render when var is null.** Smoke render passes null for all variables. Pre-compute booleans in context builders.
 - **Use `tl:attr="data-foo=${val}"` for data attributes.** Raw `data-foo="${val}"` skips Trellis escaping → attribute injection.
+- **A new `tl:if` key hides its block wherever the key is absent.** That includes hand-built test contexts and a `--source-dir` server, which reloads `.html` before its Dart restarts. Gate an exception with `tl:unless` on an opt-in flag (the sidebar's `navOnly`).
 
 ## Config / YAML
 

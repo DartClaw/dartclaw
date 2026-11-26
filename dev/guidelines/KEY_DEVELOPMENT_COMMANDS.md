@@ -331,4 +331,4 @@ dart pub global run coverage:format_coverage \
 
 See `VISUAL-VALIDATION-WORKFLOW.md` for project-specific conventions (server setup, auth, chrome-devtools, viewports, screenshot naming).
 
-See `dev/testing/UI-SMOKE-TEST.md` for concrete numbered test cases (TC-01…TC-31).
+See `dev/testing/UI-SMOKE-TEST.md` for concrete numbered test cases (TC-01…TC-34).

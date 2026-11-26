@@ -18,6 +18,7 @@ import 'package:test/test.dart';
 
 import '../../../../packages/dartclaw_core/test/storage/postgres_live_support.dart';
 import '../../tool/seed_visual_profile.dart';
+import '../helpers/synthetic_runs.dart';
 
 const _admin = ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web');
 const _slack = ReviewResolver(kind: ReviewResolverKind.channel, surface: 'slack', id: 'U0SENDER');
@@ -220,7 +221,7 @@ void main() {
       );
       final now = DateTime.now();
       await seedVisualProfile(backend: stack.backend, dataDir: profileData, now: now);
-      await _insertSyntheticRuns(stack, count: 1000, now: now);
+      await writeSyntheticRuns(stack.backend, count: 1000, from: now.subtract(const Duration(days: 21)), to: now);
 
       final filter = RunMetricsFilter(since: now.subtract(const Duration(days: 30)), until: now);
       final first = await stack.query.run(filter);
@@ -236,66 +237,6 @@ void main() {
       printOnFailure('query timings: ${timings.map((t) => t.inMilliseconds).toList()} ms');
       expect(p95, lessThan(const Duration(milliseconds: 500)), reason: 'p95 ${p95.inMilliseconds} ms');
     });
-  });
-}
-
-/// Each synthetic run has one accepted child task with two turns and its status events, a gate change request and
-/// the child's automatic accept, as a real completed run leaves them.
-Future<void> _insertSyntheticRuns(_MetricsStack stack, {required int count, required DateTime now}) async {
-  final source = embeddedWorkflowAssets['workflows/implement-story.yaml']!;
-  final definition = const WorkflowDefinitionParser().parse(source, sourcePath: 'workflows/implement-story.yaml');
-  await DatabaseExecutionRepositoryTransactor(stack.backend).transaction(() async {
-    for (var i = 0; i < count; i++) {
-      final runId = 'synthetic-run-$i';
-      final taskId = 'synthetic-task-$i';
-      final start = now.subtract(Duration(minutes: 20 + i * 30));
-      await stack.run(
-        runId,
-        startedAt: start,
-        completedAt: start.add(const Duration(minutes: 25)),
-        definition: definition,
-      );
-      await stack.task(
-        taskId,
-        runId: runId,
-        createdAt: start.add(const Duration(minutes: 1)),
-        startedAt: start.add(const Duration(minutes: 2)),
-        completedAt: start.add(const Duration(minutes: 20)),
-        statusEvents: [
-          (start.add(const Duration(minutes: 2)), .running),
-          (start.add(const Duration(minutes: 20)), .accepted),
-        ],
-      );
-      for (final turn in [0, 1]) {
-        await stack.turn(
-          taskId,
-          'synthetic-session-$i',
-          (1200, 300, 4000, 200),
-          at: start.add(Duration(minutes: 3 + turn)),
-          id: '$taskId-$turn',
-        );
-      }
-      await stack.feedback.append(
-        stack.row(
-          '$runId-gate',
-          runId: runId,
-          stepId: 'plan-approval',
-          resolution: .changesRequested,
-          resolver: _admin,
-          at: start.add(const Duration(minutes: 5)),
-        ),
-      );
-      await stack.feedback.append(
-        stack.row(
-          '$runId-accept',
-          taskId: taskId,
-          runId: runId,
-          resolution: .accept,
-          resolver: _system,
-          at: start.add(const Duration(minutes: 20)),
-        ),
-      );
-    }
   });
 }
 
@@ -382,19 +323,12 @@ final class _MetricsStack {
     }
   }
 
-  Future<void> run(
-    String id, {
-    String? project,
-    required DateTime startedAt,
-    DateTime? completedAt,
-    WorkflowDefinition? definition,
-  }) => runs.insert(
+  Future<void> run(String id, {String? project, required DateTime startedAt, DateTime? completedAt}) => runs.insert(
     WorkflowRun(
       id: id,
-      definitionName: definition?.name ?? 'implement-story',
+      definitionName: 'implement-story',
       status: completedAt == null ? WorkflowRunStatus.running : WorkflowRunStatus.completed,
       variablesJson: {'PROJECT': ?project},
-      definitionJson: definition?.toJson() ?? const {},
       startedAt: startedAt,
       updatedAt: completedAt ?? startedAt,
       completedAt: completedAt,
@@ -418,12 +352,11 @@ final class _MetricsStack {
     String sessionId,
     (int, int, int, int) tokens, {
     required DateTime at,
-    String? id,
     double? usdPerTurn,
   }) async {
     await turns.insert(
       TurnTrace(
-        id: id ?? '$taskId-$sessionId',
+        id: '$taskId-$sessionId',
         sessionId: sessionId,
         taskId: taskId,
         provider: 'claude',

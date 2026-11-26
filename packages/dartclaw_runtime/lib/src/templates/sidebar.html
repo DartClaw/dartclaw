@@ -23,6 +23,11 @@
 
   <tl:block tl:utext="${workNavHtml}">work</tl:block>
 
+  <!-- Omitted from a rail rendered without the session store (the 404): the
+       shell controller refreshes any rail holding the inbox list, and with no
+       rows for the chats the inbox returns, it refetches the page it is on,
+       and the empty state would claim there are no chats. -->
+  <tl:block tl:unless="${navOnly}">
   <div class="rail-controls rail-scope-row">
     <button type="button" class="rail-scope" data-inbox-scope data-project-controls hidden aria-haspopup="menu" aria-expanded="false">
       <span class="icon-lead"><span class="icon icon-folder-kanban" aria-hidden="true"></span></span>
@@ -252,6 +257,9 @@
       data-icon="x" title="Clear selection" aria-label="Clear selection"></button>
     <button type="button" class="btn btn-sm btn-primary bulk-settle" data-inbox-settle-selected>Settle</button>
   </div>
+  </tl:block>
+  <!-- The list is what pushes the footer to the rail's foot. -->
+  <div tl:if="${navOnly}" class="session-list"></div>
 
   <div tl:if="${hasNav}" class="sidebar-footer">
     <nav tl:if="${showExtensionNav}" class="sidebar-section sidebar-extension-nav"

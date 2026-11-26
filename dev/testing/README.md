@@ -7,7 +7,7 @@ This directory hosts everything needed to run DartClaw against pre-configured en
   automated gates: the local `linux` release gate in `dev/tools/release_check.dart` runs `container/run.sh --ci`, and
   `dev/tools/test_workspace.sh` runs `conversation-loop/visual_checks_test.sh`.
 - **`scenarios/`** — AI-native acceptance scenarios. Markdown files with YAML frontmatter that describe full-system interactions (browser + API + governance) in natural language. Run via the `test-scenario` skill — see `scenarios/README.md`. The native-Windows qualification procedures (`windows-*.md`) carry no frontmatter and are run by hand from PowerShell.
-- **`UI-SMOKE-TEST.md`** — the canonical 31-case UI smoke test, run against the `plain` profile.
+- **`UI-SMOKE-TEST.md`** — the canonical 34-case UI smoke test, run against the `plain` profile.
 
 ## Profile Quick Reference
 
@@ -21,7 +21,7 @@ receipts retain that meaning. Report scoped functional evidence separately rathe
 | `plain` | 3335 | `bash dev/testing/profiles/plain/run.sh` | Minimal seeded data, no channels. Backs `UI-SMOKE-TEST.md` and `scenarios/session-lifecycle.md`. |
 | `channels` | 3336 | `bash dev/testing/profiles/channels/run.sh` | WhatsApp, Signal, Google Chat and Slack channels (Slack off until the owner enables it). Hardware pairing flow and Slack setup are documented in `dartclaw-private/docs/testing/channel-e2e-manual.md`. |
 | `governance` | 3337 | `bash dev/testing/profiles/governance/run.sh` | Tight governance limits + budget seeding. Backs the governance-enforcement scenario. |
-| `visual` | 3338 | `bash dev/testing/profiles/visual/run.sh` | Desktop visual smoke profile. Seeds PostgreSQL before serve with accepted, failed and review tasks plus completed, failed and awaitingApproval workflow runs with step tasks. |
+| `visual` | 3338 | `bash dev/testing/profiles/visual/run.sh` | Desktop and mobile visual smoke profile. Seeds PostgreSQL before serve with accepted, failed and review tasks, completed, failed and awaitingApproval workflow runs with step tasks, a push-back round and gate rounds, run origins, `daily-summary` and `test-job` prompt-job runs, turns, and three improvement proposals linking their proposer run, so the runs list, metrics page and improvement inbox render seeded content. |
 | `workflows` | 3333 | `bash dev/testing/profiles/workflows/run.sh` | Codex-first workflow execution against the `DartClaw/workflow-test-todo-app` fixture repo. Publish runs need a GitHub token; `run.sh` takes `GITHUB_TOKEN`, else the fixture askpass file, else `gh auth token`. |
 | `workflow-contract` | n/a | `bash dev/testing/profiles/workflow-contract/run.sh` | Fast deterministic workflow contract checks. Use while iterating on workflow YAML, gates, output contracts, and resolver behavior. |
 | `workflow-live` | n/a | `bash dev/testing/profiles/workflow-live/run.sh --canary <name>` | Explicit live workflow integration canaries and full sweep. Codex requires the installed AndThen plugin; the runner copies and enables it in a hermetic `CODEX_HOME`, then runs fail-fast provider/model preflight (`--skip-preflight` to skip). Captures logs and summarizes warning patterns. |

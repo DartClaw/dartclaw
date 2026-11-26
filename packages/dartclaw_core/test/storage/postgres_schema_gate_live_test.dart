@@ -1,6 +1,8 @@
 @Tags(['integration'])
 library;
 
+import 'dart:convert';
+
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:test/test.dart';
@@ -158,44 +160,59 @@ void main() {
     });
   });
 
-  group('released 0.27 workflow run transition', () {
-    test(
-      'adds origin_json once, leaves the marker and every row untouched, and a second prepare writes nothing',
-      () async {
-        await withPostgresBackend((backend, _) async {
-          await _prepareLegacyStore(backend, runIds: ['run-a', 'run-b']);
-          final rowsBefore = await _legacyRunRows(backend);
-          final marker = await backend.query('SELECT id, epoch FROM dartclaw_schema');
+  group('released 0.28.x review feedback transition', () {
+    test('creates review_feedback once, backfills every task push-back, and a second prepare writes nothing', () async {
+      await withPostgresBackend((backend, _) async {
+        await _prepareReleasedStore(backend);
+        final rowsBefore = await _releasedRows(backend);
+        final marker = await backend.query('SELECT id, epoch FROM dartclaw_schema');
 
-          await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+        await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
 
-          final column = await backend.query('''
-          SELECT data_type, is_nullable FROM information_schema.columns
-          WHERE table_schema = current_schema() AND table_name = 'workflow_runs' AND column_name = 'origin_json'
-        ''');
-          expect(column.single, {'data_type': 'text', 'is_nullable': 'YES'});
-          expect(await backend.query('SELECT id, epoch FROM dartclaw_schema'), marker);
-          expect(await _legacyRunRows(backend), rowsBefore);
-          expect(await backend.query('SELECT id FROM workflow_runs WHERE origin_json IS NOT NULL'), isEmpty);
+        final rows = await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter());
+        expect(
+          [for (final row in rows) (row.id, row.taskId, row.projectId, row.text, row.resolver.surface)],
+          unorderedEquals([
+            ('push-back-event-a1', 'task-a', 'acme', 'Read the skills first', 'unknown'),
+            ('push-back-event-a2', 'task-a', 'acme', 'Add a test', 'unknown'),
+            ('push-back-event-gone', 'task-gone', null, 'Wrong module', 'unknown'),
+            ('push-back-event-bad', 'task-a', 'acme', '', 'unknown'),
+          ]),
+        );
+        expect(
+          {for (final row in rows) row.id: row.createdAt},
+          {
+            'push-back-event-a1': DateTime.parse(_eventTimes['event-a1']!).toUtc(),
+            'push-back-event-a2': DateTime.parse(_eventTimes['event-a2']!).toUtc(),
+            'push-back-event-gone': DateTime.parse(_eventTimes['event-gone']!).toUtc(),
+            'push-back-event-bad': DateTime.parse(_eventTimes['event-bad']!).toUtc(),
+          },
+        );
+        expect(rows.map((row) => row.createdAt.isUtc), everyElement(isTrue));
+        expect(rows.map((row) => row.resolution), everyElement(ReviewFeedbackResolution.pushBack));
+        expect(rows.map((row) => row.resolver.kind), everyElement(ReviewResolverKind.unknown));
+        expect(await backend.query('SELECT id, epoch FROM dartclaw_schema'), marker);
+        expect(await _releasedRows(backend), rowsBefore);
 
-          final repeat = FailingDatabaseBackend(backend, failAt: 1);
-          await PostgresSchemaGate.prepare(repeat, databaseIdentity: backend.databaseIdentity);
-          expect(repeat.executeCount, 0);
-          await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
-        });
-      },
-    );
+        final repeat = FailingDatabaseBackend(backend, failAt: 1);
+        await PostgresSchemaGate.prepare(repeat, databaseIdentity: backend.databaseIdentity);
+        expect(repeat.executeCount, 0);
+        expect(await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter()), hasLength(4));
+        await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
+      });
+    });
 
     test('every other shape refuses and leaves the catalog unchanged', () async {
       final refusedShapes = <String, List<String>>{
-        'legacy plus another missing column': ['ALTER TABLE workflow_runs DROP COLUMN workflow_worktree_json'],
-        'legacy plus another missing table': ['DROP TABLE kg_facts'],
-        'legacy plus a mismatched column': [
+        'the released 0.27 shape': ['ALTER TABLE workflow_runs DROP COLUMN origin_json'],
+        '0.28.x plus another missing column': ['ALTER TABLE workflow_runs DROP COLUMN workflow_worktree_json'],
+        '0.28.x plus another missing table': ['DROP TABLE kg_facts'],
+        '0.28.x plus a mismatched column': [
           'ALTER TABLE workflow_runs ALTER COLUMN error_message TYPE bigint USING NULL',
         ],
-        'origin_json of a different type': ['ALTER TABLE workflow_runs ADD COLUMN origin_json bigint'],
-        'origin_json that is not nullable text': [
-          'ALTER TABLE workflow_runs ADD COLUMN origin_json TEXT NOT NULL DEFAULT \'x\'',
+        'review_feedback missing one of its indexes': [
+          ..._reviewFeedbackDdl(),
+          'DROP INDEX idx_review_feedback_created',
         ],
         'absent marker': ['DROP TABLE dartclaw_schema'],
         'empty marker': ['DELETE FROM dartclaw_schema'],
@@ -209,49 +226,62 @@ void main() {
       };
       for (final entry in refusedShapes.entries) {
         await withPostgresBackend((backend, _) async {
-          await _prepareLegacyStore(backend, runIds: ['run-a']);
+          await _prepareReleasedStore(backend);
           for (final sql in entry.value) {
             await backend.execute(sql);
           }
-          final before = await _columnCatalog(backend);
+          final before = await _fullCatalog(backend);
           final error = await _refusal(backend);
           expect(error.action, contains('reset/recreate'), reason: entry.key);
-          expect(await _columnCatalog(backend), before, reason: entry.key);
+          expect(error.action, isNot(contains('0.28.x')), reason: entry.key);
+          expect(await _fullCatalog(backend), before, reason: entry.key);
         });
       }
     });
 
-    test('validateCurrent refuses the exact legacy shape without writing and names dartclaw serve', () async {
+    test('validateCurrent refuses the exact 0.28.x shape without writing and names dartclaw serve', () async {
       await withPostgresBackend((backend, _) async {
-        await _prepareLegacyStore(backend, runIds: ['run-a']);
-        final before = await _columnCatalog(backend);
+        await _prepareReleasedStore(backend);
+        final before = await _fullCatalog(backend);
         final recording = FailingDatabaseBackend(backend, failAt: 1);
 
         final error = await _validateRefusal(recording);
 
-        expect(error.differences, ['missing column workflow_runs.origin_json']);
+        expect(
+          error.differences,
+          unorderedEquals([
+            'missing table review_feedback',
+            'missing or mismatched index idx_review_feedback_task',
+            'missing or mismatched index idx_review_feedback_run',
+            'missing or mismatched index idx_review_feedback_project',
+            'missing or mismatched index idx_review_feedback_created',
+          ]),
+        );
         expect(error.action, contains('dartclaw serve'));
+        expect(error.action, contains('released 0.28.x shape'));
         expect(error.action, isNot(contains('reset')));
         expect(error.action, isNot(contains('recreate')));
         expect(recording.executeCount, 0);
-        expect(await _columnCatalog(backend), before);
+        expect(await _fullCatalog(backend), before);
       });
     });
 
-    test('a failed statement at any position rolls the transition back and a retry converges', () async {
+    test('a failed statement at any position, backfill inserts included, rolls back and a retry converges', () async {
       var statementCount = 0;
       await withPostgresBackend((backend, _) async {
-        await _prepareLegacyStore(backend, runIds: ['run-a']);
+        await _prepareReleasedStore(backend);
         final recording = FailingDatabaseBackend(backend, failAt: 1000);
         await PostgresSchemaGate.prepare(recording, databaseIdentity: backend.databaseIdentity);
         statementCount = recording.executeCount;
       });
-      expect(statementCount, greaterThan(0));
+      // One table, four indexes, four backfilled push-backs.
+      expect(statementCount, 9);
 
       for (var failAt = 1; failAt <= statementCount; failAt++) {
         await withPostgresBackend((backend, _) async {
-          await _prepareLegacyStore(backend, runIds: ['run-a']);
-          final before = await _columnCatalog(backend);
+          await _prepareReleasedStore(backend);
+          final before = await _fullCatalog(backend);
+          final rowsBefore = await _releasedRows(backend);
           final failing = FailingDatabaseBackend(backend, failAt: failAt);
 
           await expectLater(
@@ -260,34 +290,35 @@ void main() {
             reason: 'failure at statement $failAt',
           );
 
-          expect(await _columnCatalog(backend), before, reason: 'failure at statement $failAt');
-          expect(await backend.query('SELECT epoch FROM dartclaw_schema'), [
-            {'epoch': 1},
-          ]);
+          expect(await _fullCatalog(backend), before, reason: 'failure at statement $failAt');
+          expect(await _releasedRows(backend), rowsBefore, reason: 'failure at statement $failAt');
           failing.disableFailure();
           await PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity);
           await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
+          expect(await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter()), hasLength(4));
         });
       }
     });
 
-    test('a failure while re-validating after the ALTER rolls the column back', () async {
-      await withPostgresBackend((backend, _) async {
-        await _prepareLegacyStore(backend, runIds: ['run-a']);
-        final before = await _columnCatalog(backend);
-        final failing = FailingDatabaseBackend(backend, failAt: 1000, failQueryAfterExecute: true);
+    for (final (label, executes) in [('reading the push-backs', 5), ('re-validating', 9)]) {
+      test('a failure while $label rolls the transition back', () async {
+        await withPostgresBackend((backend, _) async {
+          await _prepareReleasedStore(backend);
+          final before = await _fullCatalog(backend);
+          final failing = FailingDatabaseBackend(backend, failAt: 1000, failQueryAfterExecutes: executes);
 
-        await expectLater(
-          () => PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity),
-          throwsA(isA<StateError>()),
-        );
+          await expectLater(
+            () => PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity),
+            throwsA(isA<StateError>()),
+          );
 
-        expect(await _columnCatalog(backend), before);
-        failing.disableFailure();
-        await PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity);
-        await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
+          expect(await _fullCatalog(backend), before);
+          failing.disableFailure();
+          await PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity);
+          await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
+        });
       });
-    });
+    }
   });
 }
 
@@ -324,30 +355,62 @@ Future<SchemaIncompatibleException> _validateRefusal(DatabaseBackend backend) as
   }
 }
 
-/// Builds the released 0.27 shape: the current schema minus `workflow_runs.origin_json`, holding runs.
-Future<void> _prepareLegacyStore(PostgresBackend backend, {required List<String> runIds}) async {
+/// Local, offset-less event times as `TaskEventService` writes them.
+const _eventTimes = {
+  'event-a1': '2026-05-01T09:00:00.000',
+  'event-a2': '2026-05-02T09:30:00.250',
+  'event-gone': '2026-05-03T10:00:00.000',
+  'event-bad': '2026-05-04T11:00:00.000',
+};
+
+/// Builds the released 0.28.x shape: the current schema without the 0.29 objects, holding task A (project `acme`)
+/// with two push-backs, a push-back of a deleted task, one with malformed details, and a status event.
+Future<void> _prepareReleasedStore(PostgresBackend backend) async {
   await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-  await backend.execute('ALTER TABLE workflow_runs DROP COLUMN origin_json');
-  for (final id in runIds) {
-    await backend.execute(
-      '''
-      INSERT INTO workflow_runs (id, definition_name, status, started_at, updated_at, execution_cursor_json)
-      VALUES (?, 'legacy-workflow', 'completed', '2026-01-01T00:00:00.000Z', '2026-01-01T00:05:00.000Z', NULL)
-      ''',
-      [id],
-    );
+  await backend.execute('DROP TABLE review_feedback');
+  await backend.execute(
+    '''
+    INSERT INTO tasks (id, title, description, type, status, created_at, project_id)
+    VALUES ('task-a', 'Add retry to sync', 'Retry failed syncs.', 'coding', 'review', ?, 'acme')
+    ''',
+    ['2026-05-01T08:00:00.000'],
+  );
+  await backend.execute('''
+    INSERT INTO workflow_runs (id, definition_name, status, started_at, updated_at)
+    VALUES ('run-a', 'released-workflow', 'completed', '2026-01-01T00:00:00.000Z', '2026-01-01T00:05:00.000Z')
+    ''');
+  for (final (id, taskId, kind, details) in [
+    ('event-a1', 'task-a', 'pushBack', jsonEncode({'comment': 'Read the skills first'})),
+    ('event-a2', 'task-a', 'pushBack', jsonEncode({'comment': 'Add a test'})),
+    ('event-gone', 'task-gone', 'pushBack', jsonEncode({'comment': 'Wrong module'})),
+    ('event-bad', 'task-a', 'pushBack', '{not json'),
+    ('event-status', 'task-a', 'statusChanged', jsonEncode({'oldStatus': 'running', 'newStatus': 'review'})),
+  ]) {
+    await backend.execute('INSERT INTO task_events (id, task_id, timestamp, kind, details) VALUES (?, ?, ?, ?, ?)', [
+      id,
+      taskId,
+      _eventTimes[id] ?? '2026-05-01T08:30:00.000',
+      kind,
+      details,
+    ]);
   }
 }
 
-Future<List<Map<String, Object?>>> _legacyRunRows(PostgresBackend backend) => backend.query('''
-  SELECT id, definition_name, status, context_json, variables_json, started_at, updated_at, completed_at,
-         error_message, total_tokens, current_step_index, definition_json, execution_cursor_json,
-         workflow_worktree_json
-  FROM workflow_runs ORDER BY id
-  ''');
+Future<List<List<Map<String, Object?>>>> _releasedRows(PostgresBackend backend) async => [
+  await backend.query('SELECT * FROM tasks ORDER BY id'),
+  await backend.query('SELECT * FROM task_events ORDER BY id'),
+  await backend.query('SELECT * FROM workflow_runs ORDER BY id'),
+];
 
-Future<List<Map<String, Object?>>> _columnCatalog(PostgresBackend backend) => backend.query('''
-  SELECT table_name, column_name, data_type, is_nullable, column_default
+List<String> _reviewFeedbackDdl() => SchemaIdentity.tasks.bootstrapStatements
+    .where((sql) => sql.contains(RegExp(r'^CREATE (TABLE|INDEX \w+ ON) review_feedback\b')))
+    .toList(growable: false);
+
+Future<List<Map<String, Object?>>> _fullCatalog(PostgresBackend backend) => backend.query('''
+  SELECT 'column' AS kind, table_name || '.' || column_name AS name,
+         data_type || ':' || is_nullable || ':' || coalesce(column_default, '') AS definition
   FROM information_schema.columns WHERE table_schema = current_schema()
-  ORDER BY table_name, column_name
+  UNION ALL
+  SELECT 'index', indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema()
+  ORDER BY kind, name
 ''');

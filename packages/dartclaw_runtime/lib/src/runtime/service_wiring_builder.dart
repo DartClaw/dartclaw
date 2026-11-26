@@ -178,6 +178,7 @@ DartclawServer _composeRuntimeServer(
       mergeStrategy: config.tasks.worktreeMergeStrategy,
       baseRef: config.tasks.worktreeBaseRef,
       traceService: storage.traceService,
+      reviewFeedbackRepository: storage.reviewFeedbackRepository,
       taskEventService: storage.taskEventService,
       executionDrainer: task.drainExecutions,
       eventBus: ctx.eventBus,

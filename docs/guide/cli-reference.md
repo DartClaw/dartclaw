@@ -480,6 +480,25 @@ dartclaw tasks review <task-id> --action push_back --comment "Tighten the API er
 dartclaw tasks review <task-id> --action accept --json
 ```
 
+## Feedback
+
+### `feedback list`
+
+```bash
+dartclaw feedback list
+dartclaw feedback list --task <task-id>
+dartclaw feedback list --project acme --resolution push_back --since 7d
+dartclaw feedback list --run <run-id> --resolver-kind admin --json
+```
+
+Lists review feedback rows newest first, as a table (CREATED, RESOLUTION, RESOLVER, SURFACE, TASK, RUN, STEP, PROJECT,
+TEXT) or, with `--json`, the server's list. Filters: `--project`, `--task`, `--run` (a run's gate rows and its child
+tasks' rows), `--step`, `--resolution` (`accept`, `reject`, `push_back`, `approved`, `rejected`, `changes_requested`),
+`--resolver-kind` (`admin`, `channel`, `agent`, `mcp`, `system`, `unknown`), and `--since`/`--until` (inclusive; ISO-8601
+or relative `30m`, `2h`, `7d`). `--limit` defaults to the server's 50 and caps at 500. An unknown `--resolution` or
+`--resolver-kind` is a usage error (exit 64) that lists the allowed values. No match prints `No feedback found.`, or
+`[]` with `--json`. Requires a server on PostgreSQL storage.
+
 ## Search and Index
 
 ### `search download-model`

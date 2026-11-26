@@ -152,7 +152,7 @@ Startup order matters. Local orphan-turn state is scanned before PostgreSQL open
 before the schema gate, and serving runners acknowledge orphan records only after storage wiring returns. Headless and
 one-shot clients skip the interlock and the scan. The interlock is a PostgreSQL session advisory lock on a dedicated
 connection, so a second serving instance on the same database is refused. The schema gate creates an empty schema, accepts
-the exact current one, applies the one admitted transition from the released 0.27 shape, and refuses every other shape
+the exact current one, applies the one admitted transition from the released 0.28.x shape, and refuses every other shape
 without mutating it. Entities, write safety, retention and recovery are in [Data Model](data-model.md).
 
 [![Serving startup order](diagrams/system-storage-startup.svg)](diagrams/system-storage-startup.svg)

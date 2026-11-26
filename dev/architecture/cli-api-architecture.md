@@ -51,7 +51,7 @@ Command families (`apps/dartclaw_cli/lib/src/commands/`):
 
 | Kind | Commands |
 |---|---|
-| Server-backed (`ConnectedCommand`) | `tasks`, `projects`, `sessions` (list, show, messages, delete, archive), `runners`, `traces`, `jobs`, `config get\|set\|show`, `search inspect`, `status`, `stop`, `workflow runs` |
+| Server-backed (`ConnectedCommand`) | `tasks`, `projects`, `sessions` (list, show, messages, delete, archive), `runners`, `traces`, `feedback list`, `jobs`, `config get\|set\|show`, `search inspect`, `status`, `stop`, `workflow runs` |
 | Mixed (connected default, `--standalone` opt-in) | `workflow run\|status\|pause\|resume\|cancel\|retry\|show` |
 | Local only | `serve`, `service`, `init`/`setup`, `doctor`, `token`, `auth`, `secrets`, `google-auth`, `rebuild-index`, `sessions cleanup`, `search download-model`, `config schema`, `workflow list\|validate\|cleanup-skills` |
 
@@ -133,6 +133,7 @@ Route files live in `packages/dartclaw_runtime/lib/src/api/`. `authMiddleware` g
 | Projects | `/api/projects*` | `project_routes.dart` | `projects` |
 | Runners, providers | `/api/runners*`, `/api/providers` | `runner_routes.dart`, `provider_routes.dart` | `runners` |
 | Traces | `/api/traces*` | `trace_routes.dart` | `traces` |
+| Review feedback | `GET /api/feedback` (mounted only with PostgreSQL storage) | `review_feedback_routes.dart` | `feedback list` |
 | Memory | `/api/memory/*` | `memory_routes.dart` | none |
 | Search inspection | `POST /api/search/inspect` | `search_inspection_routes.dart` | `search inspect` |
 | Emergency stop | `/api/emergency-stop` | `emergency_stop_routes.dart` | `stop` |
@@ -215,7 +216,7 @@ apps/dartclaw_cli/lib/src/commands/
   connected_command_support.dart      ConnectedCommand, client/URI/token resolution, exit codes
   server_reachability.dart            /health probe for the standalone writer guard
   workflow/                           workflow commands, ApiWorkflowConnection, standalone harness, progress rendering
-  {tasks,projects,sessions,runners,traces,jobs,config,secrets,auth,service,init}/
+  {tasks,projects,sessions,runners,traces,feedback,jobs,config,secrets,auth,service,init}/
   search_command.dart, search_inspect_command.dart
 packages/dartclaw_client/lib/src/dartclaw_api_client.dart
 packages/dartclaw_runtime/lib/src/api/                      route files (section 5)

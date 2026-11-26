@@ -208,6 +208,21 @@ const _taskTables = [
     SchemaColumn('invalidation_reason', 'TEXT'),
     SchemaColumn('created_at', 'TEXT', notNull: true, defaultValue: 'CURRENT_TIMESTAMP::text'),
   ]),
+  SchemaTable('review_feedback', [
+    SchemaColumn('id', 'TEXT', primaryKey: true),
+    SchemaColumn('task_id', 'TEXT'),
+    SchemaColumn('run_id', 'TEXT'),
+    SchemaColumn('project_id', 'TEXT'),
+    SchemaColumn('step_id', 'TEXT'),
+    SchemaColumn('revision', 'INTEGER'),
+    SchemaColumn('resolution', 'TEXT', notNull: true),
+    SchemaColumn('text', 'TEXT', notNull: true, defaultValue: "''"),
+    SchemaColumn('resolver_kind', 'TEXT', notNull: true),
+    SchemaColumn('resolver_id', 'TEXT'),
+    SchemaColumn('resolver_name', 'TEXT'),
+    SchemaColumn('surface', 'TEXT', notNull: true),
+    SchemaColumn('created_at', 'TEXT', notNull: true),
+  ]),
 ];
 
 const _taskIndexes = [
@@ -232,6 +247,10 @@ const _taskIndexes = [
   SchemaIndex('idx_workflow_runs_status', 'workflow_runs', ['status']),
   SchemaIndex('idx_workflow_runs_definition', 'workflow_runs', ['definition_name']),
   SchemaIndex('kg_facts_lookup', 'kg_facts', ['entity', 'predicate', 'valid_from', 'valid_to']),
+  SchemaIndex('idx_review_feedback_task', 'review_feedback', ['task_id']),
+  SchemaIndex('idx_review_feedback_run', 'review_feedback', ['run_id']),
+  SchemaIndex('idx_review_feedback_project', 'review_feedback', ['project_id']),
+  SchemaIndex('idx_review_feedback_created', 'review_feedback', ['created_at']),
 ];
 
 const _taskBootstrap = [
@@ -290,6 +309,14 @@ const _taskBootstrap = [
     value TEXT NOT NULL, valid_from TEXT NOT NULL, valid_to TEXT, source TEXT NOT NULL, owner TEXT,
     invalidated_at TEXT, invalidation_reason TEXT, created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP::text))''',
   'CREATE INDEX kg_facts_lookup ON kg_facts(entity, predicate, valid_from, valid_to)',
+  // No foreign key: feedback rows outlive the tasks and runs they record.
+  '''CREATE TABLE review_feedback (id TEXT PRIMARY KEY, task_id TEXT, run_id TEXT, project_id TEXT, step_id TEXT,
+    revision bigint, resolution TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', resolver_kind TEXT NOT NULL,
+    resolver_id TEXT, resolver_name TEXT, surface TEXT NOT NULL, created_at TEXT NOT NULL)''',
+  'CREATE INDEX idx_review_feedback_task ON review_feedback(task_id)',
+  'CREATE INDEX idx_review_feedback_run ON review_feedback(run_id)',
+  'CREATE INDEX idx_review_feedback_project ON review_feedback(project_id)',
+  'CREATE INDEX idx_review_feedback_created ON review_feedback(created_at)',
 ];
 
 const _searchTables = [

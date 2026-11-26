@@ -227,3 +227,22 @@ DECIDED: The one admitted transition replaces the 0.27 one, so a 0.27 database s
 DECIDED: The backfill takes the project from `tasks.project_id` only, so a push-back on a task with a legacy `configJson.projectId`, or on a deleted task, has no project; its surface is `unknown` and its resolver has no id – a need for those projects would add a JSON read of `config_json` to the backfill.
 DECIDED: `GET /api/feedback` defaults to 50 rows, caps at 500 and pages by offset, as `/api/traces` does – a need to export every row would add paging to the CLI.
 DECIDED: The 0.29 branch is cut with `dartclawVersion` 0.29.0 and an open `## [0.29.0]` top section in `CHANGELOG.md` before this story runs, and this story writes its entry into that section, adding no section or version pin (`dev/tools/check_versions.sh` holds the top section to the pinned version). If the top section is not `0.29.0` when this story runs, it stops and reports `BLOCKED: the 0.29 branch is not cut with its 0.29.0 pin`.
+
+
+## Implementation Observations
+
+- ASSUMPTION: The backfill also fills `run_id` from the surviving task's `workflow_run_id` (the FIS names only the project source), following the row contract that a task row carries its run – a decision that backfilled rows carry no run would drop that column from the backfill SELECT.
+- ASSUMPTION: The seeded push-back round orders the `pushBack` event 1 ms before the `review → running` status event, as scenario S11's Then lists them; the runtime itself records the status event first – a scenario amendment to runtime order swaps the two seed timestamps.
+- ASSUMPTION: A retried branch-only project accept also reuses its stored `Branch` artifact (the FIS names only the pull request URL), so a retry adds no duplicate artifact – nothing would change it short of a second branch artifact being wanted.
+- ASSUMPTION: `ReviewFeedbackRepository` is a plain (non-`final`) class so route tests, and story S02's tool tests, can substitute a recording fake – a rule that it stay `final` would move those tests to live PostgreSQL.
+- ASSUMPTION: The walking-skeleton live test drives `TasksPage.handler` in-process (the real route and page) and serves only `GET /api/feedback` on loopback for the real API client – a requirement to drive the web route over HTTP too would add the auth middleware and form posting to the test.
+- `FailingDatabaseBackend.failQueryAfterExecute` (bool) became `failQueryAfterExecutes` (int): the transition now runs queries after its DDL (the backfill read) and after its inserts (re-validation), and the live test injects a failure at each.
+- `dev/architecture/diagrams/tasks-accept-flow.svg` and its § 6.2 prose changed though the impact ledger does not list them: both said the external accept path cleans the worktree before the transition, which this story reverses.
+- The contract's hand-written manifest (`requiredTaskTables`/`requiredTaskIndexes` in `database_backend_contract.dart`) gained the new table and indexes; `[contract:schema.fresh_bootstrap]` compares against it.
+- Deferred to plan-final verification: the full tier, `mise check-full` – workspace-wide default tests (`--no-full-tier`).
+- Reviewed: one fresh reviewer (`andthen:review --quick --fix --auto`, code lens, Critic posture) over the story diff against this FIS found no Fix or Note findings and applied no fixes; it dropped two as non-findings (relative `--since`/`--until` sent as local time, hypothetical under Proportionality; an `accept` row on a push-back transition in the TaskService live test's test data, which the implementer then corrected). It reran format, analyze, the package suites and every PostgreSQL live suite green; it did not view the SVG renders (the implementer rendered and viewed all three in both themes). Open: the full tier, deferred to plan-final verification.
+
+#### DRIFT
+
+- spec-stale: the impact ledger and TI10 name `packages/dartclaw_core/CLAUDE.md` for the schema-gate bullet; that file only imports `AGENTS.md`, where the bullet lives and was updated (TI10's grep was run over both) | Stale targets: this FIS | –
+- spec-stale: § Constraints says another session's uncommitted edits sit in `CHANGELOG.md`, `DECISIONS.md` and executor files; this story ran in a clean worktree off `7ef40decf`, so whole-file commits were safe | Stale targets: this FIS | –

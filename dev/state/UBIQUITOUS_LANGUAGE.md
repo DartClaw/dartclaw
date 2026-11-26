@@ -154,6 +154,7 @@ Owned by [task-execution-architecture.md](../architecture/task-execution-archite
 | Diff | Computed difference between a worktree and the main branch (`DiffGenerator` → `DiffResult`) | file changes, patch |
 | Merge | Applying worktree changes to the project base branch (`MergeExecutor` → `MergeSuccess` or `MergeConflict`), distinct from workflow Promotion | git merge, integration |
 | Task Review | A lifecycle decision applied through the task UI, HTTP API, or `task_review` tool to a task identified by its full ID | review action, review decision |
+| Review Feedback | One append-only `review_feedback` row recording a review round: a Task Review's resolution (`accept`, `reject`, `push_back`) or a gate's (`approved`, `rejected`, `changes_requested`), its comment, resolver kind (`admin`, `channel`, `agent`, `mcp`, `system`, `unknown`), surface and time, committed with the status change it records | review log, review history, feedback event |
 | Scheduled Job | Recurring or one-shot job definition (`ScheduledJob`: id, schedule type, delivery mode, `ScheduledJobType` `prompt` or `task`), the scheduling entity rather than a `Task` | cron job, trigger, timer |
 | Schedule Type | The three schedule kinds a Scheduled Job can carry: `cron`, `interval`, `once` | frequency, recurrence, trigger type |
 | Cron Expression | Parsed 5-field `minute hour dom month dow` expression with `*`, ranges, lists and steps, driving next-fire computation for `ScheduleType.cron` | cron string, cron schedule |

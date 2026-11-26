@@ -82,7 +82,8 @@ run_plain_lane() {
       test/runtime/storage_wiring_postgres_search_live_test.dart \
       test/runtime/storage_wiring_postgres_interlock_live_test.dart \
       test/integration/postgres_serve_run_probe_test.dart \
-      test/integration/workspace_memory_postgres_live_test.dart
+      test/integration/workspace_memory_postgres_live_test.dart \
+      test/task/task_service_review_feedback_postgres_live_test.dart
   )
 
   (
@@ -90,6 +91,7 @@ run_plain_lane() {
     dart test --run-skipped -t integration --reporter=failures-only --concurrency=1 \
       test/commands/postgres_sanctioned_clients_live_test.dart \
       test/commands/rebuild_index_command_postgres_live_test.dart \
+      test/commands/feedback/review_feedback_postgres_live_test.dart \
       test/tool/seed_visual_profile_live_test.dart
   )
 

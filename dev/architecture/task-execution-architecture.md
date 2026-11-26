@@ -254,19 +254,21 @@ Credentials are referenced, never copied: a project stores `credentialsRef`, and
 
 Review actions on one task are serialized by a per-task async lock (`_reviewLocks`). `ReviewResult` distinguishes a success, an execution-surface hold, a merge conflict, an action failure, and an invalid or missing task or request.
 
+**Review feedback.** A review given a `ReviewResolver` hands `TaskService.transition` one `ReviewFeedback` row: the action's resolution (`accept`, `reject`, `push_back`), the trimmed comment or empty text, `taskProjectId`, the task's workflow run id, the resolver and the transition time. `_persistTransition` then always opens the execution transaction and appends the row through `ReviewFeedbackRepository.append` after the conditional `tasks` update and any agent-execution write, so a lost status race appends nothing and a failed append commits nothing: the task stays in `review` with its previous config, no `statusChanged` event is written, and the action returns `ReviewActionFailed`. Only the Web UI route passes a resolver today (`admin`, surface `web`, no id); the HTTP API, CLI, channel, `task_review` and automatic paths pass none and record no row. A `TaskService` with no feedback store, as in standalone runs, commits the transition and records nothing. Rows are read through `GET /api/feedback` and `dartclaw feedback list`; the table is in [Data Model § 3.4](data-model.md#34-tables).
+
 ### 6.2 Accept flow
 
 [![Accepting a reviewed task](diagrams/tasks-accept-flow.svg)](diagrams/tasks-accept-flow.svg)
 
 Before delivery or any commit sweep, `TaskReviewService` checks automatic accepts for non-workflow-owned task worktrees. The triggers are `auto_accept` and `agent_tool` (from `task_review`). An [execution-surface change](../../docs/guide/tasks.md#review-workflow), including an added or changed symlink, returns `ReviewExecutionSurfaceHold` and keeps the task in `review`. The task's detail and API read the paths from `configJson._executionSurfaceHold.paths`. A person's accept (`user` or `channel`) clears the hold and proceeds to delivery. Host commit sweeps in agent worktrees run with Git hooks disabled.
 
-Which path runs is decided by `taskTargetsExternalProject(task)`: `taskProjectId` is non-null and not `_local`. A merge conflict returns `ReviewMergeConflict` (HTTP 409 `MERGE_CONFLICT`); no diff, a push or PR failure, missing merge or push infrastructure, or a concurrent modification returns `ReviewActionFailed` (HTTP 500 `INTERNAL_ERROR`). Both leave the task in `review`. The local path cleans the worktree after the transition, the external path before it.
+Which path runs is decided by `taskTargetsExternalProject(task)`: `taskProjectId` is non-null and not `_local`. A merge conflict returns `ReviewMergeConflict` (HTTP 409 `MERGE_CONFLICT`); no diff, a push or PR failure, missing merge or push infrastructure, a failed transition, or a concurrent modification returns `ReviewActionFailed` (HTTP 500 `INTERNAL_ERROR`). Both leave the task in `review`. Both paths clean the worktree only after the transition commits, because Git side effects cannot roll back with it: a retried accept merges again (an already-merged squash commits nothing and counts as success) or pushes the same branch again and keeps the pull request URL the earlier attempt stored instead of requesting another.
 
 ### 6.3 Push-back
 
 1. Reject an empty comment.
 2. Transition `review → running` with `pushBackComment` set in `configJson`. `pushBackCount` is incremented only on `review → queued`, so push-back leaves it unchanged.
-3. Record a `pushBack` event.
+3. Record a `pushBack` event (the feedback row, when a resolver was given, already committed with step 2).
 4. Best-effort `PushBackFeedbackDelivery`: when the task carries a `TaskOrigin`, the feedback is started as a human-input turn on the origin channel's session (wired in `service_wiring.dart`); failures are logged only. Tasks without an origin get no delivery.
 
 The worktree is kept. `TaskExecutor` dispatches `queued` tasks only and nothing in it picks up a task that is already `running`, so a pushed-back task is not re-run by the executor on its own, and nothing returns it to `review` after the delivered turn. `pushBackComment` is consumed by the prompt composer only when the task is next dispatched. Keeping 0.12's `review → running` (D19) with a completion path, or reverting to `review → queued`, is TD-149.

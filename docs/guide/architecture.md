@@ -207,12 +207,13 @@ DartClaw rebuilds it from canonical Markdown; inconsistent canonical content fai
 | Tables | Contents | Authoritative? |
 |----------|----------|----------------|
 | Memory and conversation lexical/vector projections | Search rows rebuilt from canonical memory and session NDJSON | No — rebuildable via `dartclaw rebuild-index` |
-| Tasks, goals, executions, workflow runs, artifacts, turn traces, task events, knowledge facts | Relational data and state-machine transitions | Yes |
+| Tasks, goals, executions, workflow runs, artifacts, turn traces, task events, review feedback, knowledge facts | Relational data and state-machine transitions | Yes |
 
 PostgreSQL 14+ uses native full-text search for the default lexical mode. Hybrid retrieval is explicit and adds an
 administrator-installed pgvector extension plus an embedding provider. Startup validates the connection and schema;
-`doctor --fix` may bootstrap only an empty current application schema; `serve` upgrades a store at the released 0.27
-schema in place, and refuses any other incompatible store untouched. See [PostgreSQL](postgresql.md) for native
+`doctor --fix` may bootstrap only an empty current application schema; `serve` upgrades a store at the released 0.28.x
+schema in place, adding the review feedback table and recording each past task push-back in it, and refuses any other
+incompatible store untouched. A 0.27 store starts once on 0.28.x first. See [PostgreSQL](postgresql.md) for native
 setup, backup/restore, and the bounded v0.26.1 cutover. Standalone workflow runs (`dartclaw workflow run
 --standalone`) need no database: they keep their execution records in a locked JSON checkpoint under
 `<data_dir>/standalone/`.

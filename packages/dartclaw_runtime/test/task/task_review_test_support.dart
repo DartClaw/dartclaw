@@ -9,7 +9,7 @@ import 'dart:io';
 // the review tests; RemotePushService/PrCreator round out the project-backed
 // review path.
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show Task;
+import 'package:dartclaw_core/dartclaw_core.dart' show ReviewFeedback, Task, TaskStatus;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowPullRequest;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
     show
@@ -21,6 +21,7 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart'
         PushResult,
         RemotePushService,
         TaskFileGuard,
+        TaskService,
         WorktreeManager;
 
 /// Records [merge] invocations and returns a pre-configured [result].
@@ -91,11 +92,12 @@ class FakeRemotePushService extends RemotePushService {
   }
 }
 
-/// Returns a pre-configured [result] from [create].
+/// Records [create] calls and returns a pre-configured [result].
 class FakePrCreator extends PrCreator {
   new({required this.result});
 
   final PrCreationResult result;
+  int callCount = 0;
 
   @override
   Future<PrCreationResult> create({
@@ -104,7 +106,10 @@ class FakePrCreator extends PrCreator {
     required String branch,
     String? notes,
     WorkflowPullRequest? pullRequest,
-  }) async => result;
+  }) async {
+    callCount++;
+    return result;
+  }
 }
 
 Future<File> installMarkerGitHook(
@@ -119,4 +124,34 @@ Future<File> installMarkerGitHook(
   final config = await runGit(['config', 'core.hooksPath', hooksPath], workingDirectory: worktreePath);
   if (config.exitCode != 0) throw StateError('Cannot configure fixture hook: ${config.stderr}');
   return File('$worktreePath/$hookName-ran');
+}
+
+/// Records the feedback each person-triggered transition receives, and fails the next [failures] of them as an
+/// unwritable feedback row would.
+class FeedbackRecordingTaskService extends TaskService {
+  new(super.repo);
+
+  final List<ReviewFeedback?> handed = [];
+  final List<DateTime?> handedAt = [];
+  int failures = 0;
+
+  @override
+  Future<Task> transition(
+    String taskId,
+    TaskStatus newStatus, {
+    DateTime? now,
+    Map<String, dynamic>? configJson,
+    String trigger = 'system',
+    ReviewFeedback? feedback,
+  }) async {
+    if (trigger == 'user') {
+      handed.add(feedback);
+      handedAt.add(now);
+      if (failures > 0) {
+        failures--;
+        throw Exception('review_feedback is unavailable');
+      }
+    }
+    return super.transition(taskId, newStatus, now: now, configJson: configJson, trigger: trigger, feedback: feedback);
+  }
 }

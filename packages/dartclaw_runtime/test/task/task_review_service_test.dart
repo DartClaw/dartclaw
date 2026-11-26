@@ -539,6 +539,37 @@ void main() {
       expect(Directory(worktree.path).existsSync(), isFalse);
     });
 
+    test('a retried accept merges nothing twice: the base branch carries the change once', () async {
+      await tasks.dispose();
+      final recording = FeedbackRecordingTaskService(InMemoryTaskRepository());
+      tasks = recording;
+      final worktree = await reviewWorktree();
+      recording.failures = 1;
+      const resolver = ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web');
+
+      expect(
+        await reviewService().review('cleanup-task', 'accept', trigger: 'user', resolver: resolver),
+        isA<ReviewActionFailed>(),
+      );
+      expect((await tasks.get('cleanup-task'))!.status, TaskStatus.review);
+      expect(Directory(worktree.path).existsSync(), isTrue);
+
+      expect(
+        await reviewService().review('cleanup-task', 'accept', trigger: 'user', resolver: resolver),
+        isA<ReviewSuccess>(),
+      );
+
+      expect((await tasks.get('cleanup-task'))!.status, TaskStatus.accepted);
+      expect((await git(['show', 'main:README.md'])).stdout, 'task change\n');
+      final subjects = (await git(['log', '--format=%s', 'main'])).stdout.toString().trim().split('\n');
+      expect(subjects.where((subject) => subject == 'task(cleanup-task): Save the changes'), hasLength(1));
+      expect(Directory(worktree.path).existsSync(), isFalse);
+      expect(recording.handed.map((row) => row!.resolution), [
+        ReviewFeedbackResolution.accept,
+        ReviewFeedbackResolution.accept,
+      ]);
+    });
+
     test('keeps the branch and review state on conflict', () async {
       final worktree = await reviewWorktree();
       File(p.join(repo.path, 'README.md')).writeAsStringSync('base change\n');
@@ -1128,6 +1159,127 @@ void main() {
       expect(result, const TypeMatcher<ReviewActionFailed>());
       expect((result as ReviewActionFailed).message, contains('not available'));
       expect((await tasks.get('task-no-push'))!.status, TaskStatus.review);
+    });
+  });
+
+  group('review feedback', () {
+    const resolver = ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web');
+    late FeedbackRecordingTaskService recording;
+
+    setUp(() => recording = FeedbackRecordingTaskService(InMemoryTaskRepository()));
+    tearDown(() => recording.dispose());
+
+    Future<void> inReview(String id) async {
+      await recording.create(
+        id: id,
+        title: 'Add retry to sync',
+        description: 'Retry failed syncs.',
+        projectId: 'acme',
+        workflowRunId: 'run-1',
+        autoStart: true,
+      );
+      await recording.transition(id, TaskStatus.running);
+      await recording.transition(id, TaskStatus.review);
+    }
+
+    test('each action hands the transition one row with its text, project, run, resolver and time', () async {
+      final service = TaskReviewService(tasks: recording);
+      for (final (id, action, comment, resolution, text) in [
+        (
+          'push',
+          'push_back',
+          " Read the project's skills first ",
+          ReviewFeedbackResolution.pushBack,
+          "Read the project's skills first",
+        ),
+        ('reject', 'reject', 'Wrong module', ReviewFeedbackResolution.reject, 'Wrong module'),
+        ('accept', 'accept', null, ReviewFeedbackResolution.accept, ''),
+      ]) {
+        await inReview(id);
+        expect(
+          await service.review(id, action, comment: comment, trigger: 'user', resolver: resolver),
+          isA<ReviewSuccess>(),
+          reason: action,
+        );
+        final row = recording.handed.last!;
+        expect(
+          (row.taskId, row.runId, row.projectId, row.stepId, row.revision, row.resolution, row.text, row.resolver),
+          (id, 'run-1', 'acme', null, null, resolution, text, resolver),
+          reason: action,
+        );
+        expect(row.createdAt, recording.handedAt.last!.toUtc(), reason: action);
+      }
+      expect(recording.handed, hasLength(3));
+      expect(recording.handed.map((row) => row!.id).toSet(), hasLength(3));
+    });
+
+    test('a review given no resolver hands no row', () async {
+      await inReview('task-1');
+
+      await TaskReviewService(tasks: recording).review('task-1', 'reject', comment: 'Wrong module', trigger: 'user');
+
+      expect(recording.handed, [null]);
+      expect((await recording.get('task-1'))!.status, TaskStatus.rejected);
+    });
+
+    test('a failed transition leaves the task in review with its previous config', () async {
+      await inReview('task-1');
+      final before = await recording.get('task-1');
+      recording.failures = 1;
+
+      final result = await TaskReviewService(tasks: recording)
+          .review('task-1', 'push_back', comment: 'Add a test', trigger: 'user', resolver: resolver);
+
+      expect(result, isA<ReviewActionFailed>());
+      final after = (await recording.get('task-1'))!;
+      expect(after.status, TaskStatus.review);
+      expect(after.configJson, before!.configJson);
+      expect(after.configJson.containsKey('pushBackComment'), isFalse);
+    });
+
+    test('a retried project-backed accept keeps the worktree, then reuses the first pull request', () async {
+      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_retry_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final fixture = await _putProjectTaskInReview(recording, 'task-proj');
+      final pushService = FakeRemotePushService(result: const PushSuccess());
+      final prCreator = FakePrCreator(result: const PrCreated('https://github.com/u/r/pull/42'));
+      final worktreeManager = RecordingWorktreeManager();
+      final service = TaskReviewService(
+        tasks: recording,
+        remotePushService: pushService,
+        prCreator: prCreator,
+        projectService: _projectService(
+          project: _makeProject(
+            id: 'my-app',
+            localPath: fixture.projectDir,
+            pr: const PrConfig(strategy: PrStrategy.githubPr),
+          ),
+        ),
+        worktreeManager: worktreeManager,
+        dataDir: tempDir.path,
+      );
+      recording.failures = 1;
+
+      final first = await service.review('task-proj', 'accept', trigger: 'user', resolver: resolver);
+
+      expect(first, isA<ReviewActionFailed>());
+      expect((await recording.get('task-proj'))!.status, TaskStatus.review);
+      expect(worktreeManager.cleanedTaskIds, isEmpty);
+      expect(Directory(fixture.worktreePath).existsSync(), isTrue);
+
+      final retry = await service.review('task-proj', 'accept', trigger: 'user', resolver: resolver);
+
+      expect(retry, isA<ReviewSuccess>());
+      expect((await recording.get('task-proj'))!.status, TaskStatus.accepted);
+      expect(pushService.callCount, 2);
+      expect(prCreator.callCount, 1);
+      final prArtifacts = (await recording.listArtifacts('task-proj')).where((a) => a.kind == ArtifactKind.pr);
+      expect(prArtifacts.map((a) => (a.name, a.path)), [('Pull Request', 'https://github.com/u/r/pull/42')]);
+      expect(worktreeManager.cleanedTaskIds, ['task-proj']);
+      expect(recording.handed.map((row) => row!.resolution), [
+        ReviewFeedbackResolution.accept,
+        ReviewFeedbackResolution.accept,
+      ]);
     });
   });
 }

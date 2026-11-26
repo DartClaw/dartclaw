@@ -8,6 +8,7 @@ export 'goal_routes.dart' show goalRoutes;
 export 'memory_routes.dart' show memoryRoutes;
 export 'project_routes.dart' show projectRoutes;
 export 'provider_routes.dart' show providerRoutes;
+export 'review_feedback_routes.dart' show reviewFeedbackRoutes;
 export 'session_routes.dart' show sessionRoutes;
 export 'slash_command_handler.dart' show SlashCommandHandler;
 export 'sse_broadcast.dart' show SseBroadcast;

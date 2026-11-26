@@ -35,6 +35,7 @@ import 'api/sse_broadcast.dart';
 import 'api/task_routes.dart';
 import 'api/task_sse_routes.dart';
 import 'temporary_conversation_capability.dart';
+import 'api/review_feedback_routes.dart';
 import 'api/trace_routes.dart';
 import 'api/webhook_routes.dart';
 import 'audit/audit_log_reader.dart';
@@ -700,6 +701,10 @@ class DartclawServer {
     final ts = _tasks.traceService;
     if (ts != null) {
       router.mount('/', traceRoutes(ts).call);
+    }
+    final feedback = _tasks.reviewFeedbackRepository;
+    if (feedback != null) {
+      router.mount('/', reviewFeedbackRoutes(feedback).call);
     }
   }
 

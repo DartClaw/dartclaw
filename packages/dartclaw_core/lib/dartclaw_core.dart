@@ -43,6 +43,7 @@ export 'src/storage/file_workflow_step_execution_repository.dart' show FileWorkf
 export 'src/storage/turn_state_store.dart' show TurnStateStore, openTurnStateStore;
 export 'src/storage/webhook_delivery_store.dart'
     show WebhookDeliveryReservation, WebhookDeliveryStore, openWebhookDeliveryStore;
+export 'src/storage/review_feedback_repository.dart' show ReviewFeedbackFilter, ReviewFeedbackRepository;
 export 'src/storage/task_event_service.dart' show TaskEventService;
 export 'src/storage/turn_trace_service.dart' show TurnTraceService, TraceQueryResult;
 export 'src/storage/session_service.dart' show SessionService, SessionServiceObserver, ConversationRevisionMismatch;
@@ -326,6 +327,8 @@ export 'src/agents/tool_policy_cascade.dart' show ToolPolicyCascade, ToolPolicyG
 // Tasks
 export 'src/task/goal.dart' show Goal;
 export 'src/task/goal_repository.dart' show GoalRepository;
+export 'src/task/review_feedback.dart'
+    show ReviewFeedback, ReviewFeedbackResolution, ReviewResolver, ReviewResolverKind;
 export 'src/task/task.dart' show Task, TaskLegacyRefusal;
 export 'src/task/task_artifact.dart' show ArtifactKind, TaskArtifact;
 export 'src/task/task_event.dart' show TaskEvent, TaskEventKind;

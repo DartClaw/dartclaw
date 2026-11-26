@@ -702,6 +702,22 @@ GET /api/traces/:id
 
 Returns a single persisted turn trace, including token totals, duration, bounded `toolCalls` detail, exact `toolCallCount` and `failedToolCallCount`, and `toolCallsTruncated`. When truncated, detail contains the first 63 records plus the latest.
 
+### Review feedback
+
+```
+GET /api/feedback
+```
+
+Returns `{"feedback": [...]}`, the review feedback rows newest first (creation time, then id). Each row has `id`,
+`taskId`, `runId`, `projectId`, `stepId`, `revision`, `resolution`, `text` (empty when no comment was given),
+`resolver` (`kind`, `id`, `displayName`), `surface` and `createdAt` (UTC ISO-8601). Filters: `projectId`, `taskId`,
+`runId` (gate rows and child-task rows of that run), `stepId`, `resolution` (`accept`, `reject`, `push_back`,
+`approved`, `rejected`, `changes_requested`), `resolverKind` (`admin`, `channel`, `agent`, `mcp`, `system`, `unknown`),
+and `since`/`until` (ISO-8601, inclusive). `limit` defaults to 50 and caps at 500; `offset` pages. An unknown value,
+an unparsable time, or a negative or non-integer `limit`/`offset` answers `400 INVALID_PARAM` with the field in
+`details.field`. The route exists only on PostgreSQL storage. The CLI owner for this endpoint is
+`dartclaw feedback list`.
+
 ### Workflows
 
 #### Start workflow

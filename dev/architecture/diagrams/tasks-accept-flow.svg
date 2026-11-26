@@ -162,9 +162,9 @@
     <rect class="box" x="740" y="243" width="224" height="80" rx="9"/>
     <text class="name" x="752" y="266">accepted</text>
     <text class="sub" x="752" y="284">TaskService.transition</text>
-    <text class="sub" x="752" y="300">local: worktree cleaned after;</text>
-    <text class="sub" x="752" y="316">external: cleaned up before</text>
-    <g class="d"><text class="p1" x="36" y="666"><tspan class="b">accepted</tspan> · the review transition, the last step; a version conflict here returns ReviewActionFailed (concurrent modification)</text><text class="p2" x="36" y="686">The local path cleans the worktree and branch after the transition; the external path already cleaned up after the push.</text></g>
+    <text class="sub" x="752" y="300">commits the feedback row;</text>
+    <text class="sub" x="752" y="316">worktree cleaned after</text>
+    <g class="d"><text class="p1" x="36" y="666"><tspan class="b">accepted</tspan> · the review transition, the last step; a failed transition or version conflict returns ReviewActionFailed</text><text class="p2" x="36" y="686">Both paths clean the worktree only after it commits, so a retried accept merges or pushes again and reuses the stored pull request.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#55-remotepushservice-and-prcreator-external-projects"><g class="n tint k-host" id="prepare">
     <rect class="box" x="244" y="380" width="200" height="70" rx="9"/>
@@ -185,7 +185,7 @@
     <text class="name" x="752" y="403">PrCreator or branch</text>
     <text class="sub" x="752" y="421">githubPr: REST pull request;</text>
     <text class="sub" x="752" y="437">else the branch is recorded</text>
-    <g class="d"><text class="p1" x="36" y="666"><tspan class="b">PrCreator or branch</tspan> · PrCreated stores a pr artifact with the URL; branch-only strategy stores the branch name</text><text class="p2" x="36" y="686">PrCreationFailed stores an error artifact and fails the review action even though the branch was pushed.</text></g>
+    <g class="d"><text class="p1" x="36" y="666"><tspan class="b">PrCreator or branch</tspan> · PrCreated stores a pr artifact with the URL; branch-only stores the branch; a stored one is reused</text><text class="p2" x="36" y="686">PrCreationFailed stores an error artifact and fails the review action even though the branch was pushed.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#62-accept-flow"><g class="n tint k-sec" id="failed">
     <rect class="box" x="244" y="490" width="720" height="60" rx="9"/>

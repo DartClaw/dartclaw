@@ -193,6 +193,19 @@ Push-back does not re-run the task: the executor only dispatches `queued` tasks.
 conversation, the feedback is started as a new turn in that conversation's session; a task created from the web UI or
 API gets no delivery. The comment is added to the task's prompt if it is dispatched again.
 
+### Review feedback
+
+Every accept, reject and push-back you make from the web UI is kept as its own review feedback row: the resolution, your
+comment (empty when you gave none), resolver kind `admin`, surface `web`, the task's project and run, and the time.
+Rows are never changed or deleted, deleting the task keeps them, and earlier rounds stay after a later push-back
+overwrites the comment the agent sees. The row is written in the same database step as the status change, so if it
+cannot be written the review does not happen: the task page shows an error and the task stays in `review`. Retrying an
+accept is safe: a merge that already landed is not applied twice, and a project task keeps the pull request its first
+attempt opened. List the rows with [`dartclaw feedback list`](cli-reference.md#feedback-list) or
+[`GET /api/feedback`](web-ui-and-api.md#review-feedback). Reviews from the HTTP API, CLI, channels, the `task_review` tool
+and automatic accepts are not recorded yet. Standalone workflow runs keep no feedback. On upgrade from 0.28.x, `serve`
+records each earlier push-back once, with resolver kind `unknown`.
+
 `tasks.completion_action: accept` automatically accepts a task that reaches `review`, except when its worktree
 changes an execution surface. The check includes committed branch changes, tracked edits and untracked files,
 case-insensitively, at the repository root:

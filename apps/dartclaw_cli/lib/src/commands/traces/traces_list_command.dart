@@ -28,8 +28,8 @@ class TracesListCommand extends ConnectedCommand {
         'taskId': argResults!['task-id'] as String?,
         'sessionId': argResults!['session-id'] as String?,
         'provider': argResults!['provider'] as String?,
-        'since': _normalizeDateFilter(argResults!['since'] as String?),
-        'until': _normalizeDateFilter(argResults!['until'] as String?),
+        'since': normalizeDateFilter(argResults!['since'] as String?),
+        'until': normalizeDateFilter(argResults!['until'] as String?),
         'limit': argResults!['limit'] as String?,
       },
     );
@@ -63,29 +63,4 @@ class TracesListCommand extends ConnectedCommand {
       );
     }
   });
-}
-
-String? _normalizeDateFilter(String? raw) {
-  if (raw == null || raw.trim().isEmpty) {
-    return null;
-  }
-  final trimmed = raw.trim();
-  final absolute = DateTime.tryParse(trimmed);
-  if (absolute != null) {
-    return absolute.toIso8601String();
-  }
-  final match = RegExp(r'^(\d+)([smhd])$').firstMatch(trimmed);
-  if (match == null) {
-    return trimmed;
-  }
-  final amount = int.parse(match.group(1)!);
-  final unit = match.group(2)!;
-  final duration = switch (unit) {
-    's' => Duration(seconds: amount),
-    'm' => Duration(minutes: amount),
-    'h' => Duration(hours: amount),
-    'd' => Duration(days: amount),
-    _ => Duration.zero,
-  };
-  return DateTime.now().subtract(duration).toIso8601String();
 }

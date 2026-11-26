@@ -350,7 +350,7 @@
         "S06",
         "S08"
       ],
-      "status": "pending",
+      "status": "in-progress",
       "fis": "s09-run-metrics-page.md",
       "completedTaskIds": [],
       "scope": "The Runs page gets a Metrics tab that shows S08's per-run rows and totals for a chosen time range, project and kind: three metric cards, each with its total, its per-run figure, its one-line definition always visible and its excluded count, and a table of runs with n/a and \"not reported\" cells and a totals row, linking each run to its detail page. It has an empty-range state and pages on the server. Built to the wireframe and the design system. Impact – schema: none; packages: `dartclaw_runtime` (page, template); docs: the user guide's web UI page, wireframe deviations if any, CHANGELOG.",
@@ -406,7 +406,7 @@
       "dependsOn": [
         "S10"
       ],
-      "status": "pending",
+      "status": "in-progress",
       "fis": "s11-improvement-proposal-workflow.md",
       "completedTaskIds": [],
       "scope": "A bundled, propose-only workflow the operator starts for one project, with an optional time range overriding the watermark. Its proposer step has no write tool, and a step's declared tool list is enforced at DartClaw's own MCP endpoint on every provider, so the proposer cannot reach another feedback tool: it reads signals through S10's tool and outputs proposals stating problem, fix, target and cited runs, and for a project target the full new content of exactly one file. When the run completes the host passes them through S10's intake, then for each accepted project proposal writes the file on its own branch and opens one PR with the existing publish function, its body stating problem, fix and the cited runs with links; a path outside the project's workflow definitions and project-local skills is refused. An AndThen-skill target becomes a ready-to-file issue draft. A project proposal the host cannot publish (no GitHub PR strategy, an unusable credential, a path held before pushing such as `.claude/`) becomes a patch draft, and the run does not fail for it. A second start on a project with an active run is refused, naming that run. The run report lists raised, held-back and refused patterns as stored data read through the run API and the CLI's JSON; it adds no page section. Seeds the proposer run the seeded proposals link to on `visual`. A failed run records no watermark. Impact – schema: none beyond S10; packages: `dartclaw_workflow` (bundled definition, the run-completion hook site), `dartclaw_runtime` (per-proposal branch, write and publish; single-flight check; the caller policy for a step's tool list; wiring in its own file), `apps/dartclaw_cli` (seed tool), `apps/dartclaw_cli` only if the start needs a flag; docs: the user guide's workflows page and a section on improvement proposals, the workflow architecture doc, CHANGELOG.",
@@ -433,7 +433,7 @@
         "S07",
         "S10"
       ],
-      "status": "pending",
+      "status": "in-progress",
       "fis": "s12-improvement-inbox.md",
       "completedTaskIds": [],
       "scope": "An Improvements page in the Work group lists proposals under Needs review and Resolved tabs with problem, fix, target, project, evidence count linking to the cited runs (a deleted run reads \"deleted run\"), state, and the PR or draft. Loading it refreshes each open PR proposal's state from GitHub by URL: merged is approved, closed without merge is rejected, a missing PR reads \"not found\"; when GitHub cannot be reached the page shows the last known state with its refresh time and still renders. The operator marks an issue draft as filed, with an optional issue URL, or a patch draft as applied, which resolves it as approved, or dismisses either, which resolves it as rejected, confirmed in the row. The page shows the approval rate as approved ÷ resolved with both counts, and a dash while nothing is resolved. With no proposals it renders its empty state. Built to the wireframe and the design system. Impact – schema: none beyond S10; packages: `dartclaw_runtime` (page, template, PR state read on the existing GitHub client, proposal actions); docs: the user guide's web UI and workflows pages, wireframe deviations if any, CHANGELOG.",

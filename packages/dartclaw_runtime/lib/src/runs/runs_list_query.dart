@@ -141,7 +141,7 @@ final class RunsListQuery {
   /// Tasks in review, workflow child tasks included, plus runs awaiting approval; the filter and toggle play no part.
   Future<int> waitingCount() async {
     final (tasks, runs) = await _readTasksAndRuns();
-    return [...tasks, ...runs].where((record) => runStatusBucket(record) == RunStatusBucket.waitingOnYou).length;
+    return _waitingCount(tasks, runs);
   }
 
   /// The [page] of [pageSize] rows matching [status] (every row when `null`), with background rows only when
@@ -157,7 +157,7 @@ final class RunsListQuery {
       for (final task in tasks) _Candidate(task, task.id, task.createdAt, background: task.workflowRunId != null),
       for (final run in runs) _Candidate(run, run.id, run.startedAt, background: false),
     ];
-    final waitingCount = candidates.where((candidate) => candidate.isWaiting).length;
+    final waitingCount = _waitingCount(tasks, runs);
     final listed = candidates
         .where((candidate) => _matches(candidate, status: status, background: background))
         .toList();
@@ -227,6 +227,9 @@ final class RunsListQuery {
 
   Future<(List<Task>, List<WorkflowRun>)> _readTasksAndRuns() async =>
       (await _tasks?.list() ?? const <Task>[], await _workflows?.list() ?? const <WorkflowRun>[]);
+
+  static int _waitingCount(List<Task> tasks, List<WorkflowRun> runs) =>
+      [...tasks, ...runs].where((record) => runStatusBucket(record) == RunStatusBucket.waitingOnYou).length;
 
   static bool _matches(_Candidate candidate, {required RunStatusBucket? status, required bool background}) =>
       (background || !candidate.background || candidate.isWaiting) && (status == null || candidate.bucket == status);

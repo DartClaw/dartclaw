@@ -19,6 +19,7 @@ import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/web/dashboard_page.dart';
 import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:dartclaw_runtime/src/web/pages/runs_page.dart';
+import 'package:dartclaw_runtime/src/web/system_pages.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart'
     show FakeProjectService, InMemoryPromptJobRunRepository, InMemoryTaskEventService, InMemoryTaskRepository;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowService;
@@ -360,6 +361,45 @@ void main() {
     );
     expect(restore, contains('id="main-content"'), reason: 'a history restore wants the full page');
   });
+
+  group('Work group marking', () {
+    late PageRegistry registry;
+
+    setUp(() async {
+      registry = PageRegistry();
+      registerSystemDashboardPages(registry, hasTaskService: true, showWorkflows: true);
+      await fixture.task('task-review', 'Review me', TaskStatus.review, DateTime.now());
+      await fixture.run('run-approval', WorkflowRunStatus.awaitingApproval, DateTime.now());
+    });
+
+    test(
+      'S05 Runs is current on /runs and on a status other than waiting; Waiting on you on waiting, Runs then not',
+      () async {
+        for (final (path, current) in const [
+          ('/runs', 'Runs'),
+          ('/runs?status=failed', 'Runs'),
+          ('/runs?status=waiting', 'Waiting on you'),
+        ]) {
+          expect(_currentWorkEntries(await fixture.render(path, registry: registry)), [current], reason: path);
+        }
+      },
+    );
+
+    test('S05 a chip swap carries the Work group out of band with the same marking and the waiting count', () async {
+      for (final (path, current) in const [('/runs?status=waiting', 'Waiting on you'), ('/runs', 'Runs')]) {
+        final fragment = await fixture.render(
+          path,
+          registry: registry,
+          headers: const {'HX-Request': 'true', 'HX-Target': 'div#runs-content'},
+        );
+        expect(fragment, startsWith('<div class="content-inner content-inner--wide runs-page" id="runs-content">'));
+        final oob = fragment.substring(fragment.indexOf('<nav id="sidebar-work-nav"'));
+        expect(oob, contains('hx-swap-oob="true"'), reason: path);
+        expect(_currentWorkEntries(oob), [current], reason: path);
+        expect(RegExp(r'<span class="nav-badge"[^>]*>2</span>').hasMatch(oob), isTrue, reason: path);
+      }
+    });
+  });
 }
 
 final class _Fixture {
@@ -402,6 +442,7 @@ final class _Fixture {
     bool showTasks = true,
     bool workflows = true,
     Map<String, String> headers = const {},
+    PageRegistry? registry,
   }) async {
     final page = RunsPage(promptJobRuns: promptJobRuns, showTasks: showTasks);
     final response = await page.handler(
@@ -414,7 +455,7 @@ final class _Fixture {
         taskEventService: _taskEvents,
         sidebarData: () async => _emptySidebarData,
         restartBannerHtml: () => '',
-        buildNavItems: ({required String activePage}) => [],
+        buildNavItems: ({required String activePage}) => registry?.navItems(activePage: activePage) ?? [],
       ),
     );
     expect(response.statusCode, 200);
@@ -495,12 +536,21 @@ final _emptySidebarData = (
   groupChannels: <SidebarSession>[],
   activeEntries: <SidebarSession>[],
   archivedEntries: <SidebarSession>[],
-  activeTasks: <SidebarActiveTask>[],
-  activeWorkflows: <SidebarActiveWorkflow>[],
+  waitingCount: 0,
   showChannels: false,
   tasksEnabled: false,
   activeSessionId: null,
 );
+
+/// The labels of the Work group entries marked current.
+List<String> _currentWorkEntries(String html) {
+  final start = html.indexOf('<nav id="sidebar-work-nav"');
+  final nav = html.substring(start, html.indexOf('</nav>', start));
+  return [
+    for (final entry in RegExp(r'<a ([^>]*)>[\s\S]*?class="sidebar-nav-label">([^<]*)<').allMatches(nav))
+      if (entry[1]!.contains('aria-current="page"')) entry[2]!,
+  ];
+}
 
 final _rowPattern = RegExp(r'<tr\b[^>]*>([\s\S]*?)</tr>');
 final _cellPattern = RegExp(r'<td\b[^>]*>([\s\S]*?)</td>');

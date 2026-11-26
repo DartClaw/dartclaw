@@ -5,6 +5,8 @@ import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/templates/task_detail.dart';
 import 'package:dartclaw_runtime/src/templates/tasks.dart';
 import 'package:dartclaw_runtime/src/web/pages/tasks_page.dart';
+import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTaskRepository;
+import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
 import '../../test_utils.dart';
@@ -43,12 +45,31 @@ void main() {
       expect(registry.resolve('/tasks'), same(page));
     });
 
-    test('appears in sidebar nav items', () {
+    test('is excluded from sidebar nav items', () {
       final registry = PageRegistry()..register(page);
-      final navItems = registry.navItems(activePage: 'Tasks');
-      expect(navItems, isNotEmpty);
-      expect(navItems.first.label, 'Tasks');
-      expect(navItems.first.active, isTrue);
+      expect(registry.navItems(activePage: 'Tasks'), isEmpty);
+    });
+
+    test('task detail marks Runs as the current entry', () async {
+      final tasks = TaskService(InMemoryTaskRepository());
+      addTearDown(tasks.dispose);
+      await tasks.create(id: 'task-1', title: 'Marked', description: 'Under Runs', autoStart: true);
+      final activePages = <String>[];
+      final context = PageContext(
+        sessions: _StubSessionService(),
+        taskService: tasks,
+        sidebarData: () async => _emptySidebarData,
+        restartBannerHtml: () => '',
+        buildNavItems: ({required String activePage}) {
+          activePages.add(activePage);
+          return const [];
+        },
+      );
+
+      final response = await page.handler(Request('GET', Uri.parse('http://localhost/tasks/task-1')), context);
+
+      expect(response.statusCode, 200);
+      expect(activePages, ['Runs']);
     });
   });
 
@@ -104,11 +125,7 @@ void main() {
   group('task create fragments', () {
     test('dialog and task panel retain the complete create surface', () {
       final panel = taskCreatePanelFragment(goalOptions: const [], projectOptions: const []);
-      final dialog = taskCreateDialogFragment(
-        goalOptions: const [],
-        projectOptions: const [],
-        workflowDefinitions: const [],
-      );
+      final dialog = taskCreateDialogFragment(goalOptions: const [], projectOptions: const []);
 
       expect(dialog, contains('id="new-task-dialog"'));
       expect(dialog, contains('class="dialog dialog--md card card-glass"'));
@@ -244,6 +261,21 @@ void main() {
       expect(html, contains('Cancel Task'));
     });
 
+    test('the back control reads Back to Runs and links to the runs list', () {
+      final html = taskDetailPageTemplate(
+        sidebarData: _emptySidebarData,
+        navItems: const [],
+        task: {'id': 'task-1', 'title': 'Any task', 'status': 'review', 'createdAt': '2026-03-10T10:00:00Z'},
+        artifacts: const [],
+      );
+
+      final back = RegExp(r'<a[^>]*class="[^"]*topbar-back[^"]*"[^>]*>').firstMatch(html)?.group(0);
+      expect(back, isNotNull);
+      expect(back, contains('href="/runs"'));
+      expect(html, contains('Back to Runs'));
+      expect(html, isNot(contains('Back to Tasks')));
+    });
+
     test('renders structured diff html when provided', () {
       final html = taskDetailPageTemplate(
         sidebarData: _emptySidebarData,
@@ -302,8 +334,7 @@ final _emptySidebarData = (
   groupChannels: <SidebarSession>[],
   activeEntries: <SidebarSession>[],
   archivedEntries: <SidebarSession>[],
-  activeTasks: <SidebarActiveTask>[],
-  activeWorkflows: <SidebarActiveWorkflow>[],
+  waitingCount: 0,
   showChannels: true,
   tasksEnabled: false,
   activeSessionId: null,

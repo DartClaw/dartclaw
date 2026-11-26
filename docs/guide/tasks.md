@@ -31,7 +31,7 @@ gets the task's full `maxRetries` budget again and shows no leftover failure tex
 
 ### Web UI
 
-Open `/tasks` and use **New Task**. The form supports:
+Open **Runs** in the rail's **Work** group and use **New task**; the **New Task** dialog holds the task form alone (start a workflow from the **Workflows** page). `/tasks` redirects to the runs list. The form supports:
 
 - title
 - description
@@ -127,7 +127,7 @@ Tasks acquire per-provider worker leases from the execution coordinator, separat
 - `providers.<id>.pool_size` is a hard concurrent lease limit shared with other background execution
 - the primary lane is never acquired by the task executor
 - tasks default to the neutral `workspace` container profile unless an operator declares another profile
-- `/tasks` shows execution state through lease-derived worker metrics
+- `GET /api/runners` and `dartclaw runners` report execution state through lease-derived worker metrics
 
 ### Container Profile Routing
 
@@ -362,7 +362,7 @@ See [Scheduling](scheduling.md) for the broader scheduler model.
 ## Goals and Observability
 
 - Tasks can be grouped under goals for planning and reporting
-- `/tasks` shows review counts and lease-derived worker utilization
+- the runs list (`/runs`) lists tasks with what waits on you first, and the rail's **Waiting on you** entry counts the tasks in review and runs awaiting approval; `GET /api/runners` and `dartclaw runners` report lease-derived worker utilization
 - task detail pages expose recent session messages plus artifacts for operator review
 
 ## Configuration Summary

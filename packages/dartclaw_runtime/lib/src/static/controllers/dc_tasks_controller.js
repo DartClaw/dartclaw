@@ -1,13 +1,9 @@
-import { updateRunningTasksSection, updateRunningWorkflowsSection } from './sidebar_sections.js';
-
   const dartclaw = window.dartclaw = window.dartclaw || {};
   dartclaw.ui = dartclaw.ui || {};
   dartclaw.shell = dartclaw.shell || {};
   const ui = dartclaw.ui;
   const shell = dartclaw.shell;
   let taskEventSource = null;
-  let latestTaskReviewCount = null;
-  let cachedActiveTasks = [];
   let taskElapsedTimer = null;
   let taskDetailRefreshTimer = null;
   let taskControllerGeneration = 0;
@@ -15,56 +11,8 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
   const activeTurnStates = new Set(['running', 'waiting', 'stuck', 'cancelling']);
   const tasksApiPath = '/api/tasks';
 
-  // Mirror of templates/task_event_display.dart#eventIconClass, keyed by the
-  // `kind` the task_event SSE payload already carries. Canonical keys are the
-  // TaskEventKind value names; 'error' is TaskEventKind.fromName's legacy alias
-  // for taskError. A new kind must be added in both places — task_event_icon_map_test
-  // asserts exact map equality, so the omission fails there rather than in the UI.
-  const TASK_EVENT_ICON_CLASSES = {
-    statusChanged: 'icon-circle-check',
-    toolCalled: 'icon-wrench',
-    artifactCreated: 'icon-file-text',
-    structuredOutputFinalizerUsed: 'icon-file-json',
-    structuredOutputInlineUsed: 'icon-file-json',
-    structuredOutputFallbackUsed: 'icon-file-warning',
-    structuredOutputValidationFailed: 'icon-file-warning',
-    pushBack: 'icon-message-circle',
-    tokenUpdate: 'icon-gauge',
-    taskError: 'icon-triangle-alert',
-    compaction: 'icon-layers',
-    error: 'icon-triangle-alert',
-  };
-
-  // Null for an unrecognized kind. The caller then emits neither the base `icon`
-  // class nor a mask, because a masked element with no mask paints a solid block.
-  function taskEventIconClass(kind) {
-    return Object.prototype.hasOwnProperty.call(TASK_EVENT_ICON_CLASSES, kind)
-      ? TASK_EVENT_ICON_CLASSES[kind]
-      : null;
-  }
-
   function workflowPage() {
     return dartclaw.workflowsControllerApi || {};
-  }
-
-  function updateTaskSidebar(tasks) {
-    cachedActiveTasks = updateRunningTasksSection(tasks);
-    initTaskElapsedTimers();
-  }
-
-  async function refreshSidebarTaskState() {
-    if (!document.querySelector('[data-tasks-enabled]')) return;
-
-    try {
-      const response = await fetch(`${tasksApiPath}/sidebar-state`);
-      if (!response.ok) return;
-
-      const payload = await response.json();
-      latestTaskReviewCount = payload.reviewCount ?? 0;
-      updateTaskBadge(latestTaskReviewCount);
-      updateTaskSidebar(payload.activeTasks || []);
-      updateRunningWorkflowsSection(payload.activeWorkflows || []);
-    } catch (_) {}
   }
 
   function initTaskSse() {
@@ -79,10 +27,9 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
       try {
         const data = JSON.parse(event.data);
 
+        updateWaitingCount(data.waitingCount);
+
         if (data.type === 'connected') {
-          updateTaskBadge(data.reviewCount || 0);
-          updateTaskSidebar(data.activeTasks || []);
-          updateRunningWorkflowsSection(data.activeWorkflows || []);
           refreshDisplayedTurnStatus();
           if (Array.isArray(data.projects)) {
             data.projects.forEach((project) => updateProjectStatusBadge(project.id, project.status));
@@ -91,11 +38,6 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
         }
 
         if (data.type === 'task_status_changed') {
-          updateTaskBadge(data.reviewCount || 0);
-          updateTaskSidebar(data.activeTasks || []);
-          if (Array.isArray(data.activeWorkflows)) {
-            updateRunningWorkflowsSection(data.activeWorkflows);
-          }
           if (shouldRefreshTaskContent(data.taskId)) {
             refreshTasksPageContent();
           }
@@ -103,12 +45,8 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
           return;
         }
 
+        // A run status change: the frame keeps its sidebar-era name, and the open runs list refreshes on it.
         if (data.type === 'workflow_sidebar_update') {
-          updateRunningWorkflowsSection(data.activeWorkflows || []);
-          if (data.notification && typeof workflowPage().incrementNotification === 'function') {
-            workflowPage().incrementNotification();
-          }
-          // Only a run status change carries runId; step-progress frames leave the list as it is.
           if (data.runId) {
             refreshRunsPageContent();
           }
@@ -122,11 +60,6 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
           return;
         }
 
-        if (data.type === 'execution_capacity') {
-          refreshTasksPageContent();
-          return;
-        }
-
         if (data.type === 'project_status') {
           updateProjectStatusBadge(data.projectId, data.newStatus);
           return;
@@ -134,12 +67,6 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
 
         if (data.type === 'task_progress') {
           updateTaskProgress(data);
-          updateDashboardProgress(data);
-          return;
-        }
-
-        if (data.type === 'task_event') {
-          updateDashboardEvents(data);
           return;
         }
 
@@ -325,38 +252,6 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
     }
   }
 
-  function updateDashboardProgress(data) {
-    const taskId = data.taskId;
-    const progressEl = document.getElementById('task-meter-' + taskId);
-    if (!progressEl) return;
-
-    if (data.tokenBudget != null && data.tokenBudget > 0) {
-      const pct = Math.min(Math.max(data.progress || 0, 0), 100);
-      const fillEl = ensureMeter(progressEl);
-      fillEl.style.width = pct + '%';
-    } else {
-      showScanBar(progressEl);
-    }
-
-    const tokensEl = document.getElementById('task-tokens-' + taskId);
-    if (tokensEl) {
-      const span = tokensEl.querySelector('span');
-      if (span) {
-        if (data.tokenBudget != null && data.tokenBudget > 0) {
-          span.textContent = formatTokenCount(data.tokensUsed) +
-            ' / ' + formatTokenCount(data.tokenBudget) +
-            ' tokens (' + (data.progress || 0) + '%)';
-        } else {
-          span.textContent = formatTokenCount(data.tokensUsed) + ' tokens';
-        }
-      }
-    }
-
-    if (data.isComplete) {
-      progressEl.style.display = 'none';
-    }
-  }
-
   function ensureMeter(container, taskId) {
     let meter = container.querySelector('.meter');
     if (!meter) {
@@ -395,38 +290,6 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
     }
   }
 
-  function updateDashboardEvents(data) {
-    const taskId = data.taskId;
-    let eventsEl = document.getElementById('task-events-' + taskId);
-
-    if (!eventsEl) {
-      const card = document.querySelector('[id^="task-meter-' + taskId + '"]');
-      const parent = card ? card.closest('.task-card-running') : null;
-      if (!parent) return;
-      eventsEl = document.createElement('div');
-      eventsEl.className = 'task-events';
-      eventsEl.id = 'task-events-' + taskId;
-      parent.appendChild(eventsEl);
-    }
-
-    const maskClass = taskEventIconClass(data.kind);
-    const iconClasses = ['task-event-icon', data.iconClass || '']
-      .concat(maskClass ? ['icon', maskClass] : [])
-      .filter(Boolean)
-      .join(' ');
-
-    const eventDiv = document.createElement('div');
-    eventDiv.className = 'task-event';
-    eventDiv.innerHTML =
-      '<span class="' + ui.escapeHtml(iconClasses) + '" aria-hidden="true"></span>' +
-      '<span>' + ui.escapeHtml(data.text || '') + '</span>';
-
-    eventsEl.insertBefore(eventDiv, eventsEl.firstChild);
-    while (eventsEl.children.length > 3) {
-      eventsEl.removeChild(eventsEl.lastChild);
-    }
-  }
-
   function formatTokenCount(value) {
     if (value == null) return '0';
     return value.toLocaleString();
@@ -441,13 +304,12 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
     return Boolean(document.getElementById('tasks-content')) || currentTaskDetailId() === taskId;
   }
 
-  function updateTaskBadge(count) {
-    latestTaskReviewCount = count;
-    const badge = document.getElementById('tasks-badge');
+  // The Work group's Waiting on you count, hidden at 0. A frame without the field leaves it as it is.
+  function updateWaitingCount(count) {
+    if (typeof count !== 'number') return;
+    const badge = document.querySelector('[data-waiting-count]');
     if (!badge) return;
-    if (count > 0) {
-      badge.textContent = count;
-    }
+    badge.textContent = String(count);
     badge.hidden = count <= 0;
   }
 
@@ -528,12 +390,6 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
     });
   }
 
-  function restoreTaskBadge() {
-    if (latestTaskReviewCount !== null) {
-      updateTaskBadge(latestTaskReviewCount);
-    }
-  }
-
   function refreshTasksPageContent() {
     return refreshPageContent('tasks-content');
   }
@@ -571,50 +427,6 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
     ui.initCustomSelects(document);
   }
 
-  function initTaskDialogTabs() {
-    const dialog = document.getElementById('new-task-dialog');
-    if (!dialog || dialog.dataset.taskTabsInit) return;
-    dialog.dataset.taskTabsInit = '1';
-
-    const activate = (target, focus = false) => {
-      let activeTab = null;
-      dialog.querySelectorAll('[data-task-tab]').forEach((tab) => {
-        const active = tab.dataset.taskTab === target;
-        tab.classList.toggle('active', active);
-        tab.setAttribute('aria-selected', active ? 'true' : 'false');
-        tab.setAttribute('tabindex', active ? '0' : '-1');
-        if (active) activeTab = tab;
-      });
-      dialog.querySelectorAll('[data-task-panel]').forEach((panel) => {
-        panel.classList.toggle('active', panel.dataset.taskPanel === target);
-      });
-      dialog.querySelectorAll('[data-task-action]').forEach((actions) => {
-        actions.hidden = actions.dataset.taskAction !== target;
-      });
-      if (focus) activeTab?.focus();
-    };
-
-    dialog.addEventListener('click', (event) => {
-      const button = event.target.closest('[data-task-tab]');
-      if (!button) return;
-      activate(button.dataset.taskTab);
-    });
-    dialog.addEventListener('keydown', (event) => {
-      const button = event.target.closest('[data-task-tab]');
-      if (!button) return;
-      const tabs = Array.from(dialog.querySelectorAll('[data-task-tab]'));
-      const index = tabs.indexOf(button);
-      let next = null;
-      if (event.key === 'ArrowRight') next = tabs[(index + 1) % tabs.length];
-      if (event.key === 'ArrowLeft') next = tabs[(index - 1 + tabs.length) % tabs.length];
-      if (event.key === 'Home') next = tabs[0];
-      if (event.key === 'End') next = tabs[tabs.length - 1];
-      if (!next) return;
-      event.preventDefault();
-      activate(next.dataset.taskTab, true);
-    });
-  }
-
   function updateProjectStatusBadge(projectId, newStatus) {
     const card = document.querySelector('[data-project-id="' + projectId + '"]');
     if (!card) return;
@@ -646,7 +458,6 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
     if (typeof workflowPage().onLoad === 'function') {
       workflowPage().onLoad();
     }
-    initTaskDialogTabs();
     initTaskDetailRefresh();
   }
 
@@ -666,24 +477,8 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
   }
 
   const tasksControllerApi = {
-    renderSidebar: updateTaskSidebar,
     onLoad() {
       initTaskSse();
-      reinitializeTaskUi();
-    },
-    onAfterSwap(context) {
-      const target = context ? context.target : null;
-      if (target && target.id === 'main-content') {
-        refreshSidebarTaskState();
-      } else {
-        restoreTaskBadge();
-        updateTaskSidebar(cachedActiveTasks);
-        updateRunningWorkflowsSection([]);
-      }
-      reinitializeTaskUi();
-    },
-    onHistoryRestore() {
-      refreshSidebarTaskState();
       reinitializeTaskUi();
     },
     onBeforeSwap: cleanupTaskController,
@@ -693,16 +488,17 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
 
 export default class DcTasksController extends Stimulus.Controller {
   connect() {
-    if (this.element && this.element.matches('#new-task-dialog')) {
-      initTaskDialogTabs();
+    this.taskControllerGeneration = ++taskControllerGeneration;
+    // The rail's Work group hosts the stream on every page, so its count stays current where no page content
+    // controller runs; it has no page content to initialise.
+    if (this.element && this.element.matches('[data-work-nav]')) {
+      initTaskSse();
       return;
     }
-    this.taskControllerGeneration = ++taskControllerGeneration;
     tasksControllerApi.onLoad();
   }
 
   disconnect() {
-    if (this.element && this.element.matches('#new-task-dialog')) return;
     if (this.taskControllerGeneration !== taskControllerGeneration) return;
     tasksControllerApi.onBeforeSwap();
   }

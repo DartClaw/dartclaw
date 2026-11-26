@@ -959,7 +959,7 @@ Where a gate names a `revise` step, a reviewer who finds the plan weak can ask f
 
 ### Web launch forms
 
-The web UI's `/workflows` page renders a launch form for each loaded definition. Forms collect the workflow's declared variables (text inputs for free-form fields, project pickers for variables that resolve to a known project) and submit via HTMX.
+The web UI's **Workflows** page (`/workflows`, in the rail's **Work** group) lists the loaded definitions and renders a launch form for each; runs themselves are listed on the runs list (`/runs`). Forms collect the workflow's declared variables (text inputs for free-form fields, project pickers for variables that resolve to a known project) and submit via HTMX.
 
 Two server endpoints back the form:
 

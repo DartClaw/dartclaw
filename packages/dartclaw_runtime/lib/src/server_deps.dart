@@ -320,6 +320,7 @@ void registerServerSystemPages(
     showMemory: visibility.showMemory,
     showScheduling: visibility.showScheduling,
     showTasks: visibility.showTasks,
+    hasTaskService: server._tasks.taskService != null,
     showWorkflows: workflowService != null,
     projectService: projectService,
     promptJobRuns: promptJobRuns,

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/src/api/task_sse_routes.dart';
 import 'package:dartclaw_runtime/src/task/task_progress_tracker.dart';
@@ -9,6 +8,8 @@ import 'package:dartclaw_runtime/src/task/task_service.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTaskRepository;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
+
+import '../runs/waiting_records_test_support.dart';
 
 void main() {
   late TaskService tasks;
@@ -47,29 +48,51 @@ void main() {
     fail('Did not receive a frame with type=$type within 20 frames');
   }
 
-  test('initial frame reports current review count', () async {
+  test(
+    'the connected frame and sidebar-state read the waiting count over tasks in review and runs awaiting approval',
+    () async {
+      final records = WaitingRecords();
+      addTearDown(records.dispose);
+      await records.seed();
+      final routes = taskSseRoutes(records.tasks, records.eventBus, workflows: records.workflows).call;
+
+      final response = await routes(Request('GET', Uri.parse('http://localhost/api/tasks/events')));
+      final iterator = StreamIterator(response.read().transform(utf8.decoder));
+      addTearDown(iterator.cancel);
+      expect(response.statusCode, 200);
+      expect(response.headers['content-type'], 'text/event-stream');
+      final connected = await nextFramePayload(iterator);
+      expect(connected, {'type': 'connected', 'waitingCount': 3});
+
+      final state = await routes(Request('GET', Uri.parse('http://localhost/api/tasks/sidebar-state')));
+      expect(state.statusCode, 200);
+      expect(state.headers['content-type'], 'application/json');
+      expect(jsonDecode(await state.readAsString()), {'waitingCount': 3});
+    },
+  );
+
+  test('a workflow child task in review counts toward the waiting count', () async {
     await tasks.create(
-      id: 'task-review',
-      title: 'Review task',
-      description: 'Check work',
-      configJson: const {'needsWorktree': false},
+      id: 'task-workflow-review',
+      title: 'Workflow review task',
+      description: 'Workflow-owned review artifact',
       autoStart: true,
+      workflowRunId: 'run-123',
+      configJson: const {
+        'needsWorktree': true,
+        '_workflowGit': {'worktree': 'per-map-item', 'promotion': 'merge'},
+      },
     );
-    await tasks.transition('task-review', TaskStatus.running);
-    await tasks.transition('task-review', TaskStatus.review);
+    await tasks.transition('task-workflow-review', TaskStatus.running);
+    await tasks.transition('task-workflow-review', TaskStatus.review);
 
     final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/events')));
     final iterator = StreamIterator(response.read().transform(utf8.decoder));
     addTearDown(iterator.cancel);
 
-    expect(response.statusCode, 200);
-    expect(response.headers['content-type'], 'text/event-stream');
-
-    final hasFrame = await iterator.moveNext().timeout(const Duration(seconds: 1));
-    expect(hasFrame, isTrue);
-    final frame = iterator.current;
-    expect(frame, contains('"type":"connected"'));
-    expect(frame, contains('"reviewCount":1'));
+    final payload = await nextFramePayload(iterator);
+    expect(payload['type'], 'connected');
+    expect(payload['waitingCount'], 1);
   });
 
   test('agent execution SSE stream emits status change payloads', () async {
@@ -98,99 +121,7 @@ void main() {
     expect(payload['timestamp'], '2026-03-10T10:15:00.000Z');
   });
 
-  test('initial frame excludes workflow-owned review tasks from the default review count', () async {
-    await tasks.create(
-      id: 'task-workflow-review',
-      title: 'Workflow review task',
-      description: 'Workflow-owned review artifact',
-      autoStart: true,
-      workflowRunId: 'run-123',
-      configJson: const {
-        'needsWorktree': true,
-        '_workflowGit': {'worktree': 'per-map-item', 'promotion': 'merge'},
-      },
-    );
-    await tasks.transition('task-workflow-review', TaskStatus.running);
-    await tasks.transition('task-workflow-review', TaskStatus.review);
-
-    final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/events')));
-    final iterator = StreamIterator(response.read().transform(utf8.decoder));
-    addTearDown(iterator.cancel);
-
-    final payload = await nextFramePayload(iterator);
-    expect(payload['type'], 'connected');
-    expect(payload['reviewCount'], 0);
-    expect(payload['activeTasks'], isEmpty);
-  });
-
-  test('sidebar-state endpoint returns review count and active tasks as json', () async {
-    await tasks.create(
-      id: 'task-running',
-      title: 'Running task',
-      description: 'Do work',
-      configJson: const {'needsWorktree': false},
-      autoStart: true,
-      provider: ProviderIdentity.codex,
-      now: DateTime.parse('2026-03-10T08:00:00Z'),
-    );
-    await tasks.transition('task-running', TaskStatus.running, now: DateTime.parse('2026-03-10T08:05:00Z'));
-
-    final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/sidebar-state')));
-    final payload = jsonDecode(await response.readAsString()) as Map<String, dynamic>;
-
-    expect(response.statusCode, 200);
-    expect(response.headers['content-type'], 'application/json');
-    expect(payload['reviewCount'], 0);
-    expect(payload['activeTasks'], isA<List<dynamic>>());
-    final activeTasks = (payload['activeTasks'] as List<dynamic>).cast<Map<String, dynamic>>();
-    expect(activeTasks, hasLength(1));
-    expect(activeTasks.single['id'], 'task-running');
-    expect(activeTasks.single['status'], 'running');
-  });
-
-  test('connected frame excludes review tasks from Running', () async {
-    await tasks.create(
-      id: 'task-running',
-      title: 'Running task',
-      description: 'Do work',
-      configJson: const {'needsWorktree': false},
-      autoStart: true,
-      provider: ProviderIdentity.codex,
-      now: DateTime.parse('2026-03-10T08:00:00Z'),
-    );
-    await tasks.transition('task-running', TaskStatus.running, now: DateTime.parse('2026-03-10T08:05:00Z'));
-
-    await tasks.create(
-      id: 'task-review',
-      title: 'Review task',
-      description: 'Check work',
-      configJson: const {'needsWorktree': false},
-      autoStart: true,
-      provider: ProviderIdentity.claude,
-      now: DateTime.parse('2026-03-10T09:00:00Z'),
-    );
-    await tasks.transition('task-review', TaskStatus.running, now: DateTime.parse('2026-03-10T09:10:00Z'));
-    await tasks.transition('task-review', TaskStatus.review, now: DateTime.parse('2026-03-10T09:20:00Z'));
-
-    final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/events')));
-    final iterator = StreamIterator(response.read().transform(utf8.decoder));
-    addTearDown(iterator.cancel);
-
-    final payload = await nextFramePayload(iterator);
-
-    expect(payload['type'], 'connected');
-    expect(payload['activeTasks'], isA<List<dynamic>>());
-    final activeTasks = (payload['activeTasks'] as List<dynamic>).cast<Map<String, dynamic>>();
-    expect(activeTasks, hasLength(1));
-    expect(activeTasks[0]['id'], 'task-running');
-    expect(activeTasks[0]['status'], 'running');
-    expect(activeTasks[0]['startedAt'], isA<String>());
-    expect(activeTasks[0]['provider'], ProviderIdentity.codex);
-    expect(activeTasks[0]['providerLabel'], 'Codex');
-    expect(DateTime.parse(activeTasks[0]['startedAt'] as String), isA<DateTime>());
-  });
-
-  test('status change frame includes updated review count', () async {
+  test('status change frame carries the updated waiting count and no sidebar lists', () async {
     await tasks.create(
       id: 'task-1',
       title: 'Queued task',
@@ -222,125 +153,12 @@ void main() {
     expect(frame, contains('"type":"task_status_changed"'));
     expect(frame, contains('"taskId":"task-1"'));
     expect(frame, contains('"timestamp":"2026-03-10T10:15:00.000Z"'));
-    expect(frame, contains('"reviewCount":1'));
-  });
-
-  test('status change removes a task from Running when it enters review', () async {
-    await tasks.create(
-      id: 'task-running-earliest',
-      title: 'Running first',
-      description: 'Do work',
-      configJson: const {'needsWorktree': false},
-      autoStart: true,
-      now: DateTime.parse('2026-03-10T10:00:00Z'),
+    final payload = decodeFramePayload(frame);
+    expect(payload['waitingCount'], 1);
+    expect(
+      payload.keys,
+      unorderedEquals(['type', 'taskId', 'oldStatus', 'newStatus', 'trigger', 'timestamp', 'waitingCount']),
     );
-    await tasks.transition('task-running-earliest', TaskStatus.running, now: DateTime.parse('2026-03-10T10:01:00Z'));
-
-    await tasks.create(
-      id: 'task-review-existing',
-      title: 'Existing review',
-      description: 'Check work',
-      configJson: const {'needsWorktree': false},
-      autoStart: true,
-      now: DateTime.parse('2026-03-10T10:02:00Z'),
-    );
-    await tasks.transition('task-review-existing', TaskStatus.running, now: DateTime.parse('2026-03-10T10:03:00Z'));
-    await tasks.transition('task-review-existing', TaskStatus.review, now: DateTime.parse('2026-03-10T10:04:00Z'));
-
-    await tasks.create(
-      id: 'task-running-later',
-      title: 'Running later',
-      description: 'More work',
-      configJson: const {'needsWorktree': false},
-      autoStart: true,
-      now: DateTime.parse('2026-03-10T10:05:00Z'),
-    );
-    await tasks.transition('task-running-later', TaskStatus.running, now: DateTime.parse('2026-03-10T10:06:00Z'));
-
-    final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/events')));
-    final iterator = StreamIterator(response.read().transform(utf8.decoder));
-    addTearDown(iterator.cancel);
-    final connectedPayload = await nextFramePayload(iterator);
-    expect(connectedPayload['type'], 'connected');
-
-    await tasks.transition('task-running-later', TaskStatus.review, now: DateTime.parse('2026-03-10T10:07:00Z'));
-    eventBus.fire(
-      TaskStatusChangedEvent(
-        taskId: 'task-running-later',
-        oldStatus: TaskStatus.running,
-        newStatus: TaskStatus.review,
-        trigger: 'system',
-        timestamp: DateTime.parse('2026-03-10T10:07:00Z'),
-      ),
-    );
-
-    final payload = await nextFramePayload(iterator);
-
-    expect(payload['type'], 'task_status_changed');
-    final activeTasks = (payload['activeTasks'] as List<dynamic>).cast<Map<String, dynamic>>();
-    expect(activeTasks.map((task) => task['id']), ['task-running-earliest']);
-  });
-
-  test('connected frame returns empty activeTasks when all tasks are terminal', () async {
-    await tasks.create(
-      id: 'task-done',
-      title: 'Done task',
-      description: 'Do work',
-      configJson: const {'needsWorktree': false},
-      autoStart: true,
-      now: DateTime.parse('2026-03-10T11:00:00Z'),
-    );
-    await tasks.transition('task-done', TaskStatus.running, now: DateTime.parse('2026-03-10T11:05:00Z'));
-    await tasks.transition('task-done', TaskStatus.failed, now: DateTime.parse('2026-03-10T11:20:00Z'));
-
-    final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/events')));
-    final iterator = StreamIterator(response.read().transform(utf8.decoder));
-    addTearDown(iterator.cancel);
-
-    final payload = await nextFramePayload(iterator);
-
-    expect(payload['type'], 'connected');
-    expect(payload['activeTasks'], isA<List<dynamic>>());
-    final activeTasks = (payload['activeTasks'] as List<dynamic>).cast<Map<String, dynamic>>();
-    expect(activeTasks, isEmpty);
-  });
-
-  test('status change frame returns empty activeTasks when all tasks are terminal', () async {
-    await tasks.create(
-      id: 'task-done',
-      title: 'Done task',
-      description: 'Do work',
-      configJson: const {'needsWorktree': false},
-      autoStart: true,
-      now: DateTime.parse('2026-03-10T11:00:00Z'),
-    );
-    await tasks.transition('task-done', TaskStatus.running, now: DateTime.parse('2026-03-10T11:05:00Z'));
-
-    final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/events')));
-    final iterator = StreamIterator(response.read().transform(utf8.decoder));
-    addTearDown(iterator.cancel);
-    final connectedPayload = await nextFramePayload(iterator);
-    expect(connectedPayload['type'], 'connected');
-
-    await tasks.transition('task-done', TaskStatus.failed, now: DateTime.parse('2026-03-10T11:20:00Z'));
-    eventBus.fire(
-      TaskStatusChangedEvent(
-        taskId: 'task-done',
-        oldStatus: TaskStatus.running,
-        newStatus: TaskStatus.failed,
-        trigger: 'system',
-        timestamp: DateTime.parse('2026-03-10T11:20:00Z'),
-      ),
-    );
-
-    final payload = await nextFramePayload(iterator);
-
-    expect(payload['type'], 'task_status_changed');
-    expect(payload['taskId'], 'task-done');
-    expect(payload['reviewCount'], 0);
-    expect(payload['activeTasks'], isA<List<dynamic>>());
-    final activeTasks = (payload['activeTasks'] as List<dynamic>).cast<Map<String, dynamic>>();
-    expect(activeTasks, isEmpty);
   });
 
   group('task_progress SSE events', () {

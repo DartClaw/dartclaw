@@ -110,7 +110,7 @@ void main() {
       equals(
         '{"alerts":[{"channel":"signal","recipient":"+2000","text":"[WARNING] Task Failure: Task task-1 failed (trigger: system)"}],'
         '"bindingRemoved":true,'
-        '"taskSsePayload":{"type":"task_status_changed","taskId":"task-1","oldStatus":"running","newStatus":"failed","trigger":"system","timestamp":"2026-03-10T10:02:00.000Z","reviewCount":0,"activeTasks":[]}}',
+        '"taskSsePayload":{"type":"task_status_changed","taskId":"task-1","oldStatus":"running","newStatus":"failed","trigger":"system","timestamp":"2026-03-10T10:02:00.000Z","waitingCount":0}}',
       ),
     );
   });

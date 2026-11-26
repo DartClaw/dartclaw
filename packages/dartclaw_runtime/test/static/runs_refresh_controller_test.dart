@@ -5,7 +5,7 @@ import 'controller_test_support.dart';
 void main() {
   final controller = controllerAsset('dc_tasks_controller.js');
 
-  test('task and run status frames refresh the open runs page in place; a step frame does not', () async {
+  test('task and run status frames refresh the open runs page in place; a frame without a run id does not', () async {
     await expectNodeHarness(_runsRefreshHarness, [(await controller).absolute.uri.toString()]);
   });
 }
@@ -55,20 +55,16 @@ globalThis.EventSource = class {
   close() {}
 };
 
-let source = await readFile(new URL(process.argv[1]), 'utf8');
-source = source.replace(
-  "import { updateRunningTasksSection, updateRunningWorkflowsSection } from './sidebar_sections.js';",
-  'const updateRunningTasksSection = (items) => items; const updateRunningWorkflowsSection = () => {};',
-);
+const source = await readFile(new URL(process.argv[1]), 'utf8');
 await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 window.dartclaw.tasksControllerApi.onLoad();
 assert(stream && stream.url === '/api/tasks/events', 'the task stream did not connect');
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const frames = [
-  { type: 'task_status_changed', taskId: 'task-1', reviewCount: 3, activeTasks: [] },
-  { type: 'workflow_sidebar_update', activeWorkflows: [], notification: false, runId: 'run-1', newStatus: 'running' },
-  { type: 'workflow_sidebar_update', activeWorkflows: [], notification: false },
+  { type: 'task_status_changed', taskId: 'task-1', waitingCount: 3 },
+  { type: 'workflow_sidebar_update', runId: 'run-1', newStatus: 'running', waitingCount: 3 },
+  { type: 'workflow_sidebar_update', waitingCount: 3 },
 ];
 const expectedFetches = [1, 2, 2];
 for (const [index, frame] of frames.entries()) {

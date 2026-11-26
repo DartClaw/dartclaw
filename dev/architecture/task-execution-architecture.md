@@ -4,7 +4,7 @@ How DartClaw creates, schedules, executes, reviews, and observes tasks: the task
 
 Execution allocation (`ExecutionCoordinator`) and the turn lifecycle (`TurnManager`/`TurnRunner`) belong to [Control Protocol](control-protocol.md); this document covers only how tasks use them. Workflow-owned tasks are summarized where they share the task path; the workflow engine is in [Workflow Architecture](workflow-architecture.md). For *using* tasks (creating them, review flow, budgets, scheduling examples) read [`docs/guide/tasks.md`](../../docs/guide/tasks.md).
 
-**Current through**: 0.28.2
+**Current through**: 0.29
 
 ---
 
@@ -338,7 +338,7 @@ Events are recorded when the turn completes, not while it streams, so a long sin
 
 ### 7.5 SSE
 
-`GET /api/tasks/events` (`api/task_sse_routes.dart`) is the task stream. Message types: `connected` (initial review count, active tasks and workflows, runner snapshot, projects), `task_status_changed`, `task_progress`, `task_event`, `runner_state`, `execution_capacity`, `project_status`, `turn_wait_state`, `workflow_sidebar_update`. Transport details are in [Observability & Operations](observability-operations-architecture.md).
+`GET /api/tasks/events` (`api/task_sse_routes.dart`) is the task stream. Message types: `connected` (initial `waitingCount`, runner snapshot, projects), `task_status_changed` (with `waitingCount`), `task_progress`, `task_event`, `runner_state`, `project_status`, `turn_wait_state`, `workflow_sidebar_update` (a run status change: `runId`, `newStatus`, `waitingCount`). `waitingCount` is `RunsListQuery.waitingCount()`, the rail's Work group count. Transport details are in [Observability & Operations](observability-operations-architecture.md).
 
 ### 7.6 RunnerObserver
 

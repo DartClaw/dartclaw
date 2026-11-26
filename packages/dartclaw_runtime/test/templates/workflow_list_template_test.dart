@@ -1,6 +1,5 @@
 import 'package:dartclaw_runtime/src/templates/loader.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
-import 'package:dartclaw_runtime/src/templates/tasks.dart';
 import 'package:dartclaw_runtime/src/templates/workflow_list.dart';
 import 'package:test/test.dart';
 
@@ -12,46 +11,11 @@ final SidebarData _emptySidebar = (
   groupChannels: <SidebarSession>[],
   activeEntries: <SidebarSession>[],
   archivedEntries: <SidebarSession>[],
-  activeTasks: <SidebarActiveTask>[],
-  activeWorkflows: <SidebarActiveWorkflow>[],
+  waitingCount: 0,
   showChannels: false,
   tasksEnabled: false,
   activeSessionId: null,
 );
-
-Map<String, dynamic> _makeRun({
-  String id = 'run-001',
-  String definitionName = 'implement-story',
-  String status = 'running',
-  String statusLabel = 'Running',
-  String statusBadgeClass = 'status-badge-running',
-  int completedSteps = 2,
-  int totalSteps = 4,
-  int progressPercent = 50,
-  bool hasStepCount = true,
-  String startedAtDisplay = '1h ago',
-  String totalTokens = '12,000',
-}) {
-  return {
-    'id': id,
-    'definitionName': definitionName,
-    'status': status,
-    'statusLabel': statusLabel,
-    'statusBadgeClass': statusBadgeClass,
-    'completedSteps': completedSteps,
-    'totalSteps': totalSteps,
-    'progressPercent': progressPercent,
-    'hasStepCount': hasStepCount,
-    'dotClass': 'status-dot--live',
-    'attention': false,
-    'meterFillClass': '',
-    'percentageClass': '',
-    'startedAtIso': '2026-03-24T10:00:00Z',
-    'startedAtDisplay': startedAtDisplay,
-    'totalTokens': totalTokens,
-    'href': '/workflows/$id',
-  };
-}
 
 Map<String, dynamic> _makeDefinition({
   String name = 'implement-story',
@@ -85,32 +49,13 @@ Map<String, dynamic> _makeDefinition({
   };
 }
 
-Map<String, dynamic> _makeFilters({
-  String activeStatus = 'all',
-  String? activeDefinition,
-  List<String> statusOptions = const ['all', 'running', 'paused', 'completed', 'failed', 'cancelled'],
-  List<String> definitionOptions = const [],
-}) {
-  return {
-    'activeStatus': activeStatus,
-    'activeDefinition': activeDefinition,
-    'statusOptions': statusOptions,
-    'definitionOptions': definitionOptions,
-  };
-}
-
-String _render({
-  List<Map<String, dynamic>> runs = const [],
-  List<Map<String, dynamic>> definitions = const [],
-  Map<String, dynamic>? filters,
-}) {
+String _render({List<Map<String, dynamic>> definitions = const [], String appName = 'DartClaw'}) {
   return workflowListPageTemplate(
     sidebarData: _emptySidebar,
     navItems: const [],
-    runs: runs,
     definitions: definitions,
     projectOptions: const [],
-    filters: filters ?? _makeFilters(),
+    appName: appName,
   );
 }
 
@@ -128,71 +73,34 @@ void main() {
       expect(html, isNot(contains('page-inner')));
     });
 
+    test('the page title carries the configured app name', () {
+      expect(_render(appName: 'Acme'), contains('<title>Workflows - Acme</title>'));
+    });
+
+    test('S08 the page is the definition browser alone: every definition keeps its launch form, no run list', () {
+      final html = _render(
+        definitions: [
+          _makeDefinition(name: 'implement-story'),
+          _makeDefinition(name: 'code-review'),
+        ],
+      );
+
+      expect(RegExp('class="workflow-definition-card card"').allMatches(html), hasLength(2));
+      expect(RegExp('data-workflow-launch-form').allMatches(html), hasLength(2));
+      expect(html, isNot(contains('run-card')));
+      expect(RegExp(r'<section[^>]*id="([^"]*)"').allMatches(html).map((m) => m.group(1)), [
+        'workflow-definitions',
+      ], reason: 'the definitions section alone');
+      expect(html, isNot(contains('class="tabs"')));
+      expect(html, isNot(contains('workflow-definition-filter')));
+    });
+
     test('workflow launch actions use the orchestration button tier', () {
       final html = _render(definitions: [_makeDefinition()]);
 
       expect(html, contains('<summary class="btn btn-secondary btn-sm btn-full">Run</summary>'));
       expect(html, contains('<button type="submit" class="btn btn-secondary btn-sm">Launch</button>'));
       expect(html, isNot(contains('onclick=')));
-    });
-
-    test('renders run cards when runs present', () {
-      final html = _render(runs: [_makeRun(completedSteps: 3, totalSteps: 6)]);
-      expect(html, contains('class="workflow-runs-stack"'));
-      expect(html, contains('card run-card print-in'));
-      expect(html, contains('implement-story'));
-      // The positive half of the S03 pair below: a known step count renders the
-      // counts and the meter, so that case's two absences cannot be satisfied
-      // by a template that emits neither for any run.
-      expect(html, contains('<span>3</span>/<span>6</span> steps'));
-      expect(html, contains('class="meter"'));
-    });
-
-    test('renders status badge with correct class', () {
-      final html = _render(
-        runs: [_makeRun(status: 'running', statusBadgeClass: 'status-badge-running')],
-      );
-      expect(html, contains('status-badge-running'));
-      expect(html, contains('Running'));
-    });
-
-    test('renders completed status badge', () {
-      final html = _render(
-        runs: [_makeRun(status: 'completed', statusLabel: 'Completed', statusBadgeClass: 'status-badge-completed')],
-      );
-      expect(html, contains('status-badge-completed'));
-      expect(html, contains('Completed'));
-    });
-
-    test('S03 unknown step count renders absent value without meter', () {
-      final html = _render(runs: [_makeRun(hasStepCount: false, completedSteps: 0, totalSteps: 0)]);
-      expect(html, contains('class="value-absent"'));
-      expect(html, isNot(contains('class="meter"')));
-    });
-
-    test('renders run link to detail page', () {
-      final html = _render(runs: [_makeRun(id: 'run-abc')]);
-      expect(html, contains('/workflows/run-abc'));
-    });
-
-    test('renders started time display', () {
-      final html = _render(runs: [_makeRun(startedAtDisplay: '2h ago')]);
-      expect(html, contains('2h ago'));
-    });
-
-    test('renders all status filter buttons', () {
-      final html = _render(filters: _makeFilters());
-      expect(html, contains('Running'));
-      expect(html, contains('Paused'));
-      expect(html, contains('Completed'));
-      expect(html, contains('Failed'));
-    });
-
-    test('active filter gets canonical active tab marker', () {
-      final html = _render(filters: _makeFilters(activeStatus: 'running'));
-      expect(html, contains('<nav class="tabs" aria-labelledby="workflow-status-filter-label">'));
-      expect(html, contains('class="tab t-label active"'));
-      expect(html, contains('aria-current="page"'));
     });
 
     test('definition browser uses the shared empty state when no definitions exist', () {
@@ -216,21 +124,6 @@ void main() {
       expect(html, contains('Run'));
       expect(html, contains('var_FEATURE'));
       expect(html, isNot(contains('onclick=')));
-    });
-
-    test('tasks dialog and workflows page embed the same launch fragment', () {
-      final definitions = [_makeDefinition()];
-      final shared = workflowDefinitionsFragment(definitions: definitions, projectOptions: const []);
-      final page = _render(definitions: definitions);
-      final dialog = taskCreateDialogFragment(
-        goalOptions: const [],
-        projectOptions: const [],
-        workflowDefinitions: definitions,
-      );
-
-      expect(page, contains(shared));
-      expect(dialog, contains(shared));
-      expect(shared, contains('hx-post="/api/workflows/run-form"'));
     });
 
     test('launch forms expose required variables without blocking server validation', () {
@@ -291,26 +184,6 @@ void main() {
         ],
       );
       expect(html, contains('Feature description to implement'));
-    });
-
-    test('renders definition select dropdown', () {
-      final html = _render(filters: _makeFilters(definitionOptions: ['implement-story', 'fix-bug']));
-      expect(html, contains('workflow-definition-filter'));
-      expect(html, contains('implement-story'));
-      expect(html, contains('fix-bug'));
-    });
-
-    test('multiple runs rendered correctly', () {
-      final html = _render(
-        runs: [
-          _makeRun(id: 'run-001', definitionName: 'implement-story'),
-          _makeRun(id: 'run-002', definitionName: 'fix-bug'),
-        ],
-      );
-      expect(html, contains('implement-story'));
-      expect(html, contains('fix-bug'));
-      expect(html, contains('/workflows/run-001'));
-      expect(html, contains('/workflows/run-002'));
     });
   });
 }

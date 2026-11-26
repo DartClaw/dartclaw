@@ -45,13 +45,6 @@ class TaskProgressTracker {
     _progressController.close();
   }
 
-  /// Returns the current snapshot for [taskId], or null if no state exists.
-  TaskProgressSnapshot? currentSnapshot(String taskId) {
-    final state = _state[taskId];
-    if (state == null) return null;
-    return _buildSnapshot(taskId, state);
-  }
-
   /// Seeds tracker state from historical [events] for [taskId].
   ///
   /// Accepts raw maps with `kind` (String) and `details` (Map) keys.

@@ -15,18 +15,19 @@ import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart';
 
 import '../../templates/chat.dart';
-import '../../templates/helpers.dart';
 import '../../templates/workflow_detail.dart';
 import '../../templates/workflow_list.dart';
 import '../../workflow_approval_metadata.dart';
 import '../dashboard_page.dart';
 import '../web_utils.dart';
+import 'runs_page.dart';
 
 final _log = Logger('WorkflowsPage');
 
-/// Dashboard page for workflow run detail.
+/// The Workflows page: the definition browser with its launch forms, plus run detail.
 ///
-/// Handles the run detail, lazy step detail, and live step-card routes under `/workflows/<runId>`.
+/// Handles the run detail, lazy step detail, and live step-card routes under `/workflows/<runId>`. Run detail sits
+/// under Runs, which it marks as the current entry.
 class WorkflowsPage extends DashboardPage {
   static String _stepStatusForRunDetail(WorkflowRun run, int index, WorkflowStep step, Task? task) {
     return stepStatusFromTask(run, index, task, stepId: step.id);
@@ -42,7 +43,7 @@ class WorkflowsPage extends DashboardPage {
   String? get icon => 'workflows';
 
   @override
-  String get navGroup => 'system';
+  String get navGroup => 'work';
 
   @override
   List<PageRouteDeclaration> get declaredRoutes => const [
@@ -78,104 +79,26 @@ class WorkflowsPage extends DashboardPage {
   }
 
   Future<Response> _handleManagementPage(Request request, PageContext context) async {
-    final workflowService = context.workflowService;
-
-    if (workflowService == null) {
+    if (context.workflowService == null) {
       return Response.ok('Workflow system not configured.', headers: htmlHeaders);
     }
-
-    final taskService = context.taskService;
-    final definitionSource = context.definitionSource;
     final projects = context.projectService == null ? <Project>[] : await context.projectService!.getAll();
-
-    // Parse filters from query parameters.
-    final params = request.url.queryParameters;
-    final statusParam = params['status'];
-    final definitionValue = params['definition'];
-    final definitionParam = definitionValue == null || definitionValue.isEmpty ? null : definitionValue;
-    final filterStatus = statusParam != null ? WorkflowRunStatus.values.asNameMap()[statusParam] : null;
-
-    // Query runs with optional filters, sorted newest first.
-    final allRuns = await workflowService.list(status: filterStatus, definitionName: definitionParam);
-    allRuns.sort((a, b) => b.startedAt.compareTo(a.startedAt));
-
-    // Query definitions for the browser section (summary-only, no prompt bodies).
-    final definitionSummaries = definitionSource?.listSummaries() ?? [];
-
-    // Build lightweight step progress for each run.
-    final allTasks = taskService != null ? await taskService.list() : <Task>[];
-    final runSummaries = <Map<String, dynamic>>[];
-    for (final run in allRuns) {
-      final runView = _runView(run, allTasks);
-      final presentation = workflowRunPresentation(run.status);
-      final progress = workflowProgressPresentation(
-        status: run.status,
-        steps: runView.steps,
-        hasStepCount: runView.definition != null,
-      );
-
-      runSummaries.add({
-        'id': run.id,
-        'definitionName': run.definitionName,
-        'status': run.status.name,
-        'statusLabel': presentation.label,
-        'statusBadgeClass': presentation.badgeClass,
-        'dotClass': presentation.dotClass,
-        'attention': presentation.attention,
-        'meterFillClass': progress.meterFillClass,
-        'percentageClass': progress.percentageClass,
-        'hasStepCount': runView.definition != null,
-        'completedSteps': progress.completedSteps,
-        'totalSteps': progress.totalSteps,
-        'progressPercent': progress.progressPercent,
-        'startedAtDisplay': _formatRelative(run.startedAt),
-        'startedAtIso': run.startedAt.toIso8601String(),
-        'totalTokens': formatNumber(run.totalTokens),
-        'tokenUsageComplete': run.tokenUsageComplete,
-        'tokensDisplay':
-            '${formatNumber(run.totalTokens)} tokens${run.tokenUsageComplete ? '' : ' (incomplete lower bound)'}',
-        'href': '/workflows/${run.id}',
-      });
-    }
-
-    // Project summary records into view-model maps for the template.
-    // variableInputs serves both the picker chips and the run form, so their variable order cannot drift.
-    final definitionViewModels = workflowDefinitionViewModels(definitionSummaries);
-
-    // Build filter state.
-    final filters = {
-      'activeStatus': statusParam ?? 'all',
-      'activeDefinition': definitionParam,
-      'statusOptions': ['all', 'running', 'paused', 'completed', 'failed', 'cancelled'],
-      'definitionOptions': definitionSummaries.map((s) => s.name).toList(),
-    };
-
-    final sidebarData = await context.sidebar.build();
-    final navItems = context.navItems(activePage: title);
-    final bannerHtml = context.restartBannerHtml();
+    // Summary-only, no prompt bodies. variableInputs serves both the picker chips and the run form, so their
+    // variable order cannot drift.
+    final definitions = workflowDefinitionViewModels(context.definitionSource?.listSummaries() ?? const []);
 
     final html = workflowListPageTemplate(
-      sidebarData: sidebarData,
-      navItems: navItems,
-      runs: runSummaries,
-      definitions: definitionViewModels,
+      sidebarData: await context.sidebar.build(),
+      navItems: context.navItems(activePage: title),
+      definitions: definitions,
       projectOptions: [
         for (final project in projects) {'value': project.id, 'label': project.name},
       ],
-      filters: filters,
-      restartBannerHtml: bannerHtml,
+      restartBannerHtml: context.restartBannerHtml(),
       appName: context.appName,
     );
 
     return Response.ok(html, headers: htmlHeaders);
-  }
-
-  static String _formatRelative(DateTime dt) {
-    try {
-      return formatRelativeTime(dt);
-    } catch (_) {
-      return dt.toIso8601String(); // Formatting failed — fall back to ISO-8601 string.
-    }
   }
 
   Future<Response> _handleDetailPage(String runId, Request request, PageContext context) async {
@@ -201,7 +124,7 @@ class WorkflowsPage extends DashboardPage {
     final sidebarData = await context.sidebar.build();
     final html = workflowDetailPageTemplate(
       sidebarData: sidebarData,
-      navItems: context.navItems(activePage: title),
+      navItems: context.navItems(activePage: RunsPage.navigationTitle),
       run: {
         'id': run.id,
         'definitionName': run.definitionName,

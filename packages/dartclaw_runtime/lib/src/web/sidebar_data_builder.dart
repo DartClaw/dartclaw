@@ -2,8 +2,8 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowService;
 
-import '../sidebar_live_state.dart';
 import '../conversation/inbox_service.dart';
+import '../runs/runs_list_query.dart';
 import '../task/task_service.dart';
 import '../templates/sidebar.dart';
 import 'session_usage.dart';
@@ -40,8 +40,7 @@ class SidebarDataBuilder {
           groupChannels: data.groupChannels,
           activeEntries: data.activeEntries,
           archivedEntries: data.archivedEntries,
-          activeTasks: data.activeTasks,
-          activeWorkflows: data.activeWorkflows,
+          waitingCount: data.waitingCount,
           showChannels: data.showChannels,
           tasksEnabled: data.tasksEnabled,
           activeSessionId: activeSessionId,
@@ -98,12 +97,9 @@ class SidebarDataBuilder {
       }
     }
 
-    final List<SidebarActiveTask> activeTasks = tasksEnabled && taskService != null
-        ? await buildActiveSidebarTasks(taskService!)
-        : const [];
-    final List<SidebarActiveWorkflow> activeWorkflows = tasksEnabled && taskService != null && workflowService != null
-        ? await buildActiveSidebarWorkflows(workflowService!, taskService!)
-        : const [];
+    final waitingCount = taskService == null && workflowService == null
+        ? 0
+        : await RunsListQuery(tasks: taskService, workflows: workflowService).waitingCount();
 
     return (
       main: main,
@@ -111,8 +107,7 @@ class SidebarDataBuilder {
       groupChannels: groupChannels,
       activeEntries: activeEntries,
       archivedEntries: archivedEntries,
-      activeTasks: activeTasks,
-      activeWorkflows: activeWorkflows,
+      waitingCount: waitingCount,
       showChannels: showChannels,
       tasksEnabled: tasksEnabled,
       activeSessionId: activeSessionId,

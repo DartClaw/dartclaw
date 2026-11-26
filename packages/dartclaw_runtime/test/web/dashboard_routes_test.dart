@@ -134,7 +134,7 @@ void main() {
       (route: '/settings', title: 'Settings'),
       (route: '/memory', title: 'Memory'),
       (route: '/scheduling', title: 'Scheduling'),
-      (route: '/tasks', title: 'Tasks'),
+      (route: '/runs', title: 'Runs'),
     ];
 
     for (final testCase in cases) {
@@ -192,7 +192,7 @@ void main() {
     expect(body, contains('>Settings<'));
     expect(body, contains('>Memory<'));
     expect(body, contains('>Scheduling<'));
-    expect(body, contains('>Tasks<'));
+    expect(body, contains('>Runs<'));
   });
 
   test('dev config keeps the core Health dashboard available without HealthService', () async {
@@ -219,7 +219,8 @@ void main() {
     );
     expect((await fixture.handler(Request('GET', Uri.parse('http://localhost/memory')))).statusCode, equals(404));
     expect((await fixture.handler(Request('GET', Uri.parse('http://localhost/scheduling')))).statusCode, equals(404));
-    expect((await fixture.handler(Request('GET', Uri.parse('http://localhost/tasks')))).statusCode, equals(404));
+    final tasks = await fixture.handler(Request('GET', Uri.parse('http://localhost/tasks')));
+    expect((tasks.statusCode, tasks.headers['location']), (302, '/runs'), reason: 'task pages follow the task service');
   });
 
   test('personal-assistant config keeps the core Health dashboard and scheduling', () async {
@@ -244,7 +245,8 @@ void main() {
       equals(200),
     );
     expect((await fixture.handler(Request('GET', Uri.parse('http://localhost/memory')))).statusCode, equals(404));
-    expect((await fixture.handler(Request('GET', Uri.parse('http://localhost/tasks')))).statusCode, equals(404));
+    final tasks = await fixture.handler(Request('GET', Uri.parse('http://localhost/tasks')));
+    expect((tasks.statusCode, tasks.headers['location']), (302, '/runs'), reason: 'task pages follow the task service');
     expect((await fixture.handler(Request('GET', Uri.parse('http://localhost/scheduling')))).statusCode, equals(200));
   });
 

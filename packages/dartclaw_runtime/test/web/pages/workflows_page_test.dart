@@ -46,8 +46,7 @@ final _emptySidebarData = (
   groupChannels: <SidebarSession>[],
   activeEntries: <SidebarSession>[],
   archivedEntries: <SidebarSession>[],
-  activeTasks: <SidebarActiveTask>[],
-  activeWorkflows: <SidebarActiveWorkflow>[],
+  waitingCount: 0,
   showChannels: false,
   tasksEnabled: false,
   activeSessionId: null,
@@ -62,6 +61,7 @@ PageContext _makeContext({
   WorkflowService? workflowService,
   TaskService? taskService,
   WorkflowDefinitionSource? definitionSource,
+  List<String>? activePages,
 }) {
   return PageContext(
     sessions: _StubSessionService(),
@@ -70,7 +70,10 @@ PageContext _makeContext({
     definitionSource: definitionSource,
     sidebarData: () async => _emptySidebarData,
     restartBannerHtml: () => '',
-    buildNavItems: ({required String activePage}) => [],
+    buildNavItems: ({required String activePage}) {
+      activePages?.add(activePage);
+      return [];
+    },
   );
 }
 
@@ -127,8 +130,8 @@ void main() {
       expect(page.title, 'Workflows');
     });
 
-    test('navGroup is system', () {
-      expect(page.navGroup, 'system');
+    test('navGroup is work', () {
+      expect(page.navGroup, 'work');
     });
 
     test('PageRegistry accepts /workflows route', () {
@@ -155,110 +158,48 @@ void main() {
       expect(body, contains('not configured'));
     });
 
+    test('S08 the page keeps definitions and launch forms and lists no runs, whatever the query', () async {
+      final source = InMemoryDefinitionSource([_makeDefinition(), _makeDefinition(name: 'code-review')]);
+      for (var i = 0; i < 3; i++) {
+        await workflows.start(_makeDefinition(), const {}, origin: RunOrigin.unknown);
+      }
+      expect(await workflows.list(), hasLength(3));
+      final activePages = <String>[];
+      final context = _makeContext(
+        workflowService: workflows,
+        taskService: tasks,
+        definitionSource: source,
+        activePages: activePages,
+      );
+
+      final bodies = [
+        for (final path in const ['/workflows', '/workflows?status=failed&definition=implement-story'])
+          await (await page.handler(_get(path), context)).readAsString(),
+      ];
+
+      for (final body in bodies) {
+        expect(RegExp('class="workflow-definition-card card"').allMatches(body), hasLength(2));
+        expect(RegExp('data-workflow-launch-form').allMatches(body), hasLength(2));
+        expect(body, isNot(contains('run-card')));
+        expect(body, isNot(contains('class="tabs"')));
+        expect(body, isNot(contains('workflow-definition-filter')));
+      }
+      expect(bodies.last, bodies.first);
+      expect(activePages, ['Workflows', 'Workflows']);
+    });
+
+    test('S08 with no definitions loaded the page shows the empty state', () async {
+      final context = _makeContext(workflowService: workflows, taskService: tasks);
+      final body = await (await page.handler(_get('/workflows'), context)).readAsString();
+      expect(body, contains('No workflows available'));
+    });
+
     test('returns 200 with management page HTML when workflowService provided', () async {
       final context = _makeContext(workflowService: workflows, taskService: tasks);
       final response = await page.handler(_get('/workflows'), context);
       expect(response.statusCode, 200);
       final body = await response.readAsString();
       expect(body, contains('workflow-list-page'));
-    });
-
-    test('shows "No workflow runs found" when no runs exist', () async {
-      final context = _makeContext(workflowService: workflows, taskService: tasks);
-      final response = await page.handler(_get('/workflows'), context);
-      final body = await response.readAsString();
-      expect(body, contains('No workflow runs found'));
-    });
-
-    test('shows workflow runs when runs exist', () async {
-      final def = _makeDefinition();
-      await workflows.start(def, const {}, origin: RunOrigin.unknown);
-
-      final context = _makeContext(workflowService: workflows, taskService: tasks);
-      final response = await page.handler(_get('/workflows'), context);
-      final body = await response.readAsString();
-      expect(body, contains('implement-story'));
-    });
-
-    test('S03 malformed stored definition reports an absent step count on list and detail', () async {
-      final now = DateTime.parse('2026-03-24T10:00:00Z');
-      await workflowRepo.insert(
-        WorkflowRun(
-          id: 'run-malformed',
-          definitionName: 'broken-definition',
-          status: WorkflowRunStatus.completed,
-          startedAt: now,
-          updatedAt: now,
-          definitionJson: const {'name': 42},
-        ),
-      );
-      final context = _makeContext(workflowService: workflows, taskService: tasks);
-      final list = await (await page.handler(_get('/workflows'), context)).readAsString();
-      final detail = await (await page.handler(_get('/workflows/run-malformed'), context)).readAsString();
-      expect(list, contains('class="value-absent"'));
-      expect(detail, contains('class="value-absent"'));
-      expect(detail, isNot(contains('class="meter"')));
-    });
-
-    test('status filter passes to service query', () async {
-      final def = _makeDefinition();
-      await workflows.start(def, const {}, origin: RunOrigin.unknown);
-      final paused = (await workflows.list()).first;
-      await workflows.pause(paused.id);
-
-      // Running filter should show nothing (only run is paused).
-      final context = _makeContext(workflowService: workflows, taskService: tasks);
-      final response = await page.handler(_get('/workflows?status=running'), context);
-      final body = await response.readAsString();
-      expect(body, contains('No workflow runs found'));
-    });
-
-    test('definition filter passes to service query', () async {
-      final def = _makeDefinition(name: 'fix-bug');
-      await workflows.start(def, const {}, origin: RunOrigin.unknown);
-
-      final context = _makeContext(workflowService: workflows, taskService: tasks);
-      // Filter for a different definition — should return no runs.
-      final response = await page.handler(_get('/workflows?definition=implement-story'), context);
-      final body = await response.readAsString();
-      expect(body, contains('No workflow runs found'));
-    });
-
-    test('empty definition filter shows all workflows while retaining status', () async {
-      final now = DateTime.now();
-      for (final name in ['first-workflow', 'second-workflow']) {
-        await workflowRepo.insert(
-          WorkflowRun(
-            id: 'run-$name',
-            definitionName: name,
-            status: WorkflowRunStatus.running,
-            startedAt: now,
-            updatedAt: now,
-            definitionJson: _makeDefinition(name: name).toJson(),
-          ),
-        );
-      }
-      final context = _makeContext(workflowService: workflows, taskService: tasks);
-
-      final response = await page.handler(_get('/workflows?status=running&definition='), context);
-      final body = await response.readAsString();
-
-      expect(body, contains('first-workflow'));
-      expect(body, contains('second-workflow'));
-      expect(body, contains('name="status" value="running"'));
-      expect(body, contains('<option value="">All workflows</option>'));
-    });
-
-    test('definition filter is declared in markup and keeps active status', () async {
-      final definitions = InMemoryDefinitionSource([_makeDefinition()]);
-      final context = _makeContext(workflowService: workflows, taskService: tasks, definitionSource: definitions);
-      final response = await page.handler(_get('/workflows?status=running'), context);
-      final body = await response.readAsString();
-
-      expect(body, contains('name="status" value="running"'));
-      expect(body, contains('id="workflow-definition-filter" name="definition"'));
-      expect(body, contains('hx-get="/workflows"'));
-      expect(body, contains('hx-include="closest form"'));
     });
 
     test('definition browser shows available definitions', () async {
@@ -290,17 +231,41 @@ void main() {
       // Prompt body must NOT appear in the browser listing.
       expect(body, isNot(contains('long prompt body')));
     });
-
-    test('status filter buttons rendered in page', () async {
-      final context = _makeContext(workflowService: workflows, taskService: tasks);
-      final response = await page.handler(_get('/workflows'), context);
-      final body = await response.readAsString();
-      expect(body, contains('Running'));
-      expect(body, contains('Completed'));
-    });
   });
 
   group('WorkflowsPage /workflows/<runId>', () {
+    test('run detail marks Runs and its back control returns to the runs list', () async {
+      await workflows.start(_makeDefinition(), const {}, origin: RunOrigin.unknown);
+      final runId = (await workflows.list()).single.id;
+      final activePages = <String>[];
+      final context = _makeContext(workflowService: workflows, taskService: tasks, activePages: activePages);
+
+      final body = await (await page.handler(_get('/workflows/$runId'), context)).readAsString();
+
+      expect(activePages, ['Runs']);
+      final back = RegExp(r'<a[^>]*class="[^"]*topbar-back[^"]*"[^>]*>').firstMatch(body)?.group(0);
+      expect(back, contains('href="/runs"'));
+      expect(body, contains('Back to Runs'));
+    });
+
+    test('S03 malformed stored definition reports an absent step count on detail', () async {
+      final now = DateTime.parse('2026-03-24T10:00:00Z');
+      await workflowRepo.insert(
+        WorkflowRun(
+          id: 'run-malformed',
+          definitionName: 'broken-definition',
+          status: WorkflowRunStatus.completed,
+          startedAt: now,
+          updatedAt: now,
+          definitionJson: const {'name': 42},
+        ),
+      );
+      final context = _makeContext(workflowService: workflows, taskService: tasks);
+      final detail = await (await page.handler(_get('/workflows/run-malformed'), context)).readAsString();
+      expect(detail, contains('class="value-absent"'));
+      expect(detail, isNot(contains('class="meter"')));
+    });
+
     test('returns 503 when workflowService is null', () async {
       final context = _makeContext(taskService: tasks);
       final response = await page.handler(_get('/workflows/run-001'), context);
@@ -503,12 +468,10 @@ void main() {
         ),
       );
       final context = _makeContext(workflowService: workflows, taskService: tasks);
-      final list = await page.handler(_get('/workflows'), context);
       final detail = await page.handler(_get('/workflows/run-accounting'), context);
       final unknown = await page.handler(_get('/workflows/run-accounting/steps/0'), context);
       final zero = await page.handler(_get('/workflows/run-accounting/steps/1'), context);
 
-      expect(await list.readAsString(), contains('0 tokens (incomplete lower bound)'));
       expect(await detail.readAsString(), contains('Tokens (incomplete lower bound)'));
       expect(
         await unknown.readAsString(),

@@ -103,7 +103,7 @@
   <g class="k-chan"><rect class="band" x="676" y="100" width="308" height="468" rx="14"/><text class="kick" x="692" y="122">ENDPOINTS · GET, EventSource</text></g>
 
   <g class="edges">
-    <g class="e  f-obs t-tasks"><path d="M230,154 H318"/><text class="el" x="274" y="147" text-anchor="middle">capacity</text></g>
+    <g class="e  f-obs t-tasks"><path d="M230,154 H318"/><text class="el" x="274" y="147" text-anchor="middle">snapshot</text></g>
     <g class="e  f-trk t-tasks"><path d="M230,210 H280 V190 H318"/><text class="el" x="272" y="203" text-anchor="middle">onProgress</text></g>
     <g class="e main f-bus t-tasks"><path d="M230,258 H318"/><text class="el" x="274" y="251" text-anchor="middle">status events</text></g>
     <g class="e main f-bus t-wf"><path d="M230,306 H318"/><text class="el" x="274" y="299" text-anchor="middle">run events</text></g>
@@ -121,8 +121,8 @@
   <a href="../observability-operations-architecture.md#runner-and-capacity-observability"><g class="n line k-host" id="obs">
     <rect class="box" x="24" y="130" width="206" height="48" rx="9"/>
     <text class="name mono-name" x="36" y="149">RunnerObserver</text>
-    <text class="sub" x="36" y="165">capacityChanges</text>
-    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">RunnerObserver</tspan> · capacityChanges feeds execution_capacity frames; it is not an EventBus event</text><text class="p2" x="36" y="672">Fed by the ExecutionCoordinator stream alone. runner_state is separate: RunnerStateChangedEvent on the bus.</text></g>
+    <text class="sub" x="36" y="165">runner and capacity snapshot</text>
+    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">RunnerObserver</tspan> · the connected frame reads its runner metrics and capacity once; it is not an EventBus event</text><text class="p2" x="36" y="672">Fed by the ExecutionCoordinator stream alone. runner_state is separate: RunnerStateChangedEvent on the bus.</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#task-stream-get-apitasksevents"><g class="n line k-host" id="trk">
     <rect class="box" x="24" y="186" width="206" height="48" rx="9"/>
@@ -159,10 +159,10 @@
     <text class="name mono-name" x="332" y="153">task_sse_routes.dart</text>
     <text class="sub" x="332" y="171">connected frame first, then deltas:</text>
     <text class="sub" x="332" y="187">task_status_changed, runner_state,</text>
-    <text class="sub" x="332" y="203">execution_capacity, project_status,</text>
-    <text class="sub" x="332" y="219">task_progress, task_event,</text>
-    <text class="sub" x="332" y="235">turn_wait_state, workflow_sidebar_update</text>
-    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">task_sse_routes.dart</tspan> · the connected frame carries review count, active tasks, runners with capacity, projects and active workflows</text><text class="p2" x="36" y="672">Every frame has a type field. task_progress is throttled to one per second per task; task_event is not.</text></g>
+    <text class="sub" x="332" y="203">project_status, task_progress,</text>
+    <text class="sub" x="332" y="219">task_event, turn_wait_state,</text>
+    <text class="sub" x="332" y="235">workflow_sidebar_update; waitingCount</text>
+    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">task_sse_routes.dart</tspan> · the connected frame carries waitingCount, runners with capacity and projects; status and run frames re-send waitingCount</text><text class="p2" x="36" y="672">Every frame has a type field. task_progress is throttled to one per second per task; task_event is not.</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#7-real-time-streaming-sse"><g class="n tint k-host" id="wf">
     <rect class="box" x="320" y="282" width="270" height="48" rx="9"/>
@@ -192,7 +192,7 @@
     <rect class="box" x="690" y="130" width="286" height="48" rx="9"/>
     <text class="name mono-name" x="702" y="149">/api/tasks/events</text>
     <text class="sub" x="702" y="165">frames typed by "type"</text>
-    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">/api/tasks/events</tspan> · GET /api/tasks/sidebar-state returns a JSON snapshot of the same sidebar state</text><text class="p2" x="36" y="672">Sent with X-Accel-Buffering: no so a reverse proxy does not buffer the stream.</text></g>
+    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">/api/tasks/events</tspan> · GET /api/tasks/sidebar-state returns the same waitingCount as JSON</text><text class="p2" x="36" y="672">Sent with X-Accel-Buffering: no so a reverse proxy does not buffer the stream.</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#7-real-time-streaming-sse"><g class="n tint k-chan" id="e_agent">
     <rect class="box" x="690" y="196" width="286" height="48" rx="9"/>

@@ -762,6 +762,8 @@ class DartclawServer {
       defaultProvider: defaultProvider,
       showChannels: showChannels,
       tasksEnabled: tasksEnabled,
+      taskService: _tasks.taskService,
+      workflowService: _web.workflowService,
       inbox: _web.inboxService,
     );
     String buildSidebarHtml({required SidebarData sidebarData, List<NavItem> navItems = const []}) {
@@ -930,8 +932,7 @@ class DartclawServer {
       groupChannels: const [],
       activeEntries: const [],
       archivedEntries: const [],
-      activeTasks: const [],
-      activeWorkflows: const [],
+      waitingCount: 0,
       showChannels: false,
       tasksEnabled: false,
       activeSessionId: null,

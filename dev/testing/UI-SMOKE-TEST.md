@@ -353,7 +353,9 @@ selection; unavailable approvals stay actionable; recovery duplicates work; cont
 4. Include a chat → dashboard → chat round trip and watch the browser's right edge during each entry transition
 
 **Pass — full SYSTEM nav (registration order, conditional items in italic):**
-Health → Settings → *Memory* → Knowledge → *Scheduling* → *Tasks* → *Projects* → *Workflows*
+Health → Settings → *Memory* → Knowledge → *Scheduling* → *Projects*
+
+Runs, Workflows and Waiting on you are the rail's **Work** group, between Search and the project scope, not System items.
 
 Timeline is nested under Knowledge: Knowledge → `/knowledge`, then its Timeline tab → `/knowledge/timeline`.
 It does not render as a separate SYSTEM nav item.
@@ -362,12 +364,9 @@ Conditional items appear when:
 - Memory — an operational feature is configured: an enabled WhatsApp, Signal or Google Chat channel, Google Chat
   Pub/Sub, or any Tasks trigger below
 - Scheduling — heartbeat, a job, or a scheduled task is configured
-- Tasks — container isolation is enabled, a scheduled task is configured, or a WhatsApp, Signal or Google Chat channel
-  is enabled (Slack does not count)
 - Projects — `projectService` is configured (any number of projects)
-- Workflows — `workflowService` is configured
 
-Plain profile typically shows all 8. The closed trigger reads `System` on chat pages and `System · <active page>` on a
+Plain profile typically shows all 6. The closed trigger reads `System` on chat pages and `System · <active page>` on a
 System page. The popup opens above the footer and does not cover Extensions when that region exists.
 
 The browser root stays exactly viewport-sized throughout the transition: no transient root scrollbar or horizontal
@@ -416,18 +415,17 @@ content to the session's `<data-dir>/sessions/<id>/messages.ndjson` (messages ar
 
 ## Tasks & Memory
 
-### TC-20: Tasks List Page
+### TC-20: Tasks Redirect And New Task Dialog
 **Steps:**
 1. Navigate to `/tasks`
+2. On the runs list it lands on, click **New task**
 
 **Pass:**
-- Status filter visible; no task-category filter or badge is present
-- "New Task" button opens the create-task dialog
-- Existing tasks grouped by status with clickable titles (or empty-state card "No tasks yet" when none)
-- Execution Capacity / providers section renders without console errors
-- SYSTEM nav: **Tasks (active)**
+- `/tasks` lands on `/runs`, with **Runs** marked in the rail's Work group
+- The **New Task** dialog holds the single-task form with Cancel and Create Task, and no Workflow tab
+- No console errors
 
-**Fail:** Filters or dialog missing; broken task links; console errors
+**Fail:** `/tasks` renders a page of its own; dialog missing or tabbed; console errors
 
 ---
 
@@ -516,11 +514,10 @@ immediately after success (not on the next 30s poll)
 1. Navigate to `/workflows`
 
 **Pass:**
-- Status filter tabs at top of the run list
-- Run list: rows with progress bar and step counter, OR empty state "No workflow runs found" when none
+- No run list, status tabs or workflow filter: runs are on the runs list (`/runs`)
 - Workflow definition browser: per-card **Run** disclosure opening a launch form with variable inputs and a **Launch**
   button (validation shown inline when a required variable is empty)
-- SYSTEM nav: **Workflows (active)**
+- Work group: **Workflows (active)**
 
 **Fail:** Definition browser missing; launch form has no validation; nav not active
 
@@ -638,7 +635,7 @@ binary's embedded fallback with the network cut, not against a dev server.
 4. Start the browser with every non-`localhost` origin unreachable, e.g. Chromium with
    `--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE localhost"`. Block uniformly rather than per-domain, so a future
    CDN host nobody predicted is blocked too.
-5. Load `/`, navigate to `/tasks` through an `hx-get` interaction, and open the seeded chat session.
+5. Load `/`, navigate to `/runs` through an `hx-get` interaction, and open the seeded chat session.
 6. For each weight 400, 500 and 600, evaluate `document.fonts.load('<weight> 16px "JetBrains Mono"', 'DartClaw 0123')`
    and the same call with latin-ext text `'Pchnąć w tę łódź jeża'`. Each must resolve to a **non-empty** array whose
    matching `FontFace` entries report `status === 'loaded'`, `family === 'JetBrains Mono'` and the requested weight.

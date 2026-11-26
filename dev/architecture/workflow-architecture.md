@@ -598,7 +598,7 @@ Workflow steps do not inherit the interactive workspace's behaviour files. The e
 
 `WorkflowRunRepository` is storage-agnostic. The server uses `DatabaseWorkflowRunRepository` over the prepared PostgreSQL backend; standalone composition uses `FileWorkflowRunRepository` over the shared `FileExecutionStore` checkpoint, with no database, and polls status so a separate CLI process's pause or cancel reaches the active executor. Task, agent-execution and workflow-step writes share one execution-repository transactor: PostgreSQL provides transaction serialization, the file store holds a process mutex and OS lock and publishes one atomic JSON replacement. `WorkflowPersistencePorts.reviewFeedback` is the `ReviewFeedbackRepository` gate rows append to (section 8.2), wired from storage wiring's PostgreSQL branch and `null` in a standalone composition; `StepExecutionContext.gateFeedback` carries its writer to the approval step runner. Tables and columns: data-model.md.
 
-`stepStatusFromTask` (`workflow_view_helpers.dart`) is the single projection of per-step status used by the API, run page, SSE snapshot and sidebar: task-backed steps use task lifecycle, task-less bash, aggregate and approval steps use step-owned values in the persisted context.
+`stepStatusFromTask` (`workflow_view_helpers.dart`) is the single projection of per-step status used by the API, run page and SSE snapshot: task-backed steps use task lifecycle, task-less bash, aggregate and approval steps use step-owned values in the persisted context.
 
 ## 13. Relationship to Task Execution
 

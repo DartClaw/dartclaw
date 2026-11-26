@@ -103,23 +103,23 @@ This sub-scenario checks the two system pages that depend most on seeded operati
 - The `Scheduling` nav entry is visible and can be recognized as active on that page
 
 
-## S5: Verify Tasks List And Seeded Task Detail
+## S5: Verify Tasks Redirect And Seeded Task Detail
 
 This sub-scenario checks the task-management surface using a seeded task detail route.
 
 ### Steps
 
 1. Navigate to `http://localhost:3338/tasks`
-2. Run `agent-browser snapshot -i` to capture the tasks list page
-3. Identify the filter controls, grouped task areas, and the `New Task` action if visible
+2. Run `agent-browser snapshot -i` to capture the page it lands on
+3. Identify the runs list's status filters and the `New task` action if visible
 4. Navigate to `http://localhost:3338/tasks/8e7eeab8-8e32-4f14-8687-0378f4591b2e`
 5. Run `agent-browser snapshot -i` again to capture the seeded task detail page
 
 ### Expected
 
-- The tasks page loads successfully and remains fully authenticated
-- Filter controls or grouped task areas are visible near the top of the page
-- The `Tasks` nav entry is visible and can be recognized as active
+- `/tasks` lands on the runs list (`/runs`) and remains fully authenticated
+- The status filter chips are visible near the top of the page
+- The `Runs` entry in the rail's Work group is visible and can be recognized as active
 - The seeded task detail route renders a full task page rather than a missing-state fallback
 - The detail page shows task metadata, progress or timeline information, and related content in a desktop-friendly layout
 
@@ -134,15 +134,15 @@ This sub-scenario checks the remaining major dashboard pages that are often omit
 2. Run `agent-browser snapshot -i` to capture the projects page
 3. Navigate to `http://localhost:3338/workflows`
 4. Run `agent-browser snapshot -i` again to capture the workflows page
-5. Open the seeded `implement-prd` run awaiting approval and inspect its pending plan review without resolving it
+5. Open the seeded `implement-prd` run awaiting approval from `http://localhost:3338/runs?status=waiting` and inspect its pending plan review without resolving it
 
 ### Expected
 
 - The projects page renders at least one seeded project row or card so the page is not just an empty configuration placeholder
 - The `Projects` nav entry is visible and can be recognized as active on that page
-- The workflows page renders the built-in definitions and the completed `implement-story`, failed `code-review` and awaiting-approval `implement-prd` runs
+- The workflows page renders the built-in definitions; the completed `implement-story`, failed `code-review` and awaiting-approval `implement-prd` runs are on the runs list (`/runs`)
 - The pending run links its completed plan step tasks and shows `Review the plan before any story is implemented: plan-summary.md`
-- The `Workflows` nav entry is visible and can be recognized as active on that page
+- The `Workflows` entry in the rail's Work group is visible and can be recognized as active on that page
 
 
 ## S7: Verify Channel UI Surfaces In Disconnected State

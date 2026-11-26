@@ -17,8 +17,7 @@ void main() {
     groupChannels: <SidebarSession>[],
     activeEntries: <SidebarSession>[],
     archivedEntries: <SidebarSession>[],
-    activeTasks: <SidebarActiveTask>[],
-    activeWorkflows: <SidebarActiveWorkflow>[],
+    waitingCount: 0,
     showChannels: true,
     tasksEnabled: false,
     activeSessionId: null,
@@ -77,7 +76,7 @@ void main() {
     expect(html, isNot(contains('Research task')));
   });
 
-  test('task action forms carry the active list query', () {
+  test('task action forms post to the task alone, carrying no list query', () {
     final html = taskDetailPageTemplate(
       sidebarData: emptySidebar,
       navItems: navItems,
@@ -89,11 +88,10 @@ void main() {
         'createdAt': '2026-03-10T10:00:00Z',
       },
       artifacts: const [],
-      actionQuery: 'status=review&include=workflow',
     );
 
-    expect(html, contains('action="/tasks/task-1/review?status=review&amp;include=workflow"'));
-    expect(html, contains('hx-post="/tasks/task-1/review?status=review&amp;include=workflow"'));
+    expect(html, contains('action="/tasks/task-1/review"'));
+    expect(html, contains('hx-post="/tasks/task-1/review"'));
   });
 
   test('renders session turn status with tasks controller mount', () {

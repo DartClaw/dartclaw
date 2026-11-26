@@ -179,8 +179,19 @@ Vendored assets are served same-origin; `static/VENDORS.md` records versions, so
 
 `PageRegistry` registers dashboard pages and validates each page's routes at startup: a malformed, reserved or duplicate
 route is fatal rather than a request-time surprise. `system_pages.dart` registers Settings, Knowledge and the Knowledge
-timeline always; Health, Memory, Scheduling, Tasks, Projects, Workflows and Runs depend on the active services and
-configuration. SDK hosts add pages with `DartclawServer.registerDashboardPage`. Controller conventions are in
+timeline always; Health, Memory, Scheduling, Projects, Runs and Workflows depend on the active services and
+configuration. The task pages (the New Task dialog, task detail and its actions) register wherever the task service
+exists, outside navigation, and `GET /tasks` answers 302 to `/runs`. SDK hosts add pages with
+`DartclawServer.registerDashboardPage`.
+
+The rail renders three nav groups from each page's `DashboardPage.navGroup`: `system` pages in the collapsed System
+menu, `work` pages in the Work group, and any other group under Extensions. The Work group sits in the rail's fixed
+region between Search and the project scope and lists its pages in registration order (Runs, then Workflows), with one
+derived entry, Waiting on you (`/runs?status=waiting`), after them whenever Runs is registered; a page registered
+later in `work` follows it. Its count is `RunsListQuery.waitingCount()`: `SidebarDataBuilder` server-renders it as
+`SidebarData.waitingCount`, and the task stream pushes it as `waitingCount` on its `connected`, `task_status_changed`
+and run-status `workflow_sidebar_update` frames, which the Work group's `dc-tasks` controller writes into the count.
+Task detail and workflow run detail mark Runs as the current entry. Controller conventions are in
 `static/controllers/CONVENTIONS.md`; HTMX and template rules in the [HTMX](../guidelines/HTMX-GUIDELINES.md) and
 [Trellis](../guidelines/TRELLIS-GUIDELINES.md) guidelines; the SSE event protocol in
 [Observability & Operations](observability-operations-architecture.md).

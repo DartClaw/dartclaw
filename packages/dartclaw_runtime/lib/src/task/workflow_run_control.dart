@@ -4,6 +4,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:logging/logging.dart';
 
 import '../governance/refusal_audit.dart';
+import 'review_resolvers.dart' show toolReviewResolver, webReviewResolver;
 
 /// Why [WorkflowRunControl] refused a call.
 enum RunControlRefusal {
@@ -80,6 +81,9 @@ final class RunControlFailed extends RunControlResult {
 /// chat turn: a task or workflow-step turn ([TurnProvenance.delegated]) is refused whoever
 /// requested it. Every call writes exactly one entry, and none ever carries a nonce. The sender
 /// comes only from the host's record of the turn or the click, never from a model argument.
+///
+/// It is the one place a gate resolver's kind is set: `admin` for the web, the agent's for a tool call,
+/// and a click's sender as `channelResolver` classifies it.
 final class WorkflowRunControl {
   static final _log = Logger('WorkflowRunControl');
   static const _guardName = 'RunApprovalGate';
@@ -89,14 +93,19 @@ final class WorkflowRunControl {
 
   final WorkflowService _workflows;
   final bool Function(String senderId) _isAdmin;
+  final ReviewResolver Function(String channelType, String senderId) _channelResolver;
   final GuardAuditLogger _auditLogger;
 
+  /// [channelResolver] classifies a clicking chat sender for the gate's feedback row, as `channelReviewResolver`
+  /// does against `governance.admin_senders`.
   new({
     required WorkflowService workflows,
     required bool Function(String senderId) isAdmin,
+    required ReviewResolver Function(String channelType, String senderId) channelResolver,
     required GuardAuditLogger auditLogger,
   }) : _workflows = workflows,
        _isAdmin = isAdmin,
+       _channelResolver = channelResolver,
        _auditLogger = auditLogger;
 
   /// Handles a click on an approval post or a request-changes form's submission: Approve resumes the run,
@@ -112,6 +121,7 @@ final class WorkflowRunControl {
     final result = await _resolve(
       hook: 'button',
       source: WorkflowApprovalSource.button,
+      identity: _channelResolver(request.channelType, request.senderId),
       action: action,
       runId: request.runId,
       stepId: request.stepId,
@@ -165,6 +175,7 @@ final class WorkflowRunControl {
   Future<RunControlResult> resumeFromWeb(String runId, {String? executionSurfaceCandidate}) => _resolve(
     hook: 'web',
     source: WorkflowApprovalSource.web,
+    identity: webReviewResolver,
     action: _RunAction.resume,
     executionSurfaceCandidate: executionSurfaceCandidate,
     runId: runId,
@@ -177,6 +188,7 @@ final class WorkflowRunControl {
   Future<RunControlResult> cancelFromWeb(String runId, {String? feedback}) => _resolve(
     hook: 'web',
     source: WorkflowApprovalSource.web,
+    identity: webReviewResolver,
     action: _RunAction.cancel,
     runId: runId,
     feedback: feedback,
@@ -189,6 +201,7 @@ final class WorkflowRunControl {
   Future<RunControlResult> requestChangesFromWeb(String runId, {required String feedback}) => _resolve(
     hook: 'web',
     source: WorkflowApprovalSource.web,
+    identity: webReviewResolver,
     action: _RunAction.requestChanges,
     runId: runId,
     feedback: feedback,
@@ -217,6 +230,8 @@ final class WorkflowRunControl {
     return _resolve(
       hook: 'tool',
       source: WorkflowApprovalSource.tool,
+      // Only its kind and channel are taken: the row's id is the turn's sender, which every channel turn names.
+      identity: toolReviewResolver(turn: turn, authorityId: turn.sessionKey ?? channel),
       action: action,
       runId: runId,
       channel: channel,
@@ -228,6 +243,7 @@ final class WorkflowRunControl {
   Future<RunControlResult> _resolve({
     required String hook,
     required WorkflowApprovalSource source,
+    required ReviewResolver identity,
     required _RunAction action,
     required String runId,
     String? stepId,
@@ -279,7 +295,13 @@ final class WorkflowRunControl {
       return const RunControlNotFound();
     }
 
-    final resolver = WorkflowApprovalResolver(source: source, senderId: senderId, displayName: displayName);
+    final resolver = WorkflowApprovalResolver(
+      source: source,
+      kind: identity.kind,
+      channelType: source == WorkflowApprovalSource.web ? null : identity.surface,
+      senderId: senderId,
+      displayName: displayName,
+    );
     try {
       WorkflowRun? continued;
       switch (action) {

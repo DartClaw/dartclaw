@@ -8,6 +8,7 @@ import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
 import 'package:dartclaw_runtime/src/mcp/task_tools.dart';
 import 'package:dartclaw_runtime/src/mcp/wiki_write_tool.dart';
 import 'package:dartclaw_runtime/src/task/delegated_turn_provenance.dart';
+import 'package:dartclaw_runtime/src/task/review_resolvers.dart';
 import 'package:dartclaw_runtime/src/mcp/workflow_run_control_tools.dart';
 import 'package:dartclaw_runtime/src/task/workflow_run_control.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowService;
@@ -350,6 +351,8 @@ void main() {
       final control = WorkflowRunControl(
         workflows: workflows,
         isAdmin: const GovernanceConfig(adminSenders: [_admin]).isAdmin,
+        channelResolver: (channelType, senderId) =>
+            channelReviewResolver(channelType: channelType, senderId: senderId, adminSenders: const [_admin]),
         auditLogger: audit,
       );
       tools = McpProtocolHandler()

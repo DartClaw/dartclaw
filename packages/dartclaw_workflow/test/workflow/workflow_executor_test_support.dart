@@ -50,6 +50,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         executionEnvelopeOutputsKey,
         executionEnvelopeVersion;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService, WorkflowGitPortProcess;
+import 'package:dartclaw_workflow/src/workflow/workflow_gate_feedback.dart' show WorkflowGateFeedback;
 import 'package:dartclaw_core/dartclaw_core.dart' show ProjectService, WorkflowTaskService;
 import 'package:dartclaw_testing/dartclaw_testing.dart'
     show
@@ -195,6 +196,7 @@ final class WorkflowExecutorHarness {
     Duration serializeRemainingSettleTimeout = const Duration(seconds: 30),
     PlatformCapabilities? platformCapabilities,
     ExecutableLookupExecutor? executableLookupExecutor,
+    WorkflowGateFeedback? gateFeedback,
   }) {
     final effectiveDataDir = dataDir ?? tempDir.path;
     return WorkflowExecutor(
@@ -221,6 +223,7 @@ final class WorkflowExecutorHarness {
         agentExecutionRepository: wirePersistence ? agentExecutionRepository : null,
         workflowStepExecutionRepository: wirePersistence ? workflowStepExecutionRepository : null,
         executionTransactor: wirePersistence ? (executionTransactor ?? executionRepositoryTransactor) : null,
+        gateFeedback: gateFeedback,
         projectService: projectService,
         defaultWorkspaceRoot: defaultWorkspaceRoot,
         platformCapabilities: platformCapabilities,

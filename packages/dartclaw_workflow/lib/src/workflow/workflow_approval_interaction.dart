@@ -1,5 +1,7 @@
 import 'dart:math' show Random;
 
+import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolverKind;
+
 import 'workflow_run.dart' show WorkflowRun;
 
 /// Run-context key holding a run's one [WorkflowApprovalInteraction].
@@ -31,6 +33,12 @@ class WorkflowApprovalResolver {
   /// The surface the resolution came through.
   final WorkflowApprovalSource source;
 
+  /// The resolver's trust class, which the gate's feedback row records.
+  final ReviewResolverKind kind;
+
+  /// The chat channel type the click or turn came from; `null` for [WorkflowApprovalSource.web].
+  final String? channelType;
+
   /// The resolver's sender ID, in the form the inbound channel path uses.
   final String? senderId;
 
@@ -38,7 +46,7 @@ class WorkflowApprovalResolver {
   final String? displayName;
 
   /// Creates a resolver.
-  const new({required this.source, this.senderId, this.displayName});
+  const new({required this.source, required this.kind, this.channelType, this.senderId, this.displayName});
 }
 
 /// How a pending approval was settled, kept on its interaction once consumed.

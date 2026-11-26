@@ -1,7 +1,7 @@
 @Tags(['component'])
 library;
 
-import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
+import 'package:dartclaw_core/dartclaw_core.dart' show ReviewFeedbackResolution, ReviewResolverKind, RunOrigin;
 
 import 'dart:async';
 
@@ -29,13 +29,20 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         workflowExecutionSurfaceHoldKey,
         workflowRevisionContextKey,
         workflowRevisionState;
+import 'package:dartclaw_workflow/testing.dart' show InMemoryWorkflowRunRepository;
 import 'package:test/test.dart';
 
 import 'workflow_service_test_support.dart';
 
 const _post = WorkflowApprovalPost(channelType: 'slack', recipientId: 'C1', messageId: '1700.01');
-const _admin = WorkflowApprovalResolver(source: WorkflowApprovalSource.button, senderId: 'U-ADMIN', displayName: 'Ada');
-const _web = WorkflowApprovalResolver(source: WorkflowApprovalSource.web);
+const _admin = WorkflowApprovalResolver(
+  source: WorkflowApprovalSource.button,
+  kind: ReviewResolverKind.admin,
+  channelType: 'slack',
+  senderId: 'U-ADMIN',
+  displayName: 'Ada',
+);
+const _web = WorkflowApprovalResolver(source: WorkflowApprovalSource.web, kind: ReviewResolverKind.admin);
 const _gate = 'review-gate';
 
 void main() {
@@ -164,6 +171,7 @@ void main() {
     String? reviseId = 'draft',
     WorkflowRunStatus status = WorkflowRunStatus.awaitingApproval,
     WorkflowExecutionSurfaceHold? executionSurfaceHold,
+    DateTime? timeoutDeadline,
   }) => harness.insertRun(
     id: id,
     definition: definition(maxRevisions: maxRevisions, reviseId: reviseId),
@@ -175,6 +183,7 @@ void main() {
       '$_gate.approval.status': 'pending',
       '$_gate.approval.revision': revision,
       if (executionSurfaceHold != null) workflowExecutionSurfaceHoldKey: executionSurfaceHold.toJson(),
+      if (timeoutDeadline != null) '$_gate.approval.timeout_deadline': timeoutDeadline.toIso8601String(),
       'data': <String, dynamic>{'prep.status': 'accepted', '$_gate.approval.revision': revision},
       'variables': <String, dynamic>{},
     },
@@ -505,6 +514,127 @@ void main() {
       expect(prompts['draft']!.single, contains('split story 3'));
       final data = (await harness.repository.getById('run-1'))!.contextJson['data'] as Map<String, dynamic>;
       expect(data['$_gate.approval.revision'], 1, reason: 'recovery does not count the round twice');
+    });
+  });
+
+  group('gate feedback rows', () {
+    setUp(() => service = harness.feedbackService());
+
+    List<Object?> rows() => [
+      for (final row in harness.feedback.appended)
+        (
+          row.resolution,
+          row.text,
+          row.revision,
+          row.runId,
+          row.stepId,
+          row.taskId,
+          row.resolver.kind,
+          row.resolver.surface,
+        ),
+    ];
+
+    test('two change requests and an approval are three rows; the context keys keep the latest round', () async {
+      final run = await startToGate();
+      await service.requestChanges(run.id, feedback: 'Split the migration into its own story', resolver: _web);
+      await waitForGate(run.id, rounds: 2);
+      await service.requestChanges(run.id, feedback: 'Name the rollback', resolver: _web);
+      await waitForGate(run.id, rounds: 3);
+      await service.resume(run.id, resolver: _web);
+      await harness.waitForRunStatus(run.id, WorkflowRunStatus.completed);
+
+      const admin = ReviewResolverKind.admin;
+      expect(rows(), [
+        (
+          ReviewFeedbackResolution.changesRequested,
+          'Split the migration into its own story',
+          1,
+          run.id,
+          _gate,
+          null,
+          admin,
+          'web',
+        ),
+        (ReviewFeedbackResolution.changesRequested, 'Name the rollback', 2, run.id, _gate, null, admin, 'web'),
+        (ReviewFeedbackResolution.approved, '', 2, run.id, _gate, null, admin, 'web'),
+      ]);
+      final data = (await harness.repository.getById(run.id))!.contextJson['data'] as Map<String, dynamic>;
+      expect(
+        [data['$_gate.approval.status'], data['$_gate.approval.feedback'], data['$_gate.approval.revision']],
+        ['approved', 'Name the rollback', 2],
+      );
+      expect(
+        DateTime.parse(data['$_gate.approval.resolved_at'] as String).toUtc(),
+        harness.feedback.appended.last.createdAt,
+      );
+    });
+
+    test('a rejection keeps its trimmed feedback', () async {
+      await gateRun('run-1');
+
+      await service.cancel('run-1', feedback: ' Wrong scope ', resolver: _web);
+
+      expect((await harness.repository.getById('run-1'))!.status, WorkflowRunStatus.cancelled);
+      expect(rows(), [
+        (ReviewFeedbackResolution.rejected, 'Wrong scope', 0, 'run-1', _gate, null, ReviewResolverKind.admin, 'web'),
+      ]);
+    });
+
+    test(
+      'a resolution whose row cannot be written leaves the gate pending, its nonce live and its timeout armed',
+      () async {
+        await gateRun('run-1', timeoutDeadline: DateTime.now().add(const Duration(milliseconds: 800)));
+        await service.recoverIncompleteRuns();
+        final interaction = await boundInteraction('run-1');
+        final before = (await harness.repository.getById('run-1'))!.toJson();
+        harness.feedback.failAppends = true;
+
+        for (final resolve in [
+          () => service.resume('run-1', expect: expectation(interaction), resolver: _admin),
+          () => service.cancel('run-1', feedback: 'no', expect: expectation(interaction), resolver: _admin),
+          () => service.requestChanges('run-1', feedback: 'again', expect: expectation(interaction), resolver: _admin),
+        ]) {
+          await expectLater(resolve(), throwsException);
+        }
+
+        final after = (await harness.repository.getById('run-1'))!;
+        expect(after.toJson(), before);
+        expect(WorkflowApprovalInteraction.of(after)!.isResolved, isFalse);
+        expect(resolved, isEmpty);
+        expect(harness.feedback.appended, isEmpty);
+
+        await harness.waitForRunStatus('run-1', WorkflowRunStatus.cancelled);
+        final expired = (await harness.repository.getById('run-1'))!.contextJson;
+        expect(expired['$_gate.approval.status'], 'timed_out');
+        expect(harness.feedback.appended, isEmpty, reason: 'a timeout writes no row');
+      },
+    );
+
+    test('once the row can be written, the same click succeeds with exactly one row', () async {
+      await gateRun('run-1');
+      final interaction = await boundInteraction('run-1');
+      harness.feedback.failAppends = true;
+      await expectLater(service.resume('run-1', expect: expectation(interaction), resolver: _admin), throwsException);
+
+      harness.feedback.failAppends = false;
+      await service.resume('run-1', expect: expectation(interaction), resolver: _admin);
+
+      final row = harness.feedback.appended.single;
+      expect(
+        (row.resolution, row.resolver.kind, row.resolver.surface, row.resolver.id, row.resolver.displayName),
+        (ReviewFeedbackResolution.approved, ReviewResolverKind.admin, 'slack', 'U-ADMIN', 'Ada'),
+      );
+      expect(resolved, hasLength(1));
+    });
+
+    test('an update that loses to a concurrent writer appends nothing', () async {
+      await gateRun('run-1');
+      (harness.repository as InMemoryWorkflowRunRepository).failNextUpdate = true;
+
+      await expectLater(service.resume('run-1', resolver: _web), throwsStateError);
+
+      expect(harness.feedback.appended, isEmpty);
+      expect(resolved, isEmpty);
     });
   });
 }

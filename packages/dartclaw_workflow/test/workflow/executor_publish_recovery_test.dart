@@ -4,6 +4,8 @@
 @Tags(['component'])
 library;
 
+import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolverKind;
+
 import 'dart:async';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -511,7 +513,7 @@ void main() {
 
       await service.resume(
         held.id,
-        resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web),
+        resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web, kind: ReviewResolverKind.admin),
         executionSurfaceCandidate: WorkflowExecutionSurfaceHold.read(held.contextJson)!.candidate,
       );
       await waitForExecutionSurfaceStatus(h, WorkflowRunStatus.completed);
@@ -528,7 +530,7 @@ void main() {
       await service.cancel(
         held.id,
         feedback: 'no',
-        resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web),
+        resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web, kind: ReviewResolverKind.admin),
       );
 
       final cancelled = (await h.repository.getById(held.id))!;

@@ -19,6 +19,7 @@ import 'skill_prompt_builder.dart';
 import 'step_config_resolver.dart';
 import 'workflow_context.dart';
 import 'workflow_failure.dart';
+import 'workflow_gate_feedback.dart' show WorkflowGateFeedback;
 import 'workflow_git_port.dart';
 import 'workflow_template_engine.dart';
 import 'workflow_turn_adapter.dart';
@@ -137,6 +138,9 @@ final class StepExecutionContext {
   final AgentExecutionRepository? agentExecutionRepository;
   final WorkflowStepExecutionRepository? workflowStepExecutionRepository;
   final ExecutionRepositoryTransactor? executionTransactor;
+
+  /// The writer of the `system` row a policy-approved gate appends; `null` where no feedback store is kept.
+  final WorkflowGateFeedback? gateFeedback;
   final ProjectService? projectService;
   final String? defaultWorkspaceRoot;
   final String? dataDir;
@@ -176,6 +180,7 @@ final class StepExecutionContext {
     this.agentExecutionRepository,
     this.workflowStepExecutionRepository,
     this.executionTransactor,
+    this.gateFeedback,
     this.projectService,
     this.defaultWorkspaceRoot,
     this.dataDir,
@@ -219,6 +224,7 @@ final class StepExecutionContext {
       agentExecutionRepository: agentExecutionRepository,
       workflowStepExecutionRepository: workflowStepExecutionRepository,
       executionTransactor: executionTransactor,
+      gateFeedback: gateFeedback,
       projectService: projectService,
       defaultWorkspaceRoot: defaultWorkspaceRoot,
       dataDir: dataDir,
@@ -259,6 +265,7 @@ final class StepExecutionContext {
       agentExecutionRepository: agentExecutionRepository,
       workflowStepExecutionRepository: workflowStepExecutionRepository,
       executionTransactor: executionTransactor,
+      gateFeedback: gateFeedback,
       projectService: projectService,
       defaultWorkspaceRoot: defaultWorkspaceRoot,
       dataDir: dataDir,

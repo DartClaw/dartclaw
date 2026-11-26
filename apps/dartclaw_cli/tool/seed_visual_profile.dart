@@ -4,7 +4,8 @@ import 'package:args/args.dart';
 import 'package:dartclaw_cli/src/commands/config_loader.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show resolveDatabaseDsn, webReviewResolver;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart'
+    show channelReviewResolver, resolveDatabaseDsn, webReviewResolver;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:path/path.dart' as p;
 
@@ -213,12 +214,91 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
     }
   }
 
+  WorkflowDefinition builtInDefinition(String name) {
+    final sourcePath = 'workflows/$name.yaml';
+    final source = embeddedWorkflowAssets[sourcePath];
+    if (source == null) throw StateError('Visual profile workflow asset missing: $sourcePath');
+    return const WorkflowDefinitionParser().parse(source, sourcePath: sourcePath);
+  }
+
+  // Its own run rather than rows on an existing one: an existing run's fixture is skipped whole, so a database seeded
+  // before gate rounds were recorded would never gain them.
+  Future<void> insertGateRounds() async {
+    const fixture = _gateRounds;
+    if (await runs.getById(fixture.id) != null) return;
+    final definition = builtInDefinition('implement-prd');
+    final gate = definition.steps[_stepIndex(definition, fixture.gate)];
+    if (gate.taskType != WorkflowTaskType.approval) {
+      throw StateError('Visual profile requires ${gate.id} to be an approval step');
+    }
+    DateTime ago(int minutes) => timestamp.subtract(Duration(minutes: minutes));
+    final (started, changesRequested, reopened, approved, completed) = (ago(40), ago(34), ago(32), ago(31), ago(25));
+    final gateContext = <String, dynamic>{
+      '${gate.id}.status': 'accepted',
+      '${gate.id}.approval.status': 'approved',
+      '${gate.id}.approval.message': 'Review the plan before any story is implemented: plan-summary.md',
+      '${gate.id}.approval.requested_at': reopened.toIso8601String(),
+      '${gate.id}.approval.resolved_at': approved.toIso8601String(),
+      '${gate.id}.approval.feedback': fixture.changeRequest,
+      '${gate.id}.approval.revision': 1,
+      '${gate.id}.tokenCount': 0,
+    };
+    await runs.insert(
+      WorkflowRun(
+        id: fixture.id,
+        definitionName: definition.name,
+        status: WorkflowRunStatus.completed,
+        definitionJson: definition.toJson(),
+        variablesJson: fixture.variables,
+        contextJson: {
+          ...WorkflowContext(data: {'plan': 'plan-summary.md', ...gateContext}, variables: fixture.variables).toJson(),
+          ...gateContext,
+        },
+        startedAt: started,
+        updatedAt: completed,
+        completedAt: completed,
+        currentStepIndex: definition.steps.length,
+        origin: const RunOrigin(surface: 'web', starter: 'operator'),
+      ),
+    );
+    for (final (id, resolution, text, resolver, at) in [
+      (
+        fixture.changesRequestedId,
+        ReviewFeedbackResolution.changesRequested,
+        fixture.changeRequest,
+        webReviewResolver,
+        changesRequested,
+      ),
+      (
+        fixture.approvedId,
+        ReviewFeedbackResolution.approved,
+        '',
+        channelReviewResolver(channelType: 'slack', senderId: fixture.approver, adminSenders: const []),
+        approved,
+      ),
+    ]) {
+      await feedback.append(
+        ReviewFeedback(
+          id: id,
+          runId: fixture.id,
+          stepId: gate.id,
+          revision: 1,
+          resolution: resolution,
+          text: text,
+          resolver: resolver,
+          createdAt: at,
+        ),
+      );
+    }
+  }
+
   await transactor.transaction(() async {
     for (final (i, fixture) in _standaloneTasks.indexed) {
       await insertTask(fixture, timestamp.subtract(Duration(minutes: 20 - i * 3)));
     }
     await insertPushBackRound();
     await insertPromptJobRuns();
+    await insertGateRounds();
 
     for (final (i, fixture) in _workflows.indexed) {
       if (await runs.getById(fixture.id) != null) {
@@ -227,10 +307,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
         }
         continue;
       }
-      final sourcePath = 'workflows/${fixture.definition}.yaml';
-      final source = embeddedWorkflowAssets[sourcePath];
-      if (source == null) throw StateError('Visual profile workflow asset missing: $sourcePath');
-      final definition = const WorkflowDefinitionParser().parse(source, sourcePath: sourcePath);
+      final definition = builtInDefinition(fixture.definition);
       final settledAt = timestamp.subtract(Duration(minutes: 10 - i * 3));
       final run = _workflowRun(fixture, definition, settledAt);
       await runs.insert(run);
@@ -366,6 +443,18 @@ const _pushBackRound = (
   title: 'Add retry to sync',
   description: 'Retry a failed workspace sync with backoff before reporting the error.',
   comment: "Read the project's skills first",
+);
+
+/// A completed `implement-prd` run whose plan gate was sent back once from the web and then approved from Slack, with
+/// both gate rows; the approver is `channel` because the profile lists no `governance.admin_senders`.
+const _gateRounds = (
+  id: '66666666-6666-4666-8666-666666666666',
+  gate: 'plan-approval',
+  variables: {'FEATURE': 'Account recovery', 'PLAN_REVIEW': 'true'},
+  changeRequest: 'Split the migration into its own story',
+  changesRequestedId: '6c0f4a52-2d8e-4b6a-9a51-3f1d7e2b8c01',
+  approvedId: '6c0f4a52-2d8e-4b6a-9a51-3f1d7e2b8c02',
+  approver: 'U0VISUAL',
 );
 
 /// Fires of the profile's `daily-summary` and `test-job` prompt jobs, with session ids but no session directories.

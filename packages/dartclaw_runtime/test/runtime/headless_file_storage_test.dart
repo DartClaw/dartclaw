@@ -259,4 +259,64 @@ void main() {
     expect((await later.workflowService.get(run.id))?.status, WorkflowRunStatus.paused);
     await later.shutdown().timeout(const Duration(seconds: 5));
   });
+
+  test('the standalone composition keeps no feedback store, so a gate resolves without a resolver', () async {
+    final dataDir = Directory.systemTemp.createTempSync('dartclaw_headless_file_gate_');
+    addTearDown(() {
+      if (dataDir.existsSync()) dataDir.deleteSync(recursive: true);
+    });
+    final config = DartclawConfig(
+      agent: const AgentConfig(provider: 'claude'),
+      providers: const ProvidersConfig(entries: {'claude': ProviderEntry(executable: 'claude', poolSize: 1)}),
+      database: const DatabaseConfig(url: 'postgresql://127.0.0.1:1/unavailable'),
+      server: ServerConfig(dataDir: dataDir.path),
+      workflow: WorkflowConfig(workspaceDir: dataDir.path),
+    );
+    final runtime = await (await DartclawRuntime.stageHeadless(
+      config,
+      dataDir: dataDir.path,
+      harnessFactory: HarnessFactory()..register('claude', (_) => FakeAgentHarness()),
+      stderrLine: (_) {},
+      exitFn: (code) => throw StateError('Unexpected exit($code)'),
+      runWorkflowSkillsBootstrap: false,
+      runtimeCwd: dataDir.path,
+      environment: {'HOME': p.join(dataDir.path, 'home')},
+      providerAuthPreflight: FakeProviderAuthPreflight(),
+    )).completeForExecution({'claude'});
+    addTearDown(runtime.shutdown);
+    runtime.taskExecutor!.stopPolling();
+    final workflows = runtime.workflowService;
+
+    Future<WorkflowRunStatus?> status(String runId) async => (await workflows.get(runId))?.status;
+    Future<String> held(String name) async {
+      final run = await workflows.start(
+        WorkflowDefinition(
+          name: name,
+          description: 'One approval gate',
+          steps: const [
+            WorkflowStep(id: 'gate', name: 'Gate', taskType: WorkflowTaskType.approval, prompts: ['Approve?']),
+          ],
+        ),
+        const {},
+        origin: RunOrigin.unknown,
+      );
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (await status(run.id) != WorkflowRunStatus.awaitingApproval && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      return run.id;
+    }
+
+    final approved = await held('approved-gate');
+    final rejected = await held('rejected-gate');
+    await workflows.resume(approved);
+    await workflows.cancel(rejected, feedback: 'Wrong scope');
+
+    expect(await status(rejected), WorkflowRunStatus.cancelled);
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (await status(approved) != WorkflowRunStatus.completed && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(await status(approved), WorkflowRunStatus.completed);
+  });
 }

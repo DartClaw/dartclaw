@@ -12,7 +12,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'dart:async';
 
 import 'package:dartclaw_core/dartclaw_core.dart' show EventBus, KvService, MessageService, RunOrigin;
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService, channelReviewResolver;
 import 'package:dartclaw_runtime/src/task/workflow_run_control.dart' show WorkflowRunControl;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
@@ -220,5 +220,7 @@ WorkflowRunControl testRunControl(
 }) => WorkflowRunControl(
   workflows: workflows,
   isAdmin: isAdmin ?? (_) => true,
+  channelResolver: (channelType, senderId) =>
+      channelReviewResolver(channelType: channelType, senderId: senderId, adminSenders: const []),
   auditLogger: auditLogger ?? GuardAuditLogger(),
 );

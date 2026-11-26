@@ -4,6 +4,7 @@
 @Tags(['component'])
 library;
 
+import 'package:dartclaw_core/dartclaw_core.dart' show ReviewFeedbackResolution, ReviewResolverKind, RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'dart:async';
@@ -12,12 +13,15 @@ import 'package:fake_async/fake_async.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:dartclaw_workflow/src/workflow/approval_step_runner.dart'
     show ApprovalStepDependencies, executeApprovalStep;
+import 'package:dartclaw_workflow/src/workflow/workflow_gate_feedback.dart' show WorkflowGateFeedback;
 import 'package:dartclaw_workflow/src/workflow/workflow_template_engine.dart' show WorkflowTemplateEngine;
 import 'package:test/test.dart';
 
+import 'package:dartclaw_testing/dartclaw_testing.dart' show RecordingReviewFeedbackRepository;
 import 'package:dartclaw_workflow/testing.dart';
 
 import 'workflow_executor_test_support.dart';
+import 'workflow_service_test_support.dart' show WorkflowServiceTestHarness;
 
 void main() {
   final h = WorkflowExecutorHarness();
@@ -338,6 +342,7 @@ void main() {
       final run = h.makeRun(definition);
       final context = WorkflowContext();
       final timers = <String, Timer>{};
+      final feedback = RecordingReviewFeedbackRepository();
 
       WorkflowRunStatus? cancelledStatus;
       String? cancelReason;
@@ -364,6 +369,7 @@ void main() {
                 await repository.update(cancelled);
               },
               approvalTimers: timers,
+              gateFeedback: WorkflowGateFeedback(feedback, h.executionRepositoryTransactor),
             ),
           ),
         );
@@ -389,6 +395,7 @@ void main() {
       expect(pausedRun?.contextJson['gate.approval.timeout_deadline'], isNotNull);
       expect(cancelledStatus, equals(WorkflowRunStatus.cancelled));
       expect(cancelReason, equals('timeout'));
+      expect(feedback.appended, isEmpty, reason: 'a timeout writes no feedback row');
     });
 
     test('approval timeout runs workflow git cleanup', () async {
@@ -501,6 +508,64 @@ void main() {
         expect(seen?.contextJson['_approval.pending.stepId'], isNull);
         expect(order, ['requested']);
       });
+    });
+  });
+
+  group('gate feedback rows', () {
+    WorkflowDefinition gateOnly() => h.makeDefinition(
+      steps: [
+        const WorkflowStep(id: 'gate', name: 'Gate', taskType: WorkflowTaskType.approval, prompts: ['Approve?']),
+      ],
+    );
+
+    test('auto approval hands one system row with empty text; auto-on-stall pauses with none', () async {
+      final feedback = RecordingReviewFeedbackRepository();
+      final executor = h.makeExecutor(gateFeedback: WorkflowGateFeedback(feedback, h.executionRepositoryTransactor));
+      final definition = gateOnly();
+      for (final (id, policy) in [('run-auto', 'auto'), ('run-stall', 'auto-on-stall')]) {
+        final run = h.makeRun(definition).copyWith(id: id, contextJson: {'_workflow.approvals': policy});
+        await h.repository.insert(run);
+        await executor.execute(run, definition, WorkflowContext(data: {'_workflow.approvals': policy}));
+      }
+
+      expect((await h.repository.getById('run-auto'))?.status, WorkflowRunStatus.completed);
+      expect((await h.repository.getById('run-stall'))?.status, WorkflowRunStatus.awaitingApproval);
+      final row = feedback.appended.single;
+      expect(
+        (row.runId, row.stepId, row.taskId, row.resolution, row.text, row.resolver.kind, row.resolver.surface),
+        ('run-auto', 'gate', null, ReviewFeedbackResolution.approved, '', ReviewResolverKind.system, 'system'),
+      );
+      expect(row.resolver.id, isNull);
+    });
+
+    test('an auto approval whose row cannot be written fails the run unapproved, and retry records it once', () async {
+      final service = WorkflowServiceTestHarness();
+      await service.setUp();
+      final workflows = service.feedbackService();
+      addTearDown(() => service.tearDown(currentService: workflows));
+      service.feedback.failAppends = true;
+
+      final run = await workflows.start(
+        gateOnly(),
+        const {},
+        origin: RunOrigin.unknown,
+        approvals: WorkflowApprovalPolicy.auto,
+      );
+      await service.waitForRunStatus(run.id, WorkflowRunStatus.failed);
+
+      final failed = (await workflows.get(run.id))!;
+      expect(failed.errorMessage, startsWith('Unexpected executor error'));
+      expect(failed.currentStepIndex, 0);
+      expect(failed.contextJson['gate.approval.status'], isNot('approved'));
+      expect(service.feedback.appended, isEmpty);
+
+      service.feedback.failAppends = false;
+      await workflows.retry(run.id);
+      await service.waitForRunStatus(run.id, WorkflowRunStatus.completed);
+
+      expect(service.feedback.appended.map((row) => (row.runId, row.resolution, row.resolver.kind)), [
+        (run.id, ReviewFeedbackResolution.approved, ReviewResolverKind.system),
+      ]);
     });
   });
 }

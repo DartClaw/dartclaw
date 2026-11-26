@@ -19,6 +19,8 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         TaskArtifact,
         TaskStatus,
         TaskStatusChangedEvent,
+        WorkflowApprovalInteraction,
+        WorkflowApprovalPost,
         WorkflowApprovalResolvedEvent,
         WorkflowDefinition,
         WorkflowExecutionCursor,
@@ -1595,6 +1597,93 @@ void main() {
         status: 'cancelled',
         preserveWorktrees: false,
       ));
+    });
+
+    test('an approval deadline that expires during recovery writes no feedback row', () async {
+      workflowService = harness.feedbackService();
+      await insertApprovalPausedRun(
+        runId: 'run-expired-approval',
+        timeoutDeadline: DateTime.now().subtract(const Duration(seconds: 1)),
+      );
+
+      await workflowService.recoverIncompleteRuns();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect((await workflowService.get('run-expired-approval'))?.status, WorkflowRunStatus.cancelled);
+      expect(harness.feedback.appended, isEmpty);
+    });
+
+    group('gate resolutions and the feedback store', () {
+      /// A run held at `gate`, which revises `draft`, as the executor leaves it.
+      Future<WorkflowRun> holdAtRevisableGate(String runId, {DateTime? timeoutDeadline}) => insertRun(
+        id: runId,
+        status: WorkflowRunStatus.awaitingApproval,
+        currentStepIndex: 2,
+        definition: makeDefinition(
+          steps: [
+            const WorkflowStep(id: 'draft', name: 'Draft', prompts: ['Draft it']),
+            const WorkflowStep(
+              id: 'gate',
+              name: 'Gate',
+              taskType: WorkflowTaskType.approval,
+              prompts: ['Approve?'],
+              revise: 'draft',
+            ),
+          ],
+        ),
+        contextJson: {
+          '_approval.pending.stepId': 'gate',
+          '_approval.pending.stepIndex': 1,
+          'gate.approval.status': 'pending',
+          if (timeoutDeadline != null) 'gate.approval.timeout_deadline': timeoutDeadline.toIso8601String(),
+          'data': <String, dynamic>{'gate.approval.revision': 0},
+          'variables': <String, dynamic>{},
+        },
+        writeContextFile: true,
+      );
+
+      test('without a store, approve, reject and request changes need no resolver and resolve as before', () async {
+        autoCompleteNewTasks();
+        for (final id in ['approve', 'reject', 'revise']) {
+          await holdAtRevisableGate(id);
+        }
+
+        final approved = await workflowService.resume('approve');
+        await workflowService.cancel('reject', feedback: 'Wrong scope');
+        final revised = await workflowService.requestChanges('revise', feedback: 'Add a test');
+
+        expect(approved.status, WorkflowRunStatus.running);
+        expect((await workflowService.get('reject'))?.status, WorkflowRunStatus.cancelled);
+        expect(revised.currentStepIndex, 0);
+        expect(harness.feedback.appended, isEmpty);
+      });
+
+      test('with a store, a resolution handed no resolver is refused before any write', () async {
+        workflowService = harness.feedbackService();
+        final resolvedEvents = <WorkflowApprovalResolvedEvent>[];
+        eventBus.on<WorkflowApprovalResolvedEvent>().listen(resolvedEvents.add);
+        await holdAtRevisableGate('run-1', timeoutDeadline: DateTime.now().add(const Duration(milliseconds: 600)));
+        await workflowService.recoverIncompleteRuns();
+        final interaction = (await workflowService.issueApprovalInteraction('run-1', 'gate'))!;
+        await workflowService.bindApprovalPost(
+          'run-1',
+          nonce: interaction.nonce,
+          post: const WorkflowApprovalPost(channelType: 'slack', recipientId: 'C1', messageId: '1700.01'),
+        );
+        final before = (await workflowService.get('run-1'))!.toJson();
+
+        await expectLater(workflowService.resume('run-1'), throwsStateError);
+        await expectLater(workflowService.cancel('run-1', feedback: 'Wrong scope'), throwsStateError);
+        await expectLater(workflowService.requestChanges('run-1', feedback: 'Add a test'), throwsStateError);
+
+        final after = (await workflowService.get('run-1'))!;
+        expect(after.toJson(), before);
+        expect(WorkflowApprovalInteraction.of(after)!.isResolved, isFalse);
+        expect(resolvedEvents, isEmpty);
+        expect(harness.feedback.appended, isEmpty);
+        await harness.waitForRunStatus('run-1', WorkflowRunStatus.cancelled);
+        expect((await workflowService.get('run-1'))?.contextJson['gate.approval.status'], 'timed_out');
+      });
     });
 
     test('cancel() on non-approval run ignores feedback and does not fire WorkflowApprovalResolvedEvent', () async {

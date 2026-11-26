@@ -398,6 +398,8 @@ agent:
         workflowRunControl: WorkflowRunControl(
           workflows: workflows,
           isAdmin: (_) => true,
+          channelResolver: (channelType, senderId) =>
+              channelReviewResolver(channelType: channelType, senderId: senderId, adminSenders: const []),
           auditLogger: RecordingGuardAuditLogger(),
         ),
       ),

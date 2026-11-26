@@ -105,6 +105,7 @@ const schemaPresetValues = [
   gatingFindingsCountPreset,
   findingsCountPreset,
   reviewReportPathPreset,
+  improvementProposalsPreset,
 ];
 
 /// Built-in schema presets indexed by their declared names.
@@ -234,4 +235,65 @@ const reviewReportPathPreset = SchemaPreset(
   defaultResolver: FileSystemOutput(pathPattern: '**/*.md', listMode: false),
   schema: {'type': 'string'},
   description: 'Path to the review report file written by the invoking review skill. The form is dictated by the skill contract: absolute when the skill writes via --output-dir outside the project root; otherwise project-root-relative. Aggregate-reviews joins relative values under the active workspace root.',
+);
+
+/// Proposals the host reads at run completion: a step declaring this preset binds read-only to the workflow project,
+/// and the run hands its value to the host's improvement intake. Consumed by the host like [verdictPreset], so it is a
+/// preset rather than an inline schema.
+const improvementProposalsPreset = SchemaPreset(
+  name: 'improvement_proposals',
+  format: OutputFormat.json,
+  defaultResolver: InlineOutput(schemaKey: 'improvement_proposals'),
+  schema: {
+    'type': 'object',
+    'additionalProperties': false,
+    'required': ['proposals'],
+    'properties': {
+      'proposals': {
+        'type': 'array',
+        'description':
+            'One entry per recurring pattern found, including patterns cited by fewer than 3 runs. Empty '
+            'when none recurs.',
+        'items': {
+          'type': 'object',
+          'additionalProperties': false,
+          'required': ['pattern', 'problem', 'fix', 'target', 'cited_run_ids'],
+          'properties': {
+            'pattern': {
+              'type': 'string',
+              'description': 'Short name of the recurring mistake, worded the same each time it recurs.',
+            },
+            'problem': {'type': 'string', 'description': 'What goes wrong, and how the cited runs show it.'},
+            'fix': {'type': 'string', 'description': 'The change to the target that would prevent it.'},
+            'target': {
+              'type': 'object',
+              'additionalProperties': false,
+              'required': ['kind', 'value'],
+              'description': 'Where the fix belongs.',
+              'properties': {
+                'kind': {
+                  'type': 'string',
+                  'enum': ['project_file', 'andthen_skill'],
+                  'description': 'project_file for a file in the project; andthen_skill for an installed skill.',
+                },
+                'value': {
+                  'type': 'string',
+                  'description': 'The project-relative POSIX path, or the skill name such as andthen:plan.',
+                },
+              },
+            },
+            'cited_run_ids': {
+              'type': 'array',
+              'description': 'Ids of the runs showing the pattern, exactly as the signals tool returned them.',
+              'items': {'type': 'string'},
+            },
+            'content': {
+              'type': 'string',
+              'description': 'The full new content of the target file. Required for project_file, absent otherwise.',
+            },
+          },
+        },
+      },
+    },
+  },
 );

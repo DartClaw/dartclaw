@@ -73,3 +73,12 @@ export 'src/improvement/improvement_intake.dart'
         ProposalRefusal,
         ProposalRefused;
 export 'src/improvement/improvement_signal_reader.dart' show ImprovementSignalBatch, ImprovementSignalReader;
+export 'src/improvement/improvement_publisher.dart'
+    show
+        ImprovementBranchPublish,
+        ImprovementDraftReason,
+        ImprovementPublication,
+        ImprovementPublish,
+        ImprovementPublisher;
+export 'src/improvement/improvement_run_completion.dart' show ImprovementRunCompletion;
+export 'src/improvement/improvement_start_guard.dart' show ImprovementStartGuard;

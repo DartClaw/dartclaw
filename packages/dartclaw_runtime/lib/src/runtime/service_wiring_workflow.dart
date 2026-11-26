@@ -58,7 +58,9 @@ WorkflowTurnAdapter _buildWorkflowTurnAdapter(
 
   return WorkflowTurnAdapter(
     workflowWorkspaceDir: config.workflow.workspaceDir ?? p.join(ctx.dataDir, 'workflow-workspace'),
+    recordImprovementProposals: ImprovementWiring.of(storage).recorder(project, task, prCreator, localFallbackDir),
     resolveStartContext: (definition, variables, {projectId, allowDirtyLocalPath = false}) async {
+      await ImprovementWiring.of(storage).startGuard.check(definition, variables, projectId: projectId);
       final declaresProject = definition.variables.containsKey('PROJECT');
       final declaresBranch = definition.variables.containsKey('BRANCH');
 

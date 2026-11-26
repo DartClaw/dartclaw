@@ -44,7 +44,7 @@ Create a missing document and its entry from `project-document-templates.md`, el
 - **Testing Strategy** – `dev/guidelines/TESTING-STRATEGY.md`: four-layer pyramid, async patterns, coverage, shared fakes, anti-patterns. Read before authoring tests.
 - **User Guide** – `docs/guide/`, `docs/sdk/`. Read the relevant guide before changing user-facing behavior, config keys, CLI, channels, web UI, or the SDK (e.g. `configuration.md` covers `providers.*`, `workflows-reference.md` workflow YAML fields).
 - **Changelog** – `CHANGELOG.md`. Add an entry for every user-facing change.
-- **Built-in Workflows** – `dev/tools/dartclaw-workflows/README.md`: the shipped `implement-story`, `implement-prd`, and `code-review` workflows, and `run.sh`, which runs them on this checkout. Read before running one.
+- **Built-in Workflows** – `dev/tools/dartclaw-workflows/README.md`: the shipped `implement-story`, `implement-prd`, `code-review`, and serve-only `propose-improvements` workflows, and `run.sh`, which runs the first three on this checkout. Read before running one.
 - **Agent Temp** – `.agent_temp/`: scratch for reviews, research, and QA; never ship from it.
 
 ## Rules and Guardrails

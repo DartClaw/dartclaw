@@ -70,6 +70,7 @@ void main() {
       expect(schemaPresets.containsKey('gating_findings_count'), true);
       expect(schemaPresets.containsKey('findings_count'), true);
       expect(schemaPresets.containsKey('review_report_path'), true);
+      expect(schemaPresets.containsKey('improvement_proposals'), true);
       for (final name in const [
         'fis_path',
         'detected_fis_path',
@@ -96,6 +97,7 @@ void main() {
         'gating_findings_count': OutputFormat.json,
         'findings_count': OutputFormat.json,
         'review_report_path': OutputFormat.path,
+        'improvement_proposals': OutputFormat.json,
       };
 
       expect(schemaPresets.keys, containsAll(expected.keys));
@@ -493,6 +495,49 @@ void main() {
       final props = itemSchema['properties'] as Map;
       expect(props.containsKey('dependencies'), isTrue);
       expect(props['dependencies'], isA<Map<Object?, Object?>>());
+    });
+  });
+
+  group('improvementProposalsPreset', () {
+    const validator = SchemaValidator();
+    final schema = improvementProposalsPreset.schema;
+    Map<String, Object?> proposal({Object? target = const {'kind': 'project_file', 'value': 'workflows/a.yaml'}}) => {
+      'pattern': 'skills not read first',
+      'problem': 'Edits start before the skills are read.',
+      'fix': 'Read the skills first.',
+      'target': ?target,
+      'cited_run_ids': ['a', 'w', 'b'],
+      'content': 'name: a\n',
+    };
+
+    test('validates a well-formed proposal list and an empty one', () {
+      expect(
+        validator.validate({
+          'proposals': [
+            proposal(),
+            proposal(target: {'kind': 'andthen_skill', 'value': 'andthen:exec-plan'})..remove('content'),
+          ],
+        }, schema),
+        isEmpty,
+      );
+      expect(validator.validate({'proposals': <Object?>[]}, schema), isEmpty);
+    });
+
+    test('rejects a proposal with no target, and an unknown target kind', () {
+      expect(
+        validator.validate({
+          'proposals': [proposal(target: null)],
+        }, schema),
+        isNotEmpty,
+      );
+      expect(
+        validator.validate({
+          'proposals': [
+            proposal(target: {'kind': 'repo_file', 'value': 'a'}),
+          ],
+        }, schema),
+        isNotEmpty,
+      );
     });
   });
 

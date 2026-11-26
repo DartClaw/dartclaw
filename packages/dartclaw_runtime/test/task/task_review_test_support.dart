@@ -101,7 +101,9 @@ class FakePrCreator extends PrCreator {
   new({required this.result});
 
   final PrCreationResult result;
-  int callCount = 0;
+  final calls = <({String branch, WorkflowPullRequest? pullRequest})>[];
+
+  int get callCount => calls.length;
 
   @override
   Future<PrCreationResult> create({
@@ -111,7 +113,7 @@ class FakePrCreator extends PrCreator {
     String? notes,
     WorkflowPullRequest? pullRequest,
   }) async {
-    callCount++;
+    calls.add((branch: branch, pullRequest: pullRequest));
     return result;
   }
 }

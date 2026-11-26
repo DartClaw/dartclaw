@@ -40,8 +40,8 @@ void main() {
       final executionRepository = DatabaseAgentExecutionRepository(backend);
       final tasks = await taskRepository.list();
       final allRuns = await runRepository.list();
-      // The gate-rounds run has no step tasks; it is checked on its own below.
-      final runs = allRuns.where((run) => run.id != _gateRunId).toList();
+      // The gate-rounds and proposer runs have no step tasks; each is checked on its own below.
+      final runs = allRuns.where((run) => run.id != _gateRunId && run.id != visualImprovementProposerRunId).toList();
       final tasksById = {for (final task in tasks) task.id: task};
 
       expect(
@@ -354,6 +354,12 @@ void main() {
           ),
         ],
       );
+      final proposer = allRuns.singleWhere((run) => run.id == visualImprovementProposerRunId);
+      expect(proposer.definitionName, 'propose-improvements');
+      expect(proposer.status, WorkflowRunStatus.completed);
+      expect(proposer.variablesJson, {'PROJECT': 'visual-demo'});
+      expect(proposer.contextJson.containsKey('_improvement'), isFalse);
+      expect(proposals.map((proposal) => proposal.runId), everyElement(proposer.id));
       expect(Uri.parse(proposals[1].url!).host, 'github.com');
       expect(proposals[1].stateRefreshedAt, isNotNull);
       final seededRunIds = {
@@ -541,6 +547,7 @@ void main() {
       // Back to what 0.28.1 left: its fixtures, no push-back round or gate-rounds run, no turns or task events, no
       // review_feedback or prompt_job_runs table, no improvement tables.
       await backend.execute('DELETE FROM workflow_runs WHERE id = ?', [_gateRunId]);
+      await backend.execute('DELETE FROM workflow_runs WHERE id = ?', [visualImprovementProposerRunId]);
       await backend.execute('DELETE FROM task_events');
       await backend.execute('DELETE FROM turns');
       await backend.execute('DELETE FROM tasks WHERE id = ?', [_pushBackTaskId]);
@@ -587,6 +594,13 @@ void main() {
           'daily-summary',
         ], reason: 'seeding $seeding');
         expect(promptJobRuns.map((run) => run.id).toSet(), hasLength(3), reason: 'seeding $seeding');
+        expect(
+          (await DatabaseWorkflowRunRepository(
+            backend,
+          ).list()).where((run) => run.id == visualImprovementProposerRunId),
+          hasLength(1),
+          reason: 'seeding $seeding',
+        );
         final proposals = await ImprovementProposalRepository(backend).listProposals();
         expect(proposals.map((proposal) => proposal.state), [
           ImprovementProposalState.open,

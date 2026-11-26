@@ -31,12 +31,13 @@ Skill preflight checks the effective provider environment before dispatch. Codex
 
 ## DartClaw-Native Skills
 
-Four skills are owned by DartClaw and keep their exact installed names:
+Five skills are owned by DartClaw and keep their exact installed names:
 
 - `dartclaw-discover-andthen-spec`
 - `dartclaw-discover-andthen-plan`
 - `dartclaw-validate-workflow`
 - `dartclaw-merge-resolve`
+- `dartclaw-propose-improvements`
 
 At `dartclaw serve` startup, and before `dartclaw workflow run --standalone`, DartClaw copies those bundled skills into:
 

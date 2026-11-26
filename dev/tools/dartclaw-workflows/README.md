@@ -1,18 +1,19 @@
 # DartClaw Maintainer Workflows
 
-Run the built-in `implement-story`, `implement-prd`, and `code-review` workflows directly against this `dartclaw-public` checkout.
+Run the built-in `implement-story`, `implement-prd`, and `code-review` workflows directly against this `dartclaw-public` checkout. The fourth built-in, `propose-improvements`, is serve-only.
 
 This is maintainer tooling, not an end-user example profile. It is for day-to-day DartClaw development when you want DartClaw to implement public-repo specs and plans without launching it from the private testing profile. Workflows run **server-less** via the standalone CLI path, operating on this checkout (the cwd repo) and keeping runtime state under `.dartclaw/` (config committed, execution files and worktrees gitignored). AndThen skills are resolved from your existing per-provider AndThen install (ADR-040) — this profile does not clone or cache AndThen.
 
 ## What you can run
 
-Three built-in workflows ship in `packages/dartclaw_workflow/lib/src/workflow/definitions/`:
+Four built-in workflows ship in `packages/dartclaw_workflow/lib/src/workflow/definitions/`:
 
 | Workflow | Required variable | Purpose |
 |----------|-------------------|---------|
 | `implement-story` | `FEATURE` | Single-feature pipeline. `FEATURE` accepts an inline description or a path to an existing FIS; an existing written source that is not a FIS is rejected with a pointer to `implement-prd`. `andthen:plan` authors a FIS for inline descriptions. |
 | `implement-prd` | `FEATURE` | Multi-story milestone pipeline. Requires an existing PRD. `dartclaw-discover-andthen-plan` emits flat `prd`, optional `plan`, and optional `story_specs`; `andthen:plan` authors missing plan/spec artifacts. |
 | `code-review` | `TARGET` | Single-methodology review of a PR / branch / module + bounded remediation loop. |
+| `propose-improvements` | `PROJECT` | **Serve-only**: needs the hosted PostgreSQL proposal store, so this server-less profile cannot run it (`--standalone` refuses it). Proposes one pull request or draft per recurring review correction; see `docs/guide/workflows.md` § Improvement Proposals. |
 
 Four custom **inline** variants ship in `.dartclaw/workflows/custom/`:
 
@@ -33,7 +34,7 @@ The `story.sh` / `plan.sh` / `review.sh` / `multi-review.sh` convenience scripts
 
 After updating from an older checkout that provisioned the pre-rename discovery skill directories, start the workflow profile normally. `SkillProvisioner.ensureCacheCurrent` removes stale discovery skill directories from the profile data dir and reprovisions the renamed `dartclaw-discover-andthen-*` skills on the next workflow start.
 
-For the conceptual overview (what these pipelines do, the `dartclaw-*` vs `andthen:*` skill-namespace distinction, and the cross-repo spec lifecycle), see the root `AGENTS.md` § Built-in DartClaw Workflows.
+For the conceptual overview (what these pipelines do and the `dartclaw-*` vs `andthen:*` skill-namespace distinction), see `docs/guide/workflows.md` § Built-In Workflows as Worked Examples; the cross-repo spec lifecycle is `dev/state/SPEC-LIFECYCLE.md`.
 
 ## Setup
 

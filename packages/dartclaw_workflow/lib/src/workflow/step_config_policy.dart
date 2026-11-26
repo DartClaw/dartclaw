@@ -1,6 +1,7 @@
 import 'workflow_definition.dart'
     show OutputConfig, OutputFormat, WorkflowDefinition, WorkflowGitStrategy, WorkflowStep, WorkflowTaskType;
 
+import 'schema_presets.dart' show improvementProposalsPreset;
 import 'step_config_resolver.dart';
 import 'workflow_context.dart';
 import 'workflow_template_engine.dart';
@@ -78,10 +79,16 @@ bool stepIsReadOnly(WorkflowStep step, ResolvedStepConfig resolved) {
 bool stepEmitsArtifactPath(WorkflowStep step, {Map<String, OutputConfig>? effectiveOutputs}) =>
     (effectiveOutputs ?? step.outputs)?.values.any((config) => config.format == OutputFormat.path) ?? false;
 
+/// Returns true when a declared output is the `improvement_proposals` preset.
+bool stepEmitsImprovementProposals(WorkflowStep step, {Map<String, OutputConfig>? effectiveOutputs}) =>
+    (effectiveOutputs ?? step.outputs)?.values.any((config) => config.presetName == improvementProposalsPreset.name) ??
+    false;
+
 /// Returns true when a workflow task should bind to a project checkout.
 ///
 /// Binding flows from explicit project-affecting step config: map scope,
-/// artifact-path outputs, mutating `allowedTools`, or a neutral agent step.
+/// artifact-path outputs, `improvement_proposals` outputs (the step reads the
+/// files it proposes to rewrite), mutating `allowedTools`, or a neutral agent step.
 /// Retired inputs such as `project_index` do not trigger binding.
 bool shouldBindWorkflowProject(
   WorkflowDefinition definition,
@@ -100,6 +107,7 @@ bool _stepNeedsProjectAccess(
   Map<String, OutputConfig>? effectiveOutputs,
 }) {
   if (stepEmitsArtifactPath(step, effectiveOutputs: effectiveOutputs)) return true;
+  if (stepEmitsImprovementProposals(step, effectiveOutputs: effectiveOutputs)) return true;
   final allowedTools = resolved.allowedTools;
   if (allowedTools != null) {
     return _allowsProjectMutation(allowedTools);

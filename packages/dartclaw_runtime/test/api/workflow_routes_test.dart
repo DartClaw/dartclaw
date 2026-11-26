@@ -503,6 +503,28 @@ void main() {
       expect(body['childTaskIds'], isA<List<dynamic>>());
     });
 
+    test('carries a completed improvement run\'s report under contextJson._improvement', () async {
+      const report = {
+        'repeated': false,
+        'raised': [
+          {'proposal_id': 'p1', 'published': 'patch_draft', 'draft_reason': 'held_path'},
+        ],
+        'held_back': [
+          {'pattern': 'flaky retries', 'count': 2},
+        ],
+        'duplicates': <Object?>[],
+        'refused': [
+          {'index': 3, 'reason': 'path_not_allowed', 'detail': 'lib/main.dart'},
+        ],
+      };
+      workflows.getResult = _makeRun(status: WorkflowRunStatus.completed, contextJson: const {'_improvement': report});
+
+      final response = await handler(Request('GET', Uri.parse('http://localhost/api/workflows/runs/run-001')));
+
+      expect(response.statusCode, 200);
+      expect((decodeObject(await response.readAsString())['contextJson'] as Map)['_improvement'], report);
+    });
+
     test('returns 404 for non-existent run', () async {
       workflows.getResult = null;
 

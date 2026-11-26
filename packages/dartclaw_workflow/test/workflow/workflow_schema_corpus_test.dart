@@ -20,9 +20,9 @@ void main() {
   final checker = WorkflowSchemaChecker(schema);
   final definitions = Map<String, Object?>.from(schema[r'$defs']! as Map);
 
-  test('all seven maintained workflows validate against the emitted schema', () {
+  test('all eight maintained workflows validate against the emitted schema', () {
     final paths = [
-      for (final name in ['implement-prd', 'implement-story', 'code-review'])
+      for (final name in ['implement-prd', 'implement-story', 'code-review', 'propose-improvements'])
         p.join(root, 'packages', 'dartclaw_workflow', 'lib', 'src', 'workflow', 'definitions', '$name.yaml'),
       for (final name in [
         'implement-prd-inline',

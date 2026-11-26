@@ -41,10 +41,10 @@ void main() {
     }
   });
 
-  test('materializes three workflow yaml files into an empty workspace and skips them on the second run', () async {
+  test('materializes four workflow yaml files into an empty workspace and skips them on the second run', () async {
     final copied = await WorkflowMaterializer.materialize(dataDir: tempDir.path, sourceDir: _workflowDefinitionsDir);
 
-    expect(copied, 3);
+    expect(copied, 4);
 
     final targetDir = Directory(p.join(tempDir.path, 'workflows', 'built-in'));
     expect(targetDir.existsSync(), isTrue);
@@ -56,7 +56,10 @@ void main() {
             .map((file) => p.basename(file.path))
             .toList()
           ..sort();
-    expect(names, equals(['code-review.yaml', 'implement-prd.yaml', 'implement-story.yaml']));
+    expect(
+      names,
+      equals(['code-review.yaml', 'implement-prd.yaml', 'implement-story.yaml', 'propose-improvements.yaml']),
+    );
 
     final copiedAgain = await WorkflowMaterializer.materialize(
       dataDir: tempDir.path,
@@ -71,7 +74,7 @@ void main() {
       candidateRootsForTesting: [p.join(tempDir.path, 'no-checkout')],
     );
 
-    expect(copied, 3);
+    expect(copied, 4);
     for (final entry in embeddedWorkflowAssets.entries.where((entry) => entry.key.startsWith('workflows/'))) {
       final target = File(p.join(WorkflowMaterializer.builtInDir(tempDir.path), p.basename(entry.key)));
       expect(target.readAsStringSync(), entry.value, reason: entry.key);
@@ -86,7 +89,7 @@ void main() {
 
     final copied = await WorkflowMaterializer.materialize(dataDir: tempDir.path, sourceDir: _workflowDefinitionsDir);
 
-    expect(copied, 2);
+    expect(copied, 3);
     expect(existingFile.readAsStringSync(), 'name: code-review\ndescription: local override\n');
   });
 

@@ -1,0 +1,43 @@
+name: propose-improvements
+description: >-
+  Turn a project's recurring review corrections and failures into one
+  reviewable proposal per pattern: a pull request on the project, or an issue
+  draft for an AndThen skill. Propose-only: the host writes every branch, pull
+  request and draft at run completion.
+variables:
+  PROJECT:
+    required: true
+    description: Project whose improvement signals are read and whose files are proposed
+  SINCE:
+    required: false
+    description: >-
+      ISO-8601 time the signal window starts after. Leave blank to start after
+      the project's last completed improvement run.
+  UNTIL:
+    required: false
+    description: ISO-8601 time the signal window ends at. Leave blank to end now.
+
+project: "{{PROJECT}}"
+
+gitStrategy:
+  integrationBranch: false
+  worktree: inline
+  publish:
+    enabled: false
+
+stepDefaults:
+  - match: "*"
+    provider: "@planner"
+    model: "@planner"
+
+steps:
+  # Read the trusted signals through the host's fixed read path and propose one
+  # fix per recurring pattern. No write tool: the host decides which proposals
+  # stand and publishes them itself when the run completes.
+  - id: propose
+    name: Propose Improvements
+    skill: dartclaw-propose-improvements
+    allowedTools: [file_read, improvement_signals]
+    prompt: "Propose improvements for project {{PROJECT}}."
+    outputs:
+      proposals: improvement_proposals

@@ -75,8 +75,13 @@ steps:
       expect(reparsed.stepDefaults!.single.turnTimeoutSeconds, 5400);
     });
 
-    test('round-trips the three built-in workflows through emitYaml → parser', () async {
-      for (final name in ['implement-prd.yaml', 'implement-story.yaml', 'code-review.yaml']) {
+    test('round-trips the four built-in workflows through emitYaml → parser', () async {
+      for (final name in [
+        'implement-prd.yaml',
+        'implement-story.yaml',
+        'code-review.yaml',
+        'propose-improvements.yaml',
+      ]) {
         final def = await parser.parseFile(builtInWorkflowPath(name));
         final resolved = resolver.resolve(def);
         final yaml = resolver.emitYaml(resolved);

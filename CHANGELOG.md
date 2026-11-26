@@ -14,6 +14,9 @@ loader *currently* tolerates is a live inventory, not history, and lives in *Dep
 
 ---
 
+## [0.29.0] - 2026-11-26
+
+
 ## [0.28.2] - 2026-11-20
 
 ### Changed

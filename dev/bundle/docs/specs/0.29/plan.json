@@ -350,9 +350,10 @@
         "S06",
         "S08"
       ],
-      "status": "in-progress",
+      "status": "done",
       "fis": "s09-run-metrics-page.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08"],
+      "verified": {"at": "2026-11-26T17:33Z", "summary": "dart test run_metrics_view_test.dart run_metrics_page_test.dart system_pages_test.dart helpers_test.dart -> exit=0, +45: All tests passed!; run_metrics_page_postgres_live_test.dart (postgres:14, -t integration --run-skipped) -> exit=0, +2: All tests passed!; mise check -> exit=0, PASS summary: 18/18 checks passed., +30: All tests passed!"},
       "scope": "The Runs page gets a Metrics tab that shows S08's per-run rows and totals for a chosen time range, project and kind: three metric cards, each with its total, its per-run figure, its one-line definition always visible and its excluded count, and a table of runs with n/a and \"not reported\" cells and a totals row, linking each run to its detail page. It has an empty-range state and pages on the server. Built to the wireframe and the design system. Impact – schema: none; packages: `dartclaw_runtime` (page, template); docs: the user guide's web UI page, wireframe deviations if any, CHANGELOG.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.29/prd.md#fr2-run-outcome-metrics",

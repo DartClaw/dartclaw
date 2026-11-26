@@ -33,6 +33,44 @@ String runsHref({RunStatusBucket? status, bool background = false, int page = 1}
 /// What the page around the list offers: the New task dialog and the Workflows page.
 typedef RunsPageActions = ({bool newTask, bool runWorkflow});
 
+/// A view of the Runs page, each a tab of its bar.
+enum RunsTab {
+  list('List', '/runs'),
+  metrics('Metrics', '/runs/metrics');
+
+  final String label;
+  final String href;
+
+  new(this.label, this.href);
+}
+
+const _newTaskButton =
+    '<button class="btn btn-primary" type="button" hx-get="/tasks/new" '
+    'hx-target="#new-task-dialog-host" hx-swap="innerHTML" data-icon="plus">New task</button>';
+const _runWorkflowLink =
+    '<a class="btn btn-secondary" href="/workflows" hx-get="/workflows" hx-target="#main-content" '
+    'hx-select="#main-content" hx-swap="outerHTML" hx-push-url="true" '
+    'hx-select-oob="#topbar,#restart-banner-slot,#sidebar">Run workflow</a>';
+
+/// The head both Runs pages share: their header [actions], then the tab bar marking [activeTab], or no bar when
+/// [activeTab] is `null`.
+String runsHeadFragment({required RunsPageActions actions, required RunsTab? activeTab}) {
+  final headerActions = [if (actions.newTask) _newTaskButton, if (actions.runWorkflow) _runWorkflowLink].join();
+  return templateLoader.trellis.renderFragment(
+    templateLoader.source('runs'),
+    fragment: 'runsHead',
+    context: {
+      'pageHeaderHtml': headerActions.isEmpty ? null : pageHeaderTemplate(actionsHtml: headerActions),
+      'tabs': activeTab == null
+          ? null
+          : [
+              for (final tab in RunsTab.values)
+                {'label': tab.label, 'href': tab.href, 'current': tab == activeTab ? 'page' : null},
+            ],
+    },
+  );
+}
+
 /// The full runs page, shell included; [status] waiting marks Waiting on you, not Runs, in the Work group.
 String runsPageTemplate({
   required SidebarData sidebarData,
@@ -41,6 +79,7 @@ String runsPageTemplate({
   required RunStatusBucket? status,
   required bool background,
   required RunsPageActions actions,
+  bool metricsTab = false,
   String restartBannerHtml = '',
   String appName = 'DartClaw',
 }) {
@@ -55,38 +94,36 @@ String runsPageTemplate({
         appName: appName,
       ),
       'topbar': pageTopbarTemplate(title: 'Runs', restartBannerHtml: restartBannerHtml),
-      'contentHtml': runsContentFragment(page: page, status: status, background: background, actions: actions),
+      'contentHtml': runsContentFragment(
+        page: page,
+        status: status,
+        background: background,
+        actions: actions,
+        metricsTab: metricsTab,
+      ),
     },
   );
   return layoutTemplate(title: 'Runs', body: body, appName: appName, scripts: standardShellScripts());
 }
 
-/// The `#runs-content` fragment a filter, toggle, pager or live refresh swaps.
+/// The `#runs-content` fragment a filter, toggle, pager or live refresh swaps; [metricsTab] adds the tab bar.
 String runsContentFragment({
   required RunsListPage page,
   required RunStatusBucket? status,
   required bool background,
   required RunsPageActions actions,
+  bool metricsTab = false,
 }) {
-  const newTaskButton =
-      '<button class="btn btn-primary" type="button" hx-get="/tasks/new" '
-      'hx-target="#new-task-dialog-host" hx-swap="innerHTML" data-icon="plus">New task</button>';
-  const runWorkflowLink =
-      '<a class="btn btn-secondary" href="/workflows" hx-get="/workflows" hx-target="#main-content" '
-      'hx-select="#main-content" hx-swap="outerHTML" hx-push-url="true" '
-      'hx-select-oob="#topbar,#restart-banner-slot,#sidebar">Run workflow</a>';
-  final headerActions = [if (actions.newTask) newTaskButton, if (actions.runWorkflow) runWorkflowLink].join();
-
   return templateLoader.trellis.renderFragment(
     templateLoader.source('runs'),
     fragment: 'runsContent',
     context: {
-      'pageHeaderHtml': headerActions.isEmpty ? null : pageHeaderTemplate(actionsHtml: headerActions),
+      'headHtml': runsHeadFragment(actions: actions, activeTab: metricsTab ? .list : null),
       'hasAnyRecord': page.hasAnyRecord,
       'emptyStateHtml': emptyStateTemplate(
         title: 'No runs yet',
         body: 'Tasks, workflow runs and scheduled runs show up here.',
-        actionHtml: actions.newTask ? newTaskButton : (actions.runWorkflow ? runWorkflowLink : null),
+        actionHtml: actions.newTask ? _newTaskButton : (actions.runWorkflow ? _runWorkflowLink : null),
       ),
       'chips': [
         for (final bucket in [null, ...RunStatusBucket.values])

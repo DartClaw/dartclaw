@@ -53,6 +53,13 @@ String titleCase(String s) {
 
 const _shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+/// Formats [dateTime] as `d MMM yyyy` in server-local time; [withYear] false drops the year (`d MMM`).
+String formatDayMonthYear(DateTime dateTime, {bool withYear = true}) {
+  final local = dateTime.toLocal();
+  final date = '${local.day} ${_shortMonths[local.month - 1]}';
+  return withYear ? '$date ${local.year}' : date;
+}
+
 /// The one timestamp format in the product.
 ///
 /// Relative ("just now", "3h ago", "12d ago") through 30 elapsed days, then an
@@ -136,6 +143,13 @@ String formatNumber(int n) {
     buffer.write(s[i]);
   }
   return buffer.toString();
+}
+
+/// Formats a count compactly with one decimal above the units tier: `999`, `1.5K`, `2.4M`.
+String formatCompactCount(int n) {
+  if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+  if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
+  return n.toString();
 }
 
 /// Escapes HTML special characters in [s].

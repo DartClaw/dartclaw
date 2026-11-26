@@ -1,6 +1,7 @@
 import 'package:dartclaw_core/dartclaw_core.dart' show SessionService;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
+import 'package:dartclaw_runtime/src/web/pages/run_metrics_page.dart';
 import 'package:dartclaw_runtime/src/web/pages/runs_page.dart';
 import 'package:dartclaw_runtime/src/web/pages/tasks_page.dart';
 import 'package:dartclaw_runtime/src/web/system_pages.dart';
@@ -102,10 +103,41 @@ void main() {
       expect(neither.resolve('/runs'), isNull);
     });
 
+    test(
+      'S09 Metrics registers with Runs exactly when a metrics query exists, and Runs then shows its tab bar',
+      () async {
+        final query = _StubRunMetricsQuery();
+
+        final withQuery = PageRegistry();
+        registerSystemDashboardPages(withQuery, runMetrics: query);
+        expect(withQuery.resolve('/runs/metrics'), isA<RunMetricsPage>());
+        expect(await _render(withQuery.resolve('/runs')!), contains('aria-label="Runs views"'));
+
+        final workflowsOnly = PageRegistry();
+        registerSystemDashboardPages(workflowsOnly, showTasks: false, showWorkflows: true, runMetrics: query);
+        expect(workflowsOnly.resolve('/runs/metrics'), isA<RunMetricsPage>());
+
+        final withoutQuery = PageRegistry();
+        registerSystemDashboardPages(withoutQuery);
+        expect(withoutQuery.resolve('/runs/metrics'), isNull);
+        expect(await _render(withoutQuery.resolve('/runs')!), isNot(contains('aria-label="Runs views"')));
+
+        final neither = PageRegistry();
+        registerSystemDashboardPages(neither, showTasks: false, runMetrics: query);
+        expect(neither.resolve('/runs'), isNull);
+        expect(neither.resolve('/runs/metrics'), isNull);
+      },
+    );
+
     test('Runs registers before Workflows, both in the work group, after the System pages', () {
       final registry = PageRegistry();
 
-      registerSystemDashboardPages(registry, hasTaskService: true, showWorkflows: true);
+      registerSystemDashboardPages(
+        registry,
+        hasTaskService: true,
+        showWorkflows: true,
+        runMetrics: _StubRunMetricsQuery(),
+      );
 
       final items = registry.navItems(activePage: '');
       expect(
@@ -120,6 +152,8 @@ void main() {
           ('Workflows', 'work'),
         ],
       );
+      expect(registry.pages.whereType<RunMetricsPage>(), hasLength(1), reason: 'Metrics is registered');
+      expect(registry.pages.whereType<RunMetricsPage>().single, isA<DashboardNavigationExclusion>());
     });
 
     test('knowledge parent and timeline routes coexist while exact duplicate collides', () {
@@ -188,6 +222,11 @@ Future<String> _render(DashboardPage page) async {
     ),
   );
   return response.readAsString();
+}
+
+final class _StubRunMetricsQuery implements RunMetricsQuery {
+  @override
+  Future<RunMetricsReport> run(RunMetricsFilter filter) => throw UnimplementedError();
 }
 
 class _StubSessionService implements SessionService {

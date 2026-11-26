@@ -8,7 +8,7 @@ The behavior of the domains that use these stores belongs to their own documents
 [Security Architecture](security-architecture.md); package topology and composition are in
 [System Architecture](system-architecture.md).
 
-**Current through**: 0.28.2
+**Current through**: 0.29.0
 
 ---
 
@@ -142,11 +142,13 @@ repository is built:
   runtime reads must match; extra objects and columns are tolerated, which is why the `tasks.type` column survives unused.
 - **Anything else** (wrong epoch, missing or partial objects) refuses with `SchemaIncompatibleException` and
   back-up-then-recreate guidance. There is no migration runner.
-- **One admitted transition**: an epoch-1 store whose only difference from the manifest is a missing
-  `workflow_runs.origin_json` gets the column added inside a transaction that re-validates the whole schema before commit
-  (a failure rolls back to the exact legacy shape). Only `prepare` (reached by `dartclaw serve`) applies it;
-  `validateCurrent`, used by read-only callers, refuses that shape and names `serve` as the remedy. See
-  [ADR-045](../adrs/045-pluggable-database-backend.md) (0.28 amendment).
+- **One admitted transition**, from the released 0.28.x shape: an epoch-1 store whose differences from the manifest are
+  exactly the 0.29 additions (`missing table review_feedback` and its four index lines) gets those objects created, then
+  one `push_back` feedback row per `task_events` `pushBack` event (resolver kind `unknown`), inside a transaction that
+  re-validates the whole schema before commit (a failure rolls back to the exact 0.28.x shape). Only `prepare` (reached
+  by `dartclaw serve`) applies it; `validateCurrent`, used by read-only callers, refuses that shape and names `serve` as
+  the remedy. A 0.27 store refuses and starts once on 0.28.x first. See
+  [ADR-045](../adrs/045-pluggable-database-backend.md) (0.29 amendment).
 - **Vector projection**: `memory_vectors` and `conversation_vectors` are validated and created separately, only in hybrid
   mode and only after the authoritative schema validates. `preflightVectorExtension` first proves an
   administrator-installed pgvector in `public` (cast, `vector_dims`, `vector_norm` and the `<=>` operator work for the
@@ -182,6 +184,7 @@ All timestamps are ISO 8601 `TEXT`; JSON columns are `TEXT`. Source: `schema_ide
 | `turns` | TurnTrace, one row per task turn | `session_id`, `task_id`, `runner_id`, `model`, `provider`, token counters (input, output, cache read, cache write), `is_error`, `error_type`, `tool_calls` (JSON envelope `{records, count, failedCount, truncated}`). No FKs. Indexes: `session_id`, `task_id`, `started_at`, `model`, `provider` |
 | `workflow_runs` | WorkflowRun | `definition_name`, `status`, `definition_json` (snapshot taken at start), `variables_json`, `context_json`, `execution_cursor_json`, `workflow_worktree_json` (`{"items": [...]}`), `origin_json`, `total_tokens`, `current_step_index`, `error_message`. Indexes: `status`, `definition_name` |
 | `workflow_run_migrations` | Required by the identity; no runtime reader | `name`, `applied_at` |
+| `review_feedback` | ReviewFeedback, one append-only row per task review or gate resolution | `task_id`, `run_id` (a gate's run, or the run a reviewed task belongs to), `project_id`, `step_id`, `revision`, `resolution` (`accept`, `reject`, `push_back`, `approved`, `rejected`, `changes_requested`), `text` (`''` when no comment), `resolver_kind` (`admin`, `channel`, `agent`, `mcp`, `system`, `unknown`), `resolver_id`, `resolver_name`, `surface`, `created_at` (UTC, fixed six-digit fraction so text order is time order). No FKs: rows outlive deleted tasks and runs, and nothing updates or deletes them. Written only by `ReviewFeedbackRepository.append` inside the transaction of the status change it records. Indexes: `task_id`, `run_id`, `project_id`, `created_at` |
 | `kg_facts` | Temporal knowledge-graph fact | `entity`, `predicate`, `value`, `valid_from`/`valid_to`, `source`, `owner`, `invalidated_at`, `invalidation_reason`. A fact is invalidated, not deleted. Index: `(entity, predicate, valid_from, valid_to)` |
 | `memory_chunks` | Derived memory search row | `user_id` (principal), `locator`/`entry_id`/`entry_revision`, `role`, `provenance`, `source`, `category`, `chunk_index`, `text`, `content_tsv tsvector NOT NULL` with a GIN index |
 | `conversation_chunks` | Derived conversation search row | `message_id`, `user_id`, `session_id`, `role`, `chunk_index`, `text`, `created_at`, `content_tsv` with a GIN index |
@@ -387,6 +390,7 @@ reference.
 | `tasks.project_id` | `projects.json` or config | No (database to file); null means the implicit `_local` project |
 | `tasks.workflow_run_id`, `workflow_step_executions.workflow_run_id` | `workflow_runs.id` | No |
 | `task_events.task_id`, `turns.task_id`, `turns.session_id` | tasks, sessions | No. Events and traces survive deletion |
+| `review_feedback.task_id`, `review_feedback.run_id` | `tasks.id`, `workflow_runs.id` | No. Feedback rows survive deletion |
 | Message append | session directory | Checked in code at append time |
 | `memory_chunks` / `conversation_chunks` (and vectors) | canonical memory / `messages.ndjson` | Derived; reconciled by `rebuild-index` |
 | `ThreadBinding.targetId` | `Task.id` or `WorkflowRun.id` by `kind` | No. Startup `reconcile` prunes bindings of terminal or unknown tasks and runs |
@@ -397,7 +401,7 @@ reference.
 |-------|--------|
 | Session deleted | Directory removed and its conversation rows queued for removal; a protected-session refusal changes neither. `agent_executions.session_id` can dangle |
 | Session archived | Type becomes read-only `archive`; NDJSON and conversation rows are kept (owner-authorized archived-lifecycle search) |
-| Task deleted (terminal tasks only) | Task, artifact and step-execution rows go. The `AgentExecution` row, artifact files under `tasks/<taskId>/artifacts/`, session and trace/event rows stay; artifact retention reads tasks, so it no longer reaches a deleted task's files |
+| Task deleted (terminal tasks only) | Task, artifact and step-execution rows go. The `AgentExecution` row, artifact files under `tasks/<taskId>/artifacts/`, session, trace/event and feedback rows stay; artifact retention reads tasks, so it no longer reaches a deleted task's files |
 | Goal deleted | Tasks keep `goal_id`; lookups return null |
 | Task reaches a terminal state, or a workflow run ends | Its thread bindings are removed (a run binding after the terminal post) |
 | Memory or chat-facing message changes | The principal's lexical rows update first; hybrid then reuses matching vectors and embeds the rest |
@@ -448,7 +452,7 @@ awaited, and so is the thread-binding `lastActivity` write: `ThreadBindingRouter
 | Workflow runtime artifacts | `workflows/runs/<id>/runtime-artifacts` of old finished runs, opt-in via `workflow.runtime_artifacts_retention` | `dartclaw cleanup` |
 | Webhook markers | Processed markers purged after 7 days | On reservation, at most hourly |
 | Thread bindings | Task bindings idle for 1 hour removed (swept every 5 minutes); run bindings exempt | `ThreadBindingLifecycleManager` |
-| `task_events`, `turns`, `workflow_runs`, `goals` | None (unbounded) | |
+| `task_events`, `turns`, `workflow_runs`, `goals`, `review_feedback` | None (unbounded) | |
 | Derived search tables | Rebuilt from canonical sources | `dartclaw rebuild-index` and startup reconciliation |
 
 The memory journal and optional curation schedule each register one owner job plus one uniquely named job per
@@ -474,7 +478,7 @@ Commands: [PostgreSQL guide](../../docs/guide/postgresql.md#back-up-and-restore)
 |----------|----------|
 | Derived memory or conversation index stale or missing | `dartclaw rebuild-index`. An incompatible schema is refused before the rebuild |
 | Database lost or damaged | `pg_restore` from a verified dump or the provider workflow |
-| Schema compatibility refusal | Back up the named database, then recreate it for this release or restore a compatible backup. The one admitted transition is applied by `dartclaw serve` |
+| Schema compatibility refusal | Back up the named database, then recreate it for this release or restore a compatible backup. The one admitted transition, from the released 0.28.x shape, is applied by `dartclaw serve` |
 | Interlock lost | Storage calls refuse during recovery; they resume after the lock is reacquired and the version and schema are revalidated. Terminal failure needs the reported condition fixed and a restart |
 | `turn_state.json` corrupted or deleted | Invalid content is quarantined at open and recovery starts empty; in-flight sessions may miss a recovery notice |
 | Session directory deleted | Metadata and messages are lost; tasks whose execution points at it dangle |
@@ -498,6 +502,7 @@ reverse migration ([PostgreSQL guide](../../docs/guide/postgresql.md#move-a-0262
 | Workflow-run repositories, run paths, context persistence | `packages/dartclaw_workflow/lib/src/storage/`, `.../workflow/{workflow_run_paths,workflow_context_persistence}.dart` |
 | Sessions, messages, conversation state | `packages/dartclaw_core/lib/src/storage/{session_service,message_service,conversation_state}.dart` |
 | Trace and event services | `packages/dartclaw_core/lib/src/storage/{turn_trace_service,task_event_service}.dart` |
+| Review feedback record | `packages/dartclaw_core/lib/src/task/review_feedback.dart`, `.../storage/review_feedback_repository.dart` |
 | Memory corpus, projection, pruner, preflight | `packages/dartclaw_core/lib/src/memory/` |
 | Lexical and vector indexes, conversation projection, rebuild and health | `packages/dartclaw_core/lib/src/search/`, `.../storage/{index_reconciler,index_rebuild_target}.dart`; `HybridSearch` and `VectorSynchronizer` in `packages/dartclaw_search/lib/src/` |
 | Knowledge graph | `packages/dartclaw_core/lib/src/knowledge/` |

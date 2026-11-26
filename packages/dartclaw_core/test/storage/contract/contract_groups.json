@@ -16,7 +16,8 @@
     "repository.workflow_run",
     "repository.task_event",
     "repository.turn_trace",
-    "repository.kg_fact"
+    "repository.kg_fact",
+    "repository.review_feedback"
   ],
   "postgres": [
     "backend.ambiguous_dispatch_no_replay"

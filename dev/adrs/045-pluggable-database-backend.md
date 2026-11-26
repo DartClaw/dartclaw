@@ -4,6 +4,8 @@
 
 **0.28 amendment (2026-10-06):** the compatibility gate admits one bounded transition from the released 0.27 PostgreSQL schema, adding the nullable `workflow_runs.origin_json` column so retained runs read as origin `unknown`. See § 0.28 Amendment: Preserve Pre-Origin Workflow Runs. Every other old, newer, unmarked, malformed or partial shape still refuses.
 
+**0.29 amendment (2026-11-26):** the one admitted transition now starts from the released 0.28.x schema and replaces the 0.27 one: it creates the `review_feedback` table and its indexes and backfills one row per task push-back. A 0.27 store refuses and starts once on 0.28.x first. See § 0.29 Amendment: Keep Review Feedback.
+
 **Status:** Accepted — 2026-07-24; schema-evolution strategy amended 2026-07-30. Proposed 2026-07-01; council-reviewed and remediated 2026-07-24; owner accepted all eight council-surfaced posture/contract decisions same day (§ Decided Posture & Contracts). **Demand gate satisfied (owner, 2026-07-24):** multi-language (Swedish) FTS is a requirement; phases 1+2 are committed together as one milestone. **Amendment (owner, 2026-07-30):** while DartClaw is pre-alpha and makes no storage-compatibility promise, the milestone uses current-schema bootstrap plus a compatibility gate rather than a versioned migration runner. Phase 3 (`pgvector`) moved into Phase B after ADR-050 resolved its prerequisite. **Scheduling amendment (owner, 2026-08-07):** the current release became 0.23 and the queued correctness bundle became 0.24, shifting this milestone from 0.23 to **0.25**. No implementation started. See Proposed Sequencing. **Compatibility-baseline amendment (2026-09-08):** the 2026-08-14 rebase changed the supported baseline from exact 0.23 to exact 0.24; the 2026-09-02 rebase changed it from exact 0.24 to exact released 0.25.
 **Local-state mechanism amendment (2026-09-08, owner decision 2026-08-07, TD-115):** turn recovery now uses `turn_state.json`; webhook dedup uses `webhook_deliveries/` markers. Both remain instance-local and outside the database abstraction. Decisions #3 and Q4 below carry the current mechanism.
 **Deciders:** DartClaw team
@@ -307,3 +309,18 @@ There is no ordered version stream, history table, transition chain, migration r
 **Alternatives rejected.** Reset/recreate only cannot retain pre-origin runs. A decoder-only default cannot pass startup manifest validation. Storing origin in mutable execution context couples routing authority to a separately mutable value. A versioned migration runner reverses the standing no-runner posture far beyond one column.
 
 **Consequence.** Existing runs survive the single supported release transition without acquiring fabricated channel provenance, at the cost of one deliberately bounded gate transition and its PostgreSQL failure tests. Older stores keep refusing, and DartClaw makes no wider storage-compatibility promise.
+
+---
+
+## 0.29 Amendment: Keep Review Feedback
+
+Planned for 0.29 (plan shared decision "One admitted schema transition", owner-delegated). It moves the single admitted transition from the 0.27 shape to the 0.28.x shape; there is still exactly one.
+
+**Context.** 0.29 keeps every task review and gate resolution as an append-only `review_feedback` row, and the 0.29 tables stories add after this one join it. A released 0.28.x store lacks those tables. Admitting both the 0.27 shape and the 0.28.x shape would be the transition chain this ADR rules out.
+
+**Decision.** Admit **one bounded transition from the released 0.28.x authoritative PostgreSQL schema** (0.28.1's; 0.28.2 changes no DDL), replacing the 0.27 transition. A store qualifies only when its marker is epoch 1 and its differences from the current manifest are exactly the 0.29 additions: today `missing table review_feedback` plus each of its index lines. Inside one backend transaction the gate creates those objects from the bootstrap statements, then runs each addition's data step, then re-validates the full schema and marker before commit. The `review_feedback` step backfills one `push_back` row per `task_events` `pushBack` event, with resolver kind `unknown`, the event's comment (empty when its details are not a JSON object with a string `comment`), its time converted to UTC, the task's project and workflow run when the task still exists, and an id derived from the event id. The new table has no foreign key, because tasks and runs can be deleted and their feedback must outlive them. Every other shape refuses before mutation with backup/reset/recreate guidance, including the 0.27 shape, a 0.28.x store that also lacks or mismatches another object, a `review_feedback` table missing one of its indexes, and an absent, duplicated, malformed or non-1 marker. `validateCurrent` refuses the exact 0.28.x shape without writing and names starting `dartclaw serve`. A 0.29 story that adds a table appends it to the same addition list and expected shape; the epoch stays 1.
+
+**Alternatives rejected.** Keeping the 0.27 transition beside the new one is a chain. An epoch bump with reset loses every operator's tasks and runs. Recovering earlier gate rounds from revise-step task descriptions is partial and carries no resolver, so only task push-backs are backfilled.
+
+**Consequence.** A 0.27 store starts once on a 0.28.x binary before 0.29. A 0.28.1 binary still opens a transitioned 0.29 store, because extra tables are tolerated. Read-only commands (`cleanup`, `workflow status`, `doctor`) refuse a 0.28.x store until `dartclaw serve` has run once.
+

@@ -377,6 +377,143 @@ void repositoryContractGroups(ContractBackend Function() current) {
       expect(fact?.owner, 'u-alpha');
     });
   });
+
+  group('[contract:repository.review_feedback] production repository', () {
+    final day1 = DateTime.utc(2026, 9, 1, 10);
+    final day2 = DateTime.utc(2026, 9, 2, 10);
+    final day3 = DateTime.utc(2026, 9, 3, 10);
+    const admin = ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web');
+    const system = ReviewResolver(kind: ReviewResolverKind.system, surface: 'system');
+
+    Future<ReviewFeedbackRepository> seeded() async {
+      final repository = ReviewFeedbackRepository(current().backend);
+      for (final row in [
+        ReviewFeedback(
+          id: 'f1',
+          taskId: 't1',
+          projectId: 'p1',
+          resolution: ReviewFeedbackResolution.pushBack,
+          text: 'Read the skills first',
+          resolver: admin,
+          createdAt: day1,
+        ),
+        ReviewFeedback(
+          id: 'f2',
+          taskId: 't1',
+          projectId: 'p1',
+          resolution: ReviewFeedbackResolution.accept,
+          resolver: admin,
+          createdAt: day2,
+        ),
+        ReviewFeedback(
+          id: 'f3',
+          taskId: 't2',
+          projectId: 'p2',
+          resolution: ReviewFeedbackResolution.reject,
+          text: 'Wrong module',
+          resolver: admin,
+          createdAt: day2,
+        ),
+        ReviewFeedback(
+          id: 'f4',
+          taskId: 't3',
+          runId: 'r1',
+          projectId: 'p1',
+          resolution: ReviewFeedbackResolution.accept,
+          resolver: system,
+          createdAt: day3,
+        ),
+        ReviewFeedback(
+          id: 'f5',
+          runId: 'r1',
+          stepId: 'plan-approval',
+          revision: 1,
+          resolution: ReviewFeedbackResolution.approved,
+          resolver: admin,
+          createdAt: day3,
+        ),
+      ]) {
+        await repository.append(row);
+      }
+      return repository;
+    }
+
+    Future<List<String>> ids(ReviewFeedbackRepository repository, ReviewFeedbackFilter filter) async =>
+        (await repository.list(filter)).map((row) => row.id).toList();
+
+    test('round-trips every field and reads createdAt back in UTC', () async {
+      final repository = ReviewFeedbackRepository(current().backend);
+      final row = ReviewFeedback(
+        id: 'gate-1',
+        taskId: 'task-1',
+        runId: 'run-1',
+        projectId: 'project-1',
+        stepId: 'plan-approval',
+        revision: 2,
+        resolution: ReviewFeedbackResolution.changesRequested,
+        text: 'Split the story',
+        resolver: const ReviewResolver(
+          kind: ReviewResolverKind.channel,
+          surface: 'slack',
+          id: 'U123',
+          displayName: 'Ada',
+        ),
+        createdAt: DateTime.parse('2026-09-09T12:11:12.345678+02:00'),
+      );
+      await repository.append(row);
+
+      final stored = (await repository.list(const ReviewFeedbackFilter())).single;
+      expect(stored.toJson(), row.toJson());
+      expect(stored.createdAt.isUtc, isTrue);
+      expect(stored.createdAt, DateTime.utc(2026, 9, 9, 10, 11, 12, 345, 678));
+      final raw = (await current().backend.query('SELECT created_at, resolution FROM review_feedback')).single;
+      expect(raw, {'created_at': '2026-09-09T10:11:12.345678Z', 'resolution': 'changes_requested'});
+    });
+
+    test('refuses a row with neither a task nor a run', () {
+      expect(
+        () => ReviewFeedback(
+          id: 'orphan',
+          resolution: ReviewFeedbackResolution.accept,
+          resolver: const ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
+          createdAt: day1,
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('each filter returns exactly its rows, newest first with the id tie-break', () async {
+      final repository = await seeded();
+
+      expect(await ids(repository, const ReviewFeedbackFilter()), ['f5', 'f4', 'f3', 'f2', 'f1']);
+      expect(await ids(repository, const ReviewFeedbackFilter(projectId: 'p1')), ['f4', 'f2', 'f1']);
+      expect(await ids(repository, const ReviewFeedbackFilter(taskId: 't1')), ['f2', 'f1']);
+      expect(await ids(repository, const ReviewFeedbackFilter(runId: 'r1')), ['f5', 'f4']);
+      expect(await ids(repository, const ReviewFeedbackFilter(stepId: 'plan-approval')), ['f5']);
+      expect(await ids(repository, const ReviewFeedbackFilter(resolution: ReviewFeedbackResolution.accept)), [
+        'f4',
+        'f2',
+      ]);
+      expect(await ids(repository, const ReviewFeedbackFilter(resolverKind: ReviewResolverKind.system)), ['f4']);
+      expect(await ids(repository, ReviewFeedbackFilter(since: day2, until: day2)), ['f3', 'f2']);
+      expect(await ids(repository, ReviewFeedbackFilter(since: day2)), ['f5', 'f4', 'f3', 'f2']);
+      expect(await ids(repository, ReviewFeedbackFilter(until: day1)), ['f1']);
+      expect(
+        await ids(repository, const ReviewFeedbackFilter(projectId: 'p2', resolution: ReviewFeedbackResolution.accept)),
+        isEmpty,
+      );
+    });
+
+    test('limit and offset page the newest-first order', () async {
+      final repository = await seeded();
+
+      expect((await repository.list(const ReviewFeedbackFilter(), limit: 2, offset: 1)).map((row) => row.id), [
+        'f4',
+        'f3',
+      ]);
+      expect(await repository.list(const ReviewFeedbackFilter(), limit: 2, offset: 5), isEmpty);
+    });
+  });
 }
 
 Task _task({String id = 'task-1', String? agentExecutionId, Map<String, dynamic> configJson = const {'tokens': 100}}) =>

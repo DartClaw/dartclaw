@@ -152,8 +152,19 @@ class TaskReviewService {
   }
 
   /// Executes a review action for [taskId].
-  Future<ReviewResult> review(String taskId, String action, {String? comment, required String trigger}) async {
-    return _withTaskLock(taskId, () => _reviewUnlocked(taskId, action, comment: comment, trigger: trigger));
+  ///
+  /// With a [resolver], the transition commits one feedback row recording the round; without one, it records none.
+  Future<ReviewResult> review(
+    String taskId,
+    String action, {
+    String? comment,
+    required String trigger,
+    ReviewResolver? resolver,
+  }) async {
+    return _withTaskLock(
+      taskId,
+      () => _reviewUnlocked(taskId, action, comment: comment, trigger: trigger, resolver: resolver),
+    );
   }
 
   /// Executes a review action and maps the outcome to a channel response.
@@ -179,7 +190,13 @@ class TaskReviewService {
     };
   }
 
-  Future<ReviewResult> _reviewUnlocked(String taskId, String action, {String? comment, required String trigger}) async {
+  Future<ReviewResult> _reviewUnlocked(
+    String taskId,
+    String action, {
+    String? comment,
+    required String trigger,
+    ReviewResolver? resolver,
+  }) async {
     final normalizedAction = action.trim();
     if (normalizedAction.isEmpty) {
       return const ReviewInvalidRequest('action must not be empty', field: 'action');
@@ -309,6 +326,22 @@ class TaskReviewService {
         now: transitionTime,
         configJson: transitionConfig,
         trigger: trigger,
+        feedback: resolver == null
+            ? null
+            : ReviewFeedback(
+                id: const Uuid().v4(),
+                taskId: taskId,
+                runId: task.workflowRunId,
+                projectId: taskProjectId(task),
+                resolution: switch (targetStatus) {
+                  TaskStatus.accepted => ReviewFeedbackResolution.accept,
+                  TaskStatus.rejected => ReviewFeedbackResolution.reject,
+                  _ => ReviewFeedbackResolution.pushBack,
+                },
+                text: trimmedComment ?? '',
+                resolver: resolver,
+                createdAt: transitionTime,
+              ),
       );
 
       final isPushBack =
@@ -328,11 +361,9 @@ class TaskReviewService {
         }
       }
 
-      // Project-backed accepts already cleaned up in _handleProjectAccept.
-      final isProjectBackedAccept =
-          targetStatus == TaskStatus.accepted && taskTargetsExternalProject(task) && !task.isWorkflowOwnedGitTask;
-      if (!isProjectBackedAccept &&
-          (targetStatus == TaskStatus.accepted || targetStatus == TaskStatus.rejected) &&
+      // The worktree goes only after the transition commits: an accept whose transition fails keeps it, so a retry
+      // can push and merge it again.
+      if ((targetStatus == TaskStatus.accepted || targetStatus == TaskStatus.rejected) &&
           task.worktreeJson != null &&
           !(targetStatus == TaskStatus.accepted && task.isWorkflowOwnedGitTask)) {
         final cleanupProject = await _cleanupProjectForTask(task);
@@ -377,7 +408,8 @@ class TaskReviewService {
   /// Handles the accept flow for project-backed tasks (push to remote + optional PR).
   ///
   /// Returns null on success (caller continues to transition), or a [ReviewResult]
-  /// on failure (task stays in review).
+  /// on failure (task stays in review). Repeating it after a failed transition
+  /// pushes the same branch again and reuses the stored pull request.
   Future<ReviewResult?> _handleProjectAccept(Task task) async {
     if (_remotePushService == null || _projectService == null) {
       return const ReviewActionFailed('Push infrastructure is not available.');
@@ -404,13 +436,7 @@ class TaskReviewService {
 
     switch (pushResult) {
       case PushSuccess():
-        final postPushFailure = await _handlePostPushArtifact(task.id, project, branch, task);
-        if (postPushFailure != null) {
-          return postPushFailure;
-        }
-        // Successful push — clean up worktree.
-        await cleanupWorktree(_worktreeManager, _taskFileGuard, task.id, project: project);
-        return null;
+        return _handlePostPushArtifact(task.id, project, branch, task);
 
       case PushAuthFailure(:final details):
         await _persistPushErrorArtifact(task.id, 'Authentication failed: $details');
@@ -504,14 +530,20 @@ class TaskReviewService {
   String _stderr(ProcessResult result) => result.stderr as String? ?? '';
 
   /// Stores a PR URL, branch name, or instruction artifact after a successful push.
+  ///
+  /// An artifact an earlier attempt stored is kept as is, so a retried accept requests no second pull request.
   Future<ReviewResult?> _handlePostPushArtifact(String taskId, Project project, String branch, Task task) async {
     final prCreator = _prCreator;
+    final githubPr = project.pr.strategy == PrStrategy.githubPr && prCreator != null;
+    final artifactName = githubPr ? 'Pull Request' : 'Branch';
+    final stored = await _tasks.listArtifacts(taskId);
+    if (stored.any((artifact) => artifact.kind == ArtifactKind.pr && artifact.name == artifactName)) return null;
 
-    if (project.pr.strategy == PrStrategy.githubPr && prCreator != null) {
+    if (githubPr) {
       final prResult = await prCreator.create(project: project, task: task, branch: branch);
       switch (prResult) {
         case PrCreated(:final url):
-          await _persistPrArtifact(taskId, 'Pull Request', ArtifactKind.pr, url, isFilePath: false);
+          await _persistPrArtifact(taskId, artifactName, ArtifactKind.pr, url, isFilePath: false);
           return null;
 
         case PrCreationFailed(:final error, :final details):
@@ -521,7 +553,7 @@ class TaskReviewService {
       }
     } else {
       // branch-only strategy or no prCreator: store branch name.
-      await _persistPrArtifact(taskId, 'Branch', ArtifactKind.pr, branch, isFilePath: false);
+      await _persistPrArtifact(taskId, artifactName, ArtifactKind.pr, branch, isFilePath: false);
       return null;
     }
   }

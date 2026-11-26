@@ -46,6 +46,8 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
   final tasks = DatabaseTaskRepository(backend);
   final steps = DatabaseWorkflowStepExecutionRepository(backend);
   final runs = DatabaseWorkflowRunRepository(backend);
+  final events = TaskEventService(backend);
+  final feedback = ReviewFeedbackRepository(backend);
   final transactor = DatabaseExecutionRepositoryTransactor(backend);
 
   Future<void> writeArtifact(_TaskFixture fixture, {DateTime? createdAt}) async {
@@ -133,10 +135,59 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
     await writeArtifact(fixture, createdAt: settledAt);
   }
 
+  // Its own fixture rather than rows on an existing task: an existing task's fixture is skipped whole, so a database
+  // seeded before review rounds were recorded would never gain them.
+  Future<void> insertPushBackRound() async {
+    const fixture = _pushBackRound;
+    if (await tasks.getById(fixture.id) != null) return;
+    DateTime ago(int minutes) => timestamp.subtract(Duration(minutes: minutes));
+    final (created, started, reviewed, pushedBack, reviewedAgain) = (ago(14), ago(13), ago(9), ago(7), ago(2));
+    final execution = AgentExecution(id: fixture.id, sessionId: fixture.sessionId, startedAt: started);
+    final task =
+        Task(
+              id: fixture.id,
+              title: fixture.title,
+              description: fixture.description,
+              createdAt: created.subtract(const Duration(seconds: 5)),
+              agentExecutionId: execution.id,
+              configJson: const {'pushBackCount': 1},
+            )
+            .transition(TaskStatus.queued, now: created)
+            .transition(TaskStatus.running, now: started)
+            .transition(TaskStatus.review, now: reviewed)
+            .transition(TaskStatus.running, now: pushedBack)
+            .transition(TaskStatus.review, now: reviewedAgain);
+    await executions.create(execution);
+    await tasks.insert(task);
+    for (final (i, (time, kind, details)) in <(DateTime, TaskEventKind, Map<String, dynamic>)>[
+      (created, .statusChanged, _statusChange(.draft, .queued, 'user')),
+      (started, .statusChanged, _statusChange(.queued, .running, 'system')),
+      (reviewed, .statusChanged, _statusChange(.running, .review, 'system')),
+      (pushedBack, .pushBack, {'comment': fixture.comment}),
+      (pushedBack.add(const Duration(milliseconds: 1)), .statusChanged, _statusChange(.review, .running, 'user')),
+      (reviewedAgain, .statusChanged, _statusChange(.running, .review, 'system')),
+    ].indexed) {
+      await events.insert(
+        TaskEvent(id: '${fixture.eventIdPrefix}$i', taskId: fixture.id, timestamp: time, kind: kind, details: details),
+      );
+    }
+    await feedback.append(
+      ReviewFeedback(
+        id: fixture.feedbackId,
+        taskId: fixture.id,
+        resolution: ReviewFeedbackResolution.pushBack,
+        text: fixture.comment,
+        resolver: const ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
+        createdAt: pushedBack,
+      ),
+    );
+  }
+
   await transactor.transaction(() async {
     for (final (i, fixture) in _standaloneTasks.indexed) {
       await insertTask(fixture, timestamp.subtract(Duration(minutes: 20 - i * 3)));
     }
+    await insertPushBackRound();
 
     for (final (i, fixture) in _workflows.indexed) {
       if (await runs.getById(fixture.id) != null) {
@@ -253,6 +304,23 @@ const List<_TaskFixture> _standaloneTasks = [
     artifact: null,
   ),
 ];
+
+Map<String, dynamic> _statusChange(TaskStatus from, TaskStatus to, String trigger) => {
+  'oldStatus': from.name,
+  'newStatus': to.name,
+  'trigger': trigger,
+};
+
+/// A standalone task in review after one push-back round, with its status events, push-back event and feedback row.
+const _pushBackRound = (
+  id: '87b864c0-8b04-4003-b189-03d0ea1781ad',
+  sessionId: 'cc85b13f-021a-4e56-a859-194e0193bf2a',
+  eventIdPrefix: '3c1b3c8f-1409-404b-b09e-2a94446e8c9',
+  feedbackId: '5e83af8b-6821-4ee6-86a6-e4e572e7f968',
+  title: 'Add retry to sync',
+  description: 'Retry a failed workspace sync with backoff before reporting the error.',
+  comment: "Read the project's skills first",
+);
 
 typedef _WorkflowFixture = ({
   String id,

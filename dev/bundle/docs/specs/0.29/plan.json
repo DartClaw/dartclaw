@@ -143,9 +143,10 @@
       "id": "S01",
       "name": "Review-Feedback Record",
       "dependsOn": [],
-      "status": "in-progress",
+      "status": "done",
       "fis": "s01-review-feedback-record.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08", "TI09", "TI10", "TI11"],
+      "verified": {"at": "2026-11-26T07:09Z", "summary": "bash dev/tools/postgres_contract.sh -> exit=0, PostgreSQL plain and pgvector gates passed, including managed research, rebuild, and temporary retention."},
       "scope": "Walking skeleton of the review → record → read leg of the \"review to proposal\" flow, end to end for one surface: a task accepted, rejected or pushed back from the web UI appends one feedback row inside the same database transaction as its status transition, a failed row write leaves the task where it was and reports the error, and a CLI command lists rows as a table and as JSON, filtered by project, task, run, step, resolution, resolver kind and time range, newest first. Creates the milestone's one admitted schema transition with the feedback table, and on its first run backfills one `push_back` row per `task_events` `pushBack` event with resolver kind `unknown`. Rows are never updated or deleted. Hosted (PostgreSQL) mode only. Seeds a task with a push-back round and its rows on `visual`. Impact – schema: new feedback table, admitted 0.28.1 → 0.29 transition replacing the 0.27 one; packages: `dartclaw_core` (schema gate, schema identity, repository, contract group), `dartclaw_runtime` (task review, HTTP route), `apps/dartclaw_cli` (command, seed tool); docs: ADR-045 note for the new transition, the storage and task architecture docs, glossary row Review Feedback, CHANGELOG.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.29/prd.md#fr1-review-feedback-record",

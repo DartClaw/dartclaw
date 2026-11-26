@@ -120,6 +120,7 @@ class ServerTaskDeps {
   final String? mergeStrategy;
   final String? baseRef;
   final TurnTraceService? traceService;
+  final ReviewFeedbackRepository? reviewFeedbackRepository;
   final TaskEventService? taskEventService;
   final TaskEventRecorder? taskEventRecorder;
   final TaskProgressTracker? progressTracker;
@@ -141,6 +142,7 @@ class ServerTaskDeps {
     this.mergeStrategy,
     this.baseRef,
     this.traceService,
+    this.reviewFeedbackRepository,
     TaskEventService? taskEventService,
     TaskEventRecorder? taskEventRecorder,
     TaskProgressTracker? progressTracker,

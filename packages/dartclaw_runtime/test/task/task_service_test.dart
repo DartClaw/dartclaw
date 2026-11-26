@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/src/task/task_service.dart';
@@ -168,6 +170,33 @@ void main() {
   });
 
   group('transition', () {
+    test('without a feedback store, a transition handed a row commits as before and records nothing', () async {
+      final transactor = _CountingTransactor();
+      final standalone = TaskService(repo, executionTransactor: transactor);
+      await repo.insert(_task(status: TaskStatus.review));
+
+      final updated = await standalone.transition(
+        'task-1',
+        TaskStatus.accepted,
+        trigger: 'user',
+        feedback: ReviewFeedback(
+          id: 'feedback-1',
+          taskId: 'task-1',
+          resolution: ReviewFeedbackResolution.accept,
+          resolver: const ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
+          createdAt: DateTime.parse('2026-03-10T10:15:00Z'),
+        ),
+      );
+
+      expect(updated.status, TaskStatus.accepted);
+      expect((await repo.getById('task-1'))!.status, TaskStatus.accepted);
+      expect(transactor.transactions, 0);
+    });
+
+    test('a feedback store without an execution transactor is refused', () {
+      expect(() => TaskService(repo, reviewFeedback: ReviewFeedbackRepository(_UnusedBackend())), throwsArgumentError);
+    });
+
     test('transitions draft to queued', () async {
       await repo.insert(_task());
 
@@ -538,4 +567,19 @@ Task _task({
     startedAt: startedAt,
     completedAt: completedAt,
   );
+}
+
+final class _CountingTransactor implements ExecutionRepositoryTransactor {
+  int transactions = 0;
+
+  @override
+  Future<T> transaction<T>(FutureOr<T> Function() action) async {
+    transactions++;
+    return action();
+  }
+}
+
+final class _UnusedBackend implements DatabaseBackend {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }

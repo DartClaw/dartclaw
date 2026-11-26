@@ -5,6 +5,7 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart' show dartclawVersion;
 import 'commands/auth/auth_command.dart';
 import 'commands/config/config_command.dart';
 import 'commands/doctor_command.dart';
+import 'commands/feedback/feedback_command.dart';
 import 'commands/google_auth_command.dart';
 import 'commands/init/init_command.dart';
 import 'commands/jobs/jobs_command.dart';
@@ -34,6 +35,7 @@ DartclawRunner buildDartclawRunner() => DartclawRunner()
   ..addCommand(AuthCommand())
   ..addCommand(ConfigCommand())
   ..addCommand(DoctorCommand())
+  ..addCommand(FeedbackCommand())
   ..addCommand(GoogleAuthCommand())
   ..addCommand(InitCommand())
   ..addCommand(JobsCommand())

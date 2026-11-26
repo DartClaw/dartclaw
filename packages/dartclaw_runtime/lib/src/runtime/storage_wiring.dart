@@ -137,6 +137,7 @@ class StorageWiring {
   late TaskService _taskService;
   late GoalService _goalService;
   late TurnTraceService _traceService;
+  ReviewFeedbackRepository? _reviewFeedbackRepository;
   late TaskEventService _taskEventService;
   late TaskEventRecorder _taskEventRecorder;
   late TurnStateStore _turnStateStore;
@@ -171,6 +172,9 @@ class StorageWiring {
   TaskService get taskService => _taskService;
   GoalService get goalService => _goalService;
   TurnTraceService get traceService => _traceService;
+
+  /// The review feedback record; `null` in standalone runs, which keep none.
+  ReviewFeedbackRepository? get reviewFeedbackRepository => _reviewFeedbackRepository;
   TaskEventService get taskEventService => _taskEventService;
   TaskEventRecorder get taskEventRecorder => _taskEventRecorder;
   TurnStateStore get turnStateStore => _turnStateStore;
@@ -330,12 +334,15 @@ class StorageWiring {
         _traceService = TurnTraceService(backend);
         _taskEventService = TaskEventService(backend);
         _taskEventRecorder = TaskEventRecorder(eventService: _taskEventService, eventBus: _eventBus);
+        // Review feedback is hosted-only: the standalone file branch wires no store and writes no rows.
+        final reviewFeedback = _reviewFeedbackRepository = ReviewFeedbackRepository(backend);
         _taskService = TaskService(
           _taskRepository,
           agentExecutionRepository: _agentExecutionRepository,
           executionTransactor: _executionRepositoryTransactor,
           eventBus: _eventBus,
           eventRecorder: _taskEventRecorder,
+          reviewFeedback: reviewFeedback,
         );
         _workflowRunRepository = _workflowRunRepositoryFactory?.call(backend) ?? DatabaseWorkflowRunRepository(backend);
       }

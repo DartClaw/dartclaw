@@ -16,6 +16,14 @@ loader *currently* tolerates is a live inventory, not history, and lives in *Dep
 
 ## [0.29.0] - 2026-11-26
 
+### Added
+
+- Review feedback is kept. Every accept, reject and push-back of a task from the web UI is stored as its own append-only row with the resolution, the comment (a reject comment included, which was dropped before), resolver kind `admin`, surface `web`, the task's project and run, and the time. Earlier push-back comments no longer disappear when the next one overwrites the comment the agent sees, and deleting a task keeps its rows. The row commits with the status change, so a review whose row cannot be written does not take effect: the task page shows an error and the task stays in `review`. A retried accept repeats its Git work without harm: a squash merge that already landed commits nothing, and a project task keeps its worktree until the transition commits and reuses the pull request its first attempt opened. `dartclaw feedback list` and `GET /api/feedback` list rows newest first, filtered by project, task, run, step, resolution, resolver kind and time range, as a table or JSON ([Tasks](docs/guide/tasks.md#review-feedback)). The HTTP API, CLI, channel, `task_review` and automatic review paths record no row yet; standalone workflow runs keep none.
+
+### Changed
+
+- **The one supported schema upgrade now starts from 0.28.x (breaking, PostgreSQL)** – `dartclaw serve` upgrades a database at the released 0.28.x schema in place: it creates the `review_feedback` table and records each earlier task push-back as a row with resolver kind `unknown`, all in one transaction. Until `serve` has run once, the read-only commands (`cleanup`, `workflow status`, `doctor`) refuse a 0.28.x store and name `dartclaw serve`. A 0.28.1 binary still opens an upgraded store. **Migration:** a database still at the 0.27 schema now refuses; start it once with a 0.28.x binary, then with 0.29 ([ADR-045](dev/adrs/045-pluggable-database-backend.md), 0.29 amendment).
+
 
 ## [0.28.2] - 2026-11-20
 

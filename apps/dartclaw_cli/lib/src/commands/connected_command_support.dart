@@ -150,6 +150,33 @@ void writePrettyJson(WriteLine writeLine, Object? value) {
   writeLine(const JsonEncoder.withIndent('  ').convert(value));
 }
 
+/// Normalizes a `--since`/`--until` value to ISO-8601: an absolute time as given, or a relative `<n>s|m|h|d`
+/// counted back from now. Anything else passes through for the server to refuse.
+String? normalizeDateFilter(String? raw) {
+  if (raw == null || raw.trim().isEmpty) {
+    return null;
+  }
+  final trimmed = raw.trim();
+  final absolute = DateTime.tryParse(trimmed);
+  if (absolute != null) {
+    return absolute.toIso8601String();
+  }
+  final match = RegExp(r'^(\d+)([smhd])$').firstMatch(trimmed);
+  if (match == null) {
+    return trimmed;
+  }
+  final amount = int.parse(match.group(1)!);
+  final unit = match.group(2)!;
+  final duration = switch (unit) {
+    's' => Duration(seconds: amount),
+    'm' => Duration(minutes: amount),
+    'h' => Duration(hours: amount),
+    'd' => Duration(days: amount),
+    _ => Duration.zero,
+  };
+  return DateTime.now().subtract(duration).toIso8601String();
+}
+
 String truncate(String value, int width) {
   if (value.length <= width) {
     return value;

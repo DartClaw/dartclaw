@@ -86,6 +86,7 @@ const requiredTaskTables = <String>{
   'workflow_runs',
   'workflow_run_migrations',
   'kg_facts',
+  'review_feedback',
   'dartclaw_schema',
 };
 
@@ -111,6 +112,10 @@ const requiredTaskIndexes = <String>{
   'idx_workflow_runs_status',
   'idx_workflow_runs_definition',
   'kg_facts_lookup',
+  'idx_review_feedback_task',
+  'idx_review_feedback_run',
+  'idx_review_feedback_project',
+  'idx_review_feedback_created',
 };
 
 File contractFixtureFile(String name) {

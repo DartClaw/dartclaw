@@ -71,6 +71,7 @@ void main() {
         'auth',
         'config',
         'doctor',
+        'feedback',
         'google-auth',
         'init',
         'jobs',

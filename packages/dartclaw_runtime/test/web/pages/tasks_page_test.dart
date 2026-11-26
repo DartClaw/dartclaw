@@ -211,6 +211,41 @@ void main() {
       expect((await tasks.get('push-back'))!.status, TaskStatus.review);
     });
 
+    test('review route hands the admin/web resolver down, and a failed transition re-renders with an error', () async {
+      final tasks = FeedbackRecordingTaskService(InMemoryTaskRepository());
+      addTearDown(tasks.dispose);
+      for (final id in ['accept', 'refused']) {
+        await tasks.create(id: id, title: 'Review $id', description: 'Review', autoStart: true);
+        await tasks.transition(id, TaskStatus.running);
+        await tasks.transition(id, TaskStatus.review);
+      }
+      final context = _context(tasks: tasks);
+      Request review(String id, String body) => Request(
+        'POST',
+        Uri.parse('http://localhost/tasks/$id/review'),
+        headers: {'content-type': 'application/x-www-form-urlencoded'},
+        body: body,
+      );
+
+      final accepted = await page.handler(review('accept', 'action=accept'), context);
+
+      expect(accepted.headers['HX-Location'], '/tasks');
+      final row = tasks.handed.single!;
+      expect((row.resolver.kind, row.resolver.surface, row.resolver.id), (ReviewResolverKind.admin, 'web', null));
+      expect((row.taskId, row.resolution, row.text), ('accept', ReviewFeedbackResolution.accept, ''));
+
+      tasks.failures = 1;
+      final refused = await page.handler(review('refused', 'action=push_back&comment=Add+a+test'), context);
+      final body = await refused.readAsString();
+
+      expect(refused.statusCode, 200);
+      expect(refused.headers['HX-Trigger'], contains('Review action failed'));
+      expect(body, contains('Review refused'));
+      final unchanged = (await tasks.get('refused'))!;
+      expect(unchanged.status, TaskStatus.review);
+      expect(unchanged.configJson.containsKey('pushBackComment'), isFalse);
+    });
+
     test('review route renders the shared invalid and empty action refusals', () async {
       final tasks = TaskService(InMemoryTaskRepository());
       addTearDown(tasks.dispose);

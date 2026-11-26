@@ -49,6 +49,15 @@ void main() {
     }
   });
 
+  test('review feedback rows outlive their tasks and runs: no foreign key', () {
+    final create = SchemaIdentity.tasks.bootstrapStatements.where(
+      (statement) => statement.startsWith('CREATE TABLE review_feedback '),
+    );
+    expect(create, hasLength(1));
+    expect(create.single.toUpperCase(), isNot(contains('REFERENCES')));
+    expect(create.single.toUpperCase(), isNot(contains('FOREIGN KEY')));
+  });
+
   test('derived search and vector identities keep principal boundaries explicit', () {
     for (final table in [...SchemaIdentity.search.tables, ...SchemaIdentity.vectors.tables]) {
       expect(table.columns.map((column) => column.name), contains('user_id'), reason: table.name);

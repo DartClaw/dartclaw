@@ -14,6 +14,8 @@ import 'package:test/test.dart';
 import '../../../../packages/dartclaw_core/test/storage/postgres_live_support.dart';
 import '../../tool/seed_visual_profile.dart';
 
+const _pushBackTaskId = '87b864c0-8b04-4003-b189-03d0ea1781ad';
+
 void main() {
   final now = DateTime.utc(2026, 4, 15, 12);
   late String dataDir;
@@ -42,9 +44,36 @@ void main() {
           '35deacb6-7c33-47db-8dc6-4bf1a2a68dc8': TaskStatus.accepted,
           '157dc0bb-7c00-4a3a-8d26-8a99d4b7aad6': TaskStatus.failed,
           '8e7eeab8-8e32-4f14-8687-0378f4591b2e': TaskStatus.review,
+          _pushBackTaskId: TaskStatus.review,
         },
       );
-      expect(tasks, hasLength(8));
+      expect(tasks, hasLength(9));
+      final pushBackEvents = await TaskEventService(backend).listForTask(_pushBackTaskId);
+      expect(
+        [
+          for (final event in pushBackEvents)
+            event.kind == TaskEventKind.pushBack ? 'pushBack: ${event.details['comment']}' : event.details['newStatus'],
+        ],
+        ['queued', 'running', 'review', "pushBack: Read the project's skills first", 'running', 'review'],
+      );
+      final pushBackRows = await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter());
+      expect(
+        [
+          for (final row in pushBackRows)
+            (row.taskId, row.resolution, row.text, row.resolver.kind, row.resolver.surface, row.resolver.id),
+        ],
+        [
+          (
+            _pushBackTaskId,
+            ReviewFeedbackResolution.pushBack,
+            "Read the project's skills first",
+            ReviewResolverKind.admin,
+            'web',
+            null,
+          ),
+        ],
+      );
+      expect(pushBackRows.single.createdAt, pushBackEvents[3].timestamp.toUtc());
       expect(
         runs.map((run) => run.status),
         unorderedEquals([WorkflowRunStatus.completed, WorkflowRunStatus.failed, WorkflowRunStatus.awaitingApproval]),
@@ -166,6 +195,14 @@ void main() {
         (await taskRepository.list()).map((task) => task.toJson()),
         unorderedEquals(tasks.map((task) => task.toJson())),
       );
+      expect(
+        (await TaskEventService(backend).listForTask(_pushBackTaskId)).map((event) => event.toJson()),
+        pushBackEvents.map((event) => event.toJson()),
+      );
+      expect(
+        (await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter())).map((row) => row.toJson()),
+        pushBackRows.map((row) => row.toJson()),
+      );
       expect((await runRepository.list()).map((run) => run.toJson()), unorderedEquals(runs.map((run) => run.toJson())));
       for (final entry in artifactsByTask.entries) {
         expect(
@@ -228,6 +265,36 @@ void main() {
           }),
         ),
       );
+    });
+  });
+
+  test('a database seeded and shaped by 0.28.1 gains the push-back round once', () async {
+    await withPostgresBackend((backend, namespace) async {
+      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
+      await seedVisualProfile(backend: backend, dataDir: dataDir, now: now);
+      // Back to what 0.28.1 left: its fixtures, no push-back round, no review_feedback table.
+      await backend.execute('DELETE FROM task_events WHERE task_id = ?', [_pushBackTaskId]);
+      await backend.execute('DELETE FROM tasks WHERE id = ?', [_pushBackTaskId]);
+      await backend.execute('DELETE FROM agent_executions WHERE id = ?', [_pushBackTaskId]);
+      await backend.execute('DROP TABLE review_feedback');
+      final released = await DatabaseTaskRepository(backend).list();
+      expect(released, hasLength(8));
+
+      for (var seeding = 0; seeding < 2; seeding++) {
+        await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
+        await seedVisualProfile(
+          backend: backend,
+          dataDir: dataDir,
+          now: now.add(Duration(days: seeding)),
+        );
+
+        final tasks = await DatabaseTaskRepository(backend).list();
+        expect(tasks.where((task) => task.id == _pushBackTaskId), hasLength(1), reason: 'seeding $seeding');
+        expect(tasks, hasLength(9), reason: 'seeding $seeding');
+        expect(await TaskEventService(backend).listForTask(_pushBackTaskId), hasLength(6), reason: 'seeding $seeding');
+        final rows = await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter());
+        expect(rows.map((row) => row.taskId), [_pushBackTaskId], reason: 'seeding $seeding');
+      }
     });
   });
 

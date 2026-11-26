@@ -718,9 +718,9 @@ void main() {
         '${_compact(sum((t) => t.cacheReadTokens + t.cacheWriteTokens))}',
       );
       expect(metrics['/tasks/$_draftTaskId']!.single['Tokens (in / out / cache)'], 'n/a (no turns)');
-      final withTokens = metrics.values.expand((rows) => rows).where((row) {
-        return !row['Tokens (in / out / cache)']!.startsWith('n/a');
-      });
+      final withTokens = metrics.values
+          .expand((rows) => rows)
+          .where((row) => !row['Tokens (in / out / cache)']!.startsWith('n/a'));
       expect(withTokens.length, greaterThan(5));
       expect(withTokens.map((row) => row['Est. USD']), everyElement('not reported'));
       expect(RegExp(r'\$\s*\d').hasMatch(_text(metricsHtml)), isFalse, reason: 'no dollar value');
@@ -1005,8 +1005,7 @@ Future<DartclawRuntime> _buildRuntime(
 
 DateTime _day(DateTime at, int offset) => DateTime(at.year, at.month, at.day + offset);
 
-String _isoDay(DateTime day) =>
-    '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
+String _isoDay(DateTime day) => day.toIso8601String().substring(0, 10);
 
 /// The metrics page over whole local days from [from] to [to], as story pages request a custom range.
 String _customRange(DateTime from, DateTime to) => '/runs/metrics?range=custom&from=${_isoDay(from)}&to=${_isoDay(to)}';

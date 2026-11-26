@@ -4,7 +4,7 @@ import 'package:args/args.dart';
 import 'package:dartclaw_cli/src/commands/config_loader.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show resolveDatabaseDsn;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show resolveDatabaseDsn, webReviewResolver;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:path/path.dart' as p;
 
@@ -183,7 +183,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
         taskId: fixture.id,
         resolution: ReviewFeedbackResolution.pushBack,
         text: fixture.comment,
-        resolver: const ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
+        resolver: webReviewResolver,
         createdAt: pushedBack,
       ),
     );

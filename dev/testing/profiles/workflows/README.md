@@ -217,8 +217,7 @@ workflow_cli cancel <run-id>
 
 ### Web UI
 
-Open http://localhost:3333 — navigate to the **Workflows** page for:
-- Run list with status filters and progress bars
+Open http://localhost:3333 — the **Runs** page (`/runs`) lists workflow runs with status filters; the **Workflows** page holds the definitions and their launch forms. A run's page has:
 - Run detail with step pipeline, shared context viewer, and approval controls when a workflow definition uses approval steps
 - Per-step expansion with conversation transcripts and artifacts
 

@@ -1,6 +1,6 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show WorkflowRunStatus;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowDefinition, WorkflowRunRepository, definitionRecordsImprovementProposals;
+    show WorkflowDefinition, WorkflowRunRepository, definitionRecordsImprovementProposals, workflowRunProjectId;
 
 import '../task/workflow_start_precondition_exception.dart';
 import 'improvement_signal_reader.dart' show improvementWindowBounds;
@@ -37,7 +37,7 @@ final class ImprovementStartGuard {
     final project = (projectId ?? variables['PROJECT'])?.trim() ?? '';
     for (final status in WorkflowRunStatus.values.where((status) => !status.terminal)) {
       for (final run in await _runs.list(status: status, definitionName: definition.name)) {
-        if (run.variablesJson['PROJECT']?.trim() == project) {
+        if (workflowRunProjectId(run) == project) {
           throw WorkflowStartPreconditionException(
             'Project "$project" already has an active improvement run: ${run.id} (${run.status.name}). '
             'Start another once it finishes, or cancel it.',

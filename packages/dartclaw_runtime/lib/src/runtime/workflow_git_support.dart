@@ -559,7 +559,8 @@ typedef WorkflowFileCommit = ({String revision, String diff});
 /// under the repo lock, so [projectDir]'s HEAD, current branch and working tree stay as they were.
 ///
 /// An existing [branch] is reset, so a retried commit starts again from [baseRef]. The diff applies with `git apply`
-/// to [baseRef]. Throws [StateError] when git fails or [content] leaves the file unchanged.
+/// to [baseRef]. Throws [StateError], before writing anything, when a segment of [path] is a symlink, and when git
+/// fails or [content] leaves the file unchanged.
 Future<WorkflowFileCommit> commitWorkflowFileOnBranch({
   required String projectDir,
   required String branch,
@@ -575,6 +576,16 @@ Future<WorkflowFileCommit> commitWorkflowFileOnBranch({
   try {
     await _readGit(projectDir, ['worktree', 'add', '--quiet', '-B', safeBranch, worktreePath, safeBaseRef]);
     try {
+      // The base ref is project content, so a committed symlink on [path] would carry the write outside the worktree.
+      var segmentPath = worktreePath;
+      for (final segment in p.split(path)) {
+        segmentPath = p.join(segmentPath, segment);
+        final type = FileSystemEntity.typeSync(segmentPath, followLinks: false);
+        if (type == FileSystemEntityType.notFound) break;
+        if (type == FileSystemEntityType.link) {
+          throw StateError('Refusing to write "$path": "${p.relative(segmentPath, from: worktreePath)}" is a symlink.');
+        }
+      }
       File(p.join(worktreePath, path))
         ..parent.createSync(recursive: true)
         ..writeAsStringSync(content);

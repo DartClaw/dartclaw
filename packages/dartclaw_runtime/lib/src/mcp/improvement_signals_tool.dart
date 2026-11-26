@@ -1,4 +1,5 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show workflowRunProjectId;
 
 import '../improvement/improvement_signal_reader.dart';
 import 'mcp_server.dart';
@@ -54,8 +55,8 @@ class ImprovementSignalsTool extends ContextualMcpTool {
     if (run == null) {
       return toolError('not_a_workflow_step', 'improvement_signals is called from a running workflow step');
     }
-    final projectId = run.variablesJson['PROJECT']?.trim() ?? '';
-    if (projectId.isEmpty) return toolError('project_missing', 'Workflow run ${run.id} has no PROJECT');
+    final projectId = workflowRunProjectId(run);
+    if (projectId == null) return toolError('project_missing', 'Workflow run ${run.id} has no PROJECT');
 
     final ({DateTime? since, DateTime? until}) window;
     try {

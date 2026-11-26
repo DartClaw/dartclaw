@@ -377,6 +377,20 @@ void main() {
     expect(report.totals.usdNotReported, 1);
   });
 
+  test('a range no row matches totals USD as not reported, never a zero', () {
+    final report = _report(
+      tasks: [_task('task', projectId: 'acme')],
+      projectId: 'other',
+    );
+
+    expect(report.rows, isEmpty);
+    expect(report.totals.usd, (state: RunUsdState.notReported, estimate: null));
+    expect(
+      report.toJson()['totals'],
+      containsPair('usd', {'state': 'not_reported', 'estimate': null, 'notReported': 0}),
+    );
+  });
+
   test('rows are top-level tasks, runs and fires in range, newest first with the id tie-break', () {
     final report = _report(
       tasks: [
@@ -450,7 +464,7 @@ void main() {
         'interventions': {'sum': 0, 'counted': 1, 'excluded': 0},
         'duration': {'sumMs': 0, 'meanMs': null, 'counted': 0, 'excluded': 1},
         'tokens': {'input': 0, 'output': 0, 'cacheRead': 0, 'cacheWrite': 0, 'counted': 0, 'excluded': 1},
-        'usd': {'state': 'reported', 'estimate': 0.0, 'notReported': 0},
+        'usd': {'state': 'not_reported', 'estimate': null, 'notReported': 0},
       },
     });
     expect((report.toJson()['since'] as String).endsWith('Z'), isTrue);

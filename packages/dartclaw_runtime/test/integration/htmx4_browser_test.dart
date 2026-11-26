@@ -429,6 +429,15 @@ agent:
         content: 'Browser history message $index',
       );
     }
+    // The runs page renders its status chips only once a record exists; a failed one gives the Failed chip a row.
+    await taskService.create(
+      id: 'browser-failed-task',
+      title: 'Browser failed task',
+      description: 'Seeded so the runs status filter has a row to keep',
+      autoStart: true,
+    );
+    await taskService.transition('browser-failed-task', TaskStatus.running);
+    await taskService.transition('browser-failed-task', TaskStatus.failed);
 
     final chrome = await _Chrome.launch();
     final page = chrome.page;
@@ -1165,15 +1174,18 @@ agent:
       );
       await page.screenshot(File(p.join(artifactDir.path, 'htmx4-settings-desktop.png')));
 
-      await page.evaluate("document.querySelector('.sidebar-nav-item[href=\"/tasks\"]').click()");
-      await page.waitFor("location.pathname === '/tasks' && document.querySelector('#tasks-content')");
-      await page.evaluate('''(() => {
-        const filter = document.querySelector('#task-status-filter');
-        filter.value = 'queued';
-        filter.dispatchEvent(new Event('change', {bubbles: true}));
-      })()''');
-      await page.waitFor("location.search.includes('status=queued') && document.querySelector('#tasks-content')");
-      await page.evaluate("htmx.ajax('GET', '/tasks/new', {target: '#new-task-dialog-host', swap: 'innerHTML'})");
+      await page.evaluate("document.querySelector('.sidebar-nav-item[href=\"/runs\"]').click()");
+      await page.waitFor(
+        "location.pathname === '/runs' && document.querySelector('#runs-content .chip-row[aria-label=\"Status filter\"]')",
+      );
+      await page.evaluate(
+        "[...document.querySelectorAll('#runs-content .chip')].find((chip) => chip.textContent.trim() === 'Failed').click()",
+      );
+      await page.waitFor(
+        "location.search.includes('status=failed') && [...document.querySelectorAll('#runs-content .chip[aria-pressed=\"true\"]')].some((chip) => chip.textContent.trim() === 'Failed') && document.querySelector('#runs-content .runs-title')?.textContent === 'Browser failed task'",
+        reason: 'The Failed status chip did not swap the filtered runs list and push its URL',
+      );
+      await page.evaluate("document.querySelector('#runs-content button[hx-get=\"/tasks/new\"]').click()");
       await page.waitFor("document.querySelector('#new-task-panel')");
       await page.evaluate("document.querySelector('#new-task-panel').requestSubmit()");
       await page.waitFor("document.querySelector('#new-task-panel .form-error')?.textContent.length > 0");

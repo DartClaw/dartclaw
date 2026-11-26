@@ -68,7 +68,7 @@ const _emptyReport = {
     'interventions': {'sum': 0, 'counted': 0, 'excluded': 0},
     'duration': {'sumMs': 0, 'meanMs': null, 'counted': 0, 'excluded': 0},
     'tokens': {'input': 0, 'output': 0, 'cacheRead': 0, 'cacheWrite': 0, 'counted': 0, 'excluded': 0},
-    'usd': {'state': 'reported', 'estimate': 0.0, 'notReported': 0},
+    'usd': {'state': 'not_reported', 'estimate': null, 'notReported': 0},
   },
 };
 
@@ -160,13 +160,13 @@ void main() {
     expect(jsonDecode(output.join('\n')), _report);
   });
 
-  test('an empty report prints No runs found. with zero totals, and an empty rows list with --json', () async {
+  test('an empty report prints No runs found., USD not reported, and an empty rows list with --json', () async {
     await runnerFor(_emptyReport).run(['metrics']);
     expect(output, [
       'No runs found.',
       '',
       'TOTAL 0 runs  interventions 0 (0 excluded)  time 0s, mean n/a (0 excluded)  '
-          r'tokens in/out/cache-r/cache-w 0 / 0 / 0 / 0 (0 excluded)  USD $0.00 (0 not reported)',
+          r'tokens in/out/cache-r/cache-w 0 / 0 / 0 / 0 (0 excluded)  USD not reported (0 not reported)',
     ]);
 
     await runnerFor(_emptyReport).run(['metrics', '--json']);

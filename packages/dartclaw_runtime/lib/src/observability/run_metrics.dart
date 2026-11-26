@@ -11,6 +11,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show WorkflowRunStatus;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, workflowRunProjectId;
 
+import '../task/task_project_ref.dart' show taskProjectId;
 import '../web/session_usage.dart' show SessionUsageRecord;
 
 /// The one-line definition of each run metric, in display order, keyed by its label.
@@ -177,8 +178,8 @@ final class RunMetricsTotals {
   final Duration? meanDuration;
   final RunMetricCount<RunTokens> tokens;
 
-  /// [RunUsdState.reported] when every row with tokens reported, [RunUsdState.notReported] when none did, else
-  /// [RunUsdState.partial].
+  /// [RunUsdState.reported] when every row with tokens reported, [RunUsdState.notReported] when none did or no row
+  /// has tokens, else [RunUsdState.partial].
   final RunUsd usd;
 
   /// The rows with tokens whose USD is not reported.
@@ -266,7 +267,7 @@ RunMetricsRecords selectRunMetricsRecords({
     final runId = task.workflowRunId;
     if (runId != null) {
       if (runIds.contains(runId)) (childTasks[runId] ??= []).add(task);
-    } else if (wanted(.task) && inRange(task.createdAt) && (projectId == null || task.projectId == projectId)) {
+    } else if (wanted(.task) && inRange(task.createdAt) && (projectId == null || taskProjectId(task) == projectId)) {
       topLevel.add(task);
     }
   }
@@ -331,7 +332,7 @@ RunMetricsReport deriveRunMetrics(
       kind: .task,
       id: task.id,
       title: task.title,
-      projectId: task.projectId,
+      projectId: taskProjectId(task),
       status: task.status.name,
       createdAt: task.createdAt,
       interventions: interventionsByTask[task.id]?.length ?? 0,
@@ -460,13 +461,12 @@ RunMetricsTotals _totals(List<RunMetricsRow> rows) {
     duration: duration,
     meanDuration: duration.counted == 0 ? null : duration.sum ~/ duration.counted,
     tokens: count<RunTokens>(rows.map((row) => row.tokens), _noTokens, (a, b) => _sumTokens([a, b])),
-    usd: switch ((estimates.isEmpty, priced.isEmpty)) {
-      (true, false) => (state: .notReported, estimate: null),
-      _ => (
-        state: priced.every((usd) => usd.state == RunUsdState.reported) ? .reported : .partial,
-        estimate: estimates.fold<double>(0, (a, b) => a + b),
-      ),
-    },
+    usd: estimates.isEmpty
+        ? (state: .notReported, estimate: null)
+        : (
+            state: priced.every((usd) => usd.state == RunUsdState.reported) ? .reported : .partial,
+            estimate: estimates.fold<double>(0, (a, b) => a + b),
+          ),
     usdNotReported: notReported,
   );
 }

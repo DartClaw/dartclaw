@@ -11,8 +11,9 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         Task,
         TaskEventService;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show Project, WorkflowRunStatus;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowService;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowService, workflowRunProjectId;
 
+import '../task/task_project_ref.dart' show taskProjectId;
 import '../task/task_service.dart';
 import 'run_status_bucket.dart';
 
@@ -257,7 +258,7 @@ final class RunsListQuery {
   ) {
     final runId = task.workflowRunId;
     final run = runId == null ? null : runsById[runId];
-    final projectId = task.projectId ?? run?.variablesJson['PROJECT'];
+    final projectId = taskProjectId(task) ?? (run == null ? null : workflowRunProjectId(run));
     final ({Duration? duration, bool ongoing}) timing = switch ((firstRunning, task.status.terminal)) {
       (null, _) => (duration: null, ongoing: false),
       (final DateTime start, false) => (duration: now.difference(start), ongoing: true),
@@ -298,7 +299,7 @@ final class RunsListQuery {
       startedAt: run.startedAt,
       duration: _span(run.startedAt, run.completedAt, finished: run.status.terminal, now: now),
       ongoing: run.completedAt == null && !run.status.terminal,
-      projectName: _projectName(run.variablesJson['PROJECT'], projectNames),
+      projectName: _projectName(workflowRunProjectId(run), projectNames),
       approvalStepId: run.status == WorkflowRunStatus.awaitingApproval && approvalStepId is String
           ? approvalStepId
           : null,
@@ -333,7 +334,7 @@ final class RunsListQuery {
 
   /// `_local` is the checkout itself, which the task pages do not name either.
   static String? _projectName(String? projectId, Map<String, String> projectNames) =>
-      projectId == null || projectId.isEmpty || projectId == '_local' ? null : projectNames[projectId] ?? projectId;
+      projectId == null || projectId == '_local' ? null : projectNames[projectId] ?? projectId;
 }
 
 final class _Candidate {

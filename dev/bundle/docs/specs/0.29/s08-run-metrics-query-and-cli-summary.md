@@ -250,3 +250,6 @@ Proof evidence (2026-11-26, worktree `story/S08` at base `0670bc254` plus this c
 - Fast tier `mise check` -> exit=0 (format 0 changed, `dart analyze --fatal-infos` no issues, arch_check 18/18, `+29: All tests passed!`). Full tier left to the plan run (`--no-full-tier`).
 
 Reviewed: a fresh reviewer ran `andthen:review --quick --fix --auto` (code and gap lenses) over the story's changed paths against this FIS and found no Fix-routed defects, so the repair round changed nothing. Four Notes stay open: the stale duplicate CHANGELOG bullet (above); the USD total reading `reported` $0.00 when no row has tokens (the ASSUMPTION above); the metric definitions copied word for word into `docs/guide/tasks.md` beside `runMetricDefinitions`, as TI08 asks, which can drift; and `_row` in `run_metrics.dart` being a thin pass-through. Its reruns: format, analyze, runtime and CLI suites, both live files on PostgreSQL (and the metrics file under `TZ=Asia/Kolkata`), the `turn_trace` contract group, `dev/fitness` and `arch_check`, all green.
+
+#### Plan review remediation (2026-11-26)
+- The ASSUMPTION on the USD total is superseded: with no priced row the total is `not_reported` with a null estimate, never `reported` 0.0, per PRD FR2 "never zero" (`0.29-andthen-mixed-review-claude-2026-11-26.md` Finding 6). `run_metrics_test.dart` covers the no-match case.

@@ -306,7 +306,7 @@ Doubles served from their owning package's `testing.dart` instead of the shared 
 
 **Fake drift audit** (at each milestone): For each fake in `dartclaw_testing`, verify it still faithfully represents the interface it replaces. Look for methods added to the real interface but missing from the fake, or behavioral assumptions in the fake that no longer match reality. Fakes that drift from their real counterparts produce false confidence — tests pass while production breaks.
 
-Related helpers such as `channelOriginJson`, `createTask`, `flushAsync`, `latestRequestId`, `noOpDelay`, `pumpEventLoop`, `putTaskInReview`, `respondToLatestThreadStart`, `shortTaskId`, `startHarness`, and `waitForSentMessage` are also exported from `dartclaw_testing` for reuse.
+Related helpers such as `channelOrigin`, `createTask`, `flushAsync`, `latestRequestId`, `noOpDelay`, `pumpEventLoop`, `putTaskInReview`, `respondToLatestThreadStart`, `shortTaskId`, `startHarness`, and `waitForSentMessage` are also exported from `dartclaw_testing` for reuse.
 
 Single-package helpers live with their consumer: `WorkflowGitFixture` in `packages/dartclaw_workflow/test/workflow/component/workflow_git_test_support.dart`, `InMemoryAgentExecutionRepository` / `InMemoryExecutionRepositoryTransactor` in `packages/dartclaw_runtime/test/helpers/`, and `captureRootLogs` in `apps/dartclaw_cli/test/helpers/log_test_helpers.dart`. `FakeGoogleJwtVerifier` is shared from `dartclaw_testing` because the core-owned port now has consumers in the Google Chat and server packages.
 

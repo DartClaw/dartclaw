@@ -394,7 +394,8 @@ String _timeTotal(RunMetricsTotals totals) =>
 
 String _tokensTotal(RunMetricsTotals totals) => totals.tokens.counted == 0 ? 'n/a' : _tokenSplit(totals.tokens.sum);
 
-/// The report prices only rows with tokens, so with none counted its `reported` $0.00 is no figure at all.
+/// With no tokens counted there was nothing to price, so the page reads n/a like the other totals, not the report's
+/// `not reported`.
 String _usdTotal(RunMetricsTotals totals) => totals.tokens.counted == 0 ? 'n/a' : _usd(totals.usd);
 
 String _usd(RunUsd usd) => switch (usd) {

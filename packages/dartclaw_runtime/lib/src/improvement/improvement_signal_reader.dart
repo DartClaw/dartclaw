@@ -1,8 +1,9 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show AgentExecutionRepository, WorkflowRunStatus;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowRunRepository;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowRunRepository, workflowRunProjectId;
 
 import '../task/task_budget_policy.dart' show lastFailureKindKey;
+import '../task/task_project_ref.dart' show taskProjectId;
 
 /// The `SINCE` and `UNTIL` bounds an improvement run's [variables] set, in UTC; a blank one is absent.
 ///
@@ -114,7 +115,7 @@ class ImprovementSignalReader {
     final signals = <ImprovementSignal>[
       ...await _feedbackSignals(projectId, from, to),
       for (final run in await _runs.list(status: WorkflowRunStatus.failed))
-        if (run.variablesJson['PROJECT'] == projectId)
+        if (workflowRunProjectId(run) == projectId)
           ImprovementSignal(
             id: '${ImprovementSignalKind.runFailed.wireName}:${run.id}',
             kind: ImprovementSignalKind.runFailed,
@@ -202,7 +203,7 @@ int _oldestFirst(ImprovementSignal a, ImprovementSignal b) {
   return byTime != 0 ? byTime : a.id.compareTo(b.id);
 }
 
-/// Resolves tasks and their project once per read: `tasks.project_id`, else the workflow run's `PROJECT`.
+/// Resolves tasks and their project once per read: [taskProjectId], else the workflow run's [workflowRunProjectId].
 final class _TaskContext {
   new(this._tasks, this._runs);
 
@@ -212,11 +213,11 @@ final class _TaskContext {
   final _runById = <String, WorkflowRun?>{};
 
   Future<String?> projectOf(Task task) async {
-    if (task.projectId case final projectId?) return projectId;
+    if (taskProjectId(task) case final projectId?) return projectId;
     final runId = task.workflowRunId;
     if (runId == null) return null;
     final run = _runById.containsKey(runId) ? _runById[runId] : _runById[runId] = await _runs.getById(runId);
-    return run?.variablesJson['PROJECT'];
+    return run == null ? null : workflowRunProjectId(run);
   }
 
   /// The task [taskId] when it still exists and belongs to [projectId]; a deleted task's events are dropped.

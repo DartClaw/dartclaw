@@ -1141,7 +1141,7 @@ A second start on a project whose improvement run is still `pending`, `running`,
 
 ### Choosing Defaults
 
-The four shipped built-ins all use the same four workflow roles:
+The four shipped built-ins draw on these four workflow roles (`propose-improvements` uses `@planner` only):
 
 | Role | Typical work |
 | --- | --- |

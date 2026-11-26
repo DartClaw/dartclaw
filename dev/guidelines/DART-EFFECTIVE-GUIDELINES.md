@@ -88,6 +88,7 @@ Features are gated by the package's language version (its `environment: sdk:` lo
 | 3.10 | Dot shorthands | Repeating the enum or class name |
 | 3.12 | Private named parameters | Body assignment of private fields |
 | 3.13 | Primary constructors, `new` declarations | Field-plus-constructor boilerplate |
+| 3.14 | None (runtime and tooling changes only, § Dart 3.14) | – |
 
 **If-case** matches and binds in one statement, replacing a type test plus casts:
 

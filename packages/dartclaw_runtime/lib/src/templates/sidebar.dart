@@ -225,10 +225,9 @@ String workNavFragment({
   final runsLink = runsHref();
   final entries = [
     for (final item in workItems)
-      {..._navEntry(item.href == runsLink && waitingActive ? _inactive(item) : item), 'isWaiting': false},
+      {..._navEntry(item, active: item.active && !(waitingActive && item.href == runsLink)), 'isWaiting': false},
   ];
-  final hasRuns = workItems.any((item) => item.href == runsLink);
-  if (hasRuns) {
+  if (workItems.any((item) => item.href == runsLink)) {
     final builtInEnd = workItems.lastIndexWhere((item) => _builtInWorkHrefs.contains(item.href)) + 1;
     entries.insert(builtInEnd, {
       ..._navEntry((
@@ -259,13 +258,14 @@ const _waitingOnYouLabel = 'Waiting on you';
 /// The built-in Work pages, which the derived Waiting on you entry follows; pages registered later come after it.
 const _builtInWorkHrefs = {'/runs', '/workflows'};
 
-NavItem _inactive(NavItem item) =>
-    (label: item.label, href: item.href, active: false, navGroup: item.navGroup, icon: item.icon);
-
-Map<String, Object?> _navEntry(NavItem item) => {
-  'label': item.label,
-  'href': item.href,
-  'active': item.active,
-  'ariaCurrent': item.active ? 'page' : null,
-  'icon': item.icon,
-};
+/// [active] overrides the item's own marking.
+Map<String, Object?> _navEntry(NavItem item, {bool? active}) {
+  final current = active ?? item.active;
+  return {
+    'label': item.label,
+    'href': item.href,
+    'active': current,
+    'ariaCurrent': current ? 'page' : null,
+    'icon': item.icon,
+  };
+}

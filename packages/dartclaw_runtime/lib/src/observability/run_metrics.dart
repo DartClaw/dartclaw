@@ -325,24 +325,29 @@ RunMetricsReport deriveRunMetrics(
     );
   }
 
-  RunMetricsRow taskRow(Task task) => _row(
-    kind: .task,
-    id: task.id,
-    title: task.title,
-    projectId: task.projectId,
-    status: task.status.name,
-    createdAt: task.createdAt,
-    interventions: interventionsByTask[task.id]?.length ?? 0,
-    duration: switch ((task.status, firstRunning[task.id], task.completedAt)) {
-      (TaskStatus.accepted, final DateTime start?, final DateTime end?) => end.difference(start),
-      _ => null,
-    },
-    consumption: consumption([task.id]),
-  );
+  RunMetricsRow taskRow(Task task) {
+    final (:tokens, :usd) = consumption([task.id]);
+    return RunMetricsRow(
+      kind: .task,
+      id: task.id,
+      title: task.title,
+      projectId: task.projectId,
+      status: task.status.name,
+      createdAt: task.createdAt,
+      interventions: interventionsByTask[task.id]?.length ?? 0,
+      duration: switch ((task.status, firstRunning[task.id], task.completedAt)) {
+        (TaskStatus.accepted, final DateTime start?, final DateTime end?) => end.difference(start),
+        _ => null,
+      },
+      tokens: tokens,
+      usd: usd,
+    );
+  }
 
   RunMetricsRow runRow(WorkflowRun run) {
     final children = records.childTasks[run.id] ?? const <Task>[];
-    return _row(
+    final (:tokens, :usd) = consumption([for (final child in children) child.id]);
+    return RunMetricsRow(
       kind: .workflow,
       id: run.id,
       title: run.definitionName,
@@ -357,31 +362,33 @@ RunMetricsReport deriveRunMetrics(
         (WorkflowRunStatus.completed, final DateTime end?) => end.difference(run.startedAt),
         _ => null,
       },
-      consumption: consumption([for (final child in children) child.id]),
+      tokens: tokens,
+      usd: usd,
     );
   }
 
-  RunMetricsRow fireRow(PromptJobRun fire) => _row(
-    kind: .promptJob,
-    id: fire.id,
-    title: fire.jobId,
-    projectId: null,
-    status: fire.status.name,
-    createdAt: fire.startedAt,
-    interventions: null,
-    duration: null,
-    consumption: fire.status == PromptJobRunStatus.running
-        ? (tokens: null, usd: null)
-        : (
-            tokens: (
+  RunMetricsRow fireRow(PromptJobRun fire) {
+    final settled = fire.status != PromptJobRunStatus.running;
+    return RunMetricsRow(
+      kind: .promptJob,
+      id: fire.id,
+      title: fire.jobId,
+      projectId: null,
+      status: fire.status.name,
+      createdAt: fire.startedAt,
+      interventions: null,
+      duration: null,
+      tokens: settled
+          ? (
               input: fire.inputTokens,
               output: fire.outputTokens,
               cacheRead: fire.cacheReadTokens,
               cacheWrite: fire.cacheWriteTokens,
-            ),
-            usd: _usd([?fire.sessionId], sessionUsage),
-          ),
-  );
+            )
+          : null,
+      usd: settled ? _usd([?fire.sessionId], sessionUsage) : null,
+    );
+  }
 
   final rows = [...records.tasks.map(taskRow), ...records.runs.map(runRow), ...records.fires.map(fireRow)]
     ..sort(_newestFirst);
@@ -399,29 +406,6 @@ const _correctiveResolutions = {
 
 bool _isIntervention(ReviewFeedback row) =>
     _humanResolvers.contains(row.resolver.kind) && _correctiveResolutions.contains(row.resolution);
-
-RunMetricsRow _row({
-  required RunMetricsKind kind,
-  required String id,
-  required String title,
-  required String? projectId,
-  required String status,
-  required DateTime createdAt,
-  required int? interventions,
-  required Duration? duration,
-  required ({RunTokens? tokens, RunUsd? usd}) consumption,
-}) => RunMetricsRow(
-  kind: kind,
-  id: id,
-  title: title,
-  projectId: projectId,
-  status: status,
-  createdAt: createdAt,
-  interventions: interventions,
-  duration: duration,
-  tokens: consumption.tokens,
-  usd: consumption.usd,
-);
 
 int _newestFirst(RunMetricsRow a, RunMetricsRow b) {
   final byTime = b.createdAt.compareTo(a.createdAt);
@@ -448,8 +432,10 @@ RunUsd _usd(Iterable<String> sessionIds, Map<String, SessionUsageRecord> usage) 
   return (state: complete ? .reported : .partial, estimate: estimate);
 }
 
+const RunTokens _noTokens = (input: 0, output: 0, cacheRead: 0, cacheWrite: 0);
+
 RunTokens _sumTokens(Iterable<RunTokens> tokens) => tokens.fold(
-  (input: 0, output: 0, cacheRead: 0, cacheWrite: 0),
+  _noTokens,
   (sum, next) => (
     input: sum.input + next.input,
     output: sum.output + next.output,
@@ -473,12 +459,7 @@ RunMetricsTotals _totals(List<RunMetricsRow> rows) {
     interventions: count<int>(rows.map((row) => row.interventions), 0, (a, b) => a + b),
     duration: duration,
     meanDuration: duration.counted == 0 ? null : duration.sum ~/ duration.counted,
-    tokens: count<RunTokens>(rows.map((row) => row.tokens), (
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-    ), (a, b) => _sumTokens([a, b])),
+    tokens: count<RunTokens>(rows.map((row) => row.tokens), _noTokens, (a, b) => _sumTokens([a, b])),
     usd: switch ((estimates.isEmpty, priced.isEmpty)) {
       (true, false) => (state: .notReported, estimate: null),
       _ => (

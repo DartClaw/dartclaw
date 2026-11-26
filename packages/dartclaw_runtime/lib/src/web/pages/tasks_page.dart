@@ -13,6 +13,7 @@ import '../../task/task_action_service.dart';
 import '../../task/task_creation_service.dart';
 import '../../task/review_resolvers.dart';
 import '../../templates/chat.dart';
+import '../../templates/runs.dart' show runsHref;
 import '../../templates/task_detail.dart';
 import '../../templates/task_timeline.dart';
 import '../../templates/tasks.dart';
@@ -67,10 +68,8 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
     }
 
     // The runs list replaced the Tasks list; no in-app link carries a Tasks filter, so the query is dropped.
-    return Response.found(_runsLocation);
+    return Response.found(runsHref());
   }
-
-  static const _runsLocation = '/runs';
 
   Future<Response> _handleAction(String taskId, String action, Request request, PageContext context) async {
     final actions = context.taskActionService;
@@ -93,7 +92,7 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
     };
     if (result is TaskActionSuccess) {
       if (action == 'start') return _handleDetailPage(taskId, request, context);
-      return Response.ok('', headers: {...htmlHeaders, 'HX-Location': _runsLocation});
+      return Response.ok('', headers: {...htmlHeaders, 'HX-Location': runsHref()});
     }
 
     final refusal = result as TaskActionRefused;

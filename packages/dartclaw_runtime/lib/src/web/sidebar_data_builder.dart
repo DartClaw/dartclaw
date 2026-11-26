@@ -97,9 +97,7 @@ class SidebarDataBuilder {
       }
     }
 
-    final waitingCount = taskService == null && workflowService == null
-        ? 0
-        : await RunsListQuery(tasks: taskService, workflows: workflowService).waitingCount();
+    final waitingCount = await RunsListQuery(tasks: taskService, workflows: workflowService).waitingCount();
 
     return (
       main: main,

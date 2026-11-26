@@ -209,7 +209,9 @@ surface it arrived on, and an id where the surface has one:
 | `tasks.completion_action: accept`, `reviewMode: auto-accept` (every workflow child task), `worktree-only` without a worktree | `system` | `system` | none |
 
 With an empty `governance.admin_senders` every sender can still press the card buttons, but none of them is recorded as
-`admin`. A `task_review` call is `agent` even in your own chat, because the agent wrote the feedback. Rows are never
+`admin`. A `task_review` call is `agent` even in your own chat, because the agent wrote the feedback. An `agent` row
+counts as no human intervention in the [run metrics](#run-outcome-metrics), and the improvement workflow does not read
+it. Rows are never
 changed or deleted, deleting the task keeps them, and earlier rounds stay after a later push-back overwrites the comment
 the agent sees. The row is written in the same database step as the status change, so if it cannot be written the
 review does not happen: the task page shows an error, the API answers 500, the tool answers `action_failed`, the card
@@ -218,7 +220,8 @@ summary. A held or refused attempt records nothing. Retrying an accept is safe: 
 applied twice, and a project task keeps the pull request its first attempt opened. List the rows with
 [`dartclaw feedback list`](cli-reference.md#feedback-list), [`GET /api/feedback`](web-ui-and-api.md#review-feedback)
 or the `feedback_list` tool. Standalone workflow runs keep no feedback. On upgrade from 0.28.x, `serve` records each
-earlier push-back once, with resolver kind `unknown`.
+earlier push-back once, with resolver kind `unknown`. The [improvement workflow](workflows.md#improvement-proposals)
+reads the `admin` rows of a project and proposes a change for a correction that recurs across runs.
 
 `tasks.completion_action: accept` automatically accepts a task that reaches `review`, except when its worktree
 changes an execution surface. The check includes committed branch changes, tracked edits and untracked files,
@@ -368,7 +371,8 @@ See [Scheduling](scheduling.md) for the broader scheduler model.
 ### Run outcome metrics
 
 `dartclaw metrics` ([CLI reference](cli-reference.md#metrics)), `GET /api/metrics/runs`
-([API](web-ui-and-api.md#run-metrics)) and the Runs page's Metrics tab ([Web UI](web-ui-and-api.md#features)) show, for each top-level task, workflow run and scheduled prompt-job fire created
+([API](web-ui-and-api.md#run-metrics)) and the runs list's **Metrics** tab (`/runs/metrics`,
+[Web UI](web-ui-and-api.md#features)) show, for each top-level task, workflow run and scheduled prompt-job fire created
 in a time range (the last 30 days by default), four figures derived when you ask, with nothing stored:
 
 | Metric | Definition |

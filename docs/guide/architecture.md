@@ -460,13 +460,15 @@ When you send a message:
 | Page | Purpose |
 |------|---------|
 | `/` | Main chat with session sidebar |
-| `/tasks` | Task dashboard (filterable, SSE badge count, harness overview) |
+| `/runs` | Runs list: tasks, workflow runs and scheduled runs, waiting-on-you first; its Metrics tab is `/runs/metrics` |
+| `/tasks` | Redirects to `/runs` |
 | `/tasks/:id` | Task detail (embedded chat, artifact panel, review controls) |
 | `/health-dashboard` | System health, guard audit log, usage stats |
 | `/memory` | Memory overview, file browser, pruner history |
 | `/knowledge` | Wiki search, inbox, and knowledge-graph timeline |
 | `/projects` | Project and repository management |
-| `/workflows` | Workflow discovery, launch, and run status |
+| `/workflows` | Workflow definitions and launch forms |
+| `/improvements` | Improvement inbox for the improvement workflow's proposals |
 | `/settings` | Live configuration editor, guard config viewer, channel access management |
 | `/scheduling` | Cron job management (add/edit/delete) |
 

@@ -188,6 +188,10 @@ fire finished.", so a failed fire stays visible after a restart. Records are kep
 written is logged as a warning and the job runs as usual. `usage.jsonl` keeps its per-turn `cron:<id>` lines beside the
 records. Standalone runs keep none.
 
+Each fire shows on the runs list (`/runs`) as kind **Scheduled run** once **Show background runs** is on, linking back
+to Scheduling. It also has a row on the runs list's Metrics tab (`/runs/metrics`) and in `dartclaw metrics`, with its
+tokens only: its human interventions and its time read n/a. See [Run outcome metrics](tasks.md#run-outcome-metrics).
+
 ### Memory curation
 
 `memory.curation.enabled` registers a built-in `memory-curation` prompt job on `memory.curation.schedule` (default
@@ -274,7 +278,7 @@ convention for containers.
 
 ## Scheduled Task Jobs
 
-To schedule reviewable tasks (instead of prompt jobs that run and deliver immediately), add a job with `type: task` to `scheduling.jobs`. The task goes through the standard `/tasks` review flow when it runs.
+To schedule reviewable tasks (instead of prompt jobs that run and deliver immediately), add a job with `type: task` to `scheduling.jobs`. The task goes through the standard [review flow](tasks.md#review-workflow) when it runs and lists on the runs list (`/runs`).
 
 ```yaml
 scheduling:

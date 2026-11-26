@@ -251,6 +251,7 @@
 - **PostgreSQL-only unit fixtures need stateful domain repositories.** A no-op `DatabaseBackend` can accept writes while returning no rows, making runtime and standalone workflow tests hang after the internal work already completed.
 - **A `workflow_dispatch` dry run of `Release Binaries` proves nothing about publication.** `publish`, `homebrew` and `scoop` are gated on `github.ref_type == 'tag'`; render the formulas and manifests locally against fixture checksum files (`render_homebrew_formula.dart`, `render_scoop_manifest.dart --artifact <name>`).
 - **A live fixture must stage the shipped `dartclaw-*` skills itself.** A spawned Claude Code falls back to `~/.claude/skills` when the fixture has none; use `SkillProvisioner` + `WorkspaceSkillLinker` in setup.
+- **A `test -z "$(git grep …)"` proof over a new file passes vacuously until the file is tracked.** `git grep` skips untracked files, so a FIS absence check on a story's new source reads green before the commit; `git add -N` the new files first.
 - **Precompile Dart-script test doubles that a test spawns.** `dart fake.dart` recompiles per spawn and overruns a 10-second handshake timeout on CI; `dart compile kernel` once in `setUpAll` and spawn the `.dill`.
 
 ## Specs / Documentation

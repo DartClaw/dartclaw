@@ -47,7 +47,7 @@ export 'src/storage/review_feedback_repository.dart' show ReviewFeedbackFilter, 
 export 'src/storage/prompt_job_run.dart' show PromptJobRun, PromptJobRunFilter, PromptJobRunStatus;
 export 'src/storage/prompt_job_run_repository.dart' show PromptJobRunRepository;
 export 'src/storage/task_event_service.dart' show TaskEventService;
-export 'src/storage/turn_trace_service.dart' show TurnTraceService, TraceQueryResult;
+export 'src/storage/turn_trace_service.dart' show TaskSessionTokens, TurnTraceService, TraceQueryResult;
 export 'src/storage/session_service.dart' show SessionService, SessionServiceObserver, ConversationRevisionMismatch;
 export 'src/storage/uuid_validation.dart' show isValidUuid;
 export 'src/storage/message_service.dart' show MessageService, MessageServiceObserver, MessageIdentityConflict;

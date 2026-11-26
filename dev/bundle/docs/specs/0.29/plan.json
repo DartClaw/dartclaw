@@ -324,9 +324,10 @@
         "S05",
         "S06"
       ],
-      "status": "in-progress",
+      "status": "done",
       "fis": "s08-run-metrics-query-and-cli-summary.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08", "TI09"],
+      "verified": {"at": "2026-11-26T16:20Z", "summary": "bash dev/tools/postgres_contract.sh -> exit=0, PostgreSQL plain and pgvector gates passed, including managed research, rebuild, and temporary retention.; mise check -> exit=0, PASS summary: 18/18 checks passed., +29: All tests passed!"},
       "scope": "For a time range, with optional project and kind filters, the runtime derives per task and per workflow run, at query time and with no stored metrics: human interventions (corrective feedback rows by a human resolver; a run sums its child tasks and its gate rows), start → accepted for a task and start → completed for a run, and input, output and cache tokens, with the provider's USD estimate beside tokens marked partial or \"not reported\", never zero. Prompt-job runs appear as a third kind with tokens only. A metric whose input is missing reads n/a for that row and is left out of that metric's total, with the excluded count shown; totals are sums, and for time a sum with the per-run mean. A task's start is read through the first-running read S06 defines. A CLI command prints the rows and totals as a table and as JSON, and its help states each metric's definition. Seeds turns with tokens and the status events that give the seeded tasks a start and an acceptance on `visual`. Impact – schema: none; packages: `dartclaw_runtime` (metrics query, HTTP route), `dartclaw_core` only for repository reads the query needs, `apps/dartclaw_cli` (command, seed tool); docs: the user guide's CLI and tasks pages, the observability or task architecture doc, CHANGELOG.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.29/prd.md#fr2-run-outcome-metrics",

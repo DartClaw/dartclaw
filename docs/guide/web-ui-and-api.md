@@ -718,6 +718,46 @@ an unparsable time, or a negative or non-integer `limit`/`offset` answers `400 I
 `details.field`. The route exists only on PostgreSQL storage. The CLI owner for this endpoint is
 `dartclaw feedback list`.
 
+### Run metrics
+
+```
+GET /api/metrics/runs
+```
+
+Returns the run metrics report: human interventions, start → accepted (task) or start → completed (workflow run) time,
+tokens and estimated USD for each top-level task, workflow run and prompt-job fire created in the range, newest first,
+with totals ([Tasks](tasks.md#run-outcome-metrics) defines each metric). Filters: `since` and `until` (ISO-8601,
+inclusive; the last 30 days to now by default), `projectId` (tasks bound to it and runs whose `PROJECT` is it; no
+prompt-job fire) and `kind` (`task`, `workflow`, `prompt_job`). An unknown `kind`, an unparsable time, or a `since`
+after `until` answers `400 INVALID_PARAM` with the field in `details.field`. Every matching row is returned, unpaged.
+
+```json
+{
+  "since": "2026-10-27T10:00:00.000Z",
+  "until": "2026-11-26T10:00:00.000Z",
+  "rows": [
+    {
+      "kind": "workflow", "id": "run-1", "title": "implement-story", "projectId": "acme", "status": "completed",
+      "createdAt": "2026-11-25T11:00:00.000Z", "interventions": 1, "durationMs": 1800000,
+      "tokens": {"input": 4000, "output": 600, "cacheRead": 1000, "cacheWrite": 0},
+      "usd": {"state": "partial", "estimate": 0.4}
+    }
+  ],
+  "totals": {
+    "runs": 1,
+    "interventions": {"sum": 1, "counted": 1, "excluded": 0},
+    "duration": {"sumMs": 1800000, "meanMs": 1800000, "counted": 1, "excluded": 0},
+    "tokens": {"input": 4000, "output": 600, "cacheRead": 1000, "cacheWrite": 0, "counted": 1, "excluded": 0},
+    "usd": {"state": "partial", "estimate": 0.4, "notReported": 0}
+  }
+}
+```
+
+`title` is the task title, the run's definition name or the prompt job's id. Times are UTC. A metric that is n/a for a
+row is `null` and left out of its total, whose `excluded` counts it; `usd` is `null` exactly when `tokens` is.
+`usd.state` is `reported`, `partial` or `not_reported`, the last with a `null` estimate. The route exists only on
+PostgreSQL storage. The CLI owner for this endpoint is `dartclaw metrics`.
+
 ### Workflows
 
 #### Start workflow

@@ -75,6 +75,7 @@ void main() {
         'google-auth',
         'init',
         'jobs',
+        'metrics',
         'projects',
         'rebuild-index',
         'runners',

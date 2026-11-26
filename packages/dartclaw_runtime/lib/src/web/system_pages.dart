@@ -8,6 +8,7 @@ import '../audit/audit_log_reader.dart';
 import '../api/channel_access_service.dart';
 import '../api/guard_editor_service.dart';
 import '../health/health_service.dart';
+import '../improvement/improvement_inbox.dart';
 import '../memory/memory_status_service.dart';
 import '../memory/memory_admin_service.dart';
 import '../memory/memory_prune_service.dart';
@@ -18,6 +19,7 @@ import '../scheduling/schedule_service.dart';
 import 'page_registry.dart';
 import 'settings/settings_surface.dart';
 import 'pages/health_page.dart';
+import 'pages/improvements_page.dart';
 import 'pages/knowledge_hub_page.dart';
 import 'pages/kg_timeline_page.dart';
 import 'pages/memory_page.dart';
@@ -32,7 +34,8 @@ import 'pages/workflows_page.dart';
 ///
 /// [hasTaskService] registers the task pages (New Task dialog, task detail, the `/tasks` redirect) whatever
 /// [showTasks] says; [showTasks] keys the runs page's New task action, and with [showWorkflows] decides whether the
-/// runs page is registered. Runs registers before Workflows, which sets their order in the Work group.
+/// runs page is registered. Runs registers before Workflows, which sets their order in the Work group; Improvements
+/// follows them wherever [improvementInbox] exists beside the workflow service.
 void registerSystemDashboardPages(
   PageRegistry registry, {
   HealthService? healthService,
@@ -68,6 +71,7 @@ void registerSystemDashboardPages(
   bool showWorkflows = false,
   ProjectService? projectService,
   PromptJobRunRepository? promptJobRuns,
+  ImprovementInbox? improvementInbox,
 }) {
   if (showHealth) {
     registry.register(
@@ -150,5 +154,8 @@ void registerSystemDashboardPages(
   }
   if (showWorkflows) {
     registry.register(WorkflowsPage());
+  }
+  if (showWorkflows && improvementInbox != null) {
+    registry.register(ImprovementsPage(improvementInbox));
   }
 }

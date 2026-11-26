@@ -352,4 +352,120 @@ void main() {
       };
     });
   });
+  group('readPullRequestState', () {
+    const prUrl = 'https://github.com/acme/website/pull/212';
+    const credentials = CredentialsConfig(
+      entries: {'gh': CredentialEntry.githubToken(token: 'ghp_read', repository: 'acme/website')},
+    );
+    final project = makeProject(remoteUrl: 'https://github.com/acme/website.git', credentialsRef: 'gh');
+
+    Future<(PullRequestStateResult, List<_ApiCall>)> read({
+      ({int statusCode, String body})? response,
+      Object? throws,
+      Project? onProject,
+      String url = prUrl,
+      CredentialsConfig withCredentials = credentials,
+    }) async {
+      final calls = <_ApiCall>[];
+      final creator = PrCreator(
+        credentials: withCredentials,
+        apiRunner: (method, uri, {required headers, body}) async {
+          calls.add((method: method, uri: uri, headers: headers, body: body));
+          if (throws != null) throw throws;
+          return response!;
+        },
+      );
+      return (await creator.readPullRequestState(project: onProject ?? project, url: url), calls);
+    }
+
+    String? statusOf(PullRequestStateResult result) => switch (result) {
+      PullRequestStateRead(:final remoteStatus) => remoteStatus,
+      PullRequestStateUnavailable() => null,
+    };
+
+    test('GETs the PR named by the URL with the project token and the API version header', () async {
+      final (result, calls) = await read(response: (statusCode: 200, body: '{"state":"open","merged":false}'));
+
+      expect(statusOf(result), 'open');
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'GET');
+      expect(calls.single.uri.toString(), 'https://api.github.com/repos/acme/website/pulls/212');
+      expect(calls.single.headers[HttpHeaders.authorizationHeader], 'Bearer ghp_read');
+      expect(calls.single.headers['X-GitHub-Api-Version'], '2026-03-10');
+      expect(calls.single.headers[HttpHeaders.acceptHeader], 'application/vnd.github+json');
+    });
+
+    test('maps every GitHub answer to its remote status, or to unavailable', () async {
+      final cases = <(int, String), String?>{
+        (200, '{"state":"open","merged":false}'): 'open',
+        (200, '{"state":"closed","merged":true}'): 'merged',
+        (200, '{"state":"closed","merged":false}'): 'closed',
+        (404, '{"message":"Not Found"}'): 'not_found',
+        (401, '{"message":"Bad credentials"}'): null,
+        (403, '{"message":"Forbidden"}'): null,
+        (502, 'Bad Gateway'): null,
+        (200, 'not json'): null,
+        (200, '{"state":"draft"}'): null,
+        (200, '[]'): null,
+      };
+      for (final MapEntry(key: (status, body), value: expected) in cases.entries) {
+        final (result, calls) = await read(response: (statusCode: status, body: body));
+        expect(statusOf(result), expected, reason: '$status $body');
+        if (expected == null) expect(result, isA<PullRequestStateUnavailable>(), reason: '$status $body');
+        expect(calls, hasLength(1), reason: '$status $body');
+      }
+    });
+
+    test('a throwing request reads unavailable', () async {
+      final (result, calls) = await read(throws: const SocketException('Connection refused'));
+
+      expect(result, isA<PullRequestStateUnavailable>());
+      expect((result as PullRequestStateUnavailable).reason, contains('Connection refused'));
+      expect(calls, hasLength(1));
+    });
+
+    test(
+      'an unusable credential reads unavailable, and a URL that is no github.com PR reads not_found, unasked',
+      () async {
+        final noRef = await read(onProject: makeProject(remoteUrl: 'https://github.com/acme/website.git'));
+        expect(noRef.$1, isA<PullRequestStateUnavailable>());
+        expect(noRef.$2, isEmpty);
+
+        final missingToken = await read(
+          withCredentials: const CredentialsConfig(
+            entries: {'gh': CredentialEntry.githubToken(token: '', repository: 'acme/website')},
+          ),
+        );
+        expect(missingToken.$1, isA<PullRequestStateUnavailable>());
+        expect(missingToken.$2, isEmpty);
+
+        for (final url in [
+          'https://gitlab.com/acme/website/-/merge_requests/212',
+          'https://github.com/acme/website/issues/212',
+        ]) {
+          final (result, calls) = await read(url: url);
+          expect(statusOf(result), 'not_found', reason: url);
+          expect(calls, isEmpty, reason: url);
+        }
+      },
+    );
+
+    test('a GitHub that accepts and never answers reads unavailable once the read timeout passes', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((_) {});
+      final creator = PrCreator(
+        credentials: credentials,
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        readTimeout: const Duration(milliseconds: 200),
+      );
+
+      final stopwatch = Stopwatch()..start();
+      final result = await creator.readPullRequestState(project: project, url: prUrl);
+      stopwatch.stop();
+
+      expect(result, isA<PullRequestStateUnavailable>());
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 1)));
+    });
+  });
 }

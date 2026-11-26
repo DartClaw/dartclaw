@@ -67,14 +67,18 @@ String formatRelativeTime(DateTime dateTime) {
   final local = dateTime.toLocal();
   final now = DateTime.now();
   final diff = now.difference(local);
-  if (diff.inDays > 30) {
-    final date = '${local.day} ${_shortMonths[local.month - 1]}';
-    return local.year == now.year ? date : '$date ${local.year}';
-  }
+  if (diff.inDays > 30) return formatShortDate(local, now: now);
   if (diff.inDays > 0) return '${diff.inDays}d ago';
   if (diff.inHours > 0) return '${diff.inHours}h ago';
   if (diff.inMinutes > 0) return '${diff.inMinutes}m ago';
   return 'just now';
+}
+
+/// The absolute short date in server-local time: `d MMM` inside [now]'s calendar year, `d MMM yyyy` outside it.
+String formatShortDate(DateTime dateTime, {required DateTime now}) {
+  final local = dateTime.toLocal();
+  final date = '${local.day} ${_shortMonths[local.month - 1]}';
+  return local.year == now.toLocal().year ? date : '$date ${local.year}';
 }
 
 /// [formatRelativeTime] over an ISO-8601 string, returning `''` for a null or

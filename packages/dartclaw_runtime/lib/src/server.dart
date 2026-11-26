@@ -60,6 +60,7 @@ import 'memory/memory_admin_service.dart';
 import 'mcp/harness_mcp_bearers.dart';
 import 'mcp/mcp_router.dart';
 import 'mcp/mcp_server.dart';
+import 'improvement/improvement_inbox.dart' show ImprovementInbox;
 import 'observability/run_metrics_query.dart';
 import 'project/project_mutation_service.dart';
 import 'provider_status_service.dart';

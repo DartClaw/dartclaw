@@ -1115,6 +1115,24 @@ DartClaw ships four DC-native skills and resolves all other workflow steps throu
 
 Install AndThen for the provider you run – the built-in workflows reference only core `andthen` plugin skills. DartClaw uses the exact authored name when visible, with a `<plugin>-<name>` fallback for legacy Codex skill installations. User-scope plugins are supported on host execution; see [AndThen Skills](andthen-skills.md#user-scope-plugins) for settings inheritance and isolation.
 
+### Resolving improvement proposals
+
+The improvement workflow's proposals wait in **Improvements** (`/improvements`, the last entry of the Work group) on a
+server whose task store is PostgreSQL. Each one closes one of three ways:
+
+- **Pull request**: merge it on GitHub to approve the proposal, or close it without merging to reject it. The inbox reads
+  each open PR's state from GitHub whenever either tab opens, with the project's `github-token`; there is no approve
+  button in DartClaw. A PR GitHub no longer finds reads "PR not found", and **Dismiss** clears it as rejected.
+- **Issue draft** (a change to an AndThen skill): open **View draft**, copy it, file it in the AndThen repository
+  yourself, then press **Mark as filed**, optionally with the issue URL. DartClaw holds no AndThen credential and files
+  nothing.
+- **Patch draft** (a project with no GitHub PR strategy): apply the diff under **View patch** yourself, then press
+  **Mark as applied**.
+
+**Dismiss** rejects a draft after a confirmation in its row. A rejected pattern is proposed again only once 3 runs newer than the
+rejection cite it. The strip at the top of the inbox reads the approval rate, approved ÷ resolved with both counts;
+open proposals never count.
+
 ## Reference
 
 For field tables, resolver details, schema presets, template grammar, and discovery payloads, see [Workflow Reference](workflows-reference.md).

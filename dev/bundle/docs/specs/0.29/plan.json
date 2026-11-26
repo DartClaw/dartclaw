@@ -433,9 +433,13 @@
         "S07",
         "S10"
       ],
-      "status": "in-progress",
+      "status": "done",
       "fis": "s12-improvement-inbox.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08", "TI09", "TI10"],
+      "verified": {
+        "at": "2026-11-26T17:50Z",
+        "summary": "cd packages/dartclaw_runtime && dart test --run-skipped -t integration test/improvement/improvement_inbox_postgres_live_test.dart test/integration/improvements_page_postgres_live_test.dart -> exit=0, +13: All tests passed!"
+      },
       "scope": "An Improvements page in the Work group lists proposals under Needs review and Resolved tabs with problem, fix, target, project, evidence count linking to the cited runs (a deleted run reads \"deleted run\"), state, and the PR or draft. Loading it refreshes each open PR proposal's state from GitHub by URL: merged is approved, closed without merge is rejected, a missing PR reads \"not found\"; when GitHub cannot be reached the page shows the last known state with its refresh time and still renders. The operator marks an issue draft as filed, with an optional issue URL, or a patch draft as applied, which resolves it as approved, or dismisses either, which resolves it as rejected, confirmed in the row. The page shows the approval rate as approved ÷ resolved with both counts, and a dash while nothing is resolved. With no proposals it renders its empty state. Built to the wireframe and the design system. Impact – schema: none beyond S10; packages: `dartclaw_runtime` (page, template, PR state read on the existing GitHub client, proposal actions); docs: the user guide's web UI and workflows pages, wireframe deviations if any, CHANGELOG.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.29/prd.md#fr4-improvement-inbox",

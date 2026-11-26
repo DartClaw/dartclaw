@@ -1,6 +1,9 @@
-import 'package:dartclaw_core/dartclaw_core.dart' show SessionService;
+import 'package:dartclaw_core/dartclaw_core.dart' show ImprovementProposalRepository, SessionService;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DatabaseBackend;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
+import 'package:dartclaw_runtime/src/improvement/improvement_inbox.dart';
+import 'package:dartclaw_runtime/src/web/pages/improvements_page.dart';
 import 'package:dartclaw_runtime/src/web/pages/runs_page.dart';
 import 'package:dartclaw_runtime/src/web/pages/tasks_page.dart';
 import 'package:dartclaw_runtime/src/web/system_pages.dart';
@@ -74,6 +77,43 @@ void main() {
       expect(work(showTasks: false, showWorkflows: true), ['Runs', 'Workflows']);
       expect(work(showTasks: true, showWorkflows: false), ['Runs']);
       expect(work(showTasks: false, showWorkflows: false), isEmpty);
+    });
+
+    test('S11 Improvements follows Workflows in the Work group wherever the inbox and the workflow service exist', () {
+      final inbox = ImprovementInbox(proposals: ImprovementProposalRepository(_NoBackend()), pullRequests: PrCreator());
+      PageRegistry registered({required ImprovementInbox? improvementInbox, required bool showWorkflows}) {
+        final registry = PageRegistry();
+        registerSystemDashboardPages(
+          registry,
+          hasTaskService: true,
+          showWorkflows: showWorkflows,
+          improvementInbox: improvementInbox,
+        );
+        return registry;
+      }
+
+      final shown = registered(improvementInbox: inbox, showWorkflows: true);
+      expect(
+        [
+          for (final item in shown.navItems(activePage: ''))
+            if (item.navGroup == 'work') item.label,
+        ],
+        ['Runs', 'Workflows', 'Improvements'],
+      );
+      final page = shown.resolve('/improvements');
+      expect(page, isA<ImprovementsPage>());
+      expect(page!.declaredRoutes.map((route) => '${route.method} ${route.path}'), [
+        'GET /improvements/<id>',
+        'POST /improvements/<id>/filed',
+        'POST /improvements/<id>/applied',
+        'POST /improvements/<id>/dismiss',
+      ]);
+
+      for (final (improvementInbox, showWorkflows) in [(null, true), (inbox, false)]) {
+        final registry = registered(improvementInbox: improvementInbox, showWorkflows: showWorkflows);
+        expect(registry.resolve('/improvements'), isNull, reason: 'inbox=$improvementInbox workflows=$showWorkflows');
+        expect(_labels(registry), isNot(contains('Improvements')));
+      }
     });
 
     test('showHealth false and showMemory false keep Settings, knowledge pages, Scheduling, and Runs', () {
@@ -193,4 +233,10 @@ Future<String> _render(DashboardPage page) async {
 class _StubSessionService implements SessionService {
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
+/// Registration never touches the backend; any call is a test bug.
+final class _NoBackend implements DatabaseBackend {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('registration read the proposal backend');
 }

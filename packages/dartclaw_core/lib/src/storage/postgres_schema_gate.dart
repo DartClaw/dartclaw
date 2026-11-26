@@ -21,7 +21,10 @@ abstract final class PostgresSchemaGate {
   static const _markerRowSql = 'INSERT INTO dartclaw_schema (id, epoch) VALUES (1, 1)';
   // A story adding a 0.29 table appends it here and to `schema_identity.dart`; the transition admits exactly the
   // union of these additions.
-  static const List<_SchemaAddition> _transitionAdditions = [(table: 'review_feedback', data: _backfillPushBacks)];
+  static const List<_SchemaAddition> _transitionAdditions = [
+    (table: 'review_feedback', data: _backfillPushBacks),
+    (table: 'prompt_job_runs', data: null),
+  ];
   static final _memoryTable = SchemaTable('memory_chunks', [
     ...SchemaIdentity.search.tables.firstWhere((table) => table.name == 'memory_chunks').columns,
     const SchemaColumn('content_tsv', 'TSVECTOR', notNull: true),

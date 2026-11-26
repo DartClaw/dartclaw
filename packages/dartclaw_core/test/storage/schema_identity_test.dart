@@ -49,13 +49,15 @@ void main() {
     }
   });
 
-  test('review feedback rows outlive their tasks and runs: no foreign key', () {
-    final create = SchemaIdentity.tasks.bootstrapStatements.where(
-      (statement) => statement.startsWith('CREATE TABLE review_feedback '),
-    );
-    expect(create, hasLength(1));
-    expect(create.single.toUpperCase(), isNot(contains('REFERENCES')));
-    expect(create.single.toUpperCase(), isNot(contains('FOREIGN KEY')));
+  test('review feedback and prompt-job run records outlive what they name: no foreign key', () {
+    for (final table in ['review_feedback', 'prompt_job_runs']) {
+      final create = SchemaIdentity.tasks.bootstrapStatements.where(
+        (statement) => statement.startsWith('CREATE TABLE $table '),
+      );
+      expect(create, hasLength(1), reason: table);
+      expect(create.single.toUpperCase(), isNot(contains('REFERENCES')), reason: table);
+      expect(create.single.toUpperCase(), isNot(contains('FOREIGN KEY')), reason: table);
+    }
   });
 
   test('derived search and vector identities keep principal boundaries explicit', () {

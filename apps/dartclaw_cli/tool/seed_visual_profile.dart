@@ -48,6 +48,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
   final runs = DatabaseWorkflowRunRepository(backend);
   final events = TaskEventService(backend);
   final feedback = ReviewFeedbackRepository(backend);
+  final promptJobRuns = PromptJobRunRepository(backend);
   final transactor = DatabaseExecutionRepositoryTransactor(backend);
 
   Future<void> writeArtifact(_TaskFixture fixture, {DateTime? createdAt}) async {
@@ -188,11 +189,36 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
     );
   }
 
+  // Each record under its own fixed id and existence check, so a database seeded before the record kind existed
+  // gains them.
+  Future<void> insertPromptJobRuns() async {
+    for (final fixture in _promptJobRuns) {
+      if (await promptJobRuns.getById(fixture.id) != null) continue;
+      final startedAt = timestamp.subtract(fixture.ago);
+      await promptJobRuns.insert(
+        PromptJobRun(
+          id: fixture.id,
+          jobId: fixture.jobId,
+          startedAt: startedAt,
+          endedAt: startedAt.add(fixture.took),
+          status: fixture.status,
+          sessionId: fixture.sessionId,
+          error: fixture.error,
+          inputTokens: fixture.tokens.input,
+          outputTokens: fixture.tokens.output,
+          cacheReadTokens: fixture.tokens.cacheRead,
+          cacheWriteTokens: fixture.tokens.cacheWrite,
+        ),
+      );
+    }
+  }
+
   await transactor.transaction(() async {
     for (final (i, fixture) in _standaloneTasks.indexed) {
       await insertTask(fixture, timestamp.subtract(Duration(minutes: 20 - i * 3)));
     }
     await insertPushBackRound();
+    await insertPromptJobRuns();
 
     for (final (i, fixture) in _workflows.indexed) {
       if (await runs.getById(fixture.id) != null) {
@@ -341,6 +367,40 @@ const _pushBackRound = (
   description: 'Retry a failed workspace sync with backoff before reporting the error.',
   comment: "Read the project's skills first",
 );
+
+/// Fires of the profile's `daily-summary` and `test-job` prompt jobs, with session ids but no session directories.
+const _promptJobRuns = [
+  (
+    id: 'c7d1c2a0-5b8e-4f4e-9d61-2f0b8a6e1d01',
+    jobId: 'daily-summary',
+    ago: Duration(hours: 27),
+    took: Duration(seconds: 48),
+    status: PromptJobRunStatus.completed,
+    sessionId: '6f1e9b52-3c47-4d8a-a0b9-7e2d5c8f4a11',
+    error: null,
+    tokens: (input: 1840, output: 412, cacheRead: 9600, cacheWrite: 1200),
+  ),
+  (
+    id: 'c7d1c2a0-5b8e-4f4e-9d61-2f0b8a6e1d02',
+    jobId: 'daily-summary',
+    ago: Duration(hours: 3),
+    took: Duration(seconds: 52),
+    status: PromptJobRunStatus.completed,
+    sessionId: '6f1e9b52-3c47-4d8a-a0b9-7e2d5c8f4a11',
+    error: null,
+    tokens: (input: 1910, output: 388, cacheRead: 10240, cacheWrite: 0),
+  ),
+  (
+    id: 'c7d1c2a0-5b8e-4f4e-9d61-2f0b8a6e1d03',
+    jobId: 'test-job',
+    ago: Duration(hours: 2),
+    took: Duration(seconds: 6),
+    status: PromptJobRunStatus.failed,
+    sessionId: '8a3d0c7e-91b4-4e2f-b6d5-0c4f7a9e2b22',
+    error: 'ScheduleTurnFailureException: Turn failed: provider overloaded, retry later',
+    tokens: (input: 120, output: 0, cacheRead: 0, cacheWrite: 0),
+  ),
+];
 
 typedef _WorkflowFixture = ({
   String id,

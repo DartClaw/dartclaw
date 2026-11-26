@@ -160,8 +160,8 @@ void main() {
     });
   });
 
-  group('released 0.28.x review feedback transition', () {
-    test('creates review_feedback once, backfills every task push-back, and a second prepare writes nothing', () async {
+  group('released 0.28.x transition', () {
+    test('creates the 0.29 tables once, backfills every task push-back, and a second prepare writes nothing', () async {
       await withPostgresBackend((backend, _) async {
         await _prepareReleasedStore(backend);
         final rowsBefore = await _releasedRows(backend);
@@ -193,6 +193,17 @@ void main() {
         expect(rows.map((row) => row.resolver.kind), everyElement(ReviewResolverKind.unknown));
         expect(await backend.query('SELECT id, epoch FROM dartclaw_schema'), marker);
         expect(await _releasedRows(backend), rowsBefore);
+        final promptJobRunIndexes = await backend.query('''
+          SELECT indexname FROM pg_indexes
+          WHERE schemaname = current_schema() AND tablename = 'prompt_job_runs' ORDER BY indexname
+        ''');
+        expect(promptJobRunIndexes.map((row) => row['indexname']), [
+          'idx_prompt_job_runs_job',
+          'idx_prompt_job_runs_started',
+          'idx_prompt_job_runs_status',
+          'prompt_job_runs_pkey',
+        ]);
+        expect(await backend.query('SELECT id FROM prompt_job_runs'), isEmpty);
 
         final repeat = FailingDatabaseBackend(backend, failAt: 1);
         await PostgresSchemaGate.prepare(repeat, databaseIdentity: backend.databaseIdentity);
@@ -211,8 +222,13 @@ void main() {
           'ALTER TABLE workflow_runs ALTER COLUMN error_message TYPE bigint USING NULL',
         ],
         'review_feedback missing one of its indexes': [
-          ..._reviewFeedbackDdl(),
+          ..._additionDdl('review_feedback'),
           'DROP INDEX idx_review_feedback_created',
+        ],
+        'review_feedback present but no prompt_job_runs': _additionDdl('review_feedback'),
+        'prompt_job_runs missing one of its indexes': [
+          ..._additionDdl('prompt_job_runs'),
+          'DROP INDEX idx_prompt_job_runs_started',
         ],
         'absent marker': ['DROP TABLE dartclaw_schema'],
         'empty marker': ['DELETE FROM dartclaw_schema'],
@@ -255,6 +271,10 @@ void main() {
             'missing or mismatched index idx_review_feedback_run',
             'missing or mismatched index idx_review_feedback_project',
             'missing or mismatched index idx_review_feedback_created',
+            'missing table prompt_job_runs',
+            'missing or mismatched index idx_prompt_job_runs_job',
+            'missing or mismatched index idx_prompt_job_runs_status',
+            'missing or mismatched index idx_prompt_job_runs_started',
           ]),
         );
         expect(error.action, contains('dartclaw serve'));
@@ -274,8 +294,8 @@ void main() {
         await PostgresSchemaGate.prepare(recording, databaseIdentity: backend.databaseIdentity);
         statementCount = recording.executeCount;
       });
-      // One table, four indexes, four backfilled push-backs.
-      expect(statementCount, 9);
+      // review_feedback and its four indexes, prompt_job_runs and its three, then four backfilled push-backs.
+      expect(statementCount, 13);
 
       for (var failAt = 1; failAt <= statementCount; failAt++) {
         await withPostgresBackend((backend, _) async {
@@ -296,11 +316,12 @@ void main() {
           await PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity);
           await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
           expect(await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter()), hasLength(4));
+          expect(await backend.query('SELECT id FROM prompt_job_runs'), isEmpty);
         });
       }
     });
 
-    for (final (label, executes) in [('reading the push-backs', 5), ('re-validating', 9)]) {
+    for (final (label, executes) in [('reading the push-backs', 9), ('re-validating', 13)]) {
       test('a failure while $label rolls the transition back', () async {
         await withPostgresBackend((backend, _) async {
           await _prepareReleasedStore(backend);
@@ -363,11 +384,12 @@ const _eventTimes = {
   'event-bad': '2026-05-04T11:00:00.000',
 };
 
-/// Builds the released 0.28.x shape: the current schema without the 0.29 objects, holding task A (project `acme`)
+/// Builds the released 0.28.x shape: the current schema without the 0.29 tables, holding task A (project `acme`)
 /// with two push-backs, a push-back of a deleted task, one with malformed details, and a status event.
 Future<void> _prepareReleasedStore(PostgresBackend backend) async {
   await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
   await backend.execute('DROP TABLE review_feedback');
+  await backend.execute('DROP TABLE prompt_job_runs');
   await backend.execute(
     '''
     INSERT INTO tasks (id, title, description, type, status, created_at, project_id)
@@ -402,8 +424,8 @@ Future<List<List<Map<String, Object?>>>> _releasedRows(PostgresBackend backend) 
   await backend.query('SELECT * FROM workflow_runs ORDER BY id'),
 ];
 
-List<String> _reviewFeedbackDdl() => SchemaIdentity.tasks.bootstrapStatements
-    .where((sql) => sql.contains(RegExp(r'^CREATE (TABLE|INDEX \w+ ON) review_feedback\b')))
+List<String> _additionDdl(String table) => SchemaIdentity.tasks.bootstrapStatements
+    .where((sql) => sql.contains(RegExp('^CREATE (TABLE|INDEX \\w+ ON) $table\\b')))
     .toList(growable: false);
 
 Future<List<Map<String, Object?>>> _fullCatalog(PostgresBackend backend) => backend.query('''

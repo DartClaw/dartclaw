@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 944" width="1000" height="944" role="img" aria-labelledby="title desc">
   <title id="title">Entities and reference enforcement</title>
-  <desc id="desc">Entity map of the task, execution, workflow, review feedback and session records. Arrows point from the referencing row to the row it names. Four references are PostgreSQL foreign keys: tasks to agent_executions, workflow_step_executions to tasks and to agent_executions, and task_artifacts to tasks. Every other reference, including those into the session files and projects.json, is an unconstrained string id.</desc>
+  <desc id="desc">Entity map of the task, execution, workflow, review feedback, prompt-job run and session records. Arrows point from the referencing row to the row it names. Four references are PostgreSQL foreign keys: tasks to agent_executions, workflow_step_executions to tasks and to agent_executions, and task_artifacts to tasks. Every other reference, including those into the session files and projects.json, is an unconstrained string id.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -184,6 +184,15 @@
     <text class="mono" x="732" y="749">resolver_kind · surface</text>
     <g class="chip k-neu"><rect x="732" y="764" width="150" height="16" rx="8"/><text x="739" y="776">task_id → tasks · soft</text></g>
     <g class="d"><text class="p1" x="36" y="896"><tspan class="b">review_feedback</tspan> · one append-only row per task review or gate resolution, committed with the status change it records</text><text class="p2" x="36" y="916">No foreign key and nothing updates or deletes a row, so feedback survives deletion of its task or run. Unbounded, like task_events.</text></g>
+  </g></a>
+  <a href="../data-model.md#34-tables"><g class="n tint k-store" id="jobruns">
+    <rect class="box" x="340" y="692" width="250" height="96" rx="9"/>
+    <line class="hr" x1="350" y1="722" x2="580" y2="722"/>
+    <text class="name mono-name" x="352" y="715">prompt_job_runs</text>
+    <text class="mono" x="352" y="733">id · job_id · status · error</text>
+    <text class="mono" x="352" y="749">started_at · ended_at · tokens</text>
+    <g class="chip k-neu"><rect x="352" y="764" width="186" height="16" rx="8"/><text x="359" y="776">session_id → sessions · soft</text></g>
+    <g class="d"><text class="p1" x="36" y="896"><tspan class="b">prompt_job_runs</tspan> · one record per scheduled prompt-job fire that had a prompt, retries included; ScheduleService is its only writer</text><text class="p2" x="36" y="916">No foreign key: session_id names a cron session pruning can remove. A record still running at serve start is marked failed. Unbounded.</text></g>
   </g></a>
   <a href="../data-model.md#instance-local-and-small-stores"><g class="n tint k-store" id="projects">
     <rect class="box" x="32" y="262" width="188" height="66" rx="9"/>

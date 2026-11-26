@@ -510,7 +510,191 @@ void repositoryContractGroups(ContractBackend Function() current) {
       expect(await repository.list(const ReviewFeedbackFilter(), limit: 2, offset: 5), isEmpty);
     });
   });
+
+  group('[contract:repository.prompt_job_run] production repository', () {
+    final day1 = DateTime.utc(2026, 9, 1, 10);
+    final day2 = DateTime.utc(2026, 9, 2, 10);
+    final day3 = DateTime.utc(2026, 9, 3, 10);
+
+    PromptJobRun run(String id, String jobId, PromptJobRunStatus status, DateTime startedAt) => PromptJobRun(
+      id: id,
+      jobId: jobId,
+      startedAt: startedAt,
+      endedAt: status == PromptJobRunStatus.running ? null : startedAt.add(const Duration(minutes: 1)),
+      status: status,
+    );
+
+    Future<PromptJobRunRepository> seeded() async {
+      final repository = PromptJobRunRepository(current().backend);
+      for (final row in [
+        run('r1', 'daily-summary', PromptJobRunStatus.completed, day1),
+        run('r2', 'daily-summary', PromptJobRunStatus.failed, day2),
+        run('r3', 'test-job', PromptJobRunStatus.completed, day2),
+        run('r4', 'test-job', PromptJobRunStatus.failed, day3),
+        run('r5', 'daily-summary', PromptJobRunStatus.running, day3),
+      ]) {
+        await repository.insert(row);
+      }
+      return repository;
+    }
+
+    Future<List<String>> ids(PromptJobRunRepository repository, PromptJobRunFilter filter) async =>
+        (await repository.list(filter)).map((row) => row.id).toList();
+
+    test('round-trips every field and reads times back in UTC', () async {
+      final repository = PromptJobRunRepository(current().backend);
+      final row = PromptJobRun(
+        id: 'run-1',
+        jobId: 'daily-summary',
+        startedAt: DateTime.parse('2026-09-09T12:11:12.345678+02:00'),
+        endedAt: DateTime.parse('2026-09-09T12:12:00.000+02:00'),
+        status: PromptJobRunStatus.failed,
+        sessionId: 'session-1',
+        error: 'Turn failed: provider unavailable',
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 500,
+        cacheWriteTokens: 50,
+      );
+      await repository.insert(row);
+
+      final stored = (await repository.getById('run-1'))!;
+      expect(_promptJobRunFields(stored), _promptJobRunFields(row));
+      expect(stored.startedAt.isUtc && stored.endedAt!.isUtc, isTrue);
+      expect(stored.startedAt, DateTime.utc(2026, 9, 9, 10, 11, 12, 345, 678));
+      final raw = (await current().backend.query('SELECT started_at, ended_at, status FROM prompt_job_runs')).single;
+      expect(raw, {
+        'started_at': '2026-09-09T10:11:12.345678Z',
+        'ended_at': '2026-09-09T10:12:00.000000Z',
+        'status': 'failed',
+      });
+      expect(await repository.getById('missing'), isNull);
+
+      await repository.insert(
+        PromptJobRun(id: 'run-2', jobId: 'heartbeat', startedAt: day1, status: PromptJobRunStatus.running),
+      );
+      final running = (await repository.getById('run-2'))!;
+      expect(_promptJobRunFields(running), (
+        'run-2',
+        'heartbeat',
+        day1,
+        null,
+        PromptJobRunStatus.running,
+        null,
+        null,
+        0,
+        0,
+        0,
+        0,
+      ));
+    });
+
+    test('finish writes the end state onto a running record only', () async {
+      final repository = await seeded();
+      final finished = PromptJobRun(
+        id: 'r5',
+        jobId: 'daily-summary',
+        startedAt: day3,
+        endedAt: day3.add(const Duration(minutes: 2)),
+        status: PromptJobRunStatus.completed,
+        sessionId: 'session-r5',
+        inputTokens: 10,
+        outputTokens: 20,
+        cacheReadTokens: 30,
+        cacheWriteTokens: 40,
+      );
+
+      expect(await repository.finish(finished), isTrue);
+      expect(_promptJobRunFields((await repository.getById('r5'))!), _promptJobRunFields(finished));
+
+      for (final id in ['r1', 'r2', 'r5']) {
+        final before = _promptJobRunFields((await repository.getById(id))!);
+        final overwrite = PromptJobRun(
+          id: id,
+          jobId: 'daily-summary',
+          startedAt: day1,
+          endedAt: day3,
+          status: PromptJobRunStatus.failed,
+          error: 'late finish',
+          inputTokens: 999,
+        );
+        expect(await repository.finish(overwrite), isFalse, reason: id);
+        expect(_promptJobRunFields((await repository.getById(id))!), before, reason: id);
+      }
+      expect(() => repository.finish(run('r4', 'test-job', PromptJobRunStatus.running, day3)), throwsArgumentError);
+    });
+
+    test('failInterrupted marks only running records failed, with no end time, and counts them', () async {
+      final repository = await seeded();
+      await repository.insert(run('r6', 'test-job', PromptJobRunStatus.running, day3));
+      final untouched = {
+        for (final id in ['r1', 'r2', 'r3', 'r4']) id: _promptJobRunFields((await repository.getById(id))!),
+      };
+
+      expect(await repository.failInterrupted(error: 'The server stopped before the fire finished.'), 2);
+
+      for (final id in ['r5', 'r6']) {
+        final interrupted = (await repository.getById(id))!;
+        expect(interrupted.status, PromptJobRunStatus.failed, reason: id);
+        expect(interrupted.error, 'The server stopped before the fire finished.', reason: id);
+        expect(interrupted.endedAt, isNull, reason: id);
+      }
+      for (final MapEntry(:key, :value) in untouched.entries) {
+        expect(_promptJobRunFields((await repository.getById(key))!), value, reason: key);
+      }
+      expect(await repository.failInterrupted(error: 'again'), 0);
+    });
+
+    test('each filter returns exactly its records, newest first with the id tie-break', () async {
+      final repository = await seeded();
+
+      expect(await ids(repository, const PromptJobRunFilter()), ['r5', 'r4', 'r3', 'r2', 'r1']);
+      expect(await ids(repository, const PromptJobRunFilter(jobId: 'daily-summary')), ['r5', 'r2', 'r1']);
+      expect(await ids(repository, const PromptJobRunFilter(status: PromptJobRunStatus.failed)), ['r4', 'r2']);
+      expect(await ids(repository, const PromptJobRunFilter(status: PromptJobRunStatus.running)), ['r5']);
+      expect(await ids(repository, PromptJobRunFilter(since: day2, until: day2)), ['r3', 'r2']);
+      expect(await ids(repository, PromptJobRunFilter(since: day2)), ['r5', 'r4', 'r3', 'r2']);
+      expect(await ids(repository, PromptJobRunFilter(until: day1)), ['r1']);
+      expect(
+        await ids(repository, PromptJobRunFilter(jobId: 'test-job', status: PromptJobRunStatus.failed, until: day2)),
+        isEmpty,
+      );
+    });
+
+    test('limit and offset page the newest-first order, and limit is capped at 500', () async {
+      final repository = await seeded();
+
+      expect((await repository.list(const PromptJobRunFilter(), limit: 2, offset: 1)).map((row) => row.id), [
+        'r4',
+        'r3',
+      ]);
+      expect(await repository.list(const PromptJobRunFilter(), limit: 2, offset: 5), isEmpty);
+
+      await current().backend.transaction((tx) async {
+        final bulk = PromptJobRunRepository(tx);
+        for (var index = 0; index < 500; index++) {
+          await bulk.insert(run('bulk-$index', 'heartbeat', PromptJobRunStatus.completed, day1));
+        }
+      });
+      expect(await repository.list(const PromptJobRunFilter(), limit: 1000), hasLength(500));
+    });
+  });
 }
+
+/// Every [PromptJobRun] field, so a comparison names the one that differs.
+Object _promptJobRunFields(PromptJobRun run) => (
+  run.id,
+  run.jobId,
+  run.startedAt,
+  run.endedAt,
+  run.status,
+  run.sessionId,
+  run.error,
+  run.inputTokens,
+  run.outputTokens,
+  run.cacheReadTokens,
+  run.cacheWriteTokens,
+);
 
 Task _task({String id = 'task-1', String? agentExecutionId, Map<String, dynamic> configJson = const {'tokens': 100}}) =>
     Task(

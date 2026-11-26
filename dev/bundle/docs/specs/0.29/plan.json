@@ -236,9 +236,10 @@
       "dependsOn": [
         "S01"
       ],
-      "status": "in-progress",
+      "status": "done",
       "fis": "s05-prompt-job-run-record.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08"],
+      "verified": {"at": "2026-11-26T14:19Z", "summary": "bash dev/tools/postgres_contract.sh -> exit=0, PostgreSQL plain and pgvector gates passed, including managed research, rebuild, and temporary retention."},
       "scope": "Each fire of a scheduled prompt job persists one run record with job id, start, end, status, session, error and token totals, so that a failed fire is still visible after a restart. The record sits beside the `usage.jsonl` `cron:<id>` entries, which stay as they are. Seeds prompt-job run records, one of them failed, on `visual`. Impact – schema: new prompt-job run table inside the admitted transition; packages: `dartclaw_core` (table, repository, contract group), `dartclaw_runtime` (schedule service), `apps/dartclaw_cli` (seed tool); docs: the scheduling architecture doc and user guide page, CHANGELOG.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.29/prd.md#fr6-one-runs-list",

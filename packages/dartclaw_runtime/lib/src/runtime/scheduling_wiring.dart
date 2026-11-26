@@ -16,6 +16,8 @@ import 'channel_wiring.dart';
 import 'security_wiring.dart';
 import 'storage_wiring.dart';
 
+const _interruptedFireError = 'The server stopped before the fire finished.';
+
 /// Constructs and exposes scheduling-layer services.
 ///
 /// Owns scheduled job list, memory pruner, session maintenance, scheduled task
@@ -489,6 +491,14 @@ class SchedulingWiring {
       _log.info('${pendingChanges.values.length} scheduling change(s) awaiting operator approval');
     }
 
+    final promptJobRuns = _storage.promptJobRuns;
+    // Only the serving path composes this wiring, under the PostgreSQL serving interlock, so a record still
+    // `running` belongs to a fire a stopped server never finished.
+    if (promptJobRuns != null) {
+      final interrupted = await promptJobRuns.failInterrupted(error: _interruptedFireError);
+      if (interrupted > 0) _log.warning('$interrupted prompt-job run(s) were cut off by a server stop; marked failed');
+    }
+
     // Constructed unconditionally: heartbeat and credential health are always
     // registered, and a live write must reach a scheduler that already exists.
     final scheduleService = _scheduleService = ScheduleService(
@@ -500,6 +510,7 @@ class SchedulingWiring {
       workerProviderId: config.agent.provider,
       workerPolicy: backgroundPolicy,
       onOneTimeComplete: (id) => jobsStore.removeJobs([id]),
+      runRecords: promptJobRuns,
     );
     if (!config.scheduling.heartbeatEnabled) scheduleService.pauseJob(heartbeatJobId);
     if (_gitSync != null && !config.workspace.gitSyncEnabled) {

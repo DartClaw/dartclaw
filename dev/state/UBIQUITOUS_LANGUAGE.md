@@ -155,7 +155,8 @@ Owned by [task-execution-architecture.md](../architecture/task-execution-archite
 | Merge | Applying worktree changes to the project base branch (`MergeExecutor` → `MergeSuccess` or `MergeConflict`), distinct from workflow Promotion | git merge, integration |
 | Task Review | A lifecycle decision applied through the task UI, HTTP API, or `task_review` tool to a task identified by its full ID | review action, review decision |
 | Review Feedback | One append-only `review_feedback` row recording a review round: a Task Review's resolution (`accept`, `reject`, `push_back`) or a gate's (`approved`, `rejected`, `changes_requested`), its comment, resolver kind (`admin`, `channel`, `agent`, `mcp`, `system`, `unknown`), surface and time, committed with the status change it records | review log, review history, feedback event |
-| Scheduled Job | Recurring or one-shot job definition (`ScheduledJob`: id, schedule type, delivery mode, `ScheduledJobType` `prompt` or `task`), the scheduling entity rather than a `Task` | cron job, trigger, timer |
+| Scheduled Job | Recurring or one-shot job definition (`ScheduledJob`: id, schedule type, delivery mode, `ScheduledJobType` `prompt`, `task` or `shell`), the scheduling entity rather than a `Task` | cron job, trigger, timer |
+| Prompt-Job Run | One `prompt_job_runs` record per fire of a prompt Scheduled Job that had a prompt to run, retries included: job id, start, end, status (`running`, `completed`, `failed`), the last attempt's session and error, and token totals; a record a stopped server left `running` reads `failed` | cron run, job execution, fire log |
 | Schedule Type | The three schedule kinds a Scheduled Job can carry: `cron`, `interval`, `once` | frequency, recurrence, trigger type |
 | Cron Expression | Parsed 5-field `minute hour dom month dow` expression with `*`, ranges, lists and steps, driving next-fire computation for `ScheduleType.cron` | cron string, cron schedule |
 | Delivery Mode | How a finished Scheduled Job's result reaches the operator: `announce` (broadcast plus DM targets), `webhook` (HTTP POST), `none` | notification type, output mode |
@@ -317,7 +318,7 @@ Owned by [observability-operations-architecture.md](../architecture/observabilit
 | Context | Turn Orchestration | The per-turn context window assembled for a provider call | Workflow Orchestration | Workflow Context – key-value state accumulated between steps |
 | Context Engine | Knowledge & Memory | Server-side synthesis and external-ingestion layer served over MCP | Turn Orchestration | Not the per-turn context-window assembler |
 | Budget | Runtime Governance | Token Budget – aggregate daily token spend per sender | Workflow Orchestration | Per-step budget declared on a Workflow Step |
-| Type | Workflow Orchestration | Step type – workflow dispatch kind: `agent`, `bash`, `approval`, `foreach`, `loop`, `aggregate-reviews` | Task & Review | Scheduled Job kind – `prompt` or `task` |
+| Type | Workflow Orchestration | Step type – workflow dispatch kind: `agent`, `bash`, `approval`, `foreach`, `loop`, `aggregate-reviews` | Task & Review | Scheduled Job kind – `prompt`, `task` or `shell` |
 | Merge | Task & Review | `MergeExecutor` applying a task worktree to the project base branch | Workflow Orchestration | Promotion – a Story Branch merged into the Integration Branch |
 | Project | Project Registry | `Project` – the git checkout record and its clone lifecycle | Workflow Orchestration | `WorkflowDefinition.project` – the authoring field binding steps to a checkout |
 | Tool | Tool Surface | An MCP tool published to provider binaries or consumed from an external server | Provider Mediation | A Canonical Tool Taxonomy name (`shell`, `file_read`, …) |

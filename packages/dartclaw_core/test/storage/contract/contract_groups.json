@@ -17,6 +17,7 @@
     "repository.task_event",
     "repository.turn_trace",
     "repository.kg_fact",
+    "repository.prompt_job_run",
     "repository.review_feedback"
   ],
   "postgres": [

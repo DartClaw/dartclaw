@@ -143,8 +143,8 @@ repository is built:
 - **Anything else** (wrong epoch, missing or partial objects) refuses with `SchemaIncompatibleException` and
   back-up-then-recreate guidance. There is no migration runner.
 - **One admitted transition**, from the released 0.28.x shape: an epoch-1 store whose differences from the manifest are
-  exactly the 0.29 additions (`missing table review_feedback` and its four index lines) gets those objects created, then
-  one `push_back` feedback row per `task_events` `pushBack` event (resolver kind `unknown`), inside a transaction that
+  exactly the 0.29 additions (`missing table review_feedback` and its four index lines, `missing table prompt_job_runs`
+  and its three) gets those objects created, then one `push_back` feedback row per `task_events` `pushBack` event (resolver kind `unknown`), inside a transaction that
   re-validates the whole schema before commit (a failure rolls back to the exact 0.28.x shape). Only `prepare` (reached
   by `dartclaw serve`) applies it; `validateCurrent`, used by read-only callers, refuses that shape and names `serve` as
   the remedy. A 0.27 store refuses and starts once on 0.28.x first. See
@@ -185,6 +185,7 @@ All timestamps are ISO 8601 `TEXT`; JSON columns are `TEXT`. Source: `schema_ide
 | `workflow_runs` | WorkflowRun | `definition_name`, `status`, `definition_json` (snapshot taken at start), `variables_json`, `context_json`, `execution_cursor_json`, `workflow_worktree_json` (`{"items": [...]}`), `origin_json`, `total_tokens`, `current_step_index`, `error_message`. Indexes: `status`, `definition_name` |
 | `workflow_run_migrations` | Required by the identity; no runtime reader | `name`, `applied_at` |
 | `review_feedback` | ReviewFeedback, one append-only row per task review or gate resolution | `task_id`, `run_id` (a gate's run, or the run a reviewed task belongs to), `project_id`, `step_id`, `revision`, `resolution` (`accept`, `reject`, `push_back`, `approved`, `rejected`, `changes_requested`), `text` (`''` when no comment), `resolver_kind` (`admin`, `channel`, `agent`, `mcp`, `system`, `unknown`), `resolver_id`, `resolver_name`, `surface`, `created_at` (UTC, fixed six-digit fraction so text order is time order). No FKs: rows outlive deleted tasks and runs, and nothing updates or deletes them. Written only by `ReviewFeedbackRepository.append` inside the transaction of the status change it records. Indexes: `task_id`, `run_id`, `project_id`, `created_at` |
+| `prompt_job_runs` | PromptJobRun, one record per fire of a scheduled prompt job that had a prompt to run, retries included | `job_id`, `started_at`, `ended_at` (null while running and for a fire cut off by a server stop), `status` (`running`, `completed`, `failed`), `session_id` (soft; the last attempt's cron session), `error` (the last attempt's), token counters (input, output, cache read, cache write; the sum of every attempt's turn outcome). Times UTC with a fixed six-digit fraction. No FKs. Written only by `PromptJobRunRepository`: `ScheduleService` inserts `running` and finishes it once; `dartclaw serve` marks records still `running` at start `failed`. Callback, shell and task jobs, and skipped fires, write none; `usage.jsonl` keeps its per-turn `cron:<id>` entries beside it. Indexes: `job_id`, `status`, `started_at` |
 | `kg_facts` | Temporal knowledge-graph fact | `entity`, `predicate`, `value`, `valid_from`/`valid_to`, `source`, `owner`, `invalidated_at`, `invalidation_reason`. A fact is invalidated, not deleted. Index: `(entity, predicate, valid_from, valid_to)` |
 | `memory_chunks` | Derived memory search row | `user_id` (principal), `locator`/`entry_id`/`entry_revision`, `role`, `provenance`, `source`, `category`, `chunk_index`, `text`, `content_tsv tsvector NOT NULL` with a GIN index |
 | `conversation_chunks` | Derived conversation search row | `message_id`, `user_id`, `session_id`, `role`, `chunk_index`, `text`, `created_at`, `content_tsv` with a GIN index |
@@ -394,6 +395,7 @@ reference.
 | `tasks.workflow_run_id`, `workflow_step_executions.workflow_run_id` | `workflow_runs.id` | No |
 | `task_events.task_id`, `turns.task_id`, `turns.session_id` | tasks, sessions | No. Events and traces survive deletion |
 | `review_feedback.task_id`, `review_feedback.run_id` | `tasks.id`, `workflow_runs.id` | No. Feedback rows survive deletion |
+| `prompt_job_runs.session_id` | `sessions/<id>/` | No. Records outlive the pruned cron sessions they name |
 | Message append | session directory | Checked in code at append time |
 | `memory_chunks` / `conversation_chunks` (and vectors) | canonical memory / `messages.ndjson` | Derived; reconciled by `rebuild-index` |
 | `ThreadBinding.targetId` | `Task.id` or `WorkflowRun.id` by `kind` | No. Startup `reconcile` prunes bindings of terminal or unknown tasks and runs |
@@ -455,7 +457,7 @@ awaited, and so is the thread-binding `lastActivity` write: `ThreadBindingRouter
 | Workflow runtime artifacts | `workflows/runs/<id>/runtime-artifacts` of old finished runs, opt-in via `workflow.runtime_artifacts_retention` | `dartclaw cleanup` |
 | Webhook markers | Processed markers purged after 7 days | On reservation, at most hourly |
 | Thread bindings | Task bindings idle for 1 hour removed (swept every 5 minutes); run bindings exempt | `ThreadBindingLifecycleManager` |
-| `task_events`, `turns`, `workflow_runs`, `goals`, `review_feedback` | None (unbounded) | |
+| `task_events`, `turns`, `workflow_runs`, `goals`, `review_feedback`, `prompt_job_runs` | None (unbounded) | |
 | Derived search tables | Rebuilt from canonical sources | `dartclaw rebuild-index` and startup reconciliation |
 
 The memory journal and optional curation schedule each register one owner job plus one uniquely named job per
@@ -506,6 +508,7 @@ reverse migration ([PostgreSQL guide](../../docs/guide/postgresql.md#move-a-0262
 | Sessions, messages, conversation state | `packages/dartclaw_core/lib/src/storage/{session_service,message_service,conversation_state}.dart` |
 | Trace and event services | `packages/dartclaw_core/lib/src/storage/{turn_trace_service,task_event_service}.dart` |
 | Review feedback record | `packages/dartclaw_core/lib/src/task/review_feedback.dart`, `.../storage/review_feedback_repository.dart` |
+| Prompt-job run record | `packages/dartclaw_core/lib/src/storage/{prompt_job_run,prompt_job_run_repository}.dart`; written from `packages/dartclaw_runtime/lib/src/scheduling/schedule_service.dart` |
 | Memory corpus, projection, pruner, preflight | `packages/dartclaw_core/lib/src/memory/` |
 | Lexical and vector indexes, conversation projection, rebuild and health | `packages/dartclaw_core/lib/src/search/`, `.../storage/{index_reconciler,index_rebuild_target}.dart`; `HybridSearch` and `VectorSynchronizer` in `packages/dartclaw_search/lib/src/` |
 | Knowledge graph | `packages/dartclaw_core/lib/src/knowledge/` |

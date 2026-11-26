@@ -5,7 +5,7 @@ topology, the deployment model and the service wiring that assembles it. It stay
 invariants and failure modes live in the document named for it in the [Subsystem Index](#subsystem-index), and this
 document owns only package topology, tier order, the composition root, service wiring and the deployment model.
 
-**Current through**: 0.28.2
+**Current through**: 0.29
 
 ---
 
@@ -179,11 +179,21 @@ Vendored assets are served same-origin; `static/VENDORS.md` records versions, so
 
 `PageRegistry` registers dashboard pages and validates each page's routes at startup: a malformed, reserved or duplicate
 route is fatal rather than a request-time surprise. `system_pages.dart` registers Settings, Knowledge and the Knowledge
-timeline always; Health, Memory, Scheduling, Tasks, Projects and Workflows depend on the active services and
+timeline always; Health, Memory, Scheduling, Tasks, Projects, Workflows and Runs depend on the active services and
 configuration. SDK hosts add pages with `DartclawServer.registerDashboardPage`. Controller conventions are in
 `static/controllers/CONVENTIONS.md`; HTMX and template rules in the [HTMX](../guidelines/HTMX-GUIDELINES.md) and
 [Trellis](../guidelines/TRELLIS-GUIDELINES.md) guidelines; the SSE event protocol in
 [Observability & Operations](observability-operations-architecture.md).
+
+`RunsPage` (`/runs`) is the one list over tasks, workflow runs and scheduled prompt-job runs. `RunsListQuery`
+(`runs/runs_list_query.dart`) reads tasks, runs and projects once per request, prompt-job runs through
+`PromptJobRunRepository` only as deep as the requested page (`count`, then `list` in chunks of at most 500), and the
+page's task start times in one `TaskEventService.firstRunningTimes` call, then merges the kinds in memory. Every row's
+status group comes from `runStatusBucket` (`runs/run_status_bucket.dart`), the one classifier of "waiting on you" (a
+task in review, workflow child tasks included, or a run awaiting approval); waiting rows sort first, the rest newest
+first, and paging is server-side. Filter, toggle and pager requests target `#runs-content`, which the page answers as a
+fragment; the shell's task-stream handler re-fetches it the same way on a `task_status_changed` frame or a
+`workflow_sidebar_update` frame carrying a `runId`.
 
 ---
 

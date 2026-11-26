@@ -2,6 +2,8 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:test/test.dart';
 
+import 'first_running_times_case.dart';
+
 TaskEvent _makeEvent({
   required String id,
   String taskId = 'task-1',
@@ -166,5 +168,9 @@ void main() {
     expect(result[0].details['success'], isTrue);
     expect(result[0].details['durationMs'], 250);
     expect(result[0].details['errorType'], 'tool_error');
+  });
+
+  test('firstRunningTimes maps each asked task to its earliest move to running', () async {
+    await expectFirstRunningTimes(service);
   });
 }

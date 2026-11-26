@@ -1,0 +1,92 @@
+<div tl:fragment="runs" class="shell" hx-history-elt>
+  <div tl:utext="${sidebar}">sidebar</div>
+  <div class="shell-main">
+  <tl:block tl:utext="${topbar}"></tl:block>
+  <main id="main-content" tabindex="-1" class="content-area print-in" data-controller="dc-tasks">
+    <tl:block tl:utext="${contentHtml}">runs content</tl:block>
+    <div id="new-task-dialog-host"></div>
+  </main>
+  </div>
+</div>
+
+<div tl:fragment="runsContent" class="content-inner content-inner--wide runs-page" id="runs-content">
+  <tl:block tl:utext="${pageHeaderHtml}">page header</tl:block>
+
+  <tl:block tl:unless="${hasAnyRecord}" tl:utext="${emptyStateHtml}">empty state</tl:block>
+
+  <tl:block tl:if="${hasAnyRecord}">
+    <div class="list-toolbar runs-toolbar">
+      <div class="chip-row" role="group" aria-label="Status filter">
+        <button tl:each="chip : ${chips}" type="button" class="chip"
+                tl:attr="aria-pressed=${chip.pressed ? 'true' : 'false'},hx-get=${chip.href}"
+                hx-target="#runs-content" hx-swap="outerHTML" hx-push-url="true">
+          <span tl:text="${chip.label}">All</span>
+          <span tl:if="${chip.count}" class="chip-meta" tl:text="'(' + ${chip.count} + ')'">(3)</span>
+        </button>
+      </div>
+      <label class="runs-toggle">
+        <span class="form-toggle">
+          <input type="checkbox" tl:attr="checked=${background} ? 'checked' : null,hx-get=${backgroundHref}"
+                 hx-trigger="change" hx-target="#runs-content" hx-swap="outerHTML" hx-push-url="true">
+          <span class="form-toggle-slider"></span>
+        </span>
+        <span>Show background runs</span>
+      </label>
+      <span class="runs-count t-caption" aria-live="polite" tl:text="${countLabel}">12 runs</span>
+    </div>
+
+    <div class="table-wrap">
+      <table class="data-table runs-table">
+        <thead>
+          <tr>
+            <th>Status</th>
+            <th>Run</th>
+            <th>Origin</th>
+            <th>Started by</th>
+            <th>Started</th>
+            <th class="runs-col-duration">Duration</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr tl:each="row : ${tableRows}" tl:classappend="${row.isGroup} ? 'runs-group' : ''">
+            <td tl:if="${row.isGroup}" colspan="6" data-label="" tl:text="${row.label}">All runs</td>
+            <td tl:unless="${row.isGroup}" data-label="Status"><span class="runs-status"><span class="status-dot" tl:classappend="'status-dot--' + ${row.dot}" aria-hidden="true"></span><span tl:text="${row.statusLabel}">Running</span></span></td>
+            <td tl:unless="${row.isGroup}" data-label="Run">
+              <div class="runs-cell">
+                <div class="chip-row runs-kind">
+                  <span class="chip" tl:text="${row.kindLabel}">Task</span>
+                  <span tl:if="${row.background}" class="chip">background</span>
+                </div>
+                <a class="runs-title" tl:attr="href=${row.href}" tl:text="${row.title}">Run title</a>
+                <span tl:if="${row.subParts}" class="runs-sub t-caption"><span tl:each="part : ${row.subParts}"><span tl:if="${part.separator}" aria-hidden="true"> &middot; </span><tl:block tl:if="${part.code}">job <code tl:text="${part.text}">heartbeat</code></tl:block><span tl:unless="${part.code}" tl:text="${part.text}">website</span></span></span>
+              </div>
+            </td>
+            <td tl:unless="${row.isGroup}" data-label="Origin"><span class="chip" tl:text="${row.originLabel}">Web</span></td>
+            <td tl:unless="${row.isGroup}" data-label="Started by" tl:classappend="${row.starterAbsent} ? 'value-absent' : ''" tl:text="${row.starter}">operator</td>
+            <td tl:unless="${row.isGroup}" data-label="Started" tl:attr="title=${row.startedIso}" tl:text="${row.startedLabel}">2h ago</td>
+            <td tl:unless="${row.isGroup}" data-label="Duration" class="runs-col-duration" tl:classappend="${row.durationAbsent} ? 'value-absent' : ''" tl:text="${row.durationLabel}">14m</td>
+          </tr>
+          <tr tl:if="${noMatch}" class="runs-none">
+            <td colspan="6" data-label="">
+              <div class="runs-none-body">
+                <p tl:text="${noMatch.message}">No failed runs.</p>
+                <a class="btn btn-ghost btn-sm" tl:attr="href=${noMatch.href},hx-get=${noMatch.href}"
+                   hx-target="#runs-content" hx-swap="outerHTML" hx-push-url="true" tl:text="${noMatch.action}">Clear filter</a>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <nav tl:if="${pager}" class="pager" aria-label="Runs pagination">
+      <a tl:if="${pager.previousHref}" class="btn btn-ghost" tl:attr="href=${pager.previousHref},hx-get=${pager.previousHref}"
+         hx-target="#runs-content" hx-swap="outerHTML" hx-push-url="true">Previous</a>
+      <button tl:unless="${pager.previousHref}" class="btn btn-ghost" type="button" disabled>Previous</button>
+      <span class="pager-label t-caption" tl:text="${pager.label}">Page 1 of 3</span>
+      <a tl:if="${pager.nextHref}" class="btn btn-ghost" tl:attr="href=${pager.nextHref},hx-get=${pager.nextHref}"
+         hx-target="#runs-content" hx-swap="outerHTML" hx-push-url="true">Next</a>
+      <button tl:unless="${pager.nextHref}" class="btn btn-ghost" type="button" disabled>Next</button>
+    </nav>
+  </tl:block>
+</div>

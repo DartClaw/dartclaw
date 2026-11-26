@@ -2778,6 +2778,72 @@ select.form-select.channel-mode-select-hidden {
   }
 }
 
+/* === Runs list ===
+   The one table that restacks at 768px and below: each row becomes a labelled
+   block read from its cells' data-label, as the owner-approved wireframe draws
+   it. Canon's .data-table scrolls sideways in .table-wrap instead, and every
+   other table keeps that; hoist this only if a second list needs it. */
+
+.runs-toolbar .chip-row { flex: 1 1 auto; min-width: 0; }
+.runs-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  cursor: pointer;
+}
+.runs-count { margin-left: auto; color: var(--fg-sub0); white-space: nowrap; }
+
+.runs-table td { vertical-align: top; }
+.runs-table .runs-col-duration { text-align: right; white-space: nowrap; }
+.runs-group td {
+  padding-top: var(--sp-4);
+  font-weight: var(--weight-bold);
+  color: var(--fg-sub1);
+}
+.runs-status { display: inline-flex; align-items: center; gap: var(--sp-2); white-space: nowrap; }
+.runs-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.runs-kind { gap: var(--sp-1); }
+.runs-title { overflow-wrap: anywhere; }
+.runs-sub { color: var(--fg-sub0); overflow-wrap: anywhere; }
+.runs-none-body { padding: var(--sp-6) var(--sp-3); text-align: center; color: var(--fg-sub0); }
+.runs-none-body p { margin: 0 0 var(--sp-3); }
+
+@media (max-width: 768px) {
+  .runs-count { margin-left: 0; }
+  .runs-table thead { display: none; }
+  .runs-table,
+  .runs-table tbody,
+  .runs-table tr,
+  .runs-table td { display: block; width: 100%; }
+  .runs-table tr { padding: var(--sp-2) var(--sp-3); border-bottom: var(--border); }
+  .runs-table tr.runs-group,
+  .runs-table tr.runs-none { padding: 0; }
+  .runs-table td { padding: 2px 0; border: 0; }
+  .runs-table td[data-label] {
+    display: flex;
+    gap: var(--sp-2);
+    justify-content: space-between;
+    text-align: right;
+  }
+  .runs-table td[data-label]::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    color: var(--fg-sub0);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-caps);
+    text-align: left;
+  }
+  .runs-table td[data-label=""] { display: block; padding: var(--sp-2) var(--sp-3); text-align: left; }
+  .runs-table td[data-label=""]::before { content: none; }
+  .runs-table td[data-label="Run"] { display: block; text-align: left; }
+  .runs-table td[data-label="Run"]::before { display: block; margin-bottom: 2px; }
+  .runs-table td.value-absent:empty::after { content: '\2013'; }
+  /* Canon's touch tier gives every .chip a 44px floor; these name a thing and take no tap. */
+  .runs-table span.chip { min-height: 22px; }
+  .runs-table td.value-absent:empty::before { content: attr(data-label); }
+}
+
 /* === Workflow Management Page === */
 
 .workflow-list-page {

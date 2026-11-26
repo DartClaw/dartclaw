@@ -530,7 +530,7 @@ The shell is a **CSS Grid two-column layout**: a 280px sidebar (`--sidebar-w`; t
 
 Two container tiers, applied through modifiers: `.content-inner--wide` (canonical) and its app-local mirror, page-inner--wide, both raise the column to `container-wide`.
 
-**Which surfaces take which tier.** Wide: tasks, task detail, health (dashboard + audit), memory, scheduling, the workflow list and workflow detail. The 900px measure stays for chat, session info, knowledge results, settings forms, and projects. The modifier is **opt-in, never the default** — a surface not on the wide list keeps 900px unless the sweep documents a deviation.
+**Which surfaces take which tier.** Wide: the runs list, tasks, task detail, health (dashboard + audit), memory, scheduling, the workflow list and workflow detail. The 900px measure stays for chat, session info, knowledge results, settings forms, and projects. The modifier is **opt-in, never the default** — a surface not on the wide list keeps 900px unless the sweep documents a deviation.
 
 `measure` binds running prose only. Top-level code blocks, tables and other non-prose blocks keep the full column width; nested inside a list item or blockquote they are bounded by that prose block's measure.
 

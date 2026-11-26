@@ -4,6 +4,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show DatabaseWorkflowRunRepository, WorkflowExecutionCursor, WorkflowRun, WorkflowWorktreeBinding;
 import 'package:test/test.dart';
 
+import '../first_running_times_case.dart';
 import 'database_backend_contract.dart';
 
 final _instant = DateTime.parse('2026-09-09T10:11:12.000Z');
@@ -301,6 +302,10 @@ void repositoryContractGroups(ContractBackend Function() current) {
       );
       await service.insert(event);
       expect((await service.listForTask(event.taskId)).single.toJson(), event.toJson());
+    });
+
+    test('firstRunningTimes maps each asked task to its earliest move to running in one read', () async {
+      await expectFirstRunningTimes(TaskEventService(current().backend));
     });
   });
 
@@ -659,6 +664,25 @@ void repositoryContractGroups(ContractBackend Function() current) {
         await ids(repository, PromptJobRunFilter(jobId: 'test-job', status: PromptJobRunStatus.failed, until: day2)),
         isEmpty,
       );
+    });
+
+    test('count equals the length of each listing', () async {
+      final repository = await seeded();
+
+      for (final filter in [
+        const PromptJobRunFilter(),
+        const PromptJobRunFilter(jobId: 'daily-summary'),
+        const PromptJobRunFilter(status: PromptJobRunStatus.failed),
+        const PromptJobRunFilter(status: PromptJobRunStatus.running),
+        PromptJobRunFilter(since: day2, until: day2),
+        PromptJobRunFilter(since: day2),
+        PromptJobRunFilter(until: day1),
+        PromptJobRunFilter(jobId: 'test-job', status: PromptJobRunStatus.failed, until: day2),
+      ]) {
+        expect(await repository.count(filter), (await repository.list(filter, limit: 500)).length);
+      }
+      expect(await repository.count(const PromptJobRunFilter()), 5);
+      expect(await repository.count(const PromptJobRunFilter(jobId: 'missing')), 0);
     });
 
     test('limit and offset page the newest-first order, and limit is capped at 500', () async {

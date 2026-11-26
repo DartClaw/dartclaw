@@ -83,6 +83,7 @@ run_plain_lane() {
       test/runtime/storage_wiring_postgres_interlock_live_test.dart \
       test/integration/postgres_serve_run_probe_test.dart \
       test/integration/prompt_job_run_postgres_live_test.dart \
+      test/integration/runs_list_postgres_live_test.dart \
       test/integration/workspace_memory_postgres_live_test.dart \
       test/task/task_service_review_feedback_postgres_live_test.dart
   )

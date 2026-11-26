@@ -61,6 +61,7 @@ export 'src/flush_async.dart' show flushAsync;
 export 'src/in_memory_session_service.dart' show InMemorySessionService;
 export 'src/in_memory_task_repository.dart' show InMemoryTaskRepository;
 export 'src/in_memory_task_event_service.dart' show InMemoryTaskEventService;
+export 'src/in_memory_prompt_job_run_repository.dart' show InMemoryPromptJobRunRepository;
 export 'src/in_memory_turn_trace_service.dart' show InMemoryTurnTraceService;
 export 'src/in_memory_full_text_index.dart' show InMemoryFullTextIndex;
 export 'src/in_memory_goal_repository.dart' show InMemoryGoalRepository;

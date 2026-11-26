@@ -14,6 +14,17 @@ String formatUptime(int seconds) {
   return '${m}m';
 }
 
+/// Formats a run's [duration] as `12s`, `3m 10s`, `14m`, `5h 2m` or `3d 4h`, truncated toward zero; a negative
+/// duration reads `0s`.
+String formatRunDuration(Duration duration) {
+  final total = duration.isNegative ? 0 : duration.inSeconds;
+  final (days, hours, minutes, seconds) = (total ~/ 86400, total % 86400 ~/ 3600, total % 3600 ~/ 60, total % 60);
+  if (days > 0) return '${days}d ${hours}h';
+  if (hours > 0) return '${hours}h ${minutes}m';
+  if (minutes > 0) return seconds == 0 ? '${minutes}m' : '${minutes}m ${seconds}s';
+  return '${seconds}s';
+}
+
 /// Formats [bytes] into a human-readable size string.
 String formatBytes(int bytes) {
   if (bytes >= 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';

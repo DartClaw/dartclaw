@@ -63,9 +63,9 @@ class FeedbackListCommand extends ConnectedCommand {
       '${'SURFACE'.padRight(10)}  ${'TASK'.padRight(8)}  ${'RUN'.padRight(8)}  ${'STEP'.padRight(14)}  '
       '${'PROJECT'.padRight(12)}  TEXT',
     );
+    String cell(Object? value, int width) => truncate(value?.toString() ?? '—', width).padRight(width);
     for (final row in rows) {
       final resolver = row['resolver'] is Map ? Map<String, dynamic>.from(row['resolver'] as Map) : const {};
-      String cell(Object? value, int width) => truncate(value?.toString() ?? '—', width).padRight(width);
       writeLine(
         '  ${formatDateTime(row['createdAt']).padRight(19)}  ${cell(row['resolution'], 17)}  '
         '${cell(resolver['kind'], 8)}  ${cell(row['surface'], 10)}  ${cell(row['taskId'], 8)}  '

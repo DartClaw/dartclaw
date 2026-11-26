@@ -13,12 +13,7 @@ enum ReviewFeedbackResolution {
   new(this.wireName);
 
   /// The resolution spelled [name], or `null` when no resolution has that spelling.
-  static ReviewFeedbackResolution? tryParse(String name) {
-    for (final value in values) {
-      if (value.wireName == name) return value;
-    }
-    return null;
-  }
+  static ReviewFeedbackResolution? tryParse(String name) => values.where((value) => value.wireName == name).firstOrNull;
 }
 
 /// Who resolved a review round, by trust class.
@@ -34,17 +29,11 @@ enum ReviewResolverKind {
   unknown;
 
   /// The kind named [name], or `null` when no kind has that name.
-  static ReviewResolverKind? tryParse(String name) {
-    for (final value in values) {
-      if (value.name == name) return value;
-    }
-    return null;
-  }
+  static ReviewResolverKind? tryParse(String name) => values.asNameMap()[name];
 }
 
 /// The resolver of one review round.
 final class ReviewResolver {
-  /// Creates a resolver.
   const new({required this.kind, required this.surface, this.id, this.displayName});
 
   /// The resolver's trust class.
@@ -86,7 +75,6 @@ final class ReviewFeedback {
     }
   }
 
-  /// Row identifier.
   final String id;
 
   /// The reviewed task, for a task review.

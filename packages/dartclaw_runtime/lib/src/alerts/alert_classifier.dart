@@ -162,7 +162,7 @@ AlertClassification _credentialAlert(CredentialHealthChangedEvent event, String 
 );
 
 /// Returns `true` if a failed task started at [origin] should generate an
-/// alert (D19 non-channel filter).
+/// alert.
 ///
 /// Suppresses alerts for tasks that originated from a DM or group channel
 /// session — these are already notified via [TaskNotificationSubscriber].

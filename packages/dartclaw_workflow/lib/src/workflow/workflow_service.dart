@@ -1387,7 +1387,7 @@ class WorkflowService {
     final cleanup = _turnAdapter?.cleanupWorkflowGit;
     if (cleanup == null) return;
     final projectId = workflowRunProjectId(run);
-    if (projectId == null || projectId.isEmpty) return;
+    if (projectId == null) return;
     final preserveWorktrees = !workflowCleanupEnabledForRun(run, _log);
     try {
       await cleanup(runId: run.id, projectId: projectId, status: run.status.name, preserveWorktrees: preserveWorktrees);

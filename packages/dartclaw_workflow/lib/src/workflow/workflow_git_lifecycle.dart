@@ -6,6 +6,7 @@ import 'package:logging/logging.dart';
 
 import 'workflow_context.dart';
 import 'workflow_execution_surface_hold.dart';
+import 'workflow_gate_feedback.dart' show workflowRunProjectId;
 import 'workflow_git_port.dart' show WorkflowGitException;
 import 'workflow_turn_adapter.dart';
 
@@ -151,8 +152,8 @@ Future<void> cleanupWorkflowGit({
 }) async {
   final cleanup = turnAdapter?.cleanupWorkflowGit;
   if (cleanup == null) return;
-  final projectId = _cleanupProjectId(run);
-  if (projectId == null || projectId.isEmpty) return;
+  final projectId = workflowRunProjectId(run);
+  if (projectId == null) return;
   try {
     await cleanup(runId: run.id, projectId: projectId, status: run.status.name, preserveWorktrees: preserveWorktrees);
   } on WorkflowGitException catch (e, st) {
@@ -160,20 +161,6 @@ Future<void> cleanupWorkflowGit({
   } on FormatException catch (e, st) {
     _log.warning("Workflow '${run.id}' cleanup callback failed: $e", e, st);
   }
-}
-
-String? _cleanupProjectId(WorkflowRun run) {
-  final fromRun = run.variablesJson['PROJECT']?.trim();
-  if (fromRun != null && fromRun.isNotEmpty) return fromRun;
-
-  final variables = run.contextJson['variables'];
-  if (variables is Map) {
-    final fromContext = variables['PROJECT'];
-    if (fromContext is String && fromContext.trim().isNotEmpty) {
-      return fromContext.trim();
-    }
-  }
-  return null;
 }
 
 /// The step-authored pull request in [value], or null when it is not the

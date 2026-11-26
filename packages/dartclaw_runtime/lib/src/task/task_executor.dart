@@ -20,6 +20,7 @@ import 'artifact_collector.dart';
 import 'delegated_turn_provenance.dart';
 import 'goal_service.dart';
 import 'host_worktree_git.dart' show TamperedWorktreeException;
+import 'review_resolvers.dart';
 import 'task_budget_policy.dart';
 import 'task_config_view.dart';
 import 'task_event_recorder.dart';
@@ -29,6 +30,7 @@ import 'task_executor_services.dart';
 import 'task_file_guard.dart';
 import 'task_project_ref.dart';
 import 'task_read_only_guard.dart';
+import 'task_review_service.dart' show taskReviewFeedback;
 import 'task_service.dart';
 import 'workflow_one_shot_runner.dart';
 import 'workflow_worktree_binder.dart';
@@ -749,8 +751,7 @@ class TaskExecutor {
         for (final artifact in artifacts) {
           await _eventRecorder?.recordArtifactCreated(task.id, name: artifact.name, kind: artifact.kind.name);
         }
-        final postStatus = _resolvePostCompletionStatus(refreshedTask);
-        await _tasks.transition(task.id, postStatus, trigger: 'system');
+        final postStatus = await _transitionAfterCompletion(refreshedTask);
         final onAutoAccept = _onAutoAccept;
         if (onAutoAccept != null && postStatus == TaskStatus.review && !_isWorkflowOrchestrated(task)) {
           await onAutoAccept(task.id);
@@ -905,8 +906,7 @@ class TaskExecutor {
           );
           return;
         }
-        final postStatus = _resolvePostCompletionStatus(task);
-        await _tasks.transition(task.id, postStatus, trigger: 'system');
+        final postStatus = await _transitionAfterCompletion(task);
         final onAutoAccept = _onAutoAccept;
         if (onAutoAccept != null && postStatus == TaskStatus.review) {
           if (_isWorkflowOrchestrated(task)) {

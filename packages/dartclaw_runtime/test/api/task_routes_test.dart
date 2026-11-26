@@ -1241,6 +1241,71 @@ void main() {
     });
   });
 
+  group('POST /api/tasks/<id>/review records the resolver its surface marker names', () {
+    late FeedbackRecordingTaskService recording;
+    late Handler recordingHandler;
+
+    setUp(() async {
+      recording = FeedbackRecordingTaskService(InMemoryTaskRepository());
+      recordingHandler = taskRoutes(recording, dataDir: tempDir.path).call;
+      for (final id in ['task-api', 'task-cli', 'task-web']) {
+        await recording.create(id: id, title: 'Task $id', description: 'Description for $id', autoStart: true);
+        await recording.transition(id, TaskStatus.running);
+        await recording.transition(id, TaskStatus.review);
+      }
+    });
+
+    tearDown(() => recording.dispose());
+
+    test('an unmarked review is admin on api, and a cli-marked one admin on cli with its comment', () async {
+      final accepted = await recordingHandler(jsonRequest('POST', '/api/tasks/task-api/review', {'action': 'accept'}));
+      final pushed = await recordingHandler(
+        jsonRequest('POST', '/api/tasks/task-cli/review', {
+          'action': 'push_back',
+          'comment': 'Add a test',
+          'surface': 'cli',
+        }),
+      );
+
+      expect((accepted.statusCode, pushed.statusCode), (200, 200));
+      expect(
+        recording.handed.map(
+          (row) => (row!.taskId, row.resolution, row.resolver.kind, row.resolver.surface, row.resolver.id, row.text),
+        ),
+        [
+          ('task-api', ReviewFeedbackResolution.accept, ReviewResolverKind.admin, 'api', null, ''),
+          ('task-cli', ReviewFeedbackResolution.pushBack, ReviewResolverKind.admin, 'cli', null, 'Add a test'),
+        ],
+      );
+    });
+
+    test('any other surface marker answers 400 naming surface before the review runs', () async {
+      final response = await recordingHandler(
+        jsonRequest('POST', '/api/tasks/task-web/review', {'action': 'accept', 'surface': 'web'}),
+      );
+
+      expect(response.statusCode, 400);
+      final error = decodeObject(await response.readAsString())['error'] as Map<String, dynamic>;
+      expect(error['code'], 'INVALID_INPUT');
+      expect(error['details'], {
+        'field': 'surface',
+        'allowedValues': ['cli'],
+      });
+      expect(recording.handed, isEmpty);
+      expect((await recording.get('task-web'))!.status, TaskStatus.review);
+    });
+
+    test('a review whose row cannot be written answers 500 and leaves the task in review', () async {
+      recording.failures = 1;
+
+      final response = await recordingHandler(jsonRequest('POST', '/api/tasks/task-api/review', {'action': 'accept'}));
+
+      expect(response.statusCode, 500);
+      expect(await errorCode(response), 'INTERNAL_ERROR');
+      expect((await recording.get('task-api'))!.status, TaskStatus.review);
+    });
+  });
+
   group('GET /api/tasks/<id>/artifacts', () {
     test('lists artifacts for task', () async {
       await createTask('task-1');

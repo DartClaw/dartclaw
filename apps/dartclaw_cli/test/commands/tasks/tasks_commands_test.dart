@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_cli/src/commands/tasks/tasks_command.dart';
 import 'package:dartclaw_cli/src/commands/tasks/tasks_create_command.dart';
@@ -109,6 +111,27 @@ void main() {
         runner.run(['create', '--title', 'Task', '--description', 'Description', '--type', 'coding']),
         throwsA(isA<UsageException>()),
       );
+    });
+
+    test('review marks its body with the cli surface beside action and comment', () async {
+      final transport = FakeApiTransport(
+        sendResponses: [
+          jsonResponse(200, {'id': 'task-1', 'status': 'running'}),
+        ],
+      );
+      final command = TasksReviewCommand(
+        apiClient: DartclawApiClient(baseUri: Uri.parse('http://localhost:3333'), transport: transport),
+        writeLine: (_) {},
+      );
+
+      await (CommandRunner<void>(
+        'dartclaw',
+        'test',
+      )..addCommand(command)).run(['review', 'task-1', '--action', 'push_back', '--comment', 'Add a test']);
+
+      final request = transport.requests.single;
+      expect(request.uri.path, '/api/tasks/task-1/review');
+      expect(jsonDecode(request.body!), {'action': 'push_back', 'comment': 'Add a test', 'surface': 'cli'});
     });
 
     test('review requires a comment for push_back', () async {

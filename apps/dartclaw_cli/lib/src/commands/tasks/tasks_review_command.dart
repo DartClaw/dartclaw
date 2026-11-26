@@ -30,7 +30,7 @@ class TasksReviewCommand extends ConnectedCommand {
 
     final task = await apiClient.postObject(
       '/api/tasks/$taskId/review',
-      body: {'action': action, if (comment != null && comment.isNotEmpty) 'comment': comment},
+      body: {'action': action, if (comment != null && comment.isNotEmpty) 'comment': comment, 'surface': 'cli'},
     );
     if (argResults!['json'] as bool) {
       writePrettyJson(writeLine, task);

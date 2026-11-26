@@ -57,6 +57,9 @@ enum CanonicalTool {
   /// Listing of the tasks awaiting review.
   reviewList('review_list'),
 
+  /// Listing of the review feedback record.
+  feedbackList('feedback_list'),
+
   /// Bind a channel thread to a task's session.
   taskBind('task_bind'),
 

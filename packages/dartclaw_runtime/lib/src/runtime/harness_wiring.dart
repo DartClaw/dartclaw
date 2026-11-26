@@ -580,6 +580,9 @@ class HarnessWiring {
       'attach_media': CanonicalTool.attachMedia,
       'wiki_write': CanonicalTool.wikiWrite,
       'context_research': CanonicalTool.contextResearch,
+
+      'feedback_list': CanonicalTool.feedbackList,
+
       for (final tool in _semanticMcpTools)
         tool.name: switch (tool.name) {
           'web_fetch' => CanonicalTool.webFetch,

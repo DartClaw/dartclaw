@@ -66,7 +66,12 @@ void main() {
     final statusSub = eventBus.on<TaskStatusChangedEvent>().listen(statusEvents.add);
     addTearDown(statusSub.cancel);
 
-    final result = await reviewService.channelReviewHandler(trigger: 'channel')(task.id, 'accept');
+    final result = await reviewService.channelReviewHandler(adminSenders: const [])(
+      task.id,
+      'accept',
+      channelType: 'whatsapp',
+      senderId: 'sender@s.whatsapp.net',
+    );
     await flushAsync(3);
 
     expect(result, const TypeMatcher<ChannelReviewSuccess>());

@@ -195,16 +195,30 @@ API gets no delivery. The comment is added to the task's prompt if it is dispatc
 
 ### Review feedback
 
-Every accept, reject and push-back you make from the web UI is kept as its own review feedback row: the resolution, your
-comment (empty when you gave none), resolver kind `admin`, surface `web`, the task's project and run, and the time.
-Rows are never changed or deleted, deleting the task keeps them, and earlier rounds stay after a later push-back
-overwrites the comment the agent sees. The row is written in the same database step as the status change, so if it
-cannot be written the review does not happen: the task page shows an error and the task stays in `review`. Retrying an
-accept is safe: a merge that already landed is not applied twice, and a project task keeps the pull request its first
-attempt opened. List the rows with [`dartclaw feedback list`](cli-reference.md#feedback-list) or
-[`GET /api/feedback`](web-ui-and-api.md#review-feedback). Reviews from the HTTP API, CLI, channels, the `task_review` tool
-and automatic accepts are not recorded yet. Standalone workflow runs keep no feedback. On upgrade from 0.28.x, `serve`
-records each earlier push-back once, with resolver kind `unknown`.
+Every accept, reject and push-back is kept as its own review feedback row: the resolution, the comment (empty when
+none was given), who resolved it, the task's project and run, and the time. Who resolved it is a resolver kind, the
+surface it arrived on, and an id where the surface has one:
+
+| Where the review came from | Kind | Surface | Id |
+|---|---|---|---|
+| Web UI | `admin` | `web` | none |
+| HTTP API, or `dartclaw tasks review` | `admin` | `api`, or `cli` | none |
+| Google Chat card button | `admin` if you list the sender in `governance.admin_senders`, otherwise `channel` | `googlechat` | the sender |
+| The agent's `task_review` tool during a turn, your own chat turns included | `agent` | the turn's channel, or `mcp` for web chat | the sender, or the MCP caller |
+| `task_review` from an MCP client running no turn | `mcp` | `mcp` | the MCP caller |
+| `tasks.completion_action: accept`, `reviewMode: auto-accept` (every workflow child task), `worktree-only` without a worktree | `system` | `system` | none |
+
+With an empty `governance.admin_senders` every sender can still press the card buttons, but none of them is recorded as
+`admin`. A `task_review` call is `agent` even in your own chat, because the agent wrote the feedback. Rows are never
+changed or deleted, deleting the task keeps them, and earlier rounds stay after a later push-back overwrites the comment
+the agent sees. The row is written in the same database step as the status change, so if it cannot be written the
+review does not happen: the task page shows an error, the API answers 500, the tool answers `action_failed`, the card
+reports an error, and the task stays in `review`; an automatic accept fails the task instead, with the error in its
+summary. A held or refused attempt records nothing. Retrying an accept is safe: a merge that already landed is not
+applied twice, and a project task keeps the pull request its first attempt opened. List the rows with
+[`dartclaw feedback list`](cli-reference.md#feedback-list), [`GET /api/feedback`](web-ui-and-api.md#review-feedback)
+or the `feedback_list` tool. Standalone workflow runs keep no feedback. On upgrade from 0.28.x, `serve` records each
+earlier push-back once, with resolver kind `unknown`.
 
 `tasks.completion_action: accept` automatically accepts a task that reaches `review`, except when its worktree
 changes an execution surface. The check includes committed branch changes, tracked edits and untracked files,
@@ -237,7 +251,7 @@ their start time, optionally narrowed by `artifactExtensions`. If the final merg
 
 ## Agent Tool Surface
 
-The agent manages tasks through six MCP tools rather than through chat commands. Each is a strict-schema call: an
+The agent manages tasks through seven MCP tools rather than through chat commands. Each is a strict-schema call: an
 argument the schema does not name is rejected before the tool runs.
 
 | Tool | Accepts | Returns |
@@ -248,9 +262,12 @@ argument the schema does not name is rejected before the tool runs.
 | `task_review` | `task_id`, `action` (`accept`, `reject`, `push_back`), `feedback` (required for `push_back` only) | the task's full ID, title and new status |
 | `task_bind` | `task_id`, `channel_type` (a registered channel that threads: `googlechat`, `slack`), `thread_id` | the binding's session key |
 | `task_unbind` | `task_id` | how many bindings were removed |
+| `feedback_list` | optional `project_id`, `task_id`, `run_id`, `step_id`, `resolution`, `resolver_kind`, `since` and `until` (ISO-8601 date-times), `limit` (max 200, default 50) | review feedback rows, newest first, in the `GET /api/feedback` row shape, plus whether the listing was truncated |
 
 Both listings emit full task IDs, so an ordinal reference in the conversation ("accept the second one") resolves
 against `review_list`'s order rather than against an ID prefix. `task_review` acts on the full ID only.
+`feedback_list` takes the filters of `dartclaw feedback list` except relative times, and returns every resolver kind;
+without a feedback store (standalone runs) it answers `feedback_not_enabled`.
 
 What these tools cannot do:
 
@@ -291,7 +308,7 @@ Every call is guard-evaluated and audited at the MCP dispatch seam; a blocked ca
 side effect. Guard coverage differs per provider — Codex interception remains approval-routed, so a Codex deployment's
 coverage depends on its configured approval mode (see [Security](security.md)).
 
-The six are also canonical tool names, so an agent or workflow-step allowlist must name them explicitly; allowing
+The seven are also canonical tool names, so an agent or workflow-step allowlist must name them explicitly; allowing
 `mcp_call` alone does not grant them.
 
 ## Automation and Scheduling

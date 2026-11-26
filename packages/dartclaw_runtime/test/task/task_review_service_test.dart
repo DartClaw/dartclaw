@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/task/channel_review_gate.dart' show adminGatedReviewHandler;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -39,7 +40,7 @@ void main() {
       addTearDown(statusSub.cancel);
       addTearDown(readySub.cancel);
 
-      final result = await service.review('task-1', 'accept', trigger: 'user');
+      final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
       await Future<void>.delayed(Duration.zero);
 
       expect(result, const TypeMatcher<ReviewSuccess>());
@@ -59,7 +60,12 @@ void main() {
       final statusSub = eventBus.on<TaskStatusChangedEvent>().listen(statusEvents.add);
       addTearDown(statusSub.cancel);
 
-      final result = await service.channelReviewHandler()('task-1', 'accept');
+      final result = await service.channelReviewHandler(adminSenders: const [])(
+        'task-1',
+        'accept',
+        channelType: 'googlechat',
+        senderId: 'users/123',
+      );
       await Future<void>.delayed(Duration.zero);
 
       expect(result, const TypeMatcher<ChannelReviewSuccess>());
@@ -72,7 +78,7 @@ void main() {
       await putTaskInReview(tasks, 'task-1', title: 'Fix login');
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-1', 'reject', trigger: 'user');
+      final result = await service.review('task-1', 'reject', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       expect((await tasks.get('task-1'))!.status, TaskStatus.rejected);
@@ -82,7 +88,13 @@ void main() {
       await putTaskInReview(tasks, 'task-1', title: 'Fix login');
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-1', 'push_back', comment: 'try again', trigger: 'user');
+      final result = await service.review(
+        'task-1',
+        'push_back',
+        comment: 'try again',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       final updated = (await tasks.get('task-1'))!;
@@ -95,7 +107,7 @@ void main() {
       await putTaskInReview(tasks, 'task-1', title: 'Fix login');
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-1', 'push_back', trigger: 'user');
+      final result = await service.review('task-1', 'push_back', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewInvalidRequest>());
       expect((result as ReviewInvalidRequest).message, 'comment must not be empty for push_back');
@@ -109,7 +121,13 @@ void main() {
       final sub = eventBus.on<TaskStatusChangedEvent>().listen(statusEvents.add);
       addTearDown(sub.cancel);
 
-      await service.review('task-1', 'push_back', comment: 'revise the auth logic', trigger: 'user');
+      await service.review(
+        'task-1',
+        'push_back',
+        comment: 'revise the auth logic',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
       await Future<void>.delayed(Duration.zero);
 
       expect(statusEvents, hasLength(1));
@@ -130,7 +148,13 @@ void main() {
         },
       );
 
-      await service.review('task-1', 'push_back', comment: 'revise the auth logic', trigger: 'user');
+      await service.review(
+        'task-1',
+        'push_back',
+        comment: 'revise the auth logic',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
       await Future<void>.delayed(Duration.zero);
 
       expect(deliveries, hasLength(1));
@@ -158,6 +182,7 @@ void main() {
         'push_back',
         comment: "read the project's skills first",
         trigger: 'user',
+        resolver: webReviewResolver,
       );
 
       expect(result, const TypeMatcher<ReviewSuccess>());
@@ -177,7 +202,13 @@ void main() {
       );
 
       // Should not rethrow — delivery is best-effort.
-      final result = await service.review('task-1', 'push_back', comment: 'try again', trigger: 'user');
+      final result = await service.review(
+        'task-1',
+        'push_back',
+        comment: 'try again',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       expect((await tasks.get('task-1'))!.status, TaskStatus.running);
@@ -194,7 +225,13 @@ void main() {
         },
       );
 
-      final result = await service.channelReviewHandler()('task-1', 'push_back', comment: 'fix the tests');
+      final result = await service.channelReviewHandler(adminSenders: const [])(
+        'task-1',
+        'push_back',
+        comment: 'fix the tests',
+        channelType: 'googlechat',
+        senderId: 'users/123',
+      );
       await Future<void>.delayed(Duration.zero);
 
       expect(result, const TypeMatcher<ChannelReviewSuccess>());
@@ -228,7 +265,7 @@ void main() {
           taskFileGuard: taskFileGuard,
         );
 
-        final result = await service.review('task-1', 'accept', trigger: 'user');
+        final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
         expect(result, const TypeMatcher<ReviewSuccess>());
         expect(mergeExecutor.callCount, 1);
@@ -253,7 +290,7 @@ void main() {
       );
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-1', 'accept', trigger: 'user');
+      final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewActionFailed>());
       expect(
@@ -279,10 +316,10 @@ void main() {
       );
       final service = TaskReviewService(tasks: tasks, mergeExecutor: mergeExecutor);
 
-      final firstReview = service.review('task-1', 'accept', trigger: 'user');
+      final firstReview = service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
       await mergeExecutor.started.future;
 
-      final secondReview = service.review('task-1', 'accept', trigger: 'user');
+      final secondReview = service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
       await Future<void>.delayed(Duration.zero);
       expect(mergeExecutor.callCount, 1);
 
@@ -326,7 +363,12 @@ void main() {
       final worktreeManager = RecordingWorktreeManager();
       final service = TaskReviewService(tasks: tasks, mergeExecutor: mergeExecutor, worktreeManager: worktreeManager);
 
-      final result = await service.review('task-workflow-review', 'accept', trigger: 'auto_accept');
+      final result = await service.review(
+        'task-workflow-review',
+        'accept',
+        trigger: 'auto_accept',
+        resolver: systemReviewResolver,
+      );
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       expect((await tasks.get('task-workflow-review'))!.status, TaskStatus.accepted);
@@ -364,7 +406,7 @@ void main() {
         dataDir: tempDir.path,
       );
 
-      final result = await service.review('task-1', 'accept', trigger: 'user');
+      final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewMergeConflict>());
       final conflict = result as ReviewMergeConflict;
@@ -383,7 +425,7 @@ void main() {
     test('returns not found when the task does not exist', () async {
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('missing', 'accept', trigger: 'user');
+      final result = await service.review('missing', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewNotFound>());
     });
@@ -398,7 +440,7 @@ void main() {
       );
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-1', 'accept', trigger: 'user');
+      final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewInvalidTransition>());
       expect((result as ReviewInvalidTransition).currentStatus, TaskStatus.draft);
@@ -407,7 +449,7 @@ void main() {
     test('returns invalid request for unknown actions', () async {
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-1', 'ship_it', trigger: 'user');
+      final result = await service.review('task-1', 'ship_it', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewInvalidRequest>());
       expect((result as ReviewInvalidRequest).message, 'action must be one of: accept, reject, push_back');
@@ -418,17 +460,29 @@ void main() {
       await putTaskInReview(tasks, 'task-1', title: 'Fix login');
       final service = TaskReviewService(tasks: tasks);
 
-      final empty = await service.review('task-1', '   ', trigger: 'user');
+      final empty = await service.review('task-1', '   ', trigger: 'user', resolver: webReviewResolver);
       expect(empty, isA<ReviewInvalidRequest>());
       expect((empty as ReviewInvalidRequest).message, 'action must not be empty');
       expect(empty.field, 'action');
 
-      final missingComment = await service.review('task-1', ' push_back ', comment: '   ', trigger: 'user');
+      final missingComment = await service.review(
+        'task-1',
+        ' push_back ',
+        comment: '   ',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
       expect(missingComment, isA<ReviewInvalidRequest>());
       expect((missingComment as ReviewInvalidRequest).message, 'comment must not be empty for push_back');
       expect(missingComment.field, 'comment');
 
-      final success = await service.review('task-1', ' push_back ', comment: '  revise it  ', trigger: 'user');
+      final success = await service.review(
+        'task-1',
+        ' push_back ',
+        comment: '  revise it  ',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
       expect(success, isA<ReviewSuccess>());
       expect((success as ReviewSuccess).task.status, TaskStatus.running);
       expect(success.task.configJson['pushBackComment'], 'revise it');
@@ -451,7 +505,7 @@ void main() {
         mergeExecutor: _ThrowingMergeExecutor(Exception('merge exploded')),
       );
 
-      final result = await service.review('task-1', 'accept', trigger: 'user');
+      final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewActionFailed>());
       expect((result as ReviewActionFailed).message, 'Review action failed. Please try again or use the web UI.');
@@ -476,7 +530,13 @@ void main() {
       await putTaskInReview(tasks, 'task-1', title: 'Review task');
       final service = TaskReviewService(tasks: tasks, eventRecorder: recorder);
 
-      await service.review('task-1', 'push_back', comment: 'Please fix the tests', trigger: 'user');
+      await service.review(
+        'task-1',
+        'push_back',
+        comment: 'Please fix the tests',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
 
       final events = await eventService.listForTask('task-1');
       expect(events, hasLength(1));
@@ -488,7 +548,7 @@ void main() {
       await putTaskInReview(tasks, 'task-1', title: 'Review task');
       final service = TaskReviewService(tasks: tasks, eventRecorder: recorder);
 
-      await service.review('task-1', 'accept', trigger: 'user');
+      await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       final events = await eventService.listForTask('task-1', kind: TaskEventKind.pushBack);
       expect(events, isEmpty);
@@ -498,7 +558,13 @@ void main() {
       await putTaskInReview(tasks, 'task-2', title: 'Another task');
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-2', 'push_back', comment: 'try again', trigger: 'user');
+      final result = await service.review(
+        'task-2',
+        'push_back',
+        comment: 'try again',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
 
       expect(result, isA<ReviewSuccess>());
     });
@@ -553,7 +619,10 @@ void main() {
       final worktree = await reviewWorktree();
       final branchTip = (await git(['rev-parse', worktree.branch])).stdout;
 
-      expect(await reviewService().review('cleanup-task', 'accept', trigger: 'user'), isA<ReviewSuccess>());
+      expect(
+        await reviewService().review('cleanup-task', 'accept', trigger: 'user', resolver: webReviewResolver),
+        isA<ReviewSuccess>(),
+      );
 
       expect((await git(['show', 'main:README.md'])).stdout, 'task change\n');
       expect((await git(['rev-parse', 'main'])).stdout, isNot(branchTip));
@@ -603,7 +672,10 @@ void main() {
       await git(['commit', '-m', 'base changes']);
       final baseTip = (await git(['rev-parse', 'main'])).stdout;
 
-      expect(await reviewService().review('cleanup-task', 'accept', trigger: 'user'), isA<ReviewMergeConflict>());
+      expect(
+        await reviewService().review('cleanup-task', 'accept', trigger: 'user', resolver: webReviewResolver),
+        isA<ReviewMergeConflict>(),
+      );
 
       expect((await tasks.get('cleanup-task'))!.status, TaskStatus.review);
       expect((await git(['rev-parse', 'main'])).stdout, baseTip);
@@ -616,7 +688,10 @@ void main() {
       await git(['merge', '--ff-only', worktree.branch]);
       final branchTip = (await git(['rev-parse', worktree.branch])).stdout;
 
-      expect(await reviewService().review('cleanup-task', 'accept', trigger: 'user'), isA<ReviewSuccess>());
+      expect(
+        await reviewService().review('cleanup-task', 'accept', trigger: 'user', resolver: webReviewResolver),
+        isA<ReviewSuccess>(),
+      );
 
       expect((await git(['rev-parse', worktree.branch])).stdout, branchTip);
       expect(Directory(worktree.path).existsSync(), isFalse);
@@ -625,7 +700,8 @@ void main() {
     test('merge strategy retains the non-force deletion path', () async {
       final worktree = await reviewWorktree();
       expect(
-        await reviewService(strategy: 'merge').review('cleanup-task', 'accept', trigger: 'user'),
+        await reviewService(strategy: 'merge')
+            .review('cleanup-task', 'accept', trigger: 'user', resolver: webReviewResolver),
         isA<ReviewSuccess>(),
       );
       expect((await git(['show', 'main:README.md'])).stdout, 'task change\n');
@@ -680,7 +756,12 @@ void main() {
             mergeExecutor: MergeExecutor(projectDir: repo.path),
             worktreeManager: worktrees,
           );
-          final result = await service.review('surface-task', 'accept', trigger: trigger);
+          final result = await service.review(
+            'surface-task',
+            'accept',
+            trigger: trigger,
+            resolver: systemReviewResolver,
+          );
           expect(result, isNot(isA<ReviewSuccess>()));
           expect((await git(['rev-parse', 'main'])).stdout, before);
           final held = (await tasks.get('surface-task'))!;
@@ -691,13 +772,34 @@ void main() {
             'paths': ['.claude/settings.json'],
           });
           if (committed) {
-            expect(await service.review('surface-task', 'accept', trigger: 'user'), isA<ReviewSuccess>());
+            expect(
+              await service.review('surface-task', 'accept', trigger: 'user', resolver: webReviewResolver),
+              isA<ReviewSuccess>(),
+            );
             expect((await tasks.get('surface-task'))!.configJson.containsKey('_executionSurfaceHold'), isFalse);
             expect((await git(['show', 'main:.claude/settings.json'])).stdout, 'changed\n');
           }
         });
       }
     }
+
+    test('a system accept held for its execution surface hands no row', () async {
+      final recording = FeedbackRecordingTaskService(InMemoryTaskRepository());
+      addTearDown(recording.dispose);
+      await putTaskInReview(recording, 'surface-task', title: 'Review changes');
+      await recording.updateFields('surface-task', worktreeJson: worktree.toJson());
+      write('.claude/settings.json');
+
+      final result = await TaskReviewService(
+        tasks: recording,
+        mergeExecutor: MergeExecutor(projectDir: repo.path),
+        worktreeManager: worktrees,
+      ).review('surface-task', 'accept', trigger: 'auto_accept', resolver: systemReviewResolver);
+
+      expect(result, isA<ReviewExecutionSurfaceHold>());
+      expect(recording.handed, isEmpty);
+      expect((await recording.get('surface-task'))!.status, TaskStatus.review);
+    });
 
     test('metadata read errors refuse automatic accept before merge', () async {
       await tasks.updateFields('surface-task', worktreeJson: {...worktree.toJson(), 'path': data.path});
@@ -706,7 +808,12 @@ void main() {
         projectDir: repo.path,
       );
       final service = TaskReviewService(tasks: tasks, mergeExecutor: merge);
-      final result = await service.review('surface-task', 'accept', trigger: 'auto_accept');
+      final result = await service.review(
+        'surface-task',
+        'accept',
+        trigger: 'auto_accept',
+        resolver: systemReviewResolver,
+      );
       expect(result, isA<ReviewActionFailed>());
       expect((await tasks.get('surface-task'))!.status, TaskStatus.review);
       expect(merge.callCount, 0);
@@ -723,7 +830,10 @@ void main() {
         remotePushService: push,
       );
       final before = (await git(['rev-parse', worktree.branch])).stdout;
-      expect(await service.review('surface-task', 'accept', trigger: 'auto_accept'), isNot(isA<ReviewSuccess>()));
+      expect(
+        await service.review('surface-task', 'accept', trigger: 'auto_accept', resolver: systemReviewResolver),
+        isNot(isA<ReviewSuccess>()),
+      );
       expect(push.callCount, 0);
       expect((await git(['rev-parse', worktree.branch])).stdout, before);
       expect((await git(['status', '--porcelain'], dir: worktree.path)).stdout, contains('.mcp.json'));
@@ -743,7 +853,10 @@ void main() {
           projectService: _projectService(project: project),
           remotePushService: FakeRemotePushService(result: const PushSuccess()),
         );
-        expect(await service.review('surface-task', 'accept', trigger: 'user'), isA<ReviewSuccess>());
+        expect(
+          await service.review('surface-task', 'accept', trigger: 'user', resolver: webReviewResolver),
+          isA<ReviewSuccess>(),
+        );
         expect((await git(['show', 'HEAD:work.txt'], dir: worktree.path)).stdout, 'changed\n');
         expect(marker.existsSync(), isFalse);
       });
@@ -767,7 +880,10 @@ void main() {
         tasks: tasks,
         mergeExecutor: MergeExecutor(projectDir: repo.path),
       );
-      expect(await service.review('surface-task', 'accept', trigger: 'auto_accept'), isA<ReviewSuccess>());
+      expect(
+        await service.review('surface-task', 'accept', trigger: 'auto_accept', resolver: systemReviewResolver),
+        isA<ReviewSuccess>(),
+      );
       expect((await tasks.get('surface-task'))!.configJson.containsKey('_executionSurfaceHold'), isFalse);
       expect((await git(['show', 'main:AGENTS.md'])).stdout, 'changed\n');
     });
@@ -803,7 +919,10 @@ void main() {
         await tamper.value(fixture);
         final push = FakeRemotePushService(result: const PushSuccess());
 
-        final result = await personAccept(fixture, push).review('task-tampered', 'accept', trigger: 'user');
+        final result = await personAccept(
+          fixture,
+          push,
+        ).review('task-tampered', 'accept', trigger: 'user', resolver: webReviewResolver);
 
         expect(result, isA<ReviewActionFailed>());
         expect((result as ReviewActionFailed).message, contains('tampered worktree "${fixture.worktreePath}"'));
@@ -836,7 +955,7 @@ void main() {
       );
 
       for (final trigger in ['auto_accept', 'agent_tool']) {
-        final result = await service.review('task-auto', 'accept', trigger: trigger);
+        final result = await service.review('task-auto', 'accept', trigger: trigger, resolver: systemReviewResolver);
         expect(result, isA<ReviewActionFailed>());
         expect((result as ReviewActionFailed).message, contains('tampered worktree'));
       }
@@ -852,7 +971,7 @@ void main() {
       await personAccept(
         fixture,
         FakeRemotePushService(result: const PushSuccess()),
-      ).review('task-nested', 'accept', trigger: 'user');
+      ).review('task-nested', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(fixture.existingMarkers, isEmpty);
     });
@@ -886,7 +1005,7 @@ void main() {
         dataDir: tempDir.path,
       );
 
-      final result = await service.review('task-proj', 'accept', trigger: 'user');
+      final result = await service.review('task-proj', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       expect((await tasks.get('task-proj'))!.status, TaskStatus.accepted);
@@ -923,7 +1042,7 @@ void main() {
         dataDir: tempDir.path,
       );
 
-      final result = await service.review('task-branch', 'accept', trigger: 'user');
+      final result = await service.review('task-branch', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       final artifacts = await tasks.listArtifacts('task-branch');
@@ -968,7 +1087,7 @@ void main() {
         processRunner: recordingGit,
       );
 
-      final result = await service.review('task-dirty', 'accept', trigger: 'user');
+      final result = await service.review('task-dirty', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       expect(pushService.callCount, 1);
@@ -1021,7 +1140,7 @@ void main() {
         dataDir: tempDir.path,
       );
 
-      final result = await service.review('task-pr-failure', 'accept', trigger: 'user');
+      final result = await service.review('task-pr-failure', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, isA<ReviewActionFailed>());
       expect((await tasks.get('task-pr-failure'))!.status, TaskStatus.review);
@@ -1054,7 +1173,7 @@ void main() {
         dataDir: tempDir.path,
       );
 
-      final result = await service.review('task-auth', 'accept', trigger: 'user');
+      final result = await service.review('task-auth', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewActionFailed>());
       expect((await tasks.get('task-auth'))!.status, TaskStatus.review);
@@ -1083,7 +1202,7 @@ void main() {
         dataDir: tempDir.path,
       );
 
-      final result = await service.review('task-reject', 'accept', trigger: 'user');
+      final result = await service.review('task-reject', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewActionFailed>());
       expect((await tasks.get('task-reject'))!.status, TaskStatus.review);
@@ -1102,7 +1221,12 @@ void main() {
         worktreeManager: worktreeManager,
       );
 
-      final result = await service.review('task-reject-cleanup', 'reject', trigger: 'user');
+      final result = await service.review(
+        'task-reject-cleanup',
+        'reject',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       expect((await tasks.get('task-reject-cleanup'))!.status, TaskStatus.rejected);
@@ -1138,7 +1262,7 @@ void main() {
       final worktreeManager = RecordingWorktreeManager();
       final service = TaskReviewService(tasks: tasks, mergeExecutor: mergeExecutor, worktreeManager: worktreeManager);
 
-      final result = await service.review('task-local', 'accept', trigger: 'user');
+      final result = await service.review('task-local', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       expect(mergeExecutor.callCount, 1);
@@ -1165,7 +1289,7 @@ void main() {
         projectService: _projectService(project: _makeProject(id: 'my-app')),
       );
 
-      final result = await service.review('task-no-wt', 'accept', trigger: 'user');
+      final result = await service.review('task-no-wt', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       expect(pushService.callCount, 0);
@@ -1180,7 +1304,7 @@ void main() {
         // No remotePushService or projectService
       );
 
-      final result = await service.review('task-no-push', 'accept', trigger: 'user');
+      final result = await service.review('task-no-push', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewActionFailed>());
       expect((result as ReviewActionFailed).message, contains('not available'));
@@ -1239,13 +1363,75 @@ void main() {
       expect(recording.handed.map((row) => row!.id).toSet(), hasLength(3));
     });
 
-    test('a review given no resolver hands no row', () async {
-      await inReview('task-1');
+    group('a channel card click', () {
+      ChannelReviewHandler cardHandler(List<String> adminSenders) => adminGatedReviewHandler(
+        TaskReviewService(tasks: recording).channelReviewHandler(adminSenders: adminSenders),
+        isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
+      );
 
-      await TaskReviewService(tasks: recording).review('task-1', 'reject', comment: 'Wrong module', trigger: 'user');
+      test('by a listed admin sender accepts with an admin row naming the channel and sender', () async {
+        await inReview('task-1');
 
-      expect(recording.handed, [null]);
-      expect((await recording.get('task-1'))!.status, TaskStatus.rejected);
+        final result = await cardHandler(['users/123'])(
+          'task-1',
+          'accept',
+          channelType: 'googlechat',
+          senderId: 'users/123',
+        );
+
+        expect(result, isA<ChannelReviewSuccess>());
+        expect((await recording.get('task-1'))!.status, TaskStatus.accepted);
+        final row = recording.handed.single!;
+        expect(
+          (row.resolution, row.resolver.kind, row.resolver.surface, row.resolver.id),
+          (ReviewFeedbackResolution.accept, ReviewResolverKind.admin, 'googlechat', 'users/123'),
+        );
+      });
+
+      test('with no admin list rejects with a channel row naming the sender', () async {
+        await inReview('task-1');
+
+        final result = await cardHandler(const [])(
+          'task-1',
+          'reject',
+          channelType: 'googlechat',
+          senderId: 'users/456',
+        );
+
+        expect(result, isA<ChannelReviewSuccess>());
+        expect((await recording.get('task-1'))!.status, TaskStatus.rejected);
+        final row = recording.handed.single!;
+        expect(
+          (row.resolution, row.resolver.kind, row.resolver.surface, row.resolver.id),
+          (ReviewFeedbackResolution.reject, ReviewResolverKind.channel, 'googlechat', 'users/456'),
+        );
+      });
+
+      test('that names no sender is refused, and the task stays in review with no row', () async {
+        await inReview('task-1');
+
+        final result = await TaskReviewService(tasks: recording)
+            .channelReviewHandler(adminSenders: const [])('task-1', 'accept', channelType: 'googlechat');
+
+        expect(result, isA<ChannelReviewError>());
+        expect(recording.handed, isEmpty);
+        expect((await recording.get('task-1'))!.status, TaskStatus.review);
+      });
+
+      test('whose row cannot be written answers an error and leaves the task in review', () async {
+        await inReview('task-1');
+        recording.failures = 1;
+
+        final result = await cardHandler(['users/123'])(
+          'task-1',
+          'accept',
+          channelType: 'googlechat',
+          senderId: 'users/123',
+        );
+
+        expect(result, isA<ChannelReviewError>());
+        expect((await recording.get('task-1'))!.status, TaskStatus.review);
+      });
     });
 
     test('a failed transition leaves the task in review with its previous config', () async {

@@ -975,6 +975,122 @@ void main() {
     });
   });
 
+  group('task_review records the agent or the MCP client as its resolver', () {
+    late FeedbackRecordingTaskService recording;
+
+    TurnProvenance chatTurn(String sender) => TurnProvenance.channel(
+      channelType: ChannelType.googlechat,
+      sessionKey: 'agent:main:group:googlechat:spaces/AAA',
+      recipientId: 'spaces/AAA',
+      senderId: sender,
+    );
+
+    McpProtocolHandler handlerAs(McpCaller caller, {MergeExecutor? mergeExecutor}) =>
+        passingHandler(mergeExecutor: mergeExecutor).forCaller(caller);
+
+    final client = McpCaller(identity: () => const McpCallerIdentity(authorityId: 'client-42'));
+
+    (ReviewFeedbackResolution, ReviewResolverKind, String, String?, String) fields(ReviewFeedback row) =>
+        (row.resolution, row.resolver.kind, row.resolver.surface, row.resolver.id, row.text);
+
+    setUp(() async {
+      await tasks.dispose();
+      tasks = recording = FeedbackRecordingTaskService(repo);
+      adminSenders = ['users/123'];
+      await repo.insert(_task(id: 'review-1', status: TaskStatus.review));
+      await repo.insert(_task(id: 'review-2', status: TaskStatus.review));
+    });
+
+    test('a chat-turn push-back is the agent on the turn channel as its sender, with the feedback text', () async {
+      final result = toolResult(
+        await callTool(
+          handlerAs(harnessRunning(() => chatTurn('users/123'))),
+          'task_review',
+          arguments: {'task_id': 'review-1', 'action': 'push_back', 'feedback': 'Split the migration'},
+        ),
+      );
+
+      expect(result['isError'], isNull);
+      expect(fields(recording.handed.single!), (
+        ReviewFeedbackResolution.pushBack,
+        ReviewResolverKind.agent,
+        'googlechat',
+        'users/123',
+        'Split the migration',
+      ));
+    });
+
+    test('a turn-less client accept is mcp on mcp, as its authority id', () async {
+      final result = toolResult(
+        await callTool(handlerAs(client), 'task_review', arguments: {'task_id': 'review-2', 'action': 'accept'}),
+      );
+
+      expect(resultPayload(result)['status'], 'accepted');
+      expect(fields(recording.handed.single!), (
+        ReviewFeedbackResolution.accept,
+        ReviewResolverKind.mcp,
+        'mcp',
+        'client-42',
+        '',
+      ));
+    });
+
+    test('a chat sender outside a non-empty admin list is refused and hands no row', () async {
+      final result = toolResult(
+        await callTool(
+          handlerAs(harnessRunning(() => chatTurn('users/456'))),
+          'task_review',
+          arguments: {'task_id': 'review-1', 'action': 'accept'},
+        ),
+      );
+
+      expect(resultPayload(result)['reason'], 'not_admin');
+      expect(recording.handed, isEmpty);
+      expect((await tasks.get('review-1'))!.status, TaskStatus.review);
+    });
+
+    test('an accept meeting an execution-surface hold answers review_required and hands no row', () async {
+      final gitRepo = await initGitRepo();
+      addTearDown(() => gitRepo.delete(recursive: true));
+      await runGit(['checkout', '-b', 'feature'], workingDirectory: gitRepo.path);
+      File('${gitRepo.path}/.mcp.json').writeAsStringSync('{}');
+      await repo.insert(
+        _task(
+          id: 'surface',
+          status: TaskStatus.review,
+          worktreeJson: {'branch': 'feature', 'path': gitRepo.path, 'createdAt': '2026-01-01T00:00:00Z'},
+        ),
+      );
+      final merge = RecordingMergeExecutor(
+        result: const MergeSuccess(commitSha: 'unused', commitMessage: 'unused'),
+        projectDir: gitRepo.path,
+      );
+
+      final result = toolResult(
+        await callTool(
+          handlerAs(client, mergeExecutor: merge),
+          'task_review',
+          arguments: {'task_id': 'surface', 'action': 'accept'},
+        ),
+      );
+
+      expect(resultPayload(result)['reason'], 'review_required');
+      expect(recording.handed, isEmpty);
+      expect((await tasks.get('surface'))!.status, TaskStatus.review);
+    });
+
+    test('an accept whose row cannot be written answers action_failed and leaves the task in review', () async {
+      recording.failures = 1;
+
+      final result = toolResult(
+        await callTool(handlerAs(client), 'task_review', arguments: {'task_id': 'review-2', 'action': 'accept'}),
+      );
+
+      expect(resultPayload(result)['reason'], 'action_failed');
+      expect((await tasks.get('review-2'))!.status, TaskStatus.review);
+    });
+  });
+
   group('the declared argument contract is enforced for every tool', () {
     setUp(() async {
       await repo.insert(_task(id: 'arg-1', status: TaskStatus.review));

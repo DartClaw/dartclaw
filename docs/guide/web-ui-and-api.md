@@ -805,6 +805,18 @@ Client-supplied `configJson` keys starting with `_` are rejected with `400 INVAL
 
 A task's origin is set by the server and cannot be supplied: an `origin` key in `configJson` is dropped. A task created here records surface `api`, or `cli` when the body carries `"surface": "cli"`, which `dartclaw tasks create` sends; any other `surface` value is `400 INVALID_INPUT` naming field `surface`, and no task is created. The task's origin uses the run origin shape below without `starter`, since its creator is `createdBy`.
 
+#### Review a task
+
+```
+POST /api/tasks/:id/review
+```
+
+Takes `action` (`accept`, `reject`, `push_back`) and `comment` (required for `push_back`). The review is recorded as
+resolver `admin` on surface `api`, or `cli` when the body carries `"surface": "cli"`, which `dartclaw tasks review`
+sends; any other `surface` value is `400 INVALID_INPUT` naming field `surface`, and the task is not reviewed. A review
+whose feedback row cannot be written answers `500 INTERNAL_ERROR` and leaves the task in `review`
+([Tasks](tasks.md#review-feedback)).
+
 ### Channel Access Management
 
 #### Get DM allowlist

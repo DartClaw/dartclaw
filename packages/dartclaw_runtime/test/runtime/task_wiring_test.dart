@@ -7,7 +7,10 @@ void main() {
   group('buildAutoAcceptCallback', () {
     test('returns null unless completion action is accept', () {
       expect(
-        buildAutoAcceptCallback(completionAction: 'review', reviewTask: (_) async => throw UnimplementedError()),
+        buildAutoAcceptCallback(
+          completionAction: 'review',
+          reviewTask: (_, _, {required trigger, required resolver}) async => throw UnimplementedError(),
+        ),
         isNull,
       );
     });
@@ -15,7 +18,8 @@ void main() {
     test('execution-surface hold logs a hold without failing auto-accept', () async {
       final callback = buildAutoAcceptCallback(
         completionAction: 'accept',
-        reviewTask: (_) async => const ReviewExecutionSurfaceHold(taskId: 'task-1', paths: ['.mcp.json']),
+        reviewTask: (_, _, {required trigger, required resolver}) async =>
+            const ReviewExecutionSurfaceHold(taskId: 'task-1', paths: ['.mcp.json']),
       );
       await expectLater(callback!('task-1'), completes);
     });
@@ -23,7 +27,7 @@ void main() {
     test('throws when review returns a merge conflict', () async {
       final callback = buildAutoAcceptCallback(
         completionAction: 'accept',
-        reviewTask: (_) async => const ReviewMergeConflict(
+        reviewTask: (_, _, {required trigger, required resolver}) async => const ReviewMergeConflict(
           taskId: 'task-1',
           taskTitle: 'Fix login',
           conflictingFiles: ['lib/main.dart'],
@@ -47,7 +51,7 @@ void main() {
     test('throws when review returns not found', () async {
       final callback = buildAutoAcceptCallback(
         completionAction: 'accept',
-        reviewTask: (_) async => const ReviewNotFound('task-1'),
+        reviewTask: (_, _, {required trigger, required resolver}) async => const ReviewNotFound('task-1'),
       );
 
       await expectLater(
@@ -59,7 +63,7 @@ void main() {
     test('throws when review returns invalid transition', () async {
       final callback = buildAutoAcceptCallback(
         completionAction: 'accept',
-        reviewTask: (_) async => const ReviewInvalidTransition(
+        reviewTask: (_, _, {required trigger, required resolver}) async => const ReviewInvalidTransition(
           taskId: 'task-1',
           oldStatus: TaskStatus.failed,
           targetStatus: TaskStatus.accepted,
@@ -76,7 +80,8 @@ void main() {
     test('throws when review returns invalid request', () async {
       final callback = buildAutoAcceptCallback(
         completionAction: 'accept',
-        reviewTask: (_) async => const ReviewInvalidRequest('unknown action', field: 'action'),
+        reviewTask: (_, _, {required trigger, required resolver}) async =>
+            const ReviewInvalidRequest('unknown action', field: 'action'),
       );
 
       await expectLater(
@@ -88,7 +93,8 @@ void main() {
     test('throws when review returns action failed', () async {
       final callback = buildAutoAcceptCallback(
         completionAction: 'accept',
-        reviewTask: (_) async => const ReviewActionFailed('git push rejected'),
+        reviewTask: (_, _, {required trigger, required resolver}) async =>
+            const ReviewActionFailed('git push rejected'),
       );
 
       await expectLater(
@@ -97,10 +103,27 @@ void main() {
       );
     });
 
+    test('accepts as the system resolver', () async {
+      final calls = <(String, String, String, ReviewResolverKind, String)>[];
+      final callback = buildAutoAcceptCallback(
+        completionAction: 'accept',
+        reviewTask: (taskId, action, {required trigger, required resolver}) async {
+          calls.add((taskId, action, trigger, resolver.kind, resolver.surface));
+          return ReviewSuccess(
+            Task(id: taskId, title: 'Fix login', description: 'Fix login', createdAt: DateTime.utc(2026, 3, 25)),
+          );
+        },
+      );
+
+      await callback!('task-1');
+
+      expect(calls, [('task-1', 'accept', 'auto_accept', ReviewResolverKind.system, 'system')]);
+    });
+
     test('allows successful reviews to complete', () async {
       final callback = buildAutoAcceptCallback(
         completionAction: 'accept',
-        reviewTask: (_) async => ReviewSuccess(
+        reviewTask: (_, _, {required trigger, required resolver}) async => ReviewSuccess(
           Task(id: 'task-1', title: 'Fix login', description: 'Fix login', createdAt: DateTime.utc(2026, 3, 25)),
         ),
       );

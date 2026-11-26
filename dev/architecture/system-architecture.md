@@ -199,7 +199,7 @@ endpoint is in [Control Protocol](control-protocol.md). Tools are registered at 
 | Memory | `memory_apply`, `memory_observe`, `memory_search`, `memory_read` |
 | Knowledge | `context_research`, `kg_query`, `kg_timeline`, `kg_contradictions`, `kg_add`, `kg_invalidate`, `wiki_write` |
 | Agents | `sessions_spawn`, `sessions_send` |
-| Tasks | `task_create`, `task_list`, `review_list`, `task_review`, `task_bind`, `task_unbind` |
+| Tasks | `task_create`, `task_list`, `review_list`, `task_review`, `task_bind`, `task_unbind`, `feedback_list` |
 | Workflows | `workflow_run`, `workflow_list`, `workflow_status`, `workflow_resume`, `workflow_cancel`, `workflow_request_changes` |
 | Scheduling and media | `schedule_upsert`, `schedule_list`, `attach_media` |
 | Web | `web_fetch`; `brave_search` and `tavily_search` when that provider is enabled with an API key |

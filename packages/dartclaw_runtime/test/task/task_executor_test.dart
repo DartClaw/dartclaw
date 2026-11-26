@@ -6,13 +6,14 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/src/turn_manager.dart' show TurnManager;
 import 'package:dartclaw_runtime/src/turn_runner.dart' show TurnRunner;
-import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTurnTraceService;
+import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTaskRepository, InMemoryTurnTraceService;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRunRepository;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'task_executor_test_support.dart';
+import 'task_review_test_support.dart' show RecordingReviewFeedbackRepository;
 import '../execution_coordinator_test_support.dart';
 
 void main() {
@@ -269,6 +270,115 @@ void main() {
     expect(calls, ['task-auto-accept']);
     expect((await tasks.get('task-auto-accept'))!.status, TaskStatus.review);
     expect((await tasks.get('task-worktree-only-accepted'))!.status, TaskStatus.accepted);
+  });
+
+  group('an automatic accept commits one system feedback row', () {
+    late RecordingReviewFeedbackRepository feedback;
+
+    setUp(() async {
+      final repo = InMemoryTaskRepository();
+      feedback = RecordingReviewFeedbackRepository();
+      await ctx.tasks.dispose();
+      tasks = ctx.harness.tasks = TaskService(
+        repo,
+        agentExecutionRepository: agentExecutions,
+        executionTransactor: _RollbackTransactor(repo),
+        reviewFeedback: feedback,
+      );
+      ctx.harness.collector = ArtifactCollector(tasks: tasks, sessionsDir: ctx.sessionsDir, dataDir: ctx.tempDir.path);
+    });
+
+    Future<void> runAll(TaskExecutor executor) async {
+      for (var round = 0; round < 4; round++) {
+        await executor.pollOnce();
+        await executor.drain();
+      }
+    }
+
+    test(
+      'for auto-accept, a workflow child task and worktree-only without a worktree, and none for mandatory',
+      () async {
+        final recordingExecutor = buildWorkflowCapacityExecutor();
+        addTearDown(recordingExecutor.stop);
+        worker.responseText = 'Done.';
+        for (final (id, config) in [
+          ('task-auto', const {'reviewMode': 'auto-accept'}),
+          ('task-worktree-only', const {'reviewMode': 'worktree-only', 'needsWorktree': false}),
+          ('task-mandatory', const {'reviewMode': 'mandatory'}),
+        ]) {
+          await tasks.create(id: id, title: id, description: 'Complete $id.', autoStart: true, configJson: config);
+        }
+        await tasks.create(
+          id: 'task-child',
+          title: 'Workflow child',
+          description: 'A workflow step task.',
+          autoStart: true,
+          agentExecutionId: 'ae-task-child',
+          workflowRunId: 'run-7',
+          configJson: const {'reviewMode': 'auto-accept'},
+        );
+        await seedWorkflowExecution(
+          'task-child',
+          agentExecutionId: 'ae-task-child',
+          workflowRunId: 'run-7',
+          stepType: 'research',
+        );
+
+        await runAll(recordingExecutor);
+
+        for (final id in ['task-auto', 'task-worktree-only', 'task-child']) {
+          expect((await tasks.get(id))!.status, TaskStatus.accepted, reason: id);
+        }
+        expect((await tasks.get('task-mandatory'))!.status, TaskStatus.review);
+        expect(
+          {
+            for (final row in feedback.appended)
+              row.taskId: (
+                row.resolution,
+                row.resolver.kind,
+                row.resolver.surface,
+                row.resolver.id,
+                row.text,
+                row.runId,
+              ),
+          },
+          {
+            'task-auto': (ReviewFeedbackResolution.accept, ReviewResolverKind.system, 'system', null, '', null),
+            'task-worktree-only': (
+              ReviewFeedbackResolution.accept,
+              ReviewResolverKind.system,
+              'system',
+              null,
+              '',
+              null,
+            ),
+            'task-child': (ReviewFeedbackResolution.accept, ReviewResolverKind.system, 'system', null, '', 'run-7'),
+          },
+        );
+        expect(feedback.appended, hasLength(3));
+      },
+    );
+
+    test('whose row cannot be written leaves the task unaccepted, failed with the error in its summary', () async {
+      feedback.failAppends = true;
+      worker.responseText = 'Done.';
+      await tasks.create(
+        id: 'task-auto',
+        title: 'Auto accept',
+        description: 'Complete it.',
+        autoStart: true,
+        configJson: const {'reviewMode': 'auto-accept'},
+      );
+
+      final recordingExecutor = buildExecutor();
+      addTearDown(recordingExecutor.stop);
+      await runAll(recordingExecutor);
+
+      final task = (await tasks.get('task-auto'))!;
+      expect(task.status, TaskStatus.failed);
+      expect(task.configJson['errorSummary'], contains('review_feedback is unavailable'));
+      expect(feedback.appended, isEmpty);
+    });
   });
 
   test('swallows auto-accept callback errors and leaves the task in review', () async {
@@ -1254,4 +1364,24 @@ void main() {
       expect(capturing.lastDirectory, '/projects/my-app');
     });
   });
+}
+
+/// Undoes a failed transaction's task writes, as PostgreSQL rolls back the transition a failed row append is part of.
+final class _RollbackTransactor implements ExecutionRepositoryTransactor {
+  new(this._repo);
+
+  final InMemoryTaskRepository _repo;
+
+  @override
+  Future<T> transaction<T>(FutureOr<T> Function() action) async {
+    final before = await _repo.list();
+    try {
+      return await action();
+    } catch (_) {
+      for (final task in before) {
+        await _repo.update(task);
+      }
+      rethrow;
+    }
+  }
 }

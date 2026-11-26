@@ -73,10 +73,7 @@ It is self-hosted and runs on the Claude or Codex subscription you already have,
 
 Three commands take you from nothing to a running assistant. This is the Homebrew path for macOS and Linux; Windows and source builds are folded below.
 
-**Before you start**, have these two ready:
-
-- **An agent CLI you are signed in to**: [Claude Code](https://code.claude.com/docs) (`claude`) or [Codex CLI](https://github.com/openai/codex) (`codex`).
-- **PostgreSQL 14 or later, running.** On macOS: `brew install postgresql@14 && brew services start postgresql@14`. Other platforms are in the [PostgreSQL guide](docs/guide/postgresql.md).
+**Before you start**, have an agent CLI installed and signed in: [Claude Code](https://code.claude.com/docs) (`claude`) or [Codex CLI](https://github.com/openai/codex) (`codex`).
 
 **1. Install**
 
@@ -84,13 +81,15 @@ Three commands take you from nothing to a running assistant. This is the Homebre
 brew install DartClaw/dartclaw/dartclaw
 ```
 
+This also installs PostgreSQL 18. Keep the full name `DartClaw/dartclaw/dartclaw`: Homebrew refuses formulae from a third-party tap you have not trusted, and installing by full name trusts this one. A plain `brew tap` followed by `brew install dartclaw` fails. To use a PostgreSQL server you already have, add `--without-postgresql@18` ([PostgreSQL guide](docs/guide/postgresql.md)).
+
 **2. Set up**
 
 ```bash
 dartclaw init
 ```
 
-`init` asks a few questions, among them "Create the PostgreSQL database now?". Say yes and it creates its own database and a restricted login, stores the connection, and writes the config. There is no SQL to run and no connection string to write. Where your login is not a PostgreSQL administrator (Debian, Ubuntu, a managed service), `init` asks for an administrator URL instead, uses it once, and does not store it ([details](docs/guide/postgresql.md#provision-the-database)).
+`init` asks a few questions. If PostgreSQL is not running, it offers to start it. It then asks "Create the PostgreSQL database now?". Say yes and it creates its own database and a restricted login, stores the connection, and writes the config. There is no SQL to run and no connection string to write. Where your login is not a PostgreSQL administrator (Debian, Ubuntu, a managed service), `init` asks for an administrator URL instead, uses it once, and does not store it ([details](docs/guide/postgresql.md#provision-the-database)).
 
 **3. Start**
 

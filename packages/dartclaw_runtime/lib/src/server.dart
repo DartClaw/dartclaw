@@ -30,6 +30,7 @@ import 'api/search_inspection_routes.dart';
 import 'api/project_routes.dart';
 import 'api/provider_routes.dart';
 import 'api/review_feedback_routes.dart';
+import 'api/run_metrics_routes.dart';
 import 'api/session_routes.dart';
 import 'api/session_routes_support.dart' show ModelCatalogueLookup, noModelCatalogues;
 import 'api/sse_broadcast.dart';
@@ -59,6 +60,7 @@ import 'memory/memory_admin_service.dart';
 import 'mcp/harness_mcp_bearers.dart';
 import 'mcp/mcp_router.dart';
 import 'mcp/mcp_server.dart';
+import 'observability/run_metrics_query.dart';
 import 'project/project_mutation_service.dart';
 import 'provider_status_service.dart';
 import 'restart_service.dart';
@@ -705,6 +707,10 @@ class DartclawServer {
     final feedback = _tasks.reviewFeedbackRepository;
     if (feedback != null) {
       router.mount('/', reviewFeedbackRoutes(feedback).call);
+    }
+    final runMetrics = _tasks.runMetrics;
+    if (runMetrics != null) {
+      router.mount('/', runMetricsRoutes(runMetrics).call);
     }
   }
 

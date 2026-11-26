@@ -2,12 +2,17 @@ import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 
+/// A session's `session_cost:` entry: [estimatedCostUsd] only when every turn reported cost, and [reportedCostUsd]
+/// the sum over the [costReportedTurnCount] of [turnCount] turns that did.
 typedef SessionUsageRecord = ({
   int? inputTokens,
   int? outputTokens,
   int? cachedInputTokens,
   int? effectiveTokens,
   double? estimatedCostUsd,
+  double? reportedCostUsd,
+  int turnCount,
+  int costReportedTurnCount,
   String provider,
 });
 
@@ -17,6 +22,9 @@ SessionUsageRecord emptyUsage(String provider) => (
   cachedInputTokens: null,
   effectiveTokens: null,
   estimatedCostUsd: null,
+  reportedCostUsd: null,
+  turnCount: 0,
+  costReportedTurnCount: 0,
   provider: provider,
 );
 
@@ -39,15 +47,19 @@ Future<SessionUsageRecord> readSessionUsage(
     // by older versions.
     final cacheReadTokens =
         (decoded['cache_read_tokens'] as num?)?.toInt() ?? (decoded['cached_input_tokens'] as num?)?.toInt();
-    final turnCount = (decoded['turn_count'] as num?)?.toInt();
-    final costReportedTurnCount = (decoded['cost_reported_turn_count'] as num?)?.toInt();
-    final hasCompleteCost = turnCount != null && turnCount > 0 && costReportedTurnCount == turnCount;
+    final turnCount = (decoded['turn_count'] as num?)?.toInt() ?? 0;
+    final costReportedTurnCount = (decoded['cost_reported_turn_count'] as num?)?.toInt() ?? 0;
+    final reportedCostUsd = (decoded['estimated_cost_usd'] as num?)?.toDouble();
+    final hasCompleteCost = turnCount > 0 && costReportedTurnCount == turnCount;
     return (
       inputTokens: (decoded['input_tokens'] as num?)?.toInt(),
       outputTokens: (decoded['output_tokens'] as num?)?.toInt(),
       cachedInputTokens: cacheReadTokens,
       effectiveTokens: (decoded['effective_tokens'] as num?)?.toInt(),
-      estimatedCostUsd: hasCompleteCost ? (decoded['estimated_cost_usd'] as num?)?.toDouble() : null,
+      estimatedCostUsd: hasCompleteCost ? reportedCostUsd : null,
+      reportedCostUsd: reportedCostUsd,
+      turnCount: turnCount,
+      costReportedTurnCount: costReportedTurnCount,
       provider: switch (decoded['provider']) {
         final String value when value.trim().isNotEmpty => value,
         _ => defaultProvider,

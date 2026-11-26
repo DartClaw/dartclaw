@@ -365,6 +365,30 @@ See [Scheduling](scheduling.md) for the broader scheduler model.
 - `/tasks` shows review counts and lease-derived worker utilization
 - task detail pages expose recent session messages plus artifacts for operator review
 
+### Run outcome metrics
+
+`dartclaw metrics` ([CLI reference](cli-reference.md#metrics)) and `GET /api/metrics/runs`
+([API](web-ui-and-api.md#run-metrics)) show, for each top-level task, workflow run and scheduled prompt-job fire created
+in a time range (the last 30 days by default), four figures derived when you ask, with nothing stored:
+
+| Metric | Definition |
+|---|---|
+| Human interventions | Push-backs, rejections and change requests by a person on the task, or on a workflow run's child tasks and gates; accepts, approvals and agent, MCP or automatic resolutions do not count. |
+| Start → accepted | A task from its first move to running until accepted; a workflow run from start to completed. |
+| Tokens | Input (cache reads excluded), output, cache-read and cache-write tokens of every turn, counted the same way for every provider. |
+| Estimated USD | The provider's own estimate; partial when some turns reported none, "not reported" when none did. |
+
+Interventions are [review feedback](#review-feedback) rows whose resolver is `admin`, `channel` or `unknown` (backfilled)
+and whose resolution is `push_back`, `reject`, `rejected` or `changes_requested`. A task's time starts at its first move
+to running, so a push-back round does not reset it, and only an accepted task has one; a workflow run has one only once
+completed. A workflow run's child tasks are summed into the run's row, so they are never rows of their own and never
+counted twice. Prompt-job fires show tokens only, and none while still running. Codex reports no cost, so its turns
+make a row's USD `partial` or `not reported`, never `$0`.
+
+A metric whose input is missing (no turns for tokens, no acceptance or completion for time) reads n/a for that row
+alone and is left out of that metric's total, which reports how many rows it excluded. Totals are sums; time also shows
+the mean over the rows it counted. The metrics need PostgreSQL storage, where review feedback is kept.
+
 ## Configuration Summary
 
 These task-specific runtime keys come from `DartclawConfig`:

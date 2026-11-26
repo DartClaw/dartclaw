@@ -51,6 +51,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
   final feedback = ReviewFeedbackRepository(backend);
   final promptJobRuns = PromptJobRunRepository(backend);
   final proposals = ImprovementProposalRepository(backend);
+  final turns = TurnTraceService(backend);
   final transactor = DatabaseExecutionRepositoryTransactor(backend);
 
   Future<void> writeArtifact(_TaskFixture fixture, {DateTime? createdAt}) async {
@@ -332,6 +333,46 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
     }
   }
 
+  // Rows on tasks that may predate them, so each has its own id and existence check rather than its task fixture's.
+  Future<void> insertTurnsAndStatusEvents() async {
+    final seeded = [
+      for (final fixture in [..._standaloneTasks, for (final workflow in _workflows) ...workflow.tasks])
+        (id: fixture.id, sessionId: fixture.sessionId, ownEvents: false),
+      (id: _pushBackRound.id, sessionId: _pushBackRound.sessionId, ownEvents: true),
+    ];
+    for (final (:id, :sessionId, :ownEvents) in seeded) {
+      final task = await tasks.getById(id);
+      final startedAt = task?.startedAt;
+      if (task == null || startedAt == null) throw StateError('Visual profile task $id has no start');
+      if (_turnTokens[id] case (:final provider, :final tokens) when await turns.getById(_turnId(id)) == null) {
+        await turns.insert(
+          TurnTrace(
+            id: _turnId(id),
+            sessionId: sessionId,
+            taskId: id,
+            provider: provider,
+            startedAt: startedAt.add(const Duration(seconds: 10)),
+            endedAt: startedAt.add(const Duration(seconds: 40)),
+            inputTokens: tokens.input,
+            outputTokens: tokens.output,
+            cacheReadTokens: tokens.cacheRead,
+            cacheWriteTokens: tokens.cacheWrite,
+          ),
+        );
+      }
+      if (ownEvents) continue;
+      final existing = {for (final event in await events.listForTask(id)) event.id};
+      for (final (eventId, at, details) in [
+        ('$id$_runningEventSuffix', startedAt, _statusChange(.queued, .running, 'system')),
+        if (task.status == TaskStatus.accepted)
+          ('$id$_acceptedEventSuffix', task.completedAt!, _statusChange(.review, .accepted, 'system')),
+      ]) {
+        if (existing.contains(eventId)) continue;
+        await events.insert(TaskEvent(id: eventId, taskId: id, timestamp: at, kind: .statusChanged, details: details));
+      }
+    }
+  }
+
   await transactor.transaction(() async {
     for (final (i, fixture) in _standaloneTasks.indexed) {
       await insertTask(fixture, timestamp.subtract(Duration(minutes: 20 - i * 3)));
@@ -360,6 +401,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
       }
     }
     await insertImprovementProposals();
+    await insertTurnsAndStatusEvents();
   });
 }
 
@@ -531,6 +573,47 @@ const _promptJobRuns = [
     tokens: (input: 120, output: 0, cacheRead: 0, cacheWrite: 0),
   ),
 ];
+
+String _turnId(String taskId) => '$taskId-turn';
+const _runningEventSuffix = '-running';
+const _acceptedEventSuffix = '-accepted';
+
+/// One turn per seeded task: none for "Draft task review", so a task without turns renders, and Codex for one
+/// code-review step.
+const _turnTokens = <String, ({String provider, ({int input, int output, int cacheRead, int cacheWrite}) tokens})>{
+  '35deacb6-7c33-47db-8dc6-4bf1a2a68dc8': (
+    provider: 'claude',
+    tokens: (input: 3200, output: 640, cacheRead: 18400, cacheWrite: 2100),
+  ),
+  '8e7eeab8-8e32-4f14-8687-0378f4591b2e': (
+    provider: 'claude',
+    tokens: (input: 2100, output: 380, cacheRead: 9200, cacheWrite: 1400),
+  ),
+  '87b864c0-8b04-4003-b189-03d0ea1781ad': (
+    provider: 'claude',
+    tokens: (input: 4800, output: 920, cacheRead: 26400, cacheWrite: 3100),
+  ),
+  '42222222-2222-4222-8222-000000000010': (
+    provider: 'claude',
+    tokens: (input: 5600, output: 1240, cacheRead: 31200, cacheWrite: 2800),
+  ),
+  '43333333-3333-4333-8333-000000000005': (
+    provider: 'codex',
+    tokens: (input: 7400, output: 1600, cacheRead: 22000, cacheWrite: 0),
+  ),
+  'c27b0349-b3ef-44ee-b6ae-6fc004c662d0': (
+    provider: 'claude',
+    tokens: (input: 3900, output: 710, cacheRead: 14800, cacheWrite: 1900),
+  ),
+  '8d9f1f64-81a1-4ac1-be99-0dead1379c02': (
+    provider: 'claude',
+    tokens: (input: 1500, output: 260, cacheRead: 6400, cacheWrite: 900),
+  ),
+  '41111111-1111-4111-8111-000000000010': (
+    provider: 'claude',
+    tokens: (input: 6200, output: 1480, cacheRead: 35600, cacheWrite: 4200),
+  ),
+};
 
 typedef _WorkflowFixture = ({
   String id,

@@ -7,6 +7,7 @@ import 'dart:isolate';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show RunMetricsFilter, RunMetricsQuery;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -16,6 +17,8 @@ import '../../tool/seed_visual_profile.dart';
 
 const _pushBackTaskId = '87b864c0-8b04-4003-b189-03d0ea1781ad';
 const _gateRunId = '66666666-6666-4666-8666-666666666666';
+const _draftTaskId = '157dc0bb-7c00-4a3a-8d26-8a99d4b7aad6';
+const _codexTaskId = '43333333-3333-4333-8333-000000000005';
 
 void main() {
   final now = DateTime.utc(2026, 4, 15, 12);
@@ -367,6 +370,68 @@ void main() {
         }
       }
 
+      final turns = await _turns(backend);
+      expect(turns.map((turn) => turn.taskId), unorderedEquals(tasksById.keys.where((id) => id != _draftTaskId)));
+      for (final turn in turns) {
+        final task = tasksById[turn.taskId]!;
+        expect(turn.sessionId, task.sessionId, reason: task.id);
+        expect(turn.provider, task.id == _codexTaskId ? 'codex' : 'claude', reason: task.id);
+        expect(turn.inputTokens + turn.outputTokens + turn.cacheReadTokens, greaterThan(0), reason: task.id);
+        expect(turn.startedAt.isBefore(task.startedAt!), isFalse, reason: task.id);
+        expect(turn.endedAt.isAfter(task.completedAt ?? now), isFalse, reason: task.id);
+      }
+      final taskEvents = TaskEventService(backend);
+      final firstRunning = await taskEvents.firstRunningTimes(tasksById.keys);
+      expect(firstRunning.keys, unorderedEquals(tasksById.keys));
+      for (final task in tasks) {
+        final statusEvents = await taskEvents.listForTask(task.id, kind: TaskEventKind.statusChanged);
+        final accepted = statusEvents.where((event) => event.details['newStatus'] == TaskStatus.accepted.name);
+        if (task.id == _pushBackTaskId) {
+          expect(firstRunning[task.id], pushBackEvents[1].timestamp, reason: task.id);
+          continue;
+        }
+        expect(firstRunning[task.id], task.startedAt, reason: task.id);
+        expect(
+          accepted.map((event) => event.timestamp),
+          task.status == TaskStatus.accepted ? [task.completedAt] : isEmpty,
+          reason: task.id,
+        );
+      }
+
+      final metrics = await RunMetricsQuery(
+        tasks: taskRepository,
+        runs: runRepository,
+        promptJobRuns: PromptJobRunRepository(backend),
+        taskEvents: taskEvents,
+        turns: TurnTraceService(backend),
+        feedback: ReviewFeedbackRepository(backend),
+        kv: KvService(filePath: p.join(dataDir, 'no-such-kv.json')),
+        now: () => now,
+      ).run(RunMetricsFilter(since: now.subtract(const Duration(days: 2)), until: now));
+      final rowsById = {for (final row in metrics.rows) row.id: row};
+      final implementStory = runs.singleWhere((run) => run.definitionName == 'implement-story');
+      final shipTurn = turns.singleWhere((turn) => turn.taskId == '42222222-2222-4222-8222-000000000010');
+      final implementStoryRow = rowsById[implementStory.id]!;
+      expect(
+        (implementStoryRow.interventions, implementStoryRow.duration, implementStoryRow.tokens),
+        (
+          0,
+          implementStory.completedAt!.difference(implementStory.startedAt),
+          (
+            input: shipTurn.inputTokens,
+            output: shipTurn.outputTokens,
+            cacheRead: shipTurn.cacheReadTokens,
+            cacheWrite: shipTurn.cacheWriteTokens,
+          ),
+        ),
+      );
+      final reviewed = tasks.singleWhere((task) => task.title == 'Review runtime output');
+      expect(rowsById[reviewed.id]!.duration, reviewed.completedAt!.difference(reviewed.startedAt!));
+      expect(rowsById[reviewed.id]!.duration, greaterThan(Duration.zero));
+      expect((rowsById[_draftTaskId]!.tokens, rowsById[_draftTaskId]!.usd), (null, null));
+      expect(rowsById[_gateRunId]!.interventions, 1);
+      final events = {for (final task in tasks) task.id: await taskEvents.listForTask(task.id)};
+
       await seedVisualProfile(backend: backend, dataDir: dataDir, now: now.add(const Duration(days: 1)));
       expect(
         [
@@ -383,6 +448,14 @@ void main() {
         (await TaskEventService(backend).listForTask(_pushBackTaskId)).map((event) => event.toJson()),
         pushBackEvents.map((event) => event.toJson()),
       );
+      for (final MapEntry(key: id, value: before) in events.entries) {
+        expect(
+          (await taskEvents.listForTask(id)).map((event) => event.toJson()),
+          before.map((event) => event.toJson()),
+          reason: id,
+        );
+      }
+      expect((await _turns(backend)).map((turn) => turn.toJson()), unorderedEquals(turns.map((turn) => turn.toJson())));
       expect(
         (await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter())).map((row) => row.toJson()),
         feedbackRows.map((row) => row.toJson()),
@@ -459,74 +532,80 @@ void main() {
     });
   });
 
-  test(
-    'a database seeded and shaped by 0.28.1 gains the push-back round, prompt-job runs, gate rounds and proposals once',
-    () async {
-      await withPostgresBackend((backend, namespace) async {
+  test('a database seeded and shaped by 0.28.1 gains the push-back round, prompt-job runs, gate rounds, turns, status '
+      'events and proposals once', () async {
+    await withPostgresBackend((backend, namespace) async {
+      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
+      await seedVisualProfile(backend: backend, dataDir: dataDir, now: now);
+      final seededEvents = await backend.query('SELECT id, task_id FROM task_events');
+      // Back to what 0.28.1 left: its fixtures, no push-back round or gate-rounds run, no turns or task events, no
+      // review_feedback or prompt_job_runs table, no improvement tables.
+      await backend.execute('DELETE FROM workflow_runs WHERE id = ?', [_gateRunId]);
+      await backend.execute('DELETE FROM task_events');
+      await backend.execute('DELETE FROM turns');
+      await backend.execute('DELETE FROM tasks WHERE id = ?', [_pushBackTaskId]);
+      await backend.execute('DELETE FROM agent_executions WHERE id = ?', [_pushBackTaskId]);
+      await backend.execute('DROP TABLE review_feedback');
+      await backend.execute('DROP TABLE prompt_job_runs');
+      for (final table in ['improvement_proposals', 'improvement_held_patterns', 'improvement_signal_reads']) {
+        await backend.execute('DROP TABLE $table');
+      }
+      final released = await DatabaseTaskRepository(backend).list();
+      expect(released, hasLength(8));
+
+      for (var seeding = 0; seeding < 2; seeding++) {
         await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
-        await seedVisualProfile(backend: backend, dataDir: dataDir, now: now);
-        // Back to what 0.28.1 left: its fixtures, no push-back round or gate-rounds run, no review_feedback or
-        // prompt_job_runs table, no improvement tables.
-        await backend.execute('DELETE FROM workflow_runs WHERE id = ?', [_gateRunId]);
-        await backend.execute('DELETE FROM task_events WHERE task_id = ?', [_pushBackTaskId]);
-        await backend.execute('DELETE FROM tasks WHERE id = ?', [_pushBackTaskId]);
-        await backend.execute('DELETE FROM agent_executions WHERE id = ?', [_pushBackTaskId]);
-        await backend.execute('DROP TABLE review_feedback');
-        await backend.execute('DROP TABLE prompt_job_runs');
-        for (final table in ['improvement_proposals', 'improvement_held_patterns', 'improvement_signal_reads']) {
-          await backend.execute('DROP TABLE $table');
-        }
-        final released = await DatabaseTaskRepository(backend).list();
-        expect(released, hasLength(8));
+        await seedVisualProfile(
+          backend: backend,
+          dataDir: dataDir,
+          now: now.add(Duration(days: seeding)),
+        );
 
-        for (var seeding = 0; seeding < 2; seeding++) {
-          await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
-          await seedVisualProfile(
-            backend: backend,
-            dataDir: dataDir,
-            now: now.add(Duration(days: seeding)),
-          );
-
-          final tasks = await DatabaseTaskRepository(backend).list();
-          expect(tasks.where((task) => task.id == _pushBackTaskId), hasLength(1), reason: 'seeding $seeding');
-          expect(tasks, hasLength(9), reason: 'seeding $seeding');
-          expect(
-            await TaskEventService(backend).listForTask(_pushBackTaskId),
-            hasLength(6),
-            reason: 'seeding $seeding',
-          );
-          final rows = await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter());
-          expect(
-            rows.map((row) => (row.taskId, row.runId, row.resolution)),
-            unorderedEquals([
-              (_pushBackTaskId, null, ReviewFeedbackResolution.pushBack),
-              (null, _gateRunId, ReviewFeedbackResolution.changesRequested),
-              (null, _gateRunId, ReviewFeedbackResolution.approved),
-            ]),
-            reason: 'seeding $seeding',
-          );
-          expect(
-            (await DatabaseWorkflowRunRepository(backend).list()).where((run) => run.id == _gateRunId),
-            hasLength(1),
-            reason: 'seeding $seeding',
-          );
-          final promptJobRuns = await PromptJobRunRepository(backend).list(const PromptJobRunFilter());
-          expect(promptJobRuns.map((run) => run.jobId), [
-            'test-job',
-            'daily-summary',
-            'daily-summary',
-          ], reason: 'seeding $seeding');
-          expect(promptJobRuns.map((run) => run.id).toSet(), hasLength(3), reason: 'seeding $seeding');
-          final proposals = await ImprovementProposalRepository(backend).listProposals();
-          expect(proposals.map((proposal) => proposal.state), [
-            ImprovementProposalState.open,
-            ImprovementProposalState.approved,
-            ImprovementProposalState.rejected,
-          ], reason: 'seeding $seeding');
-        }
-      });
-    },
-  );
+        final tasks = await DatabaseTaskRepository(backend).list();
+        expect(tasks.where((task) => task.id == _pushBackTaskId), hasLength(1), reason: 'seeding $seeding');
+        expect(tasks, hasLength(9), reason: 'seeding $seeding');
+        expect(await TaskEventService(backend).listForTask(_pushBackTaskId), hasLength(6), reason: 'seeding $seeding');
+        final rows = await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter());
+        expect(
+          rows.map((row) => (row.taskId, row.runId, row.resolution)),
+          unorderedEquals([
+            (_pushBackTaskId, null, ReviewFeedbackResolution.pushBack),
+            (null, _gateRunId, ReviewFeedbackResolution.changesRequested),
+            (null, _gateRunId, ReviewFeedbackResolution.approved),
+          ]),
+          reason: 'seeding $seeding',
+        );
+        expect(
+          (await DatabaseWorkflowRunRepository(backend).list()).where((run) => run.id == _gateRunId),
+          hasLength(1),
+          reason: 'seeding $seeding',
+        );
+        final promptJobRuns = await PromptJobRunRepository(backend).list(const PromptJobRunFilter());
+        expect(promptJobRuns.map((run) => run.jobId), [
+          'test-job',
+          'daily-summary',
+          'daily-summary',
+        ], reason: 'seeding $seeding');
+        expect(promptJobRuns.map((run) => run.id).toSet(), hasLength(3), reason: 'seeding $seeding');
+        final proposals = await ImprovementProposalRepository(backend).listProposals();
+        expect(proposals.map((proposal) => proposal.state), [
+          ImprovementProposalState.open,
+          ImprovementProposalState.approved,
+          ImprovementProposalState.rejected,
+        ], reason: 'seeding $seeding');
+        expect(
+          (await _turns(backend)).map((turn) => turn.taskId),
+          unorderedEquals(tasks.map((task) => task.id).where((id) => id != _draftTaskId)),
+          reason: 'seeding $seeding',
+        );
+        expect(
+          await backend.query('SELECT id, task_id FROM task_events'),
+          unorderedEquals(seededEvents),
+          reason: 'seeding $seeding',
+        );
+      }
+    });
+  });
 
   test('a missing seed column fails with PostgreSQL SQLSTATE 42703 and rolls back all writes', () async {
     await withPostgresBackend((backend, namespace) async {
@@ -546,6 +625,9 @@ void main() {
     });
   });
 }
+
+Future<List<TurnTrace>> _turns(DatabaseBackend backend) async =>
+    (await TurnTraceService(backend).query(limit: 500)).traces;
 
 Object _promptJobRunFields(PromptJobRun run) => (
   run.id,

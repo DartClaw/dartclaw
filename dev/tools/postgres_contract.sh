@@ -98,6 +98,7 @@ run_plain_lane() {
       test/commands/postgres_sanctioned_clients_live_test.dart \
       test/commands/rebuild_index_command_postgres_live_test.dart \
       test/commands/feedback/review_feedback_postgres_live_test.dart \
+      test/commands/run_metrics_postgres_live_test.dart \
       test/tool/seed_visual_profile_live_test.dart
   )
 

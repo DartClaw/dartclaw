@@ -72,6 +72,7 @@ export 'src/in_memory_workflow_step_execution_repository.dart' show InMemoryWork
 export 'src/prepared_task_backend.dart' show openPreparedTaskBackend;
 export 'src/null_io_sink.dart' show NullIoSink;
 export 'src/recording_message_queue.dart' show RecordingMessageQueue;
+export 'src/recording_review_feedback_repository.dart' show RecordingReviewFeedbackRepository;
 export 'src/test_event_bus.dart' show TestEventBus;
 export 'src/vector_database_test_backends.dart'
     show

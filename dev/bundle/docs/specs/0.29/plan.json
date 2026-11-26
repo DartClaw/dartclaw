@@ -193,9 +193,10 @@
         "S01",
         "S02"
       ],
-      "status": "in-progress",
+      "status": "done",
       "fis": "s03-gate-review-feedback.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08"],
+      "verified": {"at": "2026-11-26T15:22Z", "summary": "bash dev/tools/postgres_contract.sh -> exit=0, PostgreSQL plain and pgvector gates passed, including managed research, rebuild, and temporary retention.; mise check -> exit=0, PASS summary: 18/18 checks passed, +29: All tests passed!"},
       "scope": "Every workflow approval gate resolution appends one feedback row: approved, rejected or changes requested, with run, project, step, revision, text, resolver and surface, committed with the gate's run-context update so that a failed row write leaves the gate where it was. The channel type and sender reach the row from Slack and Google Chat resolutions through S02's resolvers, a `workflow_resume` tool call records its caller, the `workflow.approvals` policy records `system`, and a gate resolved from the run page, the HTTP API or the CLI records `admin` with surface `web`. In hosted mode a resolution with no resolver is refused. An approval timeout writes no row, and a standalone run writes none and is not blocked. `<step>.approval.*` context keys keep their runtime role. Seeds a run with a changes-requested round and an approval on `visual`. Impact – schema: none; packages: `dartclaw_workflow` (workflow service, approval step runner, run control), `dartclaw_runtime` (wiring of the feedback writer, channel and tool paths), `apps/dartclaw_cli` (seed tool); docs: the workflow architecture doc, CHANGELOG.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.29/prd.md#fr1-review-feedback-record",

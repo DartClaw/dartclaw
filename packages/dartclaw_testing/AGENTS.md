@@ -35,7 +35,7 @@
 - `lib/src/fake_agent_harness.dart`, `fake_codex_process.dart`, `fake_process.dart` (also holds `RecordingGitRunner`/`GitInvocation`, the single test seam for `dartclaw_kernel`'s canonical `runGit`), `fake_channel.dart` (`FakeChannel(threadedNotifications:)` plus `FakeThreadedNotifications`, a scripted `ThreadedNotifications` recording `rendered` notifications, `sends` as `RecordedThreadedSend` and `edits` as `(recipientId, messageId, response)`; `editReturnsFalse` makes an edit report failure and `sendError` makes sends and edits throw), `fake_channel_manager.dart`, `fake_guard.dart`, `fake_google_jwt_verifier.dart`, `fake_content_classifier.dart`, `fake_turn_manager.dart`, `fake_project_service.dart` — boundary doubles.
 - `lib/src/in_memory_*.dart` — repository ports (task, session, workflow step); `InMemorySessionService` mirrors the
   filesystem service's conversation state contract for runtime consumers.
-- `lib/src/test_event_bus.dart`, `lib/src/recording_message_queue.dart` — recording collaborators.
+- `lib/src/test_event_bus.dart`, `lib/src/recording_message_queue.dart`, `lib/src/recording_review_feedback_repository.dart` (appended rows and listing requests; `failAppends` makes every append throw, as an unwritable table does) — recording collaborators.
 - `lib/src/channel_test_helpers.dart`, `lib/src/codex_harness_test_helpers.dart` — scenario scaffolding.
 - `lib/src/canonical_memory_fixture.dart` — `seedCanonicalMemory`; the only sanctioned way to write a canonical memory corpus for a fixture. `MemoryPreflight` refuses the preview dialect, so hand-written Markdown fails at startup.
 - `bin/seed_canonical_memory.dart` — the same helper for shell callers (`dev/testing/profiles/windows-runtime/run.ps1`); run it from the workspace root.

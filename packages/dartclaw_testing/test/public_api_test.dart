@@ -1,3 +1,4 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show ReviewFeedbackRepository;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:test/test.dart';
@@ -12,6 +13,7 @@ void main() {
     final classifier = FakeContentClassifier();
     final tasks = InMemoryTaskRepository();
     final workflowSteps = InMemoryWorkflowStepExecutionRepository();
+    final feedback = RecordingReviewFeedbackRepository();
 
     expect(harness.state, WorkerState.idle);
     expect(channel.type, ChannelType.signal);
@@ -21,5 +23,6 @@ void main() {
     expect(classifier.result, 'safe');
     expect(tasks, isA<TaskRepository>());
     expect(workflowSteps, isA<WorkflowStepExecutionRepository>());
+    expect(feedback, isA<ReviewFeedbackRepository>());
   });
 }

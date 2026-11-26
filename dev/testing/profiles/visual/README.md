@@ -33,7 +33,7 @@ The launcher copies the committed fixtures to a writable data directory, then se
 
 - committed chat sessions, message history, task artifacts and a canonical memory workspace
 - standalone Tasks in `accepted`, `failed` and `review`, with detail pages and linked task sessions
-- Workflows with the built-in definitions and runs in `completed`, `failed` and `awaitingApproval`, with step tasks and a pending plan approval message
+- Workflows with the built-in definitions and runs in `completed`, `failed` and `awaitingApproval`, with step tasks and a pending plan approval message, plus a completed `implement-prd` run whose plan approval was sent back once from the web and then approved from Slack, with both review-feedback rows
 - scheduled prompt jobs plus one scheduled task template so `Health`, `Memory`, and `Tasks` remain visible
 - one config-defined project (`visual-demo`) so `/projects` renders meaningful content
 - WhatsApp, Signal and Google Chat enabled in config so the sidebar, channel settings and pairing pages render in

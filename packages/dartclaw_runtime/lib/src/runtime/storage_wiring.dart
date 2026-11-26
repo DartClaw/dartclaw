@@ -338,8 +338,9 @@ class StorageWiring {
         _traceService = TurnTraceService(backend);
         _taskEventService = TaskEventService(backend);
         _taskEventRecorder = TaskEventRecorder(eventService: _taskEventService, eventBus: _eventBus);
-        // Review feedback is hosted-only: the standalone file branch wires no store and writes no rows.
-        final reviewFeedback = _reviewFeedbackRepository = ReviewFeedbackRepository(backend);
+        // Review feedback is hosted-only: a standalone composition wires no store and writes no rows, whatever backend
+        // it was handed, so a standalone gate resolution, which has no resolver, is never refused.
+        final reviewFeedback = _reviewFeedbackRepository = _standaloneMode ? null : ReviewFeedbackRepository(backend);
         _taskService = TaskService(
           _taskRepository,
           agentExecutionRepository: _agentExecutionRepository,

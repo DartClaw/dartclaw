@@ -1,9 +1,9 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show FeedbackListTool;
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
+import 'package:dartclaw_testing/dartclaw_testing.dart' show RecordingReviewFeedbackRepository;
 import 'package:test/test.dart';
 
-import '../task/task_review_test_support.dart' show RecordingReviewFeedbackRepository;
 import 'mcp_test_support.dart';
 
 ReviewFeedback _row(String id, {required DateTime at}) => ReviewFeedback(

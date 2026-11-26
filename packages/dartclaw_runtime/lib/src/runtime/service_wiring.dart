@@ -801,6 +801,11 @@ class _RuntimeAssembly {
         : WorkflowRunControl(
             workflows: workflowService,
             isAdmin: config.governance.isAdmin,
+            channelResolver: (channelType, senderId) => channelReviewResolver(
+              channelType: channelType,
+              senderId: senderId,
+              adminSenders: config.governance.adminSenders,
+            ),
             auditLogger: security.auditLogger,
           );
     if (runControl != null) channel!.bindRunApprovals(runControl.handleApproval);
@@ -1261,6 +1266,7 @@ class _RuntimeAssembly {
         agentExecutionRepository: storage.agentExecutionRepository,
         workflowStepExecutionRepository: storage.workflowStepExecutionRepository,
         executionRepositoryTransactor: storage.executionRepositoryTransactor,
+        reviewFeedback: storage.reviewFeedbackRepository,
       ),
       gitContext: WorkflowGitContext(
         gitPort: WorkflowGitPortProcess(

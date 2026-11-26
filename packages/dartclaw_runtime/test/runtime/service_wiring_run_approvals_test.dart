@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService, workflowRoutes;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService, channelReviewResolver, workflowRoutes;
 import 'package:dartclaw_runtime/src/task/workflow_run_control.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTaskRepository;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
@@ -45,6 +45,8 @@ void main() {
   WorkflowRunControl newControl(WorkflowService service, {List<String> adminSenders = const []}) => WorkflowRunControl(
     workflows: service,
     isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
+    channelResolver: (channelType, senderId) =>
+        channelReviewResolver(channelType: channelType, senderId: senderId, adminSenders: adminSenders),
     auditLogger: audit,
   );
 

@@ -289,6 +289,7 @@ Shared fakes for core-and-below boundaries live in `packages/dartclaw_testing/`.
 | `InMemoryTaskRepository` | Task storage without a database | Full CRUD, in-memory |
 | `InMemoryWorkflowStepExecutionRepository` | Workflow-step storage without a database | Full kernel repository contract, in-memory |
 | `RecordingMessageQueue` | Queue routing assertions | Enqueued-message recording, optional forwarding |
+| `RecordingReviewFeedbackRepository` | Review feedback record without a database | Appended rows and listing requests, injected append failure |
 | `TaskOps` | Channel/task test scaffolding | Shared create/transition/update helpers |
 | `TestEventBus` | Event bus with recording | Event capture, subscription verification |
 

@@ -587,6 +587,7 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
       persistContext: _persistContext,
       cancelRun: _cancelRun,
       approvalTimers: _approvalTimers,
+      gateFeedback: _executionContext.gateFeedback,
     ),
   );
 

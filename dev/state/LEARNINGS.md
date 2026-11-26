@@ -202,6 +202,7 @@
 - **A reachability category must count inbound links, not the page's own.** Wiki `orphan` read each page's outbound links, so a leaf-only corpus flagged every page.
 - **A markdown link regex must split `#fragment`/`?query` off the path.** `](page.md#section)` never matched `\]\(([^)]+\.md)\)`: target never link-checked, page counted linkless.
 - **Fingerprint the corpus replacement at the current revision, bump only on commit.** `MEMORY.md` carries its revision in its bytes, so a post-bump identity guard never fires.
+- **A standalone composition handed a backend takes the PostgreSQL storage branch.** `StorageWiring` opens the file store only for `_standaloneMode` with no `taskBackendFactory`, so a hosted-only store (review feedback) keys on `_standaloneMode`, or the CLI lifecycle suites that inject a backend get hosted behaviour.
 
 ## Container / Deployment
 

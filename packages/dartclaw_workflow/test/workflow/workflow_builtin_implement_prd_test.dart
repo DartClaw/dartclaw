@@ -1,4 +1,4 @@
-import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
+import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolverKind, RunOrigin;
 
 import 'dart:convert';
 
@@ -17,7 +17,7 @@ import 'package:test/test.dart';
 
 import 'workflow_builtin_test_support.dart';
 
-const _web = WorkflowApprovalResolver(source: WorkflowApprovalSource.web);
+const _web = WorkflowApprovalResolver(source: WorkflowApprovalSource.web, kind: ReviewResolverKind.admin);
 
 void main() {
   final driver = BuiltInWorkflowDriver();

@@ -1,6 +1,8 @@
 @Tags(['component'])
 library;
 
+import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolverKind;
+
 import 'dart:async';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -31,6 +33,8 @@ import 'workflow_service_test_support.dart';
 const _post = WorkflowApprovalPost(channelType: 'slack', recipientId: 'C1', messageId: '1700.01');
 const _resolver = WorkflowApprovalResolver(
   source: WorkflowApprovalSource.button,
+  kind: ReviewResolverKind.admin,
+  channelType: 'slack',
   senderId: 'U-ADMIN',
   displayName: 'Ada',
 );
@@ -267,7 +271,7 @@ void main() {
       await expectLater(
         service.resume(
           'run-1',
-          resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web),
+          resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web, kind: ReviewResolverKind.admin),
           executionSurfaceCandidate: 'candidate-1',
         ),
         throwsA(
@@ -319,7 +323,7 @@ void main() {
       await service.cancel(
         'run-1',
         feedback: 'no',
-        resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web),
+        resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web, kind: ReviewResolverKind.admin),
       );
 
       await expectLater(

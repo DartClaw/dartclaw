@@ -291,7 +291,7 @@
       "dependsOn": [
         "S06"
       ],
-      "status": "pending",
+      "status": "in-progress",
       "fis": "s07-work-navigation-and-list-consolidation.md",
       "completedTaskIds": [],
       "scope": "The sidebar gains a Work group, always expanded in the fixed part of the rail above the project scope: Runs, Workflows, and Waiting on you with a count of tasks in review (workflow child tasks included) plus runs awaiting approval, which opens the runs list filtered to waiting; a page registered in the group, such as the improvement inbox later, appears in it. Tasks and Workflows leave the System menu, and entries follow the existing visibility rules. What the group replaces is removed: the Tasks list page redirects to the runs list and its Execution Capacity panel goes with it (the New Task dialog and task detail stay, registered whenever the task service exists), the Workflows page keeps its definitions and launch forms and loses its run list, the New Task dialog loses its workflow tab, and the rail's live Running and Workflows sections and the two count badges go. The conversations' attention button reads \"N chats waiting on you\". Built to the wireframe and the design system, including the mobile drawer. Impact – schema: none; packages: `dartclaw_runtime` (sidebar template and its Dart, page registry and pages, Tasks and Workflows pages and templates, sidebar-state and SSE payloads, client controllers and CSS); docs: design system notes for the rail if a component changes, the web UI architecture doc, the user guide's web UI, tasks and workflows pages, wireframe deviations, CHANGELOG.",
@@ -324,7 +324,7 @@
         "S05",
         "S06"
       ],
-      "status": "pending",
+      "status": "in-progress",
       "fis": "s08-run-metrics-query-and-cli-summary.md",
       "completedTaskIds": [],
       "scope": "For a time range, with optional project and kind filters, the runtime derives per task and per workflow run, at query time and with no stored metrics: human interventions (corrective feedback rows by a human resolver; a run sums its child tasks and its gate rows), start → accepted for a task and start → completed for a run, and input, output and cache tokens, with the provider's USD estimate beside tokens marked partial or \"not reported\", never zero. Prompt-job runs appear as a third kind with tokens only. A metric whose input is missing reads n/a for that row and is left out of that metric's total, with the excluded count shown; totals are sums, and for time a sum with the per-run mean. A task's start is read through the first-running read S06 defines. A CLI command prints the rows and totals as a table and as JSON, and its help states each metric's definition. Seeds turns with tokens and the status events that give the seeded tasks a start and an acceptance on `visual`. Impact – schema: none; packages: `dartclaw_runtime` (metrics query, HTTP route), `dartclaw_core` only for repository reads the query needs, `apps/dartclaw_cli` (command, seed tool); docs: the user guide's CLI and tasks pages, the observability or task architecture doc, CHANGELOG.",
@@ -375,7 +375,7 @@
         "S02",
         "S03"
       ],
-      "status": "pending",
+      "status": "in-progress",
       "fis": "s10-improvement-signals-and-proposal-intake.md",
       "completedTaskIds": [],
       "scope": "The host side of the improvement workflow, proven by tests without a workflow run. A read-only MCP tool whose filter the host fixes returns, for one project, the feedback rows of resolver kind `admin` and the host-recorded failures (failed runs and steps, task errors, task retries, each as kind, run, step and time with no error text) newer than that project's watermark, and remembers which signals it gave the calling run. An intake accepts a run's proposals and enforces the rules the model must not: cited runs are distinct, come from the signals supplied to that run and number at least 3, with a workflow run's child tasks counting as their parent; a pattern below 3 is held back per project and gains citing runs across later runs; an open proposal for the same pattern and target blocks a new one; a rejected pattern needs 3 citing runs newer than the rejection. It stores accepted proposals, records each refusal and held-back pattern for the run report, and advances the watermark only when a run completes. Seeds one open, one approved and one rejected proposal on `visual`. Impact – schema: new proposal, held-back pattern and watermark tables inside the admitted transition; packages: `dartclaw_core` (tables, repositories, contract groups), `dartclaw_runtime` (signals reader and tool, intake, wiring in its own file), `dartclaw_kernel` only if the tool needs a canonical tool entry, `apps/dartclaw_cli` (seed tool); docs: glossary row Improvement Proposal, the workflow and MCP architecture docs, CHANGELOG.",

@@ -254,7 +254,17 @@ Credentials are referenced, never copied: a project stores `credentialsRef`, and
 
 Review actions on one task are serialized by a per-task async lock (`_reviewLocks`). `ReviewResult` distinguishes a success, an execution-surface hold, a merge conflict, an action failure, and an invalid or missing task or request.
 
-**Review feedback.** A review given a `ReviewResolver` hands `TaskService.transition` one `ReviewFeedback` row: the action's resolution (`accept`, `reject`, `push_back`), the trimmed comment or empty text, `taskProjectId`, the task's workflow run id, the resolver and the transition time. `_persistTransition` then always opens the execution transaction and appends the row through `ReviewFeedbackRepository.append` after the conditional `tasks` update and any agent-execution write, so a lost status race appends nothing and a failed append commits nothing: the task stays in `review` with its previous config, no `statusChanged` event is written, and the action returns `ReviewActionFailed`. Only the Web UI route passes a resolver today (`admin`, surface `web`, no id); the HTTP API, CLI, channel, `task_review` and automatic paths pass none and record no row. A `TaskService` with no feedback store, as in standalone runs, commits the transition and records nothing. Rows are read through `GET /api/feedback` and `dartclaw feedback list`; the table is in [Data Model § 3.4](data-model.md#34-tables).
+**Review feedback.** Every review hands `TaskService.transition` one `ReviewFeedback` row, built by `taskReviewFeedback`: the action's resolution (`accept`, `reject`, `push_back`), the trimmed comment or empty text, `taskProjectId`, the task's workflow run id, the resolver and the transition time. `resolver` is required on `TaskReviewService.review`, `reviewForChannel` and `TaskActionService.review`, and every surface's `ReviewResolver` is built in `task/review_resolvers.dart`, the one home of the admin-sender rule:
+
+| Path | Kind | Surface | Id |
+|---|---|---|---|
+| Web UI | `admin` | `web` | none |
+| HTTP API; CLI (`dartclaw tasks review` sends `"surface": "cli"`) | `admin` | `api`; `cli` | none |
+| Channel card (`channelReviewResolver`) | `admin` when the sender is listed in a non-empty `governance.admin_senders`, else `channel` | the channel type | sender id |
+| `task_review` tool (`toolReviewResolver`) | `agent` when the call runs in a turn (an admin's own chat turn included, because the agent writes the text), `mcp` when it does not | the turn's channel type, else `mcp` | the turn's sender id, else the caller's `authorityId` |
+| `tasks.completion_action: accept`; the executor's automatic accept (6.4) | `system` | `system` | none |
+
+The HTTP route refuses any other `surface` value with 400 `INVALID_INPUT` before reviewing (`parseSurfaceMarker`, shared with task creation and workflow starts). A card click that names no channel type or sender is refused. `_persistTransition` always opens the execution transaction for a row and appends it through `ReviewFeedbackRepository.append` after the conditional `tasks` update and any agent-execution write, so a lost status race appends nothing and a failed append commits nothing: the task stays in `review` with its previous config, no `statusChanged` event is written, and the action returns `ReviewActionFailed` (HTTP 500 `INTERNAL_ERROR`, tool `action_failed`, a card error). An execution-surface hold or a refused chat caller returns before the transition and writes no row. A `TaskService` with no feedback store, as in standalone runs, commits the transition and records nothing. Rows are read through `GET /api/feedback`, `dartclaw feedback list` and the `feedback_list` MCP tool; the table is in [Data Model § 3.4](data-model.md#34-tables).
 
 ### 6.2 Accept flow
 
@@ -268,7 +278,7 @@ Which path runs is decided by `taskTargetsExternalProject(task)`: `taskProjectId
 
 1. Reject an empty comment.
 2. Transition `review → running` with `pushBackComment` set in `configJson`. `pushBackCount` is incremented only on `review → queued`, so push-back leaves it unchanged.
-3. Record a `pushBack` event (the feedback row, when a resolver was given, already committed with step 2).
+3. Record a `pushBack` event (the feedback row already committed with step 2).
 4. Best-effort `PushBackFeedbackDelivery`: when the task's origin is a chat origin (`Task.origin.chat`), the feedback is started as a human-input turn on the origin channel's session with that channel's provenance and no sender (wired in `service_wiring.dart`); failures are logged only. Any other task (web, API, CLI, MCP, cron, unknown) gets no delivery.
 
 The worktree is kept. `TaskExecutor` dispatches `queued` tasks only and nothing in it picks up a task that is already `running`, so a pushed-back task is not re-run by the executor on its own, and nothing returns it to `review` after the delivered turn. `pushBackComment` is consumed by the prompt composer only when the task is next dispatched. Keeping 0.12's `review → running` (D19) with a completion path, or reverting to `review → queued`, is TD-149.
@@ -283,7 +293,7 @@ The worktree is kept. `TaskExecutor` dispatches `queued` tasks only and nothing 
 | `worktree-only` | `review` if `needsWorktree`, else `accepted` |
 | `mandatory`, absent, or unknown | `review` |
 
-`reviewMode: auto-accept` settles the task status without Git delivery. For tasks arriving in `review`, `tasks.completion_action: accept` attempts automatic delivery through `TaskReviewService`. Workflow-owned Git tasks deliver through workflow promotion or publish.
+`reviewMode: auto-accept` settles the task status without Git delivery. A post-completion `accepted` commits a `system` `accept` row in the same transition, so every workflow child task (always `auto-accept`) records one row per run carrying its run id; a row that cannot be written fails the transition and the executor's failure handling takes the task, with the error in its summary. For tasks arriving in `review`, `tasks.completion_action: accept` attempts automatic delivery through `TaskReviewService`. Workflow-owned Git tasks deliver through workflow promotion or publish.
 
 ---
 

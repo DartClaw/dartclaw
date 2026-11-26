@@ -96,8 +96,8 @@ final class TaskActionService {
     }
   }
 
-  /// Reviews [taskId]; a [resolver] makes the transition record the round as a feedback row.
-  Future<TaskActionResult> review(String taskId, Map<String, dynamic> input, {ReviewResolver? resolver}) async {
+  /// Reviews [taskId]; the transition records the round as [resolver]'s feedback row.
+  Future<TaskActionResult> review(String taskId, Map<String, dynamic> input, {required ReviewResolver resolver}) async {
     try {
       final actionTypeError = _validateStringFieldType(input, 'action');
       if (actionTypeError != null) return actionTypeError;

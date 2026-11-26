@@ -11,6 +11,7 @@ import 'package:shelf/shelf.dart';
 import '../../task/task_progress_tracker.dart';
 import '../../task/task_action_service.dart';
 import '../../task/task_creation_service.dart';
+import '../../task/review_resolvers.dart';
 import '../../templates/chat.dart';
 import '../../templates/task_detail.dart';
 import '../../templates/task_timeline.dart';
@@ -21,9 +22,6 @@ import '../../api/api_helpers.dart';
 import '../../templates/workflow_list.dart';
 
 final _log = Logger('TasksPage');
-
-// A web session carries no principal, so the web resolver has no id.
-const _webResolver = ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web');
 
 String _first(Map<String, List<String>> fields, String name) {
   final values = fields[name];
@@ -98,7 +96,7 @@ class TasksPage extends DashboardPage {
     final result = switch (action) {
       'start' => await actions.start(taskId),
       'cancel' => await actions.cancel(taskId),
-      'review' => await actions.review(taskId, fields, resolver: _webResolver),
+      'review' => await actions.review(taskId, fields, resolver: webReviewResolver),
       _ => const TaskActionRefused(statusCode: 404, code: 'NOT_FOUND', message: 'Action not found'),
     };
     if (result is TaskActionSuccess) {

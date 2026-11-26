@@ -43,6 +43,9 @@ Future<OutboundMcpPool?> _registerMcpTools(
   server.registerTool(
     TaskUnbindTool(bindings: threadBindingStore, isAdmin: config.governance.isAdmin, auditLogger: auditLogger),
   );
+  // Registered whatever the store, as the binding tools are: the standalone file store has no feedback record, and
+  // the tool reports that at call time.
+  server.registerTool(FeedbackListTool(feedback: storage.reviewFeedbackRepository));
   // Orchestration and content tools. They take no session, channel or caller
   // argument, which is what makes them answer the same way to a chat turn and a
   // cron turn — and is why a containerized lane reaches exactly what the host

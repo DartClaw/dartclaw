@@ -48,7 +48,7 @@ void main() {
       channel: channel,
       jwtVerifier: FakeGoogleJwtVerifier(),
       config: const GoogleChatConfig(dmAccess: DmAccessMode.open, groupAccess: GroupAccessMode.open),
-      reviewHandler: reviewService.channelReviewHandler(trigger: 'channel'),
+      reviewHandler: reviewService.channelReviewHandler(adminSenders: const []),
     );
   });
 

@@ -8,6 +8,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import '../task/merge_executor.dart';
+import '../task/review_resolvers.dart';
 import '../task/task_action_service.dart';
 import '../task/task_creation_service.dart';
 import '../task/task_file_guard.dart';
@@ -127,8 +128,12 @@ Router taskRoutes(
     try {
       final body = await readJsonObject(request);
       if (body.error != null) return body.error!;
+      final marker = parseSurfaceMarker(body.value!['surface']);
+      if (marker.error != null) return marker.error!;
 
-      return _taskActionResponse(await effectiveActionService.review(id, body.value!));
+      return _taskActionResponse(
+        await effectiveActionService.review(id, body.value!, resolver: apiReviewResolver(marker.surface!)),
+      );
     } catch (e, st) {
       _log.warning('Failed to review task $id: $e', e, st);
       return errorResponse(500, 'INTERNAL_ERROR', 'Failed to review task');

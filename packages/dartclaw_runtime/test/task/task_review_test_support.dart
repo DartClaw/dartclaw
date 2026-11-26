@@ -9,7 +9,8 @@ import 'dart:io';
 // the review tests; RemotePushService/PrCreator round out the project-backed
 // review path.
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show ReviewFeedback, Task, TaskStatus;
+import 'package:dartclaw_core/dartclaw_core.dart'
+    show ReviewFeedback, ReviewFeedbackFilter, ReviewFeedbackRepository, Task, TaskStatus;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowPullRequest;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
     show
@@ -126,8 +127,8 @@ Future<File> installMarkerGitHook(
   return File('$worktreePath/$hookName-ran');
 }
 
-/// Records the feedback each person-triggered transition receives, and fails the next [failures] of them as an
-/// unwritable feedback row would.
+/// Records the feedback each review-triggered transition receives (any trigger but the executor's `system`), and
+/// fails the next [failures] of them as an unwritable feedback row would.
 class FeedbackRecordingTaskService extends TaskService {
   new(super.repo);
 
@@ -144,7 +145,7 @@ class FeedbackRecordingTaskService extends TaskService {
     String trigger = 'system',
     ReviewFeedback? feedback,
   }) async {
-    if (trigger == 'user') {
+    if (trigger != 'system') {
       handed.add(feedback);
       handedAt.add(now);
       if (failures > 0) {
@@ -153,5 +154,26 @@ class FeedbackRecordingTaskService extends TaskService {
       }
     }
     return super.transition(taskId, newStatus, now: now, configJson: configJson, trigger: trigger, feedback: feedback);
+  }
+}
+
+/// A feedback record that keeps each appended row and each listing request in memory; [failAppends] makes every
+/// append throw, as an unwritable table does.
+final class RecordingReviewFeedbackRepository implements ReviewFeedbackRepository {
+  final appended = <ReviewFeedback>[];
+  final listed = <({ReviewFeedbackFilter filter, int limit, int offset})>[];
+  List<ReviewFeedback> rows = const [];
+  bool failAppends = false;
+
+  @override
+  Future<void> append(ReviewFeedback feedback) async {
+    if (failAppends) throw Exception('review_feedback is unavailable');
+    appended.add(feedback);
+  }
+
+  @override
+  Future<List<ReviewFeedback>> list(ReviewFeedbackFilter filter, {int limit = 50, int offset = 0}) async {
+    listed.add((filter: filter, limit: limit, offset: offset));
+    return rows.skip(offset).take(limit).toList();
   }
 }

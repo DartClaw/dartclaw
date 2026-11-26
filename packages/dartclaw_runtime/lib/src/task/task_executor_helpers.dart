@@ -292,8 +292,22 @@ extension _TaskExecutorHelpers on TaskExecutor {
 
   bool _isWorkflowOrchestrated(Task task) => TaskConfigView(task, log: TaskExecutor._log).isWorkflowOrchestrated;
 
-  TaskStatus _resolvePostCompletionStatus(Task task) =>
-      TaskConfigView(task, log: TaskExecutor._log).postCompletionStatus;
+  /// Moves completed [task] to its post-completion status and returns it; an automatic accept commits its `system`
+  /// feedback row in the same transition, so a row that cannot be written leaves the task unaccepted.
+  Future<TaskStatus> _transitionAfterCompletion(Task task) async {
+    final postStatus = TaskConfigView(task, log: TaskExecutor._log).postCompletionStatus;
+    final now = DateTime.now();
+    await _tasks.transition(
+      task.id,
+      postStatus,
+      now: now,
+      trigger: 'system',
+      feedback: postStatus == TaskStatus.accepted
+          ? taskReviewFeedback(task, ReviewFeedbackResolution.accept, resolver: systemReviewResolver, at: now)
+          : null,
+    );
+    return postStatus;
+  }
 
   bool _taskNeedsWorktree(Task task) => TaskConfigView(task, log: TaskExecutor._log).needsWorktree;
 

@@ -170,9 +170,10 @@
       "dependsOn": [
         "S01"
       ],
-      "status": "in-progress",
+      "status": "done",
       "fis": "s02-task-review-resolvers-and-agent-read-tool.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08"],
+      "verified": {"at": "2026-11-26T14:16Z", "summary": "mise check -> exit=0, PASS summary: 18/18 checks passed, +29: All tests passed!; story suites -> exit=0, +328: All tests passed!"},
       "scope": "Every remaining task-review path writes its feedback row with the resolver it had: the CLI and HTTP API are told apart from the web UI by surface, a channel review keeps the sender id that is dropped today, an MCP `task_review` call records an `agent` or `mcp` resolver, and automatic resolutions (`auto-accept` review mode, which every workflow child task has, and a completion action that accepts) record `system`. A channel sender is `admin` only when listed in a non-empty `governance.admin_senders`, otherwise `channel`. Agents get an MCP tool that returns feedback rows with the same filters as the CLI. Impact – schema: none; packages: `dartclaw_runtime` (task review service, task executor, MCP tools, API and channel review paths), `dartclaw_kernel` only if the tool needs a canonical tool entry; docs: the task and MCP architecture docs, the user guide's MCP tool list, CHANGELOG.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.29/prd.md#fr1-review-feedback-record",

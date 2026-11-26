@@ -471,7 +471,7 @@ Each transport resolves one `McpCaller` (identity, active turn, policy) and serv
 | Web | `web_fetch` (SSRF-hardened, content-scanned) | Always |
 | Search | `brave_search`, `tavily_search` | When the provider is enabled with an API key |
 | Sessions | `sessions_spawn`, `sessions_send` | Always |
-| Tasks | `task_create`, `task_review`, `task_list`, `review_list`, `task_bind`, `task_unbind` | Always; binding tools report an absent store at call time |
+| Tasks | `task_create`, `task_review`, `task_list`, `review_list`, `task_bind`, `task_unbind`, `feedback_list` | Always; the binding tools and `feedback_list` report an absent store at call time |
 | Workflows and schedules | `workflow_run`, `workflow_list`, `workflow_resume`, `workflow_cancel`, `workflow_request_changes`, `workflow_status`, `schedule_upsert`, `schedule_list`, `attach_media` | Always |
 | Onboarding | `onboarding_complete` | Only while `ONBOARDING.md` exists at startup |
 | Outbound MCP | One adapter per surfaced tool of each enabled `mcp_servers` entry | Startup; name collisions are fatal |

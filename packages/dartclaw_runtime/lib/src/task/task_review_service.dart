@@ -12,6 +12,7 @@ import 'host_worktree_git.dart';
 import 'merge_executor.dart';
 import 'pr_creator.dart';
 import 'remote_push_service.dart';
+import 'review_resolvers.dart';
 import 'task_event_recorder.dart';
 import 'task_file_guard.dart';
 import 'task_project_ref.dart';
@@ -30,6 +31,25 @@ typedef PushBackFeedbackDelivery = Future<void> Function({
   required RunOrigin origin,
   required String feedback,
 });
+
+/// The feedback row recording [resolver]'s [resolution] of [task]'s review at [at]: the one row builder of every task
+/// review path, so each row carries the task's project and workflow run alike.
+ReviewFeedback taskReviewFeedback(
+  Task task,
+  ReviewFeedbackResolution resolution, {
+  String text = '',
+  required ReviewResolver resolver,
+  required DateTime at,
+}) => ReviewFeedback(
+  id: const Uuid().v4(),
+  taskId: task.id,
+  runId: task.workflowRunId,
+  projectId: taskProjectId(task),
+  resolution: resolution,
+  text: text,
+  resolver: resolver,
+  createdAt: at,
+);
 
 /// Result of a task review action.
 sealed class ReviewResult {
@@ -146,21 +166,33 @@ class TaskReviewService {
        _eventRecorder = eventRecorder,
        _runGit = processRunner ?? runGit;
 
-  /// Builds a channel-facing review handler backed by this service.
-  ChannelReviewHandler channelReviewHandler({String trigger = 'channel'}) {
-    return (taskId, action, {String? comment, String? channelType, String? senderId}) =>
-        reviewForChannel(taskId, action, comment: comment, trigger: trigger);
+  /// Builds a channel-facing review handler backed by this service, recording each click's sender as
+  /// [channelReviewResolver] classifies it against [adminSenders].
+  ///
+  /// A click that names no channel type or sender is refused, because its row could not say who resolved it.
+  ChannelReviewHandler channelReviewHandler({required List<String> adminSenders, String trigger = 'channel'}) {
+    return (taskId, action, {String? comment, String? channelType, String? senderId}) async {
+      if (channelType == null || senderId == null) {
+        return const ChannelReviewError('This review click names no sender, so it cannot be recorded.');
+      }
+      return reviewForChannel(
+        taskId,
+        action,
+        comment: comment,
+        trigger: trigger,
+        resolver: channelReviewResolver(channelType: channelType, senderId: senderId, adminSenders: adminSenders),
+      );
+    };
   }
 
-  /// Executes a review action for [taskId].
-  ///
-  /// With a [resolver], the transition commits one feedback row recording the round; without one, it records none.
+  /// Executes a review action for [taskId]; the transition commits one feedback row recording the round as
+  /// [resolver]'s.
   Future<ReviewResult> review(
     String taskId,
     String action, {
     String? comment,
     required String trigger,
-    ReviewResolver? resolver,
+    required ReviewResolver resolver,
   }) async {
     return _withTaskLock(
       taskId,
@@ -174,8 +206,9 @@ class TaskReviewService {
     String action, {
     String? comment,
     String trigger = 'channel',
+    required ReviewResolver resolver,
   }) async {
-    final result = await review(taskId, action, comment: comment, trigger: trigger);
+    final result = await review(taskId, action, comment: comment, trigger: trigger, resolver: resolver);
     return switch (result) {
       ReviewSuccess(:final task) => ChannelReviewSuccess(taskTitle: task.title, action: action),
       ReviewExecutionSurfaceHold(:final message) => ChannelReviewError(message),
@@ -196,7 +229,7 @@ class TaskReviewService {
     String action, {
     String? comment,
     required String trigger,
-    ReviewResolver? resolver,
+    required ReviewResolver resolver,
   }) async {
     final normalizedAction = action.trim();
     if (normalizedAction.isEmpty) {
@@ -327,22 +360,17 @@ class TaskReviewService {
         now: transitionTime,
         configJson: transitionConfig,
         trigger: trigger,
-        feedback: resolver == null
-            ? null
-            : ReviewFeedback(
-                id: const Uuid().v4(),
-                taskId: taskId,
-                runId: task.workflowRunId,
-                projectId: taskProjectId(task),
-                resolution: switch (targetStatus) {
-                  TaskStatus.accepted => ReviewFeedbackResolution.accept,
-                  TaskStatus.rejected => ReviewFeedbackResolution.reject,
-                  _ => ReviewFeedbackResolution.pushBack,
-                },
-                text: trimmedComment ?? '',
-                resolver: resolver,
-                createdAt: transitionTime,
-              ),
+        feedback: taskReviewFeedback(
+          task,
+          switch (targetStatus) {
+            TaskStatus.accepted => ReviewFeedbackResolution.accept,
+            TaskStatus.rejected => ReviewFeedbackResolution.reject,
+            _ => ReviewFeedbackResolution.pushBack,
+          },
+          text: trimmedComment ?? '',
+          resolver: resolver,
+          at: transitionTime,
+        ),
       );
 
       final isPushBack =

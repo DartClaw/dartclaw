@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
@@ -8,9 +7,10 @@ import 'package:dartclaw_runtime/src/mcp/knowledge_write_gate.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
 import 'package:dartclaw_runtime/src/mcp/task_tools.dart';
 import 'package:dartclaw_runtime/src/mcp/wiki_write_tool.dart';
+import 'package:dartclaw_runtime/src/task/delegated_turn_provenance.dart';
 import 'package:dartclaw_runtime/src/mcp/workflow_run_control_tools.dart';
 import 'package:dartclaw_runtime/src/task/workflow_run_control.dart';
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowRunOrigin, WorkflowService;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowService;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -78,7 +78,7 @@ void main() {
     return worker.contexts.single.provenance;
   }
 
-  Future<void> startRun(String runId, WorkflowRunOrigin origin) async {
+  Future<void> startRun(String runId, RunOrigin origin) async {
     final now = DateTime.now();
     await ctx.workflowRuns.insert(
       WorkflowRun(
@@ -108,12 +108,13 @@ void main() {
     await ctx.seedWorkflowExecution(id, agentExecutionId: 'ae-$id', workflowRunId: runId);
   }
 
-  Map<String, dynamic> originJson(String? sender) => TaskOrigin(
+  RunOrigin chatOrigin(String? sender) => RunOrigin(
+    surface: ChannelType.slack.name,
     channelType: ChannelType.slack.name,
     sessionKey: 'agent:main:group:slack:C1',
     recipientId: 'C1',
     senderId: sender,
-  ).toJson();
+  );
 
   group('a delegated turn carries its requester', () {
     test('a task with a chat origin runs as that sender on that channel', () async {
@@ -122,7 +123,7 @@ void main() {
         title: 'Chat task',
         description: 'Started from chat.',
         autoStart: true,
-        configJson: {'origin': originJson(_member)},
+        origin: chatOrigin(_member),
       );
 
       await runQueued();
@@ -138,10 +139,38 @@ void main() {
       expect(worker.contexts.map((context) => context.provenance), [null]);
     });
 
+    test('a task with an mcp origin keeps a turn with no provenance', () async {
+      await ctx.tasks.create(
+        id: 'mcp-task',
+        title: 'MCP',
+        description: 'From an MCP client.',
+        autoStart: true,
+        origin: const RunOrigin(surface: 'mcp'),
+      );
+
+      await runQueued();
+
+      expect(worker.contexts.map((context) => context.provenance), [null]);
+    });
+
+    test('a stored chat origin naming no ChannelType fails the delegated turn', () async {
+      final task = Task(
+        id: 'bogus-task',
+        title: 'Bogus',
+        description: 'Stored by 0.28.1 with an unknown channel.',
+        configJson: const {
+          'origin': {'channelType': 'bogus', 'sessionKey': 'agent:main:dm:bogus:x', 'recipientId': 'x'},
+        },
+        createdAt: DateTime.parse('2026-03-13T10:00:00Z'),
+      );
+
+      expect(() => delegatedTurnProvenance(task, null), throwsArgumentError);
+    });
+
     test('a workflow step runs as the sender of the chat run it belongs to, thread included', () async {
       await startRun(
         'wf-chat',
-        const WorkflowRunOrigin(
+        const RunOrigin(
           surface: 'slack',
           channelType: 'slack',
           recipientId: 'C1',
@@ -171,7 +200,7 @@ void main() {
     test('a workflow step of a run started outside chat stays non-channel', () async {
       for (final surface in ['web', 'api', 'cli', 'github', 'cron', 'unknown']) {
         worker.contexts.clear();
-        await startRun('wf-$surface', WorkflowRunOrigin(surface: surface));
+        await startRun('wf-$surface', RunOrigin(surface: surface));
         await queueStep('step-$surface', 'wf-$surface');
 
         await runQueued();
@@ -249,7 +278,7 @@ void main() {
     test('a workflow step of a non-admin chat run cannot write the wiki', () async {
       await startRun(
         'wf-gated',
-        const WorkflowRunOrigin(
+        const RunOrigin(
           surface: 'slack',
           channelType: 'slack',
           recipientId: 'C1',
@@ -270,7 +299,7 @@ void main() {
     test('a workflow step of an admin chat run can write the wiki', () async {
       await startRun(
         'wf-admin',
-        const WorkflowRunOrigin(
+        const RunOrigin(
           surface: 'slack',
           channelType: 'slack',
           recipientId: 'C1',
@@ -287,7 +316,7 @@ void main() {
       expect(page('by-admin-step').existsSync(), isTrue);
     });
 
-    test('a task created outside a chat turn records no origin and stays ungated like a web turn', () async {
+    test('a task created from a web turn records only its web origin and stays ungated like a web turn', () async {
       await callTool(
         base.forCaller(harnessRunning(() => const TurnProvenance.web(sessionKey: 'agent:main:web:abc'))),
         'task_create',
@@ -296,8 +325,8 @@ void main() {
 
       final task = (await ctx.tasks.list()).single;
 
-      expect(TaskOrigin.fromConfigJson(task.configJson), isNull);
-      expect(jsonEncode(task.configJson), isNot(contains('origin')));
+      expect(task.origin, const RunOrigin(surface: 'web', sessionKey: 'agent:main:web:abc'));
+      expect(await delegatedTurnProvenance(task, null), isNull);
     });
   });
 
@@ -328,7 +357,7 @@ void main() {
         ..registerTool(WorkflowResumeTool(control: control))
         ..registerTool(WorkflowCancelTool(control: control))
         ..registerTool(WorkflowRequestChangesTool(control: control));
-      await startRun('wf-held', const WorkflowRunOrigin(surface: 'web'));
+      await startRun('wf-held', const RunOrigin(surface: 'web'));
     });
 
     tearDown(() async {
@@ -366,7 +395,7 @@ void main() {
     test('a workflow step of an admin chat run cannot resume, cancel or request changes either', () async {
       await startRun(
         'wf-admin-run',
-        const WorkflowRunOrigin(
+        const RunOrigin(
           surface: 'slack',
           channelType: 'slack',
           recipientId: 'C1',

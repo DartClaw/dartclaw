@@ -2,7 +2,9 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 
 import '../task/workflow_start_precondition_exception.dart';
+import 'mcp_caller_origin.dart';
 import 'mcp_server.dart' show ContextualMcpTool, McpCallerContext;
+import 'task_tools.dart' show taskToolPrincipal;
 import 'tool_schema.dart';
 
 /// MCP tool that starts a named workflow through the existing workflow service.
@@ -11,8 +13,9 @@ import 'tool_schema.dart';
 /// `PROJECT` fallback all live in [WorkflowService.start], and duplicating any
 /// of them here would fork the rule the HTTP start route already follows.
 ///
-/// The run's origin comes from the host's record of the calling turn alone; a
-/// caller that is not running a turn records `api`.
+/// The run's origin comes from the host's record of the calling turn alone
+/// ([mcpCallerOrigin]); a caller that is not running a turn records `mcp`. Its
+/// starter is [taskToolPrincipal], the principal `task_create` records.
 class WorkflowRunTool extends ContextualMcpTool {
   new({required WorkflowDefinitionSource definitions, required WorkflowService workflows})
     : _definitions = definitions,
@@ -75,16 +78,7 @@ class WorkflowRunTool extends ContextualMcpTool {
         definition,
         variables,
         projectId: project,
-        origin: turn == null
-            ? const WorkflowRunOrigin(surface: 'api')
-            : WorkflowRunOrigin(
-                surface: turn.surface,
-                channelType: turn.channelType,
-                recipientId: turn.recipientId,
-                threadId: turn.threadId,
-                sessionKey: turn.sessionKey,
-                senderId: turn.senderId,
-              ),
+        origin: mcpCallerOrigin(turn, starter: taskToolPrincipal),
       );
     } on ArgumentError catch (error) {
       return toolError('invalid_variables', '${error.message}', {'definition': definitionName});

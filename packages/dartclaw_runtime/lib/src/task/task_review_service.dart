@@ -22,11 +22,12 @@ import 'worktree_manager.dart';
 /// Callback to deliver push-back feedback as a new turn message.
 ///
 /// Invoked by [TaskReviewService] after a `push_back` transitions a task
-/// from `review` to `running`. Delivery is best-effort — a failed callback
+/// from `review` to `running`, only for a task whose [origin] is a chat
+/// origin ([RunOrigin.chat]). Delivery is best-effort — a failed callback
 /// does not roll back the state transition.
 typedef PushBackFeedbackDelivery = Future<void> Function({
   required String taskId,
-  required TaskOrigin origin,
+  required RunOrigin origin,
   required String feedback,
 });
 
@@ -350,8 +351,8 @@ class TaskReviewService {
         await _eventRecorder?.recordPushBack(taskId, comment: trimmedComment);
         final delivery = _pushBackFeedbackDelivery;
         if (delivery != null) {
-          final origin = TaskOrigin.fromConfigJson(task.configJson);
-          if (origin != null) {
+          final origin = task.origin;
+          if (origin.chat != null) {
             try {
               await delivery(taskId: taskId, origin: origin, feedback: trimmedComment);
             } catch (error, stackTrace) {

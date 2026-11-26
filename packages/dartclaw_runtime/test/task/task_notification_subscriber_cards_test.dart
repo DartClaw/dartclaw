@@ -205,14 +205,8 @@ void main() {
       title: 'Fix login',
       description: 'Fix the failing login flow',
       autoStart: true,
-      configJson: {
-        'origin': TaskOrigin(
-          channelType: ChannelType.googlechat.name,
-          sessionKey: SessionKey.dmPerChannelContact(channelType: ChannelType.googlechat.name, peerId: 'spaces/AAA'),
-          recipientId: 'spaces/AAA',
-        ).toJson(),
-        'errorSummary': 'Token budget exceeded',
-      },
+      origin: channelOrigin(channelType: ChannelType.googlechat, recipientId: 'spaces/AAA'),
+      configJson: {'errorSummary': 'Token budget exceeded'},
       now: DateTime.parse('2026-03-13T10:00:00Z'),
     );
     final running = await tasks.transition(task.id, TaskStatus.running);
@@ -256,16 +250,7 @@ void main() {
       title: 'Task',
       description: 'Task description',
       autoStart: true,
-      configJson: {
-        'origin': TaskOrigin(
-          channelType: ChannelType.whatsapp.name,
-          sessionKey: SessionKey.dmPerChannelContact(
-            channelType: ChannelType.whatsapp.name,
-            peerId: 'sender@s.whatsapp.net',
-          ),
-          recipientId: 'sender@s.whatsapp.net',
-        ).toJson(),
-      },
+      origin: channelOrigin(channelType: ChannelType.whatsapp, recipientId: 'sender@s.whatsapp.net'),
       now: DateTime.parse('2026-03-13T10:00:00Z'),
     );
     final running = await tasks.transition(task.id, TaskStatus.running);
@@ -295,13 +280,7 @@ Future<Task> _createChannelTask(TaskService tasks, {required String recipientId,
     title: title,
     description: '$title description',
     autoStart: true,
-    configJson: {
-      'origin': TaskOrigin(
-        channelType: ChannelType.googlechat.name,
-        sessionKey: SessionKey.dmPerChannelContact(channelType: ChannelType.googlechat.name, peerId: recipientId),
-        recipientId: recipientId,
-      ).toJson(),
-    },
+    origin: channelOrigin(channelType: ChannelType.googlechat, recipientId: recipientId),
     now: DateTime.parse('2026-03-13T10:00:00Z'),
   );
 }

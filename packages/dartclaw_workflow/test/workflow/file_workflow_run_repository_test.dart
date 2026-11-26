@@ -37,6 +37,7 @@ void main() {
     totalTokens: 73,
     tokenUsageComplete: false,
     currentStepIndex: 2,
+    origin: const RunOrigin(surface: 'cli', starter: 'operator'),
     executionCursor: WorkflowExecutionCursor.foreach(
       stepId: 'implement',
       stepIndex: 2,
@@ -138,7 +139,7 @@ void main() {
   }
 
   group('run origin', () {
-    const origin = WorkflowRunOrigin(
+    const origin = RunOrigin(
       surface: 'googlechat',
       channelType: 'googlechat',
       recipientId: 'spaces/AAA',
@@ -165,7 +166,7 @@ void main() {
         status: WorkflowRunStatus.running,
         startedAt: original.startedAt,
         updatedAt: DateTime.utc(2026, 1, 2),
-        origin: const WorkflowRunOrigin(surface: 'api'),
+        origin: const RunOrigin(surface: 'api'),
       );
 
       expect(await repository.update(foreign), isTrue);
@@ -201,7 +202,7 @@ void main() {
         saved.remove('origin');
       });
 
-      expect((await repository.getById('legacy'))!.origin, WorkflowRunOrigin.unknown);
+      expect((await repository.getById('legacy'))!.origin, RunOrigin.unknown);
     });
   });
 

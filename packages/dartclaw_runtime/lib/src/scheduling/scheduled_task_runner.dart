@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
@@ -205,6 +206,7 @@ class ScheduledTaskRunner {
         if (def.tokenBudget != null) 'tokenBudget': def.tokenBudget,
       },
       trigger: 'system',
+      origin: const RunOrigin(surface: 'cron'),
     );
 
     _log.info('Created scheduled task "${task.id}" from schedule "${def.id}"');

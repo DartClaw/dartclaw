@@ -111,6 +111,7 @@ void main() {
       'threadId': null,
       'sessionKey': null,
       'senderId': null,
+      'starter': 'github',
     });
   });
 

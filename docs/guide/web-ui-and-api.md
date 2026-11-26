@@ -803,6 +803,8 @@ POST /api/tasks
 
 Client-supplied `configJson` keys starting with `_` are rejected with `400 INVALID_INPUT`. Workflow-internal `_` keys remain server-owned and are still allowed when the server sets them internally.
 
+A task's origin is set by the server and cannot be supplied: an `origin` key in `configJson` is dropped. A task created here records surface `api`, or `cli` when the body carries `"surface": "cli"`, which `dartclaw tasks create` sends; any other `surface` value is `400 INVALID_INPUT` naming field `surface`, and no task is created. The task's origin uses the run origin shape below without `starter`, since its creator is `createdBy`.
+
 ### Channel Access Management
 
 #### Get DM allowlist
@@ -1076,11 +1078,12 @@ Every run records its **run origin** once, at start, and never changes it. Run r
   "recipientId": "spaces/AAA",
   "threadId": "spaces/AAA/threads/BBB",
   "sessionKey": "agent:main:group:googlechat:spaces%2FAAA",
-  "senderId": "users/12345"
+  "senderId": "users/12345",
+  "starter": "agent"
 }
 ```
 
-`surface` is `web` (the run form), `api`, `cli`, `github`, `cron`, a channel type name (`googlechat`, `whatsapp`, `signal`, `web` for a web-chat turn) for a run an agent started from that turn, or `unknown` for a run that was retained from before origin existed. The channel fields are filled only for a chat-channel turn and are `null` otherwise. The request body accepts a `surface` field with the single value `cli`, which the connected CLI sends; any other value is `400 INVALID_INPUT` and no run is created. No request field can set the recipient, thread, session key or sender.
+`surface` is `web` (the run form), `api`, `cli`, `github`, `cron`, a channel type name (`googlechat`, `whatsapp`, `signal`, `web` for a web-chat turn) for a run an agent started from that turn, `mcp` for a run started by an MCP client running no turn, or `unknown` for a run that was retained from before origin existed. The channel fields are filled only for a chat-channel turn and are `null` otherwise. `starter` names who started the run: `operator` for the run form, this API and the CLI, `github` for the webhook, and `agent` for the `workflow_run` tool. A run started before 0.29 has no `starter` key. The request body accepts a `surface` field with the single value `cli`, which the connected CLI sends; any other value is `400 INVALID_INPUT` and no run is created. No request field can set the recipient, thread, session key or sender.
 
 ## Orchestration and Content MCP Tools
 

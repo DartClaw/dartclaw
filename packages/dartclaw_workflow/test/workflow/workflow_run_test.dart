@@ -1,6 +1,7 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowExecutionCursor, WorkflowExecutionCursorNodeType, WorkflowRun, WorkflowRunOrigin;
+    show WorkflowExecutionCursor, WorkflowExecutionCursorNodeType, WorkflowRun;
 import 'package:test/test.dart';
 
 WorkflowRun buildRun({
@@ -149,7 +150,7 @@ void main() {
     });
   });
   group('WorkflowRun origin', () {
-    const chatOrigin = WorkflowRunOrigin(
+    const chatOrigin = RunOrigin(
       surface: 'googlechat',
       channelType: 'googlechat',
       recipientId: 'spaces/AAA',
@@ -182,7 +183,7 @@ void main() {
 
     test('a missing or null origin reads as unknown', () {
       final json = buildRun().toJson()..remove('origin');
-      expect(WorkflowRun.fromJson(json).origin, WorkflowRunOrigin.unknown);
+      expect(WorkflowRun.fromJson(json).origin, RunOrigin.unknown);
       expect(WorkflowRun.fromJson({...json, 'origin': null}).origin.surface, 'unknown');
     });
 
@@ -228,7 +229,7 @@ void main() {
 
     test('copyWith keeps the origin', () {
       final run = buildRun().copyWith(status: WorkflowRunStatus.running);
-      expect(run.origin, WorkflowRunOrigin.unknown);
+      expect(run.origin, RunOrigin.unknown);
 
       final chatRun = WorkflowRun(
         id: 'run-2',

@@ -1,3 +1,4 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:logging/logging.dart';
@@ -92,6 +93,7 @@ void main() {
       expect(tasks.first.description, 'Generate report');
       expect(tasks.first.acceptanceCriteria, 'Must include commits');
       expect(tasks.first.configJson['scheduleId'], 'weekly');
+      expect(tasks.first.origin, const RunOrigin(surface: 'cron'));
     });
 
     test('task created with autoStart: true has queued status', () async {

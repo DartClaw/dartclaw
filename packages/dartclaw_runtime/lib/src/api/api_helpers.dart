@@ -123,6 +123,23 @@ Future<({Map<String, List<String>> fields, Response? error})> readFormFields(
   }
 }
 
+/// Reads a request body's `surface` marker: `api` when [raw] is absent, `cli` when it is `"cli"`, else the
+/// `400 INVALID_INPUT` response naming field `surface`.
+///
+/// The marker is descriptive provenance for the connected CLI, never an authentication claim, so only `cli` is
+/// claimable. Recipient, thread, session and sender are not request fields at all.
+({String? surface, Response? error}) parseSurfaceMarker(Object? raw) {
+  if (raw == null) return (surface: 'api', error: null);
+  if (raw == 'cli') return (surface: 'cli', error: null);
+  return (
+    surface: null,
+    error: errorResponse(400, 'INVALID_INPUT', 'Field "surface" must be "cli" when present', {
+      'field': 'surface',
+      'allowedValues': ['cli'],
+    }),
+  );
+}
+
 /// Returns the trimmed string value if [value] is a non-null [String],
 /// otherwise returns `null`.
 String? trimmedStringOrNull(Object? value) {

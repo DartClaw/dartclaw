@@ -68,7 +68,6 @@ class SlashCommandHandler implements SlashCommandExecutor {
           senderJid: senderJid,
           senderDisplayName: senderDisplayName,
           spaceType: spaceType,
-          sourceMessageId: sourceMessageId,
         );
       case 'reset':
         return _handleReset(spaceName: spaceName, senderJid: senderJid, spaceType: spaceType);
@@ -91,7 +90,6 @@ class SlashCommandHandler implements SlashCommandExecutor {
     required String senderJid,
     String? senderDisplayName,
     String? spaceType,
-    String? sourceMessageId,
   }) async {
     final taskService = _taskService;
     if (taskService == null) {
@@ -113,13 +111,11 @@ class SlashCommandHandler implements SlashCommandExecutor {
       return _cardBuilder.errorNotification(title: 'Missing Description', errorSummary: 'Usage: /new <description>');
     }
 
-    final origin = TaskOrigin(
+    final origin = RunOrigin(
+      surface: ChannelType.googlechat.name,
       channelType: ChannelType.googlechat.name,
-      sessionKey: _deriveSessionKey(spaceName: spaceName, senderJid: senderJid, spaceType: spaceType),
       recipientId: spaceName,
-      contactId: senderJid,
-      sourceMessageId: sourceMessageId,
-      senderDisplayName: senderDisplayName,
+      sessionKey: _deriveSessionKey(spaceName: spaceName, senderJid: senderJid, spaceType: spaceType),
       senderId: senderJid,
     );
 
@@ -130,8 +126,8 @@ class SlashCommandHandler implements SlashCommandExecutor {
         description: description,
         autoStart: true,
         createdBy: senderDisplayName,
-        configJson: {'origin': origin.toJson()},
         trigger: 'slash_command',
+        origin: origin,
       );
 
       final statusWord = task.status == TaskStatus.draft ? 'drafted' : 'created';

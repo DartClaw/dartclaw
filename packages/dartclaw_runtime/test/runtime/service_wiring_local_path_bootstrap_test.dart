@@ -10,7 +10,7 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_workflow/testing.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowDefinition, WorkflowGitStrategy, WorkflowStep, WorkflowTaskType, WorkflowVariable, WorkflowRunOrigin;
+    show WorkflowDefinition, WorkflowGitStrategy, WorkflowStep, WorkflowTaskType, WorkflowVariable;
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
@@ -340,7 +340,7 @@ void main() {
     final run = await runtime.workflowService.start(definition, {
       'PROJECT': '_local',
       'BRANCH': 'feature/unpublished',
-    }, origin: const WorkflowRunOrigin(surface: 'cli'));
+    }, origin: const RunOrigin(surface: 'cli'));
     for (var i = 0; i < 200; i++) {
       final current = await runtime.workflowService.get(run.id);
       if (current?.status != WorkflowRunStatus.running) break;

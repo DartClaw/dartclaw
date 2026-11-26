@@ -12,22 +12,19 @@ String shortTaskId(String taskId) {
   return normalized.substring(0, 6);
 }
 
-/// Builds the `origin` JSON used by channel task and notification tests.
-Map<String, dynamic> channelOriginJson({
+/// Builds the chat origin used by channel task and notification tests, as a channel turn records it.
+RunOrigin channelOrigin({
   ChannelType channelType = ChannelType.whatsapp,
   String recipientId = 'sender@s.whatsapp.net',
   String? sessionKey,
-  String? contactId,
-}) {
-  final resolvedContactId = contactId ?? recipientId;
-  return {
-    'channelType': channelType.name,
-    'sessionKey':
-        sessionKey ?? SessionKey.dmPerChannelContact(channelType: channelType.name, peerId: resolvedContactId),
-    'recipientId': recipientId,
-    'contactId': resolvedContactId,
-  };
-}
+  String? senderId,
+}) => RunOrigin(
+  surface: channelType.name,
+  channelType: channelType.name,
+  recipientId: recipientId,
+  sessionKey: sessionKey ?? SessionKey.dmPerChannelContact(channelType: channelType.name, peerId: recipientId),
+  senderId: senderId,
+);
 
 /// Shared in-memory task operations for channel tests.
 class TaskOps {
@@ -168,7 +165,9 @@ Future<Task> createTask(TaskOps tasks, String id, {required String title, requir
   throw UnimplementedError('Unsupported status for test helper: $status');
 }
 
-/// Convenience wrapper for creating a task in review.
+/// Convenience wrapper for creating a task in review through a task service's `create`.
+///
+/// [origin] is the task's origin; [sessionKey] alone is shorthand for a WhatsApp chat origin on that session.
 Future<Task> putTaskInReview(
   dynamic tasks,
   String id, {
@@ -176,18 +175,10 @@ Future<Task> putTaskInReview(
   Map<String, dynamic> configJson = const {},
   Map<String, dynamic>? worktreeJson,
   String? sessionKey,
+  RunOrigin? origin,
 }) async {
   final resolvedConfigJson = <String, dynamic>{...configJson};
   resolvedConfigJson.putIfAbsent('needsWorktree', () => worktreeJson != null);
-  if (sessionKey != null) {
-    final originJson = <String, dynamic>{
-      'channelType': 'whatsapp',
-      'recipientId': 'test-recipient',
-      ...(resolvedConfigJson['origin'] as Map<String, dynamic>? ?? const {}),
-      'sessionKey': sessionKey,
-    };
-    resolvedConfigJson['origin'] = originJson;
-  }
 
   await tasks.create(
     id: id,
@@ -196,6 +187,9 @@ Future<Task> putTaskInReview(
     autoStart: true,
     now: DateTime.parse('2026-03-13T10:00:00Z'),
     configJson: resolvedConfigJson,
+    origin:
+        origin ??
+        (sessionKey == null ? RunOrigin.unknown : channelOrigin(recipientId: 'test-recipient', sessionKey: sessionKey)),
   );
   await tasks.transition(id, TaskStatus.running, now: DateTime.parse('2026-03-13T10:05:00Z'));
   final Task reviewedTask =

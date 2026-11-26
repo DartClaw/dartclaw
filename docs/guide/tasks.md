@@ -262,7 +262,8 @@ What these tools cannot do:
 - **`task_create` called during a channel message records that message as the task's origin.** The origin holds the
   channel, conversation and sender, so the task posts its status and review requests back to that conversation and the
   task's own turns act as that sender (a non-admin's task cannot change shared knowledge; see
-  [Governance](governance.md#admin-senders)). A task created from web chat or without a turn records no origin.
+  [Governance](governance.md#admin-senders)). A task created from web chat records `web` with its session, from a
+  scheduled turn `cron`, and from a client running no turn `mcp`; none of these posts to a channel or acts as a sender.
 - **`task_review`, `task_bind` and `task_unbind` called during a channel message need an admin sender.** The sender is
   the host's record of that message, as for the card buttons and the `/bind` and `/unbind` commands; a refusal is
   audited. A task or workflow step never reviews or binds, even one an admin started. Web chat, scheduled turns and the

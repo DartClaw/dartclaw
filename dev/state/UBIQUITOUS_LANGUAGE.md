@@ -133,7 +133,7 @@ Owned by [channel-messaging-architecture.md](../architecture/channel-messaging-a
 |------|-----------|-------------------|
 | Channel | Integration point for an external messaging platform: `Channel`, implemented by `WhatsAppChannel`, `SignalChannel`, `GoogleChatChannel` and `SlackChannel` | integration, connector, gateway |
 | Channel Message | Normalized inbound DTO every platform adapter produces before routing, distinct from the persisted `Message` record | inbound message, channel event |
-| Sender Attribution | Identity tracking: `Task.createdBy`, `TaskOrigin.senderDisplayName/senderId` | creator tracking |
+| Sender Attribution | Identity tracking: `Task.createdBy`, the chat sender `RunOrigin.senderId` | creator tracking |
 | Thread Binding | A `ThreadBinding` mapping `(channelType, threadId)` to a task (with its `sessionKey`) or a workflow run, held only by a Threaded Channel | thread mapping, routing entry |
 | Threaded Channel | A channel whose `threadedNotifications` getter returns `ThreadedNotifications` (Google Chat, Slack), its one declaration that it can thread, edit posts and render native cards or blocks | threading flag, thread support |
 | Run Thread | The chat thread carrying one Workflow Run's lifecycle posts, held as a `ThreadBinding` of kind `run` | run channel, run conversation |
@@ -193,7 +193,7 @@ Owned by [workflow-architecture.md](../architecture/workflow-architecture.md) (A
 | Loop Escalation | The `onMaxIterations: escalate` policy on a foreach-nested remediation loop that records an exhausted item needsInput/blocked and pauses the run for review; distinct from Serialize-remaining | escalate policy, needs-review exhaustion |
 | Teardown Interruption | A workflow task ending `TaskStatus.cancelled` while its run is still `running`, resolved as the resumable engine-side step outcome `cancelled` rather than a run failure | cancelled-as-interrupted, teardown cancellation |
 | Workflow Run Artifact | Persistent, post-hoc queryable record of a workflow run event (outcome, inputs/outputs, metadata), such as a per-step output or a Resolution Attempt record | run artifact, structured artifact |
-| Run Origin | Where a Workflow Run was started (`WorkflowRunOrigin`): a `surface` plus, for a chat start, channel type, recipient, thread, session key and sender, recorded once | run source, trigger, creator |
+| Run Origin | Where a Task or Workflow Run was started (`RunOrigin`), set by the host once: a `surface` (incl. `mcp`, `unknown`), chat channel fields, and a run's starter | run source, trigger, creator, task origin |
 | Approval Interaction | The durable single-use `WorkflowApprovalInteraction` binding one chat post, step and nonce so that post can resolve one pending approval | approval button, approval token, approval callback |
 
 ## Knowledge & Memory
@@ -324,6 +324,7 @@ Owned by [observability-operations-architecture.md](../architecture/observabilit
 | Drain | Workflow Orchestration | Cancelling and re-queueing in-flight foreach iterations on Serialize-remaining | Runtime Governance | `/resume (drain queue)` – replaying the paused message queue |
 
 ## Changelog
+- 2026-11-26: Run Origin covers tasks as well as runs (`RunOrigin`), with the `mcp` surface and a run's starter; Sender Attribution names it.
 - 2026-10-16: Cut every row to one sentence under 200 characters, moved mechanism to the owning docs each section now names, and corrected Memory Role, Memory Provenance, Default Branch, Parallel Group, Loop Escalation, Resolution Verification, Story Branch and Integration Branch against the code.
 - 2026-10-07: Added Run Origin, Run Thread, Threaded Channel and Approval Interaction; Channel and Thread name Slack.
 - 2026-09-26: Clarified that Effective Context permits a null project association for general chats.

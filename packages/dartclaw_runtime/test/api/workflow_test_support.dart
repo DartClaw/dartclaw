@@ -11,7 +11,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'dart:async';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show EventBus, KvService, MessageService;
+import 'package:dartclaw_core/dartclaw_core.dart' show EventBus, KvService, MessageService, RunOrigin;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService;
 import 'package:dartclaw_runtime/src/task/workflow_run_control.dart' show WorkflowRunControl;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
@@ -22,7 +22,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowApprovalResolver,
         WorkflowDefinition,
         WorkflowRun,
-        WorkflowRunOrigin,
         WorkflowRunRepository,
         WorkflowService,
         missingRequiredWorkflowVariables,
@@ -97,7 +96,7 @@ class FakeWorkflowService extends WorkflowService {
   WorkflowApprovalPolicy? lastApprovals;
   bool lastAllowDirtyLocalPath = false;
   bool lastInline = false;
-  WorkflowRunOrigin? lastOrigin;
+  RunOrigin? lastOrigin;
   String? lastCancelFeedback;
   WorkflowApprovalResolver? lastResolver;
 
@@ -105,7 +104,7 @@ class FakeWorkflowService extends WorkflowService {
   Future<WorkflowRun> start(
     WorkflowDefinition definition,
     Map<String, String> variables, {
-    required WorkflowRunOrigin origin,
+    required RunOrigin origin,
     String? projectId,
     bool allowDirtyLocalPath = false,
     bool inline = false,

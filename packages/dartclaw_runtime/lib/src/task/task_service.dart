@@ -5,6 +5,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         EventBus,
         ReviewFeedback,
         ReviewFeedbackRepository,
+        RunOrigin,
         Task,
         TaskArtifact,
         TaskRepository,
@@ -62,7 +63,8 @@ class TaskService implements WorkflowTaskService {
   /// Creates a new task.
   ///
   /// When [autoStart] is true the task is queued immediately and a
-  /// [TaskStatusChangedEvent] is fired for the draft→queued transition.
+  /// [TaskStatusChangedEvent] is fired for the draft→queued transition. The
+  /// stored origin is [origin] alone, whatever `configJson` carries.
   @override
   Future<Task> create({
     required String id,
@@ -85,6 +87,7 @@ class TaskService implements WorkflowTaskService {
     Map<String, dynamic> configJson = const {},
     DateTime? now,
     String trigger = 'system',
+    RunOrigin origin = RunOrigin.unknown,
   }) async {
     if (configJson.containsKey(TaskConfigView.securityProfileKey)) {
       throw ArgumentError.value(
@@ -111,7 +114,10 @@ class TaskService implements WorkflowTaskService {
     final persistedModel = _trimmedOrNull(model) ?? _trimmedOrNull(configJson['model'] as String?);
     final persistedSessionId = _trimmedOrNull(sessionId);
     final normalizedMaxTokens = maxTokens != null && maxTokens > 0 ? maxTokens : null;
-    final sanitizedConfig = Map<String, dynamic>.from(configJson)..remove('model');
+    final sanitizedConfig = Map<String, dynamic>.from(configJson)
+      ..remove('model')
+      ..remove('origin');
+    if (origin.surface != RunOrigin.unknown.surface) sanitizedConfig['origin'] = origin.toJson();
     if (normalizedSecurityProfile != null) {
       sanitizedConfig[TaskConfigView.securityProfileKey] = normalizedSecurityProfile;
     }

@@ -200,7 +200,7 @@ class TasksPage extends DashboardPage {
       if (fields.containsKey('task_type')) 'task_type': _first(fields, 'task_type'),
       'autoStart': values['autoStart'],
       'configJson': configJson,
-    });
+    }, origin: const RunOrigin(surface: 'web'));
     return switch (result) {
       TaskCreated(:final task) => Response.ok('', headers: {...htmlHeaders, 'HX-Location': '/tasks/${task.id}'}),
       TaskCreationRefused(:final field, :final message) => _createRefusal(options, values, field, message),

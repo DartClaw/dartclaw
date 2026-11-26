@@ -269,7 +269,7 @@ Which path runs is decided by `taskTargetsExternalProject(task)`: `taskProjectId
 1. Reject an empty comment.
 2. Transition `review → running` with `pushBackComment` set in `configJson`. `pushBackCount` is incremented only on `review → queued`, so push-back leaves it unchanged.
 3. Record a `pushBack` event (the feedback row, when a resolver was given, already committed with step 2).
-4. Best-effort `PushBackFeedbackDelivery`: when the task carries a `TaskOrigin`, the feedback is started as a human-input turn on the origin channel's session (wired in `service_wiring.dart`); failures are logged only. Tasks without an origin get no delivery.
+4. Best-effort `PushBackFeedbackDelivery`: when the task's origin is a chat origin (`Task.origin.chat`), the feedback is started as a human-input turn on the origin channel's session with that channel's provenance and no sender (wired in `service_wiring.dart`); failures are logged only. Any other task (web, API, CLI, MCP, cron, unknown) gets no delivery.
 
 The worktree is kept. `TaskExecutor` dispatches `queued` tasks only and nothing in it picks up a task that is already `running`, so a pushed-back task is not re-run by the executor on its own, and nothing returns it to `review` after the delivered turn. `pushBackComment` is consumed by the prompt composer only when the task is next dispatched. Keeping 0.12's `review → running` (D19) with a completion path, or reverting to `review → queued`, is TD-149.
 

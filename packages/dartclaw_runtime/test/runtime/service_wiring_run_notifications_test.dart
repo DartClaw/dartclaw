@@ -14,7 +14,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowApprovalInteraction,
         WorkflowExecutionSurfaceHold,
         WorkflowRun,
-        WorkflowRunOrigin,
         WorkflowService,
         workflowExecutionSurfaceHoldKey;
 import 'package:dartclaw_workflow/testing.dart' show InMemoryWorkflowRunRepository;
@@ -65,7 +64,7 @@ void main() {
       status: status,
       startedAt: now,
       updatedAt: now,
-      origin: const WorkflowRunOrigin(surface: 'web'),
+      origin: const RunOrigin(surface: 'web'),
     );
     await repository.insert(run);
     return run;
@@ -227,12 +226,7 @@ void main() {
             definitionName: 'code-review',
             startedAt: now,
             updatedAt: now,
-            origin: const WorkflowRunOrigin(
-              surface: 'slack',
-              channelType: 'slack',
-              recipientId: 'C1',
-              threadId: 'C1:1.5',
-            ),
+            origin: const RunOrigin(surface: 'slack', channelType: 'slack', recipientId: 'C1', threadId: 'C1:1.5'),
           ),
         );
 
@@ -449,7 +443,7 @@ void main() {
           definitionName: 'code-review',
           startedAt: now,
           updatedAt: now,
-          origin: const WorkflowRunOrigin(surface: 'api'),
+          origin: const RunOrigin(surface: 'api'),
         ),
       );
 
@@ -481,7 +475,7 @@ void main() {
           definitionName: 'code-review',
           startedAt: now,
           updatedAt: now,
-          origin: const WorkflowRunOrigin(surface: 'api'),
+          origin: const RunOrigin(surface: 'api'),
         ),
       );
       runtime.eventBus.fire(

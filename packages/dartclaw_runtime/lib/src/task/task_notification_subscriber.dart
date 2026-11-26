@@ -66,7 +66,7 @@ class TaskNotificationSubscriber {
       return;
     }
 
-    final origin = TaskOrigin.fromConfigJson(task.configJson);
+    final origin = task.origin.chat;
     if (origin == null) {
       return;
     }
@@ -147,7 +147,7 @@ class TaskNotificationSubscriber {
 
   Future<void> _bindTaskThread(
     ThreadBindingStore threadBindings,
-    TaskOrigin origin,
+    ({String channelType, String recipientId, String sessionKey}) origin,
     Task task,
     ThreadedPost post,
   ) async {

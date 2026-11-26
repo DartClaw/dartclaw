@@ -1,6 +1,8 @@
 @Tags(['component'])
 library;
 
+import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
+
 import 'dart:async';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -21,7 +23,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowDefinition,
         WorkflowExecutionSurfaceHold,
         WorkflowRun,
-        WorkflowRunOrigin,
         WorkflowService,
         WorkflowStep,
         WorkflowTaskType,
@@ -138,7 +139,7 @@ void main() {
       ],
     );
     final drive = driveTasks(def);
-    final run = await service.start(def, const {}, origin: WorkflowRunOrigin.unknown);
+    final run = await service.start(def, const {}, origin: RunOrigin.unknown);
     await harness.waitForRunStatus(run.id, WorkflowRunStatus.completed);
     await drive.cancel();
     final sent = prompts['draft']!.single;
@@ -150,7 +151,7 @@ void main() {
   Future<WorkflowRun> startToGate({int? maxRevisions, String draftPrompt = 'Draft the plan'}) async {
     final def = definition(maxRevisions: maxRevisions, draftPrompt: draftPrompt);
     driveTasks(def);
-    final run = await service.start(def, const {}, origin: WorkflowRunOrigin.unknown);
+    final run = await service.start(def, const {}, origin: RunOrigin.unknown);
     await waitForGate(run.id, rounds: 1);
     return run;
   }

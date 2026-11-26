@@ -452,6 +452,7 @@ steps:
         'threadId': null,
         'sessionKey': null,
         'senderId': null,
+        'starter': 'operator',
       });
     });
 

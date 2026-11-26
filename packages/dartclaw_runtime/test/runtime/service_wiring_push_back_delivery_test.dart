@@ -94,10 +94,14 @@ void main() {
       id: 'pushback-1',
       title: 'Task under review',
       description: 'A task pushed back through the tool',
-      configJson: const {
-        'needsWorktree': false,
-        'origin': {'sessionKey': sessionKey, 'channelType': 'whatsapp', 'recipientId': 'recipient-1'},
-      },
+      configJson: const {'needsWorktree': false},
+      origin: const RunOrigin(
+        surface: 'whatsapp',
+        channelType: 'whatsapp',
+        recipientId: 'recipient-1',
+        sessionKey: sessionKey,
+        senderId: 'member-sender',
+      ),
     );
     await runtime.taskService.transition(task.id, TaskStatus.queued);
     await runtime.taskService.transition(task.id, TaskStatus.running);

@@ -1,7 +1,6 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:logging/logging.dart';
-
-import 'workflow_run_origin.dart';
 
 const _sentinel = Object();
 
@@ -231,7 +230,7 @@ class WorkflowRun {
   final List<WorkflowWorktreeBinding> workflowWorktrees;
 
   /// Where this run was started. Fixed at start; [copyWith] cannot change it.
-  final WorkflowRunOrigin origin;
+  final RunOrigin origin;
 
   /// Last persisted workflow-owned shared worktree binding, retained for
   /// compatibility with single-binding callers.
@@ -255,7 +254,7 @@ class WorkflowRun {
     this.executionCursor,
     WorkflowWorktreeBinding? workflowWorktree,
     List<WorkflowWorktreeBinding> workflowWorktrees = const [],
-    this.origin = WorkflowRunOrigin.unknown,
+    this.origin = RunOrigin.unknown,
   }) : workflowWorktrees = List<WorkflowWorktreeBinding>.unmodifiable(
          workflowWorktrees.isNotEmpty
              ? workflowWorktrees
@@ -342,7 +341,7 @@ class WorkflowRun {
     definitionJson: _toStringDynamicMap(json['definitionJson']),
     executionCursor: _toExecutionCursor(json['executionCursor']),
     workflowWorktrees: _toWorkflowWorktreeBindings(json['workflowWorktrees'] ?? json['workflowWorktree']),
-    origin: WorkflowRunOrigin.fromJson(json['origin']),
+    origin: RunOrigin.fromJson(json['origin']),
   );
 }
 

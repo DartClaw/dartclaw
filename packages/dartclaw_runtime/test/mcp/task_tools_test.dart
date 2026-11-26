@@ -182,20 +182,27 @@ void main() {
       return (await tasks.list()).single;
     }
 
-    test('the origin names channel, recipient, session and the host-recorded sender', () async {
+    test('the origin names channel, recipient, thread, session and the host-recorded sender', () async {
       final task = await createDuring(
         TurnProvenance.channel(
           channelType: ChannelType.slack,
-          sessionKey: 'agent:main:group:slack:C1',
-          recipientId: 'C1',
-          senderId: 'U-member',
+          sessionKey: 'agent:main:group:slack:C0ENG',
+          recipientId: 'C0ENG',
+          threadId: 'T1',
+          senderId: 'U07',
         ),
       );
 
-      final origin = TaskOrigin.fromConfigJson(task.configJson)!;
       expect(
-        (origin.channelType, origin.recipientId, origin.sessionKey, origin.senderId),
-        ('slack', 'C1', 'agent:main:group:slack:C1', 'U-member'),
+        task.origin,
+        const RunOrigin(
+          surface: 'slack',
+          channelType: 'slack',
+          recipientId: 'C0ENG',
+          threadId: 'T1',
+          sessionKey: 'agent:main:group:slack:C0ENG',
+          senderId: 'U07',
+        ),
       );
     });
 
@@ -204,19 +211,26 @@ void main() {
         TurnProvenance.channel(channelType: ChannelType.googlechat, sessionKey: 'k', recipientId: 'spaces/A'),
       );
 
-      expect(TaskOrigin.fromConfigJson(task.configJson)!.senderId, isNull);
+      expect(task.origin.senderId, isNull);
     });
 
-    test('a web turn and a caller with no turn record no origin', () async {
+    test('a web turn records web with its session key only, and a caller with no turn records mcp', () async {
       expect(
-        TaskOrigin.fromConfigJson((await createDuring(const TurnProvenance.web(sessionKey: 'k'))).configJson),
-        isNull,
+        (await createDuring(const TurnProvenance.web(sessionKey: 'k'))).origin,
+        const RunOrigin(surface: 'web', sessionKey: 'k'),
       );
       await tasks.dispose();
       repo = InMemoryTaskRepository();
       tasks = TaskService(repo);
 
-      expect(TaskOrigin.fromConfigJson((await createDuring(null)).configJson), isNull);
+      expect((await createDuring(null)).origin, const RunOrigin(surface: 'mcp'));
+    });
+
+    test('a scheduled prompt turn records cron with nothing else', () async {
+      expect(
+        (await createDuring(const TurnProvenance.cron(jobId: 'nightly'))).origin,
+        const RunOrigin(surface: 'cron'),
+      );
     });
 
     test('a channel turn that cannot name its recipient is refused and creates nothing', () async {

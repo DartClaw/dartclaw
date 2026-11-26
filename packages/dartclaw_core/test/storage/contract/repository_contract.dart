@@ -1,12 +1,7 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show
-        DatabaseWorkflowRunRepository,
-        WorkflowExecutionCursor,
-        WorkflowRun,
-        WorkflowRunOrigin,
-        WorkflowWorktreeBinding;
+    show DatabaseWorkflowRunRepository, WorkflowExecutionCursor, WorkflowRun, WorkflowWorktreeBinding;
 import 'package:test/test.dart';
 
 import 'database_backend_contract.dart';
@@ -248,13 +243,14 @@ void repositoryContractGroups(ContractBackend Function() current) {
 
     test('run origin is written once, survives every update path, and a NULL column reads as unknown', () async {
       final repository = DatabaseWorkflowRunRepository(current().backend);
-      const origin = WorkflowRunOrigin(
+      const origin = RunOrigin(
         surface: 'googlechat',
         channelType: 'googlechat',
         recipientId: 'spaces/AAA',
         threadId: 'spaces/AAA/threads/T1',
         sessionKey: 'agent:main:group:googlechat:spaces%2FAAA',
         senderId: 'users/42',
+        starter: 'agent',
       );
       final run = WorkflowRun(
         id: 'origin-run',
@@ -273,7 +269,7 @@ void repositoryContractGroups(ContractBackend Function() current) {
         status: WorkflowRunStatus.running,
         startedAt: _instant,
         updatedAt: _instant.add(const Duration(minutes: 1)),
-        origin: const WorkflowRunOrigin(surface: 'api'),
+        origin: const RunOrigin(surface: 'api'),
       );
       expect(await repository.update(foreign, expectedStatus: WorkflowRunStatus.running), isTrue);
       expect((await repository.getById(run.id))?.origin, origin);
@@ -289,7 +285,7 @@ void repositoryContractGroups(ContractBackend Function() current) {
         "INSERT INTO workflow_runs (id, definition_name, status, started_at, updated_at) VALUES ('legacy', 'contract', 'completed', ?, ?)",
         [_instant.toIso8601String(), _instant.toIso8601String()],
       );
-      expect((await repository.getById('legacy'))?.origin, WorkflowRunOrigin.unknown);
+      expect((await repository.getById('legacy'))?.origin, RunOrigin.unknown);
     });
   });
 

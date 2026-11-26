@@ -19,7 +19,7 @@ import 'alert_throttle.dart';
 /// [formatter] renders a classification into a channel-appropriate
 /// [ChannelResponse]; the alert's type, severity and content are already
 /// decided by then.
-/// [taskLookup] is used to filter task-failure alerts based on [TaskOrigin]:
+/// [taskLookup] is used to filter task-failure alerts based on [Task.origin]:
 /// tasks originating from a DM or group channel session are suppressed.
 ///
 /// Per-recipient throttling is delegated to [AlertThrottle]. Each target is
@@ -98,7 +98,7 @@ class AlertRouter implements Reconfigurable {
         _log.warning('AlertRouter: task ${event.taskId} not found — skipping alert');
         return;
       }
-      if (!shouldAlertTaskFailure(task.configJson)) {
+      if (!shouldAlertTaskFailure(task.origin)) {
         _log.fine('AlertRouter: suppressing task-failure alert for channel-originated task ${event.taskId}');
         return;
       }

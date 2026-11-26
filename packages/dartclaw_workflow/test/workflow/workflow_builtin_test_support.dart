@@ -14,6 +14,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/src/workflow/workflow_run_paths.dart' show stepArtifactsDirEnvVar;
 import 'package:dartclaw_workflow/src/workflow/workflow_task_config.dart' show WorkflowTaskConfig;
@@ -498,6 +499,7 @@ final class BuiltInWorkflowDriver {
     required Future<StubResponse> Function(QueuedStep queued) responseForStep,
     StubResponse Function(String feature)? detectResponseForFeature,
     WorkflowTurnAdapter? turnAdapter,
+    RunOrigin origin = RunOrigin.unknown,
   }) async {
     final projectId = variables['PROJECT']?.trim();
     if (projectId != null && projectId.isNotEmpty) {
@@ -513,6 +515,7 @@ final class BuiltInWorkflowDriver {
       currentStepIndex: 0,
       variablesJson: variables,
       definitionJson: definition.toJson(),
+      origin: origin,
     );
     await harness.repository.insert(run);
 

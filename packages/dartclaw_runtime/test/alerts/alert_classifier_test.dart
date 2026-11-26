@@ -273,36 +273,40 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('shouldAlertTaskFailure', () {
-    Map<String, dynamic> configWithOrigin(String sessionKey) => {
-      'origin': {'channelType': 'whatsapp', 'sessionKey': sessionKey, 'recipientId': '+1000'},
-    };
+    RunOrigin chatOrigin(String sessionKey) =>
+        RunOrigin(surface: 'whatsapp', channelType: 'whatsapp', sessionKey: sessionKey, recipientId: '+1000');
 
-    test('no TaskOrigin (empty configJson) → should alert', () {
-      expect(shouldAlertTaskFailure({}), isTrue);
+    test('unknown origin → should alert', () {
+      expect(shouldAlertTaskFailure(RunOrigin.unknown), isTrue);
     });
 
-    test('TaskOrigin with scope dm → suppress', () {
-      expect(shouldAlertTaskFailure(configWithOrigin('agent:main:dm:+1234')), isFalse);
+    test('chat origin with scope dm → suppress', () {
+      expect(shouldAlertTaskFailure(chatOrigin('agent:main:dm:+1234')), isFalse);
     });
 
-    test('TaskOrigin with scope group → suppress', () {
-      expect(shouldAlertTaskFailure(configWithOrigin('agent:main:group:space123')), isFalse);
+    test('chat origin with scope group → suppress', () {
+      expect(shouldAlertTaskFailure(chatOrigin('agent:main:group:space123')), isFalse);
     });
 
-    test('TaskOrigin with scope web → should alert', () {
-      expect(shouldAlertTaskFailure(configWithOrigin('agent:main:web:')), isTrue);
+    test('chat origin with scope web → should alert', () {
+      expect(shouldAlertTaskFailure(chatOrigin('agent:main:web:')), isTrue);
     });
 
-    test('TaskOrigin with scope cron → should alert', () {
-      expect(shouldAlertTaskFailure(configWithOrigin('agent:main:cron:my-job')), isTrue);
+    test('chat origin with scope cron → should alert', () {
+      expect(shouldAlertTaskFailure(chatOrigin('agent:main:cron:my-job')), isTrue);
     });
 
-    test('TaskOrigin with scope task → should alert', () {
-      expect(shouldAlertTaskFailure(configWithOrigin('agent:main:task:task-1')), isTrue);
+    test('chat origin with scope task → should alert', () {
+      expect(shouldAlertTaskFailure(chatOrigin('agent:main:task:task-1')), isTrue);
     });
 
     test('malformed sessionKey → fail-open, should alert', () {
-      expect(shouldAlertTaskFailure(configWithOrigin('not-a-valid-key')), isTrue);
+      expect(shouldAlertTaskFailure(chatOrigin('not-a-valid-key')), isTrue);
+    });
+
+    test('an mcp origin, and a web origin whose session key is dm-scoped, are not chat origins → should alert', () {
+      expect(shouldAlertTaskFailure(const RunOrigin(surface: 'mcp')), isTrue);
+      expect(shouldAlertTaskFailure(const RunOrigin(surface: 'web', sessionKey: 'agent:main:dm:+1234')), isTrue);
     });
   });
 }

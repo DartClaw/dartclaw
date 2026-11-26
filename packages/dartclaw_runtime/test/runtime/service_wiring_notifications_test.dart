@@ -65,6 +65,65 @@ void main() {
     ]);
   });
 
+  test('a session whose task has a WhatsApp chat origin is answered at that recipient', () async {
+    final whatsapp = FakeChannel(type: ChannelType.whatsapp, ownsAllJids: true);
+    manager.registerChannel(whatsapp);
+    final session = await sessions.getOrCreateByKey(
+      SessionKey.dmPerChannelContact(channelType: 'slack', peerId: 'U1'),
+      type: SessionType.channel,
+    );
+    await tasks.create(
+      id: 'task-wa',
+      title: 'WhatsApp task',
+      description: 'From a WhatsApp DM.',
+      sessionId: session.id,
+      origin: const RunOrigin(
+        surface: 'whatsapp',
+        channelType: 'whatsapp',
+        recipientId: '+4670',
+        sessionKey: 'agent:main:dm:whatsapp:%2B4670',
+        senderId: '+4670',
+      ),
+    );
+
+    await sendNotificationToOriginChannel(
+      sessionId: session.id,
+      text: 'Budget warning',
+      label: 'budget warning',
+      sessions: sessions,
+      taskService: tasks,
+      channelManager: manager,
+    );
+
+    expect(whatsapp.sentMessages.single.$1, '+4670');
+    expect(slack.sentMessages, isEmpty);
+  });
+
+  test('a session whose task has an mcp origin falls back to the session key', () async {
+    final session = await sessions.getOrCreateByKey(
+      SessionKey.dmPerChannelContact(channelType: 'slack', peerId: 'U1'),
+      type: SessionType.channel,
+    );
+    await tasks.create(
+      id: 'task-mcp',
+      title: 'MCP task',
+      description: 'From an MCP client.',
+      sessionId: session.id,
+      origin: const RunOrigin(surface: 'mcp'),
+    );
+
+    await sendNotificationToOriginChannel(
+      sessionId: session.id,
+      text: 'Budget warning',
+      label: 'budget warning',
+      sessions: sessions,
+      taskService: tasks,
+      channelManager: manager,
+    );
+
+    expect(slack.sentMessages.single.$1, 'U1');
+  });
+
   test('a session whose key names no channel route sends nothing', () async {
     await notify(SessionKey.dmShared(threadId: '1.5'));
     await notify(SessionKey.dmPerContact(peerId: 'U1'));

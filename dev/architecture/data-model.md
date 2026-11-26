@@ -175,7 +175,7 @@ All timestamps are ISO 8601 `TEXT`; JSON columns are `TEXT`. Source: `schema_ide
 
 | Table | Row | Notes |
 |-------|-----|-------|
-| `tasks` | Task | `status`; `version` (see below); `config_json` (model override, budget, `origin` TaskOrigin, push-back state); `worktree_json`; `created_by`; `max_retries`/`retry_count`. `agent_execution_id` FK to `agent_executions` (`ON DELETE RESTRICT`). Soft refs: `goal_id`, `project_id`, `workflow_run_id`, `step_index`. `type` is an inert placeholder (`'task'`); a retained `research`/`coding` value makes the task read as a refusal marker. Indexes: `status`, `type`, `(status, type)`, `workflow_run_id` |
+| `tasks` | Task | `status`; `version` (see below); `config_json` (model override, budget, `origin` run origin set at creation, push-back state); `worktree_json`; `created_by`; `max_retries`/`retry_count`. `agent_execution_id` FK to `agent_executions` (`ON DELETE RESTRICT`). Soft refs: `goal_id`, `project_id`, `workflow_run_id`, `step_index`. `type` is an inert placeholder (`'task'`); a retained `research`/`coding` value makes the task read as a refusal marker. Indexes: `status`, `type`, `(status, type)`, `workflow_run_id` |
 | `agent_executions` | AgentExecution, the runtime primitive under both tasks and workflow steps | `provider`, `model`, `workspace_dir`, `container_json`, `budget_tokens`, `harness_meta_json`, `started_at`, `completed_at`. `session_id` is a soft ref to a session directory. Indexes: `session_id`, `provider` |
 | `workflow_step_executions` | Workflow-only metadata of a step task | PK `task_id` (FK `ON DELETE CASCADE`), `agent_execution_id` (FK), `workflow_run_id` (soft), `step_index`, `step_id`, `step_type`, `git_json`, `provider_session_id`, `structured_schema_json`, `structured_output_json`, `follow_up_prompts_json`, `map_iteration_index/total`, `step_token_breakdown_json`. Indexes: `(workflow_run_id, step_index)`, `agent_execution_id` |
 | `task_artifacts` | Artifact record | FK `task_id` `ON DELETE CASCADE`; `kind` is `diff`, `document`, `data`, `branch` or `pr`; `path` is the absolute file path under `tasks/<taskId>/artifacts/`, or the URL/branch name for `pr`/`branch` kinds. Index: `task_id` |
@@ -204,7 +204,10 @@ Neither table uses row locks.
 `WorkflowContext` is also written atomically to `workflows/runs/<runId>/context.json`. Resume reads the run record when it
 has an execution cursor or a full `data` snapshot, so an older sidecar cannot undo a committed approval, and falls back to
 the sidecar for lightweight legacy snapshots. `origin_json` is written once by `insert`; `update` never touches it, and SQL
-`NULL` reads as surface `unknown`. A non-null value that does not decode throws rather than inventing provenance.
+`NULL` reads as surface `unknown`. A non-null value that does not decode throws rather than inventing provenance. It is
+the `RunOrigin` JSON a task's `config_json.origin` holds too, plus an optional `starter` key (who started the run) written
+only when set. A task row with no `origin` key, or one that does not decode, reads as `unknown`; a 0.28.1 task origin (no
+`surface` key) is read in place as its channel.
 
 **SQLite import.** A one-shot, stopped-source Python utility (`dev/tools/migrate_sqlite_to_postgres.py`, source checkouts
 only) imports the authoritative SQLite shape of 0.26.1 and 0.26.2 into an empty current schema. It never imports derived

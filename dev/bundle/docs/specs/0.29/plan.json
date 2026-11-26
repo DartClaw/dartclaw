@@ -193,7 +193,7 @@
         "S01",
         "S02"
       ],
-      "status": "pending",
+      "status": "in-progress",
       "fis": "s03-gate-review-feedback.md",
       "completedTaskIds": [],
       "scope": "Every workflow approval gate resolution appends one feedback row: approved, rejected or changes requested, with run, project, step, revision, text, resolver and surface, committed with the gate's run-context update so that a failed row write leaves the gate where it was. The channel type and sender reach the row from Slack and Google Chat resolutions through S02's resolvers, a `workflow_resume` tool call records its caller, the `workflow.approvals` policy records `system`, and a gate resolved from the run page, the HTTP API or the CLI records `admin` with surface `web`. In hosted mode a resolution with no resolver is refused. An approval timeout writes no row, and a standalone run writes none and is not blocked. `<step>.approval.*` context keys keep their runtime role. Seeds a run with a changes-requested round and an approval on `visual`. Impact – schema: none; packages: `dartclaw_workflow` (workflow service, approval step runner, run control), `dartclaw_runtime` (wiring of the feedback writer, channel and tool paths), `apps/dartclaw_cli` (seed tool); docs: the workflow architecture doc, CHANGELOG.",
@@ -262,7 +262,7 @@
         "S04",
         "S05"
       ],
-      "status": "pending",
+      "status": "in-progress",
       "fis": "s06-runs-list.md",
       "completedTaskIds": [],
       "scope": "One page lists tasks, workflow runs and scheduled prompt-job runs together: kind, title, status, origin badge, starter, start time and duration, each row linking to its existing detail page. A task's duration follows FR2's clock, from its first move to running to its terminal time; the start column and the sort use its creation time. Rows waiting on the operator (a task in review, a run awaiting approval) sort first. Status filters cover running, waiting on you, failed and completed; a \"show background runs\" toggle, off by default, adds workflow child tasks and prompt-job runs, and waiting rows show whatever the toggle says. The list pages on the server, refreshes on the existing task and workflow status events, and has an empty state and a no-match state. Origin badges read Slack, Google Chat, WhatsApp, Signal, Web, Schedule, MCP, CLI, API, GitHub or Unknown. The page offers New task, where tasks are shown, and a link to the Workflows page for starting a workflow. Built to the wireframe and the design system. Impact – schema: none; packages: `dartclaw_runtime` (page, template, list query over the three record kinds), `dartclaw_core` (the first-running read on the task event service, a count on the prompt-job repository); docs: the web UI architecture doc, wireframe deviations if any, CHANGELOG.",

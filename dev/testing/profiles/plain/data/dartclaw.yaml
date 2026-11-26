@@ -28,7 +28,7 @@ scheduling:
       delivery: announce
       prompt: Daily test prompt
     # Scheduled task entry — flips the sidebar's progressive-disclosure check
-    # so Health, Memory, and Tasks surface in the SYSTEM nav for the smoke test.
+    # so Memory and the task surfaces (Runs, New task) show for the smoke test.
     # Cron is far in the future to avoid runtime side effects during testing.
     - id: smoke-test-scheduled-task
       schedule: 0 4 * * *

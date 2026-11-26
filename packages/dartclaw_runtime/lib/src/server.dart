@@ -945,6 +945,7 @@ class DartclawServer {
       activeSessionId: null,
     ),
     navItems: _pageRegistry.navItems(activePage: ''),
+    navOnly: true,
     appName: _appName,
   );
 }

@@ -23,6 +23,7 @@ This sub-scenario checks both auth entry points and the first authenticated rend
 4. Wait for authenticated navigation to complete
 5. Run `agent-browser snapshot -i` again to capture the initial authenticated desktop state
 6. Observe the left sidebar, topbar, and main content without interacting yet
+7. Open the bottom-left `System` disclosure, run `agent-browser snapshot -i`, then close it
 
 ### Expected
 
@@ -31,7 +32,8 @@ This sub-scenario checks both auth entry points and the first authenticated rend
 - The app loads without showing the login form
 - The desktop layout shows a persistent left sidebar rather than a hidden overlay-only navigation pattern
 - The sidebar includes a visible `New Chat` control for starting a new session
-- The sidebar includes the major `SYSTEM` navigation links for `Health`, `Settings`, `Memory`, `Scheduling`, `Tasks`, `Projects`, and `Workflows`
+- The sidebar includes a `Work` group below `Search` with `Runs`, `Workflows`, `Waiting on you` and `Improvements`, in that order, none marked active on the chat page; the `Waiting on you` badge shows the count of runs waiting on the operator
+- The `System` disclosure opens on `Health`, `Settings`, `Memory`, `Knowledge`, `Scheduling` and `Projects`, with no `Tasks` or `Workflows` entry
 - The topbar and main content render as a coherent desktop shell without obvious clipping, overlap, or unreadable text
 
 
@@ -65,14 +67,15 @@ This sub-scenario checks the two broad operational dashboards with the highest i
 
 1. Navigate to `http://localhost:3338/health-dashboard`
 2. Run `agent-browser snapshot -i` to capture the health dashboard
-3. Navigate to `http://localhost:3338/settings`
-4. Run `agent-browser snapshot -i` again to capture the settings page
-5. Identify the main settings sections, cards, and channel/provider areas in the current viewport
+3. Open the `System` disclosure and run `agent-browser snapshot -i` to capture the rail with System open, then close it
+4. Navigate to `http://localhost:3338/settings`
+5. Run `agent-browser snapshot -i` again to capture the settings page
+6. Identify the main settings sections, cards, and channel/provider areas in the current viewport
 
 ### Expected
 
 - The health dashboard renders a status summary and service-level sections rather than a sparse placeholder
-- The `Health` nav entry is visible and can be identified as active on that page
+- The `Health` nav entry is visible and can be identified as active on that page; the closed trigger reads `System · Health`, and no `Work` entry is marked active
 - The settings page renders as a structured dashboard rather than a plain ungrouped form
 - Channel-related cards or sections are visible on the settings page (deeper channel coverage lives in `S7`)
 - The settings layout remains readable on desktop, with no collapsed card content, broken columns, or obvious overflow
@@ -103,25 +106,32 @@ This sub-scenario checks the two system pages that depend most on seeded operati
 - The `Scheduling` nav entry is visible and can be recognized as active on that page
 
 
-## S5: Verify Tasks Redirect And Seeded Task Detail
+## S5: Verify The Runs List And The Push-Back Task
 
-This sub-scenario checks the task-management surface using a seeded task detail route.
+This sub-scenario checks the runs list over the seeded tasks, workflow runs and scheduled runs, its filters, and the detail of the task sent back once in review.
 
 ### Steps
 
 1. Navigate to `http://localhost:3338/tasks`
-2. Run `agent-browser snapshot -i` to capture the page it lands on
-3. Identify the runs list's status filters and the `New task` action if visible
-4. Navigate to `http://localhost:3338/tasks/8e7eeab8-8e32-4f14-8687-0378f4591b2e`
-5. Run `agent-browser snapshot -i` again to capture the seeded task detail page
+2. Run `agent-browser snapshot -i` to capture the runs list it lands on
+3. Switch on `Show background runs` (`/runs?background=1`) and run `agent-browser snapshot -i`
+4. Switch it off, click the `Waiting on you` status chip (`/runs?status=waiting`) and run `agent-browser snapshot -i`
+5. Click the `Failed` chip (`/runs?status=failed`) and run `agent-browser snapshot -i`
+6. Click the `Running` chip (`/runs?status=running`) and run `agent-browser snapshot -i`
+7. Navigate to `http://localhost:3338/tasks/87b864c0-8b04-4003-b189-03d0ea1781ad`
+8. Run `agent-browser snapshot -i` to capture the `Add retry to sync` task detail page
 
 ### Expected
 
-- `/tasks` lands on the runs list (`/runs`) and remains fully authenticated
-- The status filter chips are visible near the top of the page
-- The `Runs` entry in the rail's Work group is visible and can be recognized as active
-- The seeded task detail route renders a full task page rather than a missing-state fallback
-- The detail page shows task metadata, progress or timeline information, and related content in a desktop-friendly layout
+- `/tasks` lands on the runs list (`/runs`) and remains fully authenticated; the header offers `New task` and `Run workflow`, and a `List` | `Metrics` tab bar marks `List`
+- The `Runs` entry in the rail's Work group is active on `/runs`; on `/runs?status=waiting` `Waiting on you` is active instead, and its badge equals the rows that filter lists
+- The status filter chips (`All`, `Running`, `Waiting on you` with its count, `Failed`, `Completed`), the background toggle and the run count sit above the table, with columns Status, Run, Origin, Started by, Started and Duration
+- Waiting rows come first; the rows carry kind chips (`Task`, `Workflow run`) and origin chips: `Slack` on `Review runtime output`, `MCP` on `Draft task review`, `Unknown` on `E2E Test Task`, `Web` on `implement-story`, `GitHub` on `code-review`, `CLI` on the awaiting-approval `implement-prd`
+- With the toggle off no `Scheduled run` row shows; with it on, two `daily-summary` rows read `Completed` and one `test-job` row reads `Failed`, each with the `Scheduled run` and `background` chips and a link to `/scheduling`, beside the workflow step tasks
+- `Failed` lists only failed rows; `Running` lists none and shows `Nothing is running.` with a `Clear filter` action
+- Accepted rows show a duration rather than `–`
+- The task detail page renders `Add retry to sync` in review, and its timeline holds a Push-back entry with the comment `Read the project's skills first`
+- The detail page shows task metadata, timeline and related content in a desktop-friendly layout, and the rail marks `Runs`
 
 
 ## S6: Verify Projects And Workflows
@@ -134,13 +144,14 @@ This sub-scenario checks the remaining major dashboard pages that are often omit
 2. Run `agent-browser snapshot -i` to capture the projects page
 3. Navigate to `http://localhost:3338/workflows`
 4. Run `agent-browser snapshot -i` again to capture the workflows page
-5. Open the seeded `implement-prd` run awaiting approval from `http://localhost:3338/runs?status=waiting` and inspect its pending plan review without resolving it
+5. Open one definition's `Run` disclosure, run `agent-browser snapshot -i` to capture its launch form, then close it without launching
+6. Open the seeded `implement-prd` run awaiting approval from `http://localhost:3338/runs?status=waiting` and inspect its pending plan review without resolving it
 
 ### Expected
 
 - The projects page renders at least one seeded project row or card so the page is not just an empty configuration placeholder
 - The `Projects` nav entry is visible and can be recognized as active on that page
-- The workflows page renders the built-in definitions; the completed `implement-story`, failed `code-review` and awaiting-approval `implement-prd` runs are on the runs list (`/runs`)
+- The workflows page renders the built-in definitions, each with a `Run` disclosure opening a launch form with its variable inputs and a `Launch` button; it has no run list, status tabs or workflow filter, since runs are on the runs list (`/runs`)
 - The pending run links its completed plan step tasks and shows `Review the plan before any story is implemented: plan-summary.md`
 - The `Workflows` entry in the rail's Work group is visible and can be recognized as active on that page
 
@@ -240,3 +251,48 @@ This sub-scenario checks the guard editor on the Settings page. The `visual` pro
 - Submitting a sample through the tester returns a structured verdict (an allowed/blocked result with a guard family and reason), not an error; a clearly dangerous command surfaces a blocked verdict
 - Running the tester does not mutate the persisted guard config or require a restart
 - No error banner, raw stack trace, or unstyled fallback appears in the guard editor or tester area
+
+
+## S11: Verify The Run Metrics Page
+
+This sub-scenario checks the Metrics tab of Runs over the seeded runs: interventions from the feedback rounds, tokens from the seeded turns, and the empty range.
+
+### Steps
+
+1. On `http://localhost:3338/runs`, click the `Metrics` tab (`/runs/metrics`)
+2. Run `agent-browser snapshot -i` to capture the default range
+3. Click `Custom`, set From to 7 days ago and To to today, click `Apply`, and run `agent-browser snapshot -i`
+4. Set From `2020-01-01` and To `2020-01-31`, click `Apply` (`/runs/metrics?range=custom&from=2020-01-01&to=2020-01-31`), and run `agent-browser snapshot -i`
+
+### Expected
+
+- The tab bar marks `Metrics`, the rail marks `Runs`, and the filter bar shows the range chips (`Last 30 days` pressed by default), the `All projects` and `All kinds` selects and a `<n> runs · <span>` count line
+- Three totals cards (`Human interventions`, `Start → accepted`, `Tokens`) each carry their definition; the Tokens card's `Estimated USD:` line and every row's Est. USD cell read `not reported`, and no `$` value appears
+- `Add retry to sync` reads 1 intervention, and the completed `implement-prd` gate-rounds run reads 1 intervention
+- `Draft task review` reads `n/a (no turns)` in its tokens cell; `Review runtime output` shows a `Start → accepted` time rather than n/a
+- The custom 7-day range lists the same seeded rows with the From and To inputs filled
+- The 2020 range shows `0 runs`, the empty state `No runs in this range` and a `Last 90 days` action
+- The table and filter bar fit the desktop layout without horizontal page scroll
+
+
+## S12: Verify The Improvement Inbox
+
+This sub-scenario checks the inbox over the seeded proposals and both card modes, leaving the open draft unresolved.
+
+### Steps
+
+1. Click `Improvements` in the rail's Work group (`/improvements`)
+2. Run `agent-browser snapshot -i` to capture the Needs review tab
+3. On the open issue draft, click `Mark as filed`, run `agent-browser snapshot -i`, then click `Cancel`
+4. On the same card, click `Dismiss`, run `agent-browser snapshot -i`, then click `Cancel`
+5. Click the `Resolved` tab (`/improvements?tab=resolved`) and run `agent-browser snapshot -i`
+6. Follow the proposer run link on any card
+
+### Expected
+
+- The strip reads `50%` with `1 approved ÷ 2 resolved` on both tabs; the tabs read `Needs review (1)` and `Resolved (2)`
+- Needs review holds the open issue draft: its problem, its fix, target `AndThen skill` `andthen:plan`, project `visual-demo`, a `3 runs` evidence chip that expands to the cited runs, a `View draft` disclosure, and `Mark as filed` and `Dismiss`
+- `Mark as filed` swaps the card to an `Issue URL (optional)` form with `Mark as filed` and `Cancel`; `Dismiss` shows `Dismiss this proposal? It moves to Resolved as rejected.`; each Cancel restores the plain card and the proposal stays open
+- Resolved holds the approved pull request, badge `Approved`, with the line `PR #42 merged <date>`, and the rejected patch draft, badge `Rejected`, with the line `Patch draft dismissed <date>`
+- Each card's Raised line links the completed `propose-improvements` run rather than reading `deleted run`, and the link opens that run's detail page
+- The `Improvements` entry in the Work group is active on both tabs

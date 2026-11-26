@@ -16,14 +16,10 @@ Default port is `3338`. Auth token is stored in `dev/testing/profiles/visual/dat
 
 The `plain` profile is intentionally minimal, but that means some major pages are suppressed by feature-visibility rules. This profile turns on the surfaces needed for full web UI visual smoke coverage:
 
-- `Health`
-- `Settings`
-- `Memory`
-- `Scheduling`
-- `Tasks`
-- `Projects`
-- `Workflows`
-- seeded chat/session routes
+- the rail's Work group: `Runs` (the runs list at `/runs` and its Metrics tab at `/runs/metrics`), `Workflows`
+  (definitions and launch forms), `Waiting on you` and `Improvements` (the improvement inbox at `/improvements`)
+- the System menu: `Health`, `Settings`, `Memory`, `Knowledge`, `Scheduling` and `Projects`
+- seeded chat/session routes and task and workflow run detail pages
 - channel UI surfaces in their unpaired/disconnected state (`/settings/channels/*`, `/whatsapp/pairing`, `/signal/pairing`)
 - styled `404`
 
@@ -32,9 +28,23 @@ The `plain` profile is intentionally minimal, but that means some major pages ar
 The launcher copies the committed fixtures to a writable data directory, then seeds PostgreSQL before starting the server.
 
 - committed chat sessions, message history, task artifacts and a canonical memory workspace
-- standalone Tasks in `accepted`, `failed` and `review`, with detail pages and linked task sessions
-- Workflows with the built-in definitions and runs in `completed`, `failed` and `awaitingApproval`, with step tasks and a pending plan approval message, plus a completed `implement-prd` run whose plan approval was sent back once from the web and then approved from Slack, with both review-feedback rows
-- scheduled prompt jobs plus one scheduled task template so `Health`, `Memory`, and `Tasks` remain visible
+- standalone tasks in `accepted`, `failed` and `review`, with detail pages and linked task sessions
+- a push-back round: the task `Add retry to sync`, in review after one push-back with the comment `Read the
+  project's skills first`, which shows as a Push-back entry on its timeline and one intervention on the metrics page
+- workflow runs in `completed` (`implement-story`), `failed` (`code-review`) and `awaitingApproval` (`implement-prd`),
+  with step tasks and a pending plan approval message
+- gate rounds: a completed `implement-prd` run whose plan approval was sent back once from the web and then approved
+  from Slack, with both review-feedback rows; the change request counts as its one intervention
+- origins on the runs list: Slack (accepted task), MCP (failed task), Web (`implement-story`), GitHub
+  (`code-review`), CLI (awaiting-approval `implement-prd`) and Unknown (`E2E Test Task`, which predates origins)
+- prompt-job runs: two completed `daily-summary` runs and one failed `test-job` run, listed as background Scheduled
+  run rows linking to `/scheduling`
+- turns: one per seeded task except `Draft task review`, which reads `n/a (no turns)`; status events that give each
+  task a start and each accepted task its acceptance, so durations show; no session cost, so USD reads `not reported`
+- improvement proposals for `visual-demo`: an open issue draft (AndThen skill `andthen:plan`), an approved pull request
+  (PR #42 merged) and a rejected patch draft, each citing three seeded runs and linking the completed
+  `propose-improvements` proposer run; the inbox's approval rate reads 50%
+- scheduled prompt jobs plus one scheduled task template so `Memory` and the New task action remain visible
 - one config-defined project (`visual-demo`) so `/projects` renders meaningful content
 - WhatsApp, Signal and Google Chat enabled in config so the sidebar, channel settings and pairing pages render in
   disconnected or unpaired states. WhatsApp and Signal use unused ports because their sidecar managers attach to

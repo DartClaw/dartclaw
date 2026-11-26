@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Start DartClaw with the visual testing profile (desktop visual smoke).
-# Seeds PostgreSQL before serving: accepted, failed and review tasks plus
-# completed, failed and awaitingApproval workflow runs with step tasks.
+# Start DartClaw with the visual testing profile (desktop and mobile visual
+# smoke). Seeds PostgreSQL before serving: accepted, failed and review tasks;
+# completed, failed and awaitingApproval workflow runs with step tasks; a
+# push-back round and gate rounds; run origins; `daily-summary` and `test-job`
+# prompt-job runs; turns and status events; and an open, an approved and a
+# rejected improvement proposal linking the proposer run.
 #
 # Usage: bash dev/testing/profiles/visual/run.sh [extra args...]
 # Example: bash dev/testing/profiles/visual/run.sh --port 4000

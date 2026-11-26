@@ -218,7 +218,10 @@ Map<String, Object?> _attentionJson(AttentionItem item) => {
 Future<Response> _mutation(Future<InboxMutationResult> Function() operation) async {
   try {
     final result = await operation();
-    return jsonResponse(result.accepted ? 200 : 409, result.toJson());
+    // A read marker that already covers the request is the state the caller
+    // asked for, reached past the revision check, so it is not a conflict.
+    final done = result.accepted || result.code == 'ALREADY_READ';
+    return jsonResponse(done ? 200 : 409, result.toJson());
   } on InboxMutationException catch (error) {
     return errorResponse(error.statusCode, error.code, error.message);
   }

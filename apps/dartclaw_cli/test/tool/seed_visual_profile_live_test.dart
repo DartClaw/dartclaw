@@ -4,16 +4,21 @@ library;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
-import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show RunMetricsFilter, RunMetricsQuery;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
+import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight;
 import 'package:path/path.dart' as p;
+import 'package:shelf/shelf.dart' show Request;
 import 'package:test/test.dart';
 
 import '../../../../packages/dartclaw_core/test/storage/postgres_live_support.dart';
 import '../../tool/seed_visual_profile.dart';
+import '../helpers/synthetic_runs.dart';
 
 const _pushBackTaskId = '87b864c0-8b04-4003-b189-03d0ea1781ad';
 const _gateRunId = '66666666-6666-4666-8666-666666666666';
@@ -27,7 +32,9 @@ void main() {
   setUpAll(() async {
     final runner = (await Isolate.resolvePackageUri(Uri.parse('package:dartclaw_cli/src/runner.dart')))!;
     dataDir = p.normalize(p.join(p.dirname(p.fromUri(runner)), '../../../../dev/testing/profiles/visual/data'));
+    initEmbeddedTemplates();
   });
+  tearDownAll(resetTemplates);
 
   test('seeds all task and run states and links every committed artifact and task session', () async {
     await withPostgresBackend((backend, namespace) async {
@@ -638,6 +645,187 @@ void main() {
       expect(await DatabaseWorkflowRunRepository(backend).list(), isEmpty);
     });
   });
+
+  test('every seeded kind renders on its page', () async {
+    final seededAt = DateTime.now();
+    await _withSeededServer(dataDir, seededAt, (server) async {
+      final backend = server.backend;
+      final tasks = {for (final task in await DatabaseTaskRepository(backend).list()) task.id: task};
+      final metricsHtml = await server.get(_customRange(_day(seededAt, -2), seededAt));
+      final metrics = _rows(metricsHtml);
+      final list = _rows(await server.get('/runs'));
+
+      // The push-back round on the task's timeline, and both feedback rounds as interventions.
+      expect(
+        _timeline(await server.get('/tasks/$_pushBackTaskId')),
+        contains(('Push-back', "Read the project's skills first")),
+      );
+      expect(metrics['/tasks/$_pushBackTaskId']!.single['Interventions'], '1');
+      expect(metrics['/workflows/$_gateRunId']!.single['Interventions'], '1', reason: 'the Slack approval counts no');
+
+      // Origins from five surfaces, and Unknown on the record that predates origins.
+      expect(
+        {
+          for (final id in [
+            '35deacb6-7c33-47db-8dc6-4bf1a2a68dc8',
+            _draftTaskId,
+            '8e7eeab8-8e32-4f14-8687-0378f4591b2e',
+          ])
+            tasks[id]!.title: list['/tasks/$id']!.single['Origin'],
+          for (final id in [
+            '22222222-2222-4222-8222-222222222222',
+            '33333333-3333-4333-8333-333333333333',
+            '11111111-1111-4111-8111-111111111111',
+          ])
+            id: list['/workflows/$id']!.single['Origin'],
+        },
+        {
+          'Review runtime output': 'Slack',
+          'Draft task review': 'MCP',
+          'E2E Test Task': 'Unknown',
+          '22222222-2222-4222-8222-222222222222': 'Web',
+          '33333333-3333-4333-8333-333333333333': 'GitHub',
+          '11111111-1111-4111-8111-111111111111': 'CLI',
+        },
+      );
+
+      // Scheduled runs only with background runs shown.
+      expect(list.values.expand((rows) => rows).map((row) => row['kind']), isNot(contains('Scheduled run')));
+      final background = _rows(await server.get('/runs?background=1'));
+      expect(
+        [
+          for (final MapEntry(key: href, value: rows) in background.entries)
+            for (final row in rows)
+              if (row['kind'] == 'Scheduled run') (row['title'], row['Status'], href),
+        ],
+        unorderedEquals([
+          ('daily-summary', 'Completed', '/scheduling'),
+          ('daily-summary', 'Completed', '/scheduling'),
+          ('test-job', 'Failed', '/scheduling'),
+        ]),
+      );
+
+      // Turns as tokens, and no reported cost.
+      final childTurns = [
+        for (final task in tasks.values.where((task) => task.workflowRunId == '22222222-2222-4222-8222-222222222222'))
+          ...(await TurnTraceService(backend).query(taskId: task.id)).traces,
+      ];
+      expect(childTurns, isNotEmpty);
+      int sum(int Function(TurnTrace turn) tokens) => childTurns.fold(0, (total, turn) => total + tokens(turn));
+      expect(
+        metrics['/workflows/22222222-2222-4222-8222-222222222222']!.single['Tokens (in / out / cache)'],
+        '${_compact(sum((t) => t.inputTokens))} / ${_compact(sum((t) => t.outputTokens))} / '
+        '${_compact(sum((t) => t.cacheReadTokens + t.cacheWriteTokens))}',
+      );
+      expect(metrics['/tasks/$_draftTaskId']!.single['Tokens (in / out / cache)'], 'n/a (no turns)');
+      final withTokens = metrics.values.expand((rows) => rows).where((row) {
+        return !row['Tokens (in / out / cache)']!.startsWith('n/a');
+      });
+      expect(withTokens.length, greaterThan(5));
+      expect(withTokens.map((row) => row['Est. USD']), everyElement('not reported'));
+      expect(RegExp(r'\$\s*\d').hasMatch(_text(metricsHtml)), isFalse, reason: 'no dollar value');
+
+      // The accepted standalone task's time runs from its seeded move to running to its acceptance.
+      const accepted = '35deacb6-7c33-47db-8dc6-4bf1a2a68dc8';
+      final firstRunning = (await TaskEventService(backend).firstRunningTimes([accepted]))[accepted]!;
+      final span = _runDuration(tasks[accepted]!.completedAt!.difference(firstRunning));
+      expect(metrics['/tasks/$accepted']!.single['Start → accepted'], span);
+      expect(list['/tasks/$accepted']!.single['Duration'], span);
+
+      // Open, approved and rejected proposals, linked to their proposer run.
+      final inbox = await server.get('/improvements');
+      expect(inbox, contains('>Needs review (1)</a>'));
+      final open = _cards(inbox);
+      expect(open.keys, ['proposal-7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a01']);
+      expect(_text(open.values.single), contains('Target AndThen skill andthen:plan'));
+      expect(open.values.single, contains('<summary class="chip chip--ref">3 runs</summary>'));
+      expect(open.values.single, contains('href="/workflows/$visualImprovementProposerRunId"'));
+      final resolved = await server.get('/improvements?tab=resolved');
+      expect(resolved, contains('>Resolved (2)</a>'));
+      final proposals = {
+        for (final proposal in await ImprovementProposalRepository(backend).listProposals()) proposal.id: proposal,
+      };
+      String resolvedOn(String id) => _shortDate(proposals[id]!.resolvedAt!, seededAt);
+      final resolvedCards = _cards(resolved).map((id, card) => MapEntry(id, _text(card)));
+      expect(resolvedCards.keys, [
+        'proposal-7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a02',
+        'proposal-7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a03',
+      ]);
+      expect(
+        resolvedCards['proposal-7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a02'],
+        allOf(
+          contains(' Approved '),
+          contains('Resolution PR #42 merged ${resolvedOn('7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a02')}'),
+        ),
+      );
+      expect(
+        resolvedCards['proposal-7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a03'],
+        allOf(
+          contains(' Rejected '),
+          contains('Resolution Patch draft dismissed ${resolvedOn('7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a03')}'),
+        ),
+      );
+      for (final page in [inbox, resolved]) {
+        expect(page, contains('<span class="t-metric">50%</span>'));
+        expect(page, contains('<span>1 approved ÷ 2 resolved</span>'));
+      }
+    });
+  });
+
+  test('seeding again leaves one copy of every kind', () async {
+    await withPostgresBackend((backend, namespace) async {
+      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
+      final temp = await Directory.systemTemp.createTemp('dartclaw-visual-copies-');
+      addTearDown(() => temp.delete(recursive: true));
+      final first = p.join(temp.path, 'first');
+      await _copyDirectory(dataDir, first);
+
+      await seedVisualProfile(backend: backend, dataDir: first, now: now);
+      final seeded = await _rowCounts(backend);
+      await seedVisualProfile(backend: backend, dataDir: first, now: now.add(const Duration(days: 1)));
+      final again = await _rowCounts(backend);
+      final fresh = p.join(temp.path, 'fresh');
+      await _copyDirectory(dataDir, fresh);
+      await seedVisualProfile(backend: backend, dataDir: fresh, now: now.add(const Duration(days: 2)));
+
+      expect(again, seeded, reason: 'second seed on the same data directory');
+      expect(await _rowCounts(backend), seeded, reason: 'third seed from a fresh copy of the profile data');
+      for (final table in ['review_feedback', 'prompt_job_runs', 'improvement_proposals', 'task_events', 'turns']) {
+        expect(seeded[table], greaterThan(0), reason: table);
+      }
+    });
+  });
+
+  test('runs list and metrics render within budget at 1,000 runs', () async {
+    final seededAt = DateTime.now();
+    final from = _day(seededAt, -20);
+    await _withSeededServer(
+      dataDir,
+      seededAt,
+      before: (backend) => writeSyntheticRuns(backend, count: 1000, from: from, to: seededAt),
+      (server) async {
+        final pages = {'/runs': 'runs-count', _customRange(from, seededAt): 'run-metrics-count'};
+        final p95 = <String, Duration>{};
+        for (final MapEntry(key: path, value: countClass) in pages.entries) {
+          final counted = RegExp('class="$countClass[^"]*"[^>]*>[^<]*?(\\d+) runs').firstMatch(await server.get(path));
+          expect(int.parse(counted![1]!), greaterThan(1000), reason: path);
+          await server.get(path);
+          final samples = <Duration>[];
+          for (var i = 0; i < 20; i++) {
+            final watch = Stopwatch()..start();
+            await server.get(path);
+            samples.add(watch.elapsed);
+          }
+          samples.sort();
+          p95[path] = samples[18];
+        }
+        final report = {for (final MapEntry(:key, :value) in p95.entries) key: '${value.inMilliseconds} ms'};
+        for (final value in p95.values) {
+          expect(value, lessThan(const Duration(milliseconds: 500)), reason: 'p95 $report');
+        }
+      },
+    );
+  });
 }
 
 Future<List<TurnTrace>> _turns(DatabaseBackend backend) async =>
@@ -674,4 +862,224 @@ Future<Map<String, Session>> _taskSessions(String dataDir) async {
     taskSessions[id] = session;
   }
   return taskSessions;
+}
+
+/// The rows of every table in the task store's schema identity, by table.
+Future<Map<String, int>> _rowCounts(DatabaseBackend backend) async => {
+  for (final table in SchemaIdentity.tasks.tables)
+    table.name: (await backend.query('SELECT COUNT(*)::integer AS n FROM ${table.name}')).single['n']! as int,
+};
+
+Future<void> _copyDirectory(String from, String to) async {
+  for (final entity in Directory(from).listSync(recursive: true)) {
+    if (entity is! File) continue;
+    final target = File(p.join(to, p.relative(entity.path, from: from)));
+    await target.parent.create(recursive: true);
+    await entity.copy(target.path);
+  }
+}
+
+/// `dartclaw serve` composed over a namespace seeded at [now] from a temporary copy of [profileData], showing the
+/// pages the `visual` profile shows. [before] writes more records after the seed and before the server starts.
+Future<void> _withSeededServer(
+  String profileData,
+  DateTime now,
+  Future<void> Function(_SeededServer server) body, {
+  Future<void> Function(DatabaseBackend backend)? before,
+}) => withPostgresBackend((backend, namespace) async {
+  await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
+  final temp = await Directory.systemTemp.createTemp('dartclaw-visual-render-');
+  // The inbox may ask GitHub about a pull request; nothing here may leave the machine.
+  final github = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  github.listen((request) async {
+    request.response.statusCode = HttpStatus.notFound;
+    await request.response.close();
+  });
+  DartclawRuntime? runtime;
+  try {
+    final dataDir = p.join(temp.path, 'data');
+    await _copyDirectory(profileData, dataDir);
+    await seedVisualProfile(backend: backend, dataDir: dataDir, now: now);
+    await before?.call(backend);
+    runtime = await _buildRuntime(
+      namespace,
+      dataDir: dataDir,
+      configPath: p.join(temp.path, 'dartclaw.yaml'),
+      // A path with no repository, so the project's background clone fails locally.
+      projectRemote: Uri.file(p.join(temp.path, 'no-such-remote.git')).toString(),
+      github: Uri.parse('http://127.0.0.1:${github.port}'),
+    );
+    await body(_SeededServer(backend, runtime));
+  } finally {
+    await runtime?.shutdown();
+    await github.close(force: true);
+    await temp.delete(recursive: true);
+  }
+});
+
+final class _SeededServer {
+  new(this.backend, this._runtime);
+
+  /// The test's own backend: shutting the runtime down closes the one it was given.
+  final DatabaseBackend backend;
+  final DartclawRuntime _runtime;
+
+  /// The page body at [path], read whole, after expecting 200.
+  Future<String> get(String path) async {
+    final response = await _runtime.server!.handler(
+      Request('GET', Uri.parse('http://localhost$path'), headers: const {'host': 'localhost'}),
+    );
+    final body = await response.readAsString();
+    expect(response.statusCode, 200, reason: '$path: $body');
+    return body;
+  }
+}
+
+const _injectedDsn = 'postgresql://runtime:VisualSeedSecretX9@injected.invalid/dartclaw';
+
+/// The `visual` profile's pages: its scheduled task job shows tasks, its two prompt jobs and `visual-demo` project
+/// are configured, with gateway auth `none` and no channels.
+Future<DartclawRuntime> _buildRuntime(
+  String namespace, {
+  required String dataDir,
+  required String configPath,
+  required String projectRemote,
+  required Uri github,
+}) async {
+  final uri = Uri.parse(Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!);
+  final dsn = uri.replace(queryParameters: {...uri.queryParameters, 'sslmode': 'disable'}).toString();
+  final backend = await PostgresBackend.open(dsn: dsn, poolSize: 3, namespace: namespace);
+  const credentials = CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')});
+  final config = DartclawConfig(
+    agent: const AgentConfig(provider: 'claude'),
+    credentials: credentials,
+    providers: ProvidersConfig(
+      entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 0)},
+    ),
+    gateway: const GatewayConfig(authMode: 'none'),
+    database: const DatabaseConfig(url: _injectedDsn, urlEnvVars: ['DARTCLAW_TEST_POSTGRES_URL'], poolSize: 3),
+    server: ServerConfig(dataDir: dataDir, claudeExecutable: Platform.resolvedExecutable),
+    scheduling: const SchedulingConfig(
+      heartbeatEnabled: false,
+      jobs: [
+        {
+          'name': 'daily-summary',
+          'schedule': '0 9 * * *',
+          'prompt': "Summarize yesterday's key events and tasks.",
+          'delivery': 'announce',
+        },
+        {'name': 'test-job', 'schedule': '0 9 * * *', 'type': 'prompt', 'delivery': 'announce', 'prompt': 'Daily test'},
+      ],
+      taskDefinitions: [
+        ScheduledTaskDefinition(
+          id: 'visual-review-seed',
+          cronExpression: '0 9 * * 1-5',
+          title: 'Visual review seed task',
+          description: 'Keep the task system visible for visual validation.',
+          autoStart: false,
+        ),
+      ],
+    ),
+    projects: ProjectConfig(
+      definitions: {'visual-demo': ProjectDefinition(id: 'visual-demo', remote: projectRemote)},
+    ),
+  );
+  File(configPath).writeAsStringSync('# visual seed render probe\n');
+  return DartclawRuntime.build(
+    config,
+    dataDir: dataDir,
+    port: 0,
+    harnessFactory: HarnessFactory()..register('claude', (_) => FakeAgentHarness()),
+    taskBackendFactory: (_) async => backend,
+    stderrLine: (_) {},
+    exitFn: (code) => throw StateError('Unexpected serve exit($code)'),
+    resolvedConfigPath: configPath,
+    messageRedactor: MessageRedactor(),
+    resolvedAssets: const ResolvedAssets.embedded(),
+    postgresInterlockFactory: () => PostgresInterlock(key: 1000000 + Random.secure().nextInt(1000000000)),
+    runWorkflowSkillsBootstrap: false,
+    providerAuthPreflight: FakeProviderAuthPreflight(),
+    prCreator: PrCreator(credentials: credentials, apiBaseUri: github),
+  );
+}
+
+DateTime _day(DateTime at, int offset) => DateTime(at.year, at.month, at.day + offset);
+
+String _isoDay(DateTime day) =>
+    '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
+
+/// The metrics page over whole local days from [from] to [to], as story pages request a custom range.
+String _customRange(DateTime from, DateTime to) => '/runs/metrics?range=custom&from=${_isoDay(from)}&to=${_isoDay(to)}';
+
+/// The body rows of a runs or metrics table, keyed by their title link: each row's `kind` chip, `title` and cell
+/// texts by `data-label`.
+Map<String, List<Map<String, String>>> _rows(String html) {
+  final rows = <String, List<Map<String, String>>>{};
+  final body = RegExp(r'<tbody>([\s\S]*?)</tbody>').firstMatch(html)![1]!;
+  for (final row in RegExp(r'<tr\b[^>]*>([\s\S]*?)</tr>').allMatches(body)) {
+    final markup = row[1]!;
+    final title = RegExp(r'class="runs-title" href="([^"]*)"[^>]*>([^<]*)<').firstMatch(markup);
+    if (title == null) continue;
+    rows.putIfAbsent(_unescape(title[1]!), () => []).add({
+      'kind': RegExp(r'runs-kind">\s*<span class="chip">([^<]*)<').firstMatch(markup)![1]!,
+      'title': _unescape(title[2]!),
+      for (final cell in RegExp(r'<td\b[^>]*data-label="([^"]*)"[^>]*>([\s\S]*?)</td>').allMatches(markup))
+        _unescape(cell[1]!): _text(cell[2]!),
+    });
+  }
+  return rows;
+}
+
+/// A task detail timeline's entries as (label, detail).
+List<(String, String?)> _timeline(String html) => [
+  for (final event in RegExp(
+    r'<div class="tl-event-label">([\s\S]*?)</div>\s*(?:<div class="tl-event-detail">([\s\S]*?)</div>)?',
+  ).allMatches(html))
+    (_text(event[1]!), event[2] == null ? null : _text(event[2]!)),
+];
+
+/// The inbox's proposal cards, markup by DOM id, in page order.
+Map<String, String> _cards(String html) => {
+  for (final card in RegExp(
+    r'<article class="card improvements-proposal" id="([^"]*)">([\s\S]*?)</article>',
+  ).allMatches(html))
+    card[1]!: card[2]!,
+};
+
+String _text(String markup) =>
+    _unescape(markup.replaceAll(RegExp(r'<[^>]+>'), ' ')).replaceAll(RegExp(r'\s+'), ' ').trim();
+
+String _unescape(String text) => text
+    .replaceAll('&#39;', "'")
+    .replaceAll('&#x27;', "'")
+    .replaceAll('&quot;', '"')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&middot;', '·')
+    .replaceAll('&rarr;', '→')
+    .replaceAll('&divide;', '÷')
+    .replaceAll('&amp;', '&');
+
+/// A token count as the metrics page writes it: `5.6K`, `1.2M`.
+String _compact(int n) => n >= 1000000
+    ? '${(n / 1000000).toStringAsFixed(1)}M'
+    : n >= 1000
+    ? '${(n / 1000).toStringAsFixed(1)}K'
+    : '$n';
+
+/// A span as both run pages write it: `1h 5m`, `14m`, `2m 30s`, `45s`.
+String _runDuration(Duration span) {
+  final (hours, minutes, seconds) = (span.inHours, span.inMinutes % 60, span.inSeconds % 60);
+  if (hours > 0) return '${hours}h ${minutes}m';
+  if (minutes > 0) return seconds == 0 ? '${minutes}m' : '${minutes}m ${seconds}s';
+  return '${seconds}s';
+}
+
+const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/// A date as the inbox writes it: `24 Nov`, with the year only outside [now]'s.
+String _shortDate(DateTime at, DateTime now) {
+  final local = at.toLocal();
+  final day = '${local.day} ${_months[local.month - 1]}';
+  return local.year == now.year ? day : '$day ${local.year}';
 }

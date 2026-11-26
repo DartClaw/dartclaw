@@ -37,6 +37,7 @@ typedef SidebarData = ({
 ///   any other group under Extensions
 /// - [waitingCount]: the Work group's Waiting on you count
 /// - [waitingActive]: marks Waiting on you, rather than Runs, as the current entry
+/// - [navOnly]: omits the conversation list and its controls, for a rail rendered without the session store
 ///
 /// All session links carry HTMX SPA navigation attributes for partial page swap.
 /// All dynamic values are auto-escaped by Trellis (`tl:text`, `tl:attr`).
@@ -53,6 +54,7 @@ String sidebarTemplate({
   String? activeSessionId,
   List<NavItem> navItems = const [],
   bool waitingActive = false,
+  bool navOnly = false,
   String appName = 'DartClaw',
 }) {
   final resolvedMainSession = sidebarData?.main ?? mainSession;
@@ -151,6 +153,7 @@ String sidebarTemplate({
       ),
       'tasksEnabledAttr': resolvedTasksEnabled ? 'true' : null,
       'providerBadgeAttr': providersAreUniform ? 'hidden' : null,
+      'navOnly': navOnly,
       'showChannels': resolvedShowChannels,
       'noChannels': resolvedDmChannels.isEmpty && resolvedGroupChannels.isEmpty,
       'noDmChannels': resolvedDmChannels.isEmpty,
@@ -203,9 +206,16 @@ String buildSidebar({
   required SidebarData sidebarData,
   required List<NavItem> navItems,
   bool waitingActive = false,
+  bool navOnly = false,
   String appName = 'DartClaw',
 }) {
-  return sidebarTemplate(sidebarData: sidebarData, navItems: navItems, waitingActive: waitingActive, appName: appName);
+  return sidebarTemplate(
+    sidebarData: sidebarData,
+    navItems: navItems,
+    waitingActive: waitingActive,
+    navOnly: navOnly,
+    appName: appName,
+  );
 }
 
 /// The rail's Work group, or an empty string when no `work` page is registered.

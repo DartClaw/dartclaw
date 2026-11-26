@@ -471,9 +471,10 @@
         "S11",
         "S12"
       ],
-      "status": "in-progress",
+      "status": "done",
       "fis": "s13-seeded-factory-data-and-screen-proof.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08"],
+      "verified": {"at": "2026-11-26T19:46Z", "summary": "bash dev/tools/postgres_contract.sh -> exit=0, +102/+68/+21/+6/+4/+5: All tests passed!; mise check -> exit=0, PASS summary: 18/18 checks passed, +31: All tests passed!"},
       "scope": "Closes FR9 and the screens' proof on the `visual` profile. The seed's live test asserts that every seeded kind renders on its page: feedback rounds, origins across four surfaces, prompt-job runs with one failed, turns with tokens, and open, approved and rejected proposals. Seeding a database that already holds the seed leaves one copy of every kind. The four screens (runs list, metrics, Work navigation, improvement inbox) are captured at desktop and mobile viewports and checked against their wireframes and the design system, the UI smoke test passes, and the runs list and metrics page render within 500 ms at p95 with the seed plus 1,000 synthetic runs. Impact – schema: none; packages: `apps/dartclaw_cli` (seed tool and its live test), `dev/testing` (visual profile, smoke test); docs: `dev/testing/README.md`, the visual validation guideline if a capture step changes, wireframe deviations, CHANGELOG only if user-visible.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.29/prd.md#fr9-seeded-factory-data",

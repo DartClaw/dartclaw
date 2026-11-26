@@ -214,6 +214,20 @@ void main() {
     expect(body, contains('href="/"'));
   });
 
+  test('the 404 rail carries no chat list, so it neither claims no chats nor starts the inbox refresh', () async {
+    await sessions.createSession();
+
+    final response = await server.handler(Request('GET', Uri.parse('http://localhost/nonexistent-page')));
+    final body = await response.readAsString();
+
+    expect(response.statusCode, 404);
+    expect(body, contains('id="sidebar"'));
+    // The shell controller runs the inbox refresh for any rail with a chat list;
+    // one rendered without rows would refetch this 404 and fail.
+    expect(body, isNot(matches(RegExp(r'<[^>!]*\sdata-inbox-list[\s=>]'))));
+    expect(body, isNot(contains('No chats yet')));
+  });
+
   test('session reset reaches the reset service the server was composed with', () async {
     final resetServer = composeServer(
       core: ServerCoreDeps(

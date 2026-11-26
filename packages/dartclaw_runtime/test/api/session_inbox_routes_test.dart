@@ -67,6 +67,37 @@ void main() {
     );
   });
 
+  // Every chat load reposts its visible boundary, so a boundary that is already
+  // recorded must not answer as a conflict; a stale revision still must.
+  test('read endpoint answers a recorded boundary as done and refuses a stale revision', () async {
+    final fixture = await InboxTestFixture.create(count: 1);
+    addTearDown(fixture.dispose);
+    final id = fixture.sessionIds.single;
+    final message = await fixture.messages.insertMessage(sessionId: id, role: 'assistant', content: 'Done');
+    final router = Router();
+    registerSessionInboxRoutes(router, inbox: fixture.inbox);
+    final api = ApiRouteTestClient((request) => router.call(withAdminAuthContext(request)));
+    Map<String, Object> read(int revision) => {
+      'conversation_revision': revision,
+      'visible_message_id': message.id,
+      'foreground': true,
+    };
+
+    final initial = (await fixture.sessions.getConversationState(id)).revision;
+    final advanced = await api.expectJsonObject('POST', '/api/inbox/$id/read', json: read(initial));
+    expect(advanced['code'], 'READ_ADVANCED');
+    final revision = advanced['conversation_revision'] as int;
+
+    final repeated = await api.expectJsonObject('POST', '/api/inbox/$id/read', json: read(revision));
+    expect(repeated, containsPair('code', 'ALREADY_READ'));
+    expect(repeated, containsPair('accepted', false));
+    expect(repeated, containsPair('conversation_revision', revision));
+    expect((await fixture.sessions.getConversationState(id)).revision, revision);
+
+    final stale = await api.expectJsonObject('POST', '/api/inbox/$id/read', json: read(initial), status: 409);
+    expect(stale, containsPair('code', 'STALE_CONVERSATION_REVISION'));
+  });
+
   // The shell rebuilds the topbar crumb from this row, so it must carry the
   // model's name as the composer shows it, not the raw id.
   test('an inbox row names its model by the catalogue label', () async {

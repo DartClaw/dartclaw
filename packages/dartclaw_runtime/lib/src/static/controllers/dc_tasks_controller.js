@@ -99,6 +99,7 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
           if (shouldRefreshTaskContent(data.taskId)) {
             refreshTasksPageContent();
           }
+          refreshRunsPageContent();
           return;
         }
 
@@ -106,6 +107,10 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
           updateRunningWorkflowsSection(data.activeWorkflows || []);
           if (data.notification && typeof workflowPage().incrementNotification === 'function') {
             workflowPage().incrementNotification();
+          }
+          // Only a run status change carries runId; step-progress frames leave the list as it is.
+          if (data.runId) {
+            refreshRunsPageContent();
           }
           return;
         }
@@ -529,17 +534,28 @@ import { updateRunningTasksSection, updateRunningWorkflowsSection } from './side
     }
   }
 
-  async function refreshTasksPageContent() {
+  function refreshTasksPageContent() {
+    return refreshPageContent('tasks-content');
+  }
+
+  function refreshRunsPageContent() {
+    if (!document.getElementById('runs-content')) return Promise.resolve();
+    return refreshPageContent('runs-content');
+  }
+
+  // Re-fetches the current URL and replaces the element with [contentId]. HX-Target names it, so a page that
+  // serves that element as a fragment can answer with it alone.
+  async function refreshPageContent(contentId) {
     try {
       const response = await fetch(window.location.pathname + window.location.search, {
-        headers: { 'HX-Request': 'true' },
+        headers: { 'HX-Request': 'true', 'HX-Target': `#${contentId}` },
       });
       if (!response.ok) return;
 
       const html = await response.text();
       const parsed = new DOMParser().parseFromString(html, 'text/html');
-      const nextContent = parsed.getElementById('tasks-content');
-      const currentContent = document.getElementById('tasks-content');
+      const nextContent = parsed.getElementById(contentId);
+      const currentContent = document.getElementById(contentId);
       if (!nextContent || !currentContent) return;
 
       currentContent.replaceWith(nextContent);

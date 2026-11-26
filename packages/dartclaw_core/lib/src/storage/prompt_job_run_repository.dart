@@ -80,6 +80,28 @@ class PromptJobRunRepository {
 
   /// Lists records matching [filter], newest first (`startedAt`, then `id`, descending); [limit] is capped at 500.
   Future<List<PromptJobRun>> list(PromptJobRunFilter filter, {int limit = 50, int offset = 0}) async {
+    final where = _where(filter);
+    final rows = await _backend.query(
+      '''
+      SELECT $_columns
+      FROM prompt_job_runs
+      ${where.clause}
+      ORDER BY started_at DESC, id DESC
+      LIMIT ? OFFSET ?
+      ''',
+      [...where.params, limit > _maxLimit ? _maxLimit : limit, offset],
+    );
+    return rows.map(_fromRow).toList(growable: false);
+  }
+
+  /// The number of records matching [filter]: what [list] would return without a limit.
+  Future<int> count(PromptJobRunFilter filter) async {
+    final where = _where(filter);
+    final rows = await _backend.query('SELECT COUNT(*) AS cnt FROM prompt_job_runs ${where.clause}', where.params);
+    return (rows.single['cnt'] as num).toInt();
+  }
+
+  ({String clause, List<Object?> params}) _where(PromptJobRunFilter filter) {
     final where = <String>[];
     final params = <Object?>[];
     if (filter.jobId case final jobId?) {
@@ -98,17 +120,7 @@ class PromptJobRunRepository {
       where.add('started_at <= ?');
       params.add(storedUtcTime(until));
     }
-    final rows = await _backend.query(
-      '''
-      SELECT $_columns
-      FROM prompt_job_runs
-      ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'}
-      ORDER BY started_at DESC, id DESC
-      LIMIT ? OFFSET ?
-      ''',
-      [...params, limit > _maxLimit ? _maxLimit : limit, offset],
-    );
-    return rows.map(_fromRow).toList(growable: false);
+    return (clause: where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}', params: params);
   }
 
   PromptJobRun _fromRow(Map<String, Object?> row) => PromptJobRun(

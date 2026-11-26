@@ -22,6 +22,7 @@ import 'pages/knowledge_hub_page.dart';
 import 'pages/kg_timeline_page.dart';
 import 'pages/memory_page.dart';
 import 'pages/projects_page.dart';
+import 'pages/runs_page.dart';
 import 'pages/scheduling_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/tasks_page.dart';
@@ -61,6 +62,7 @@ void registerSystemDashboardPages(
   bool showTasks = true,
   bool showWorkflows = false,
   ProjectService? projectService,
+  PromptJobRunRepository? promptJobRuns,
 }) {
   if (showHealth) {
     registry.register(
@@ -140,5 +142,8 @@ void registerSystemDashboardPages(
   }
   if (showWorkflows) {
     registry.register(WorkflowsPage());
+  }
+  if (showTasks || showWorkflows) {
+    registry.register(RunsPage(promptJobRuns: promptJobRuns, showTasks: showTasks));
   }
 }

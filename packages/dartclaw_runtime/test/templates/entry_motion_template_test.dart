@@ -16,6 +16,7 @@ const _entryMotionTemplates = {
   'knowledge_hub.html',
   'memory_dashboard.html',
   'projects.html',
+  'runs.html',
   'scheduling.html',
   'session_info.html',
   'settings.html',

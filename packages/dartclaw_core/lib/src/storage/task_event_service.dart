@@ -98,6 +98,34 @@ class TaskEventService {
     }
   }
 
+  /// For each of [taskIds], the time of its earliest `statusChanged` event to `running`; a task that never ran has no
+  /// entry.
+  ///
+  /// This is a task's start on the duration clock, which `Task.startedAt` is not: that resets on every push-back round.
+  /// One read for the whole set.
+  Future<Map<String, DateTime>> firstRunningTimes(Iterable<String> taskIds) async {
+    final ids = taskIds.toSet();
+    if (ids.isEmpty) return const {};
+    final fileStore = _fileStore;
+    final List<TaskEvent> statusEvents;
+    if (fileStore != null) {
+      statusEvents = await fileStore.read(
+        (state) => (state['events'] as Map<String, dynamic>).values
+            .map((row) => TaskEvent.fromJson(Map<String, dynamic>.from(row as Map)))
+            .where((event) => event.kind == TaskEventKind.statusChanged && ids.contains(event.taskId))
+            .toList(),
+      );
+    } else {
+      final rows = await _backend!.query(
+        'SELECT id, task_id, timestamp, kind, details FROM task_events '
+        'WHERE kind = ? AND task_id IN (${List.filled(ids.length, '?').join(', ')})',
+        [TaskEventKind.statusChanged.name, ...ids],
+      );
+      statusEvents = rows.map(_eventFromRow).toList();
+    }
+    return _earliestRunningTimes(statusEvents);
+  }
+
   ({String whereClause, List<Object?> params}) _taskFilter(String taskId, TaskEventKind? kind) {
     final where = ['task_id = ?'];
     final params = <Object?>[taskId];
@@ -126,4 +154,14 @@ class TaskEventService {
       details: details,
     );
   }
+}
+
+Map<String, DateTime> _earliestRunningTimes(Iterable<TaskEvent> statusEvents) {
+  final earliest = <String, DateTime>{};
+  for (final event in statusEvents) {
+    if (event.details['newStatus'] != 'running') continue;
+    final current = earliest[event.taskId];
+    if (current == null || event.timestamp.isBefore(current)) earliest[event.taskId] = event.timestamp;
+  }
+  return earliest;
 }

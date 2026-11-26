@@ -262,9 +262,10 @@
         "S04",
         "S05"
       ],
-      "status": "in-progress",
+      "status": "done",
       "fis": "s06-runs-list.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08", "TI09"],
+      "verified": {"at": "2026-11-26T15:12Z", "summary": "dart test test/runs test/web/pages/runs_page_test.dart test/web/system_pages_test.dart test/static/runs_refresh_controller_test.dart -> exit=0, All tests passed!"},
       "scope": "One page lists tasks, workflow runs and scheduled prompt-job runs together: kind, title, status, origin badge, starter, start time and duration, each row linking to its existing detail page. A task's duration follows FR2's clock, from its first move to running to its terminal time; the start column and the sort use its creation time. Rows waiting on the operator (a task in review, a run awaiting approval) sort first. Status filters cover running, waiting on you, failed and completed; a \"show background runs\" toggle, off by default, adds workflow child tasks and prompt-job runs, and waiting rows show whatever the toggle says. The list pages on the server, refreshes on the existing task and workflow status events, and has an empty state and a no-match state. Origin badges read Slack, Google Chat, WhatsApp, Signal, Web, Schedule, MCP, CLI, API, GitHub or Unknown. The page offers New task, where tasks are shown, and a link to the Workflows page for starting a workflow. Built to the wireframe and the design system. Impact – schema: none; packages: `dartclaw_runtime` (page, template, list query over the three record kinds), `dartclaw_core` (the first-running read on the task event service, a count on the prompt-job repository); docs: the web UI architecture doc, wireframe deviations if any, CHANGELOG.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.29/prd.md#fr6-one-runs-list",

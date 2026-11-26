@@ -121,6 +121,7 @@ class ServerTaskDeps {
   final String? baseRef;
   final TurnTraceService? traceService;
   final ReviewFeedbackRepository? reviewFeedbackRepository;
+  final PromptJobRunRepository? promptJobRuns;
   final TaskEventService? taskEventService;
   final TaskEventRecorder? taskEventRecorder;
   final TaskProgressTracker? progressTracker;
@@ -143,6 +144,7 @@ class ServerTaskDeps {
     this.baseRef,
     this.traceService,
     this.reviewFeedbackRepository,
+    this.promptJobRuns,
     TaskEventService? taskEventService,
     TaskEventRecorder? taskEventRecorder,
     TaskProgressTracker? progressTracker,
@@ -276,6 +278,7 @@ void registerServerSystemPages(
   required ConfigWriter? configWriter,
   required WorkflowService? workflowService,
   required ProjectService? projectService,
+  required PromptJobRunRepository? promptJobRuns,
   required DartclawConfig? config,
   required SidebarFeatureVisibility visibility,
 }) {
@@ -319,6 +322,7 @@ void registerServerSystemPages(
     showTasks: visibility.showTasks,
     showWorkflows: workflowService != null,
     projectService: projectService,
+    promptJobRuns: promptJobRuns,
   );
 }
 

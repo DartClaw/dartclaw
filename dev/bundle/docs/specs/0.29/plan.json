@@ -170,7 +170,7 @@
       "dependsOn": [
         "S01"
       ],
-      "status": "pending",
+      "status": "in-progress",
       "fis": "s02-task-review-resolvers-and-agent-read-tool.md",
       "completedTaskIds": [],
       "scope": "Every remaining task-review path writes its feedback row with the resolver it had: the CLI and HTTP API are told apart from the web UI by surface, a channel review keeps the sender id that is dropped today, an MCP `task_review` call records an `agent` or `mcp` resolver, and automatic resolutions (`auto-accept` review mode, which every workflow child task has, and a completion action that accepts) record `system`. A channel sender is `admin` only when listed in a non-empty `governance.admin_senders`, otherwise `channel`. Agents get an MCP tool that returns feedback rows with the same filters as the CLI. Impact – schema: none; packages: `dartclaw_runtime` (task review service, task executor, MCP tools, API and channel review paths), `dartclaw_kernel` only if the tool needs a canonical tool entry; docs: the task and MCP architecture docs, the user guide's MCP tool list, CHANGELOG.",
@@ -236,7 +236,7 @@
       "dependsOn": [
         "S01"
       ],
-      "status": "pending",
+      "status": "in-progress",
       "fis": "s05-prompt-job-run-record.md",
       "completedTaskIds": [],
       "scope": "Each fire of a scheduled prompt job persists one run record with job id, start, end, status, session, error and token totals, so that a failed fire is still visible after a restart. The record sits beside the `usage.jsonl` `cron:<id>` entries, which stay as they are. Seeds prompt-job run records, one of them failed, on `visual`. Impact – schema: new prompt-job run table inside the admitted transition; packages: `dartclaw_core` (table, repository, contract group), `dartclaw_runtime` (schedule service), `apps/dartclaw_cli` (seed tool); docs: the scheduling architecture doc and user guide page, CHANGELOG.",

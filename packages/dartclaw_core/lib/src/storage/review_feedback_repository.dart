@@ -1,6 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DatabaseBackend;
 
 import '../task/review_feedback.dart';
+import 'stored_time.dart';
 
 /// Filters a feedback listing; every set field must match, and [since] and [until] are inclusive.
 final class ReviewFeedbackFilter {
@@ -74,7 +75,7 @@ class ReviewFeedbackRepository {
         feedback.resolver.id,
         feedback.resolver.displayName,
         feedback.resolver.surface,
-        _storedTime(feedback.createdAt),
+        storedUtcTime(feedback.createdAt),
       ],
     );
   }
@@ -97,11 +98,11 @@ class ReviewFeedbackRepository {
     match('resolver_kind', filter.resolverKind?.name);
     if (filter.since case final since?) {
       where.add('created_at >= ?');
-      params.add(_storedTime(since));
+      params.add(storedUtcTime(since));
     }
     if (filter.until case final until?) {
       where.add('created_at <= ?');
-      params.add(_storedTime(until));
+      params.add(storedUtcTime(until));
     }
     final rows = await _backend.query(
       '''
@@ -138,13 +139,4 @@ class ReviewFeedbackRepository {
     ),
     createdAt: DateTime.parse(row['created_at'] as String),
   );
-}
-
-/// UTC ISO-8601 with a fixed six-digit fraction, so text order is time order.
-///
-/// `DateTime.toIso8601String` drops the microseconds when they are zero, which would sort `.123Z` after `.123456Z`.
-String _storedTime(DateTime time) {
-  final utc = time.toUtc();
-  final fraction = (utc.millisecond * 1000 + utc.microsecond).toString().padLeft(6, '0');
-  return '${utc.toIso8601String().substring(0, 19)}.${fraction}Z';
 }

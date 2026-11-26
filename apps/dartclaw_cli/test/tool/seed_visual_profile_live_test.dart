@@ -74,6 +74,30 @@ void main() {
         ],
       );
       expect(pushBackRows.single.createdAt, pushBackEvents[3].timestamp.toUtc());
+      final promptJobRuns = await PromptJobRunRepository(backend).list(const PromptJobRunFilter());
+      expect(
+        [
+          for (final run in promptJobRuns)
+            (run.jobId, run.status, run.error, run.inputTokens > 0, run.sessionId != null, run.endedAt != null),
+        ],
+        [
+          (
+            'test-job',
+            PromptJobRunStatus.failed,
+            'ScheduleTurnFailureException: Turn failed: provider overloaded, '
+                'retry later',
+            true,
+            true,
+            true,
+          ),
+          ('daily-summary', PromptJobRunStatus.completed, null, true, true, true),
+          ('daily-summary', PromptJobRunStatus.completed, null, true, true, true),
+        ],
+      );
+      for (final run in promptJobRuns) {
+        expect(run.startedAt.isBefore(run.endedAt!), isTrue, reason: run.id);
+        expect(run.endedAt!.isAfter(now), isFalse, reason: run.id);
+      }
       expect(
         runs.map((run) => run.status),
         unorderedEquals([WorkflowRunStatus.completed, WorkflowRunStatus.failed, WorkflowRunStatus.awaitingApproval]),
@@ -229,6 +253,10 @@ void main() {
         (await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter())).map((row) => row.toJson()),
         pushBackRows.map((row) => row.toJson()),
       );
+      expect(
+        (await PromptJobRunRepository(backend).list(const PromptJobRunFilter())).map(_promptJobRunFields),
+        promptJobRuns.map(_promptJobRunFields),
+      );
       expect((await runRepository.list()).map((run) => run.toJson()), unorderedEquals(runs.map((run) => run.toJson())));
       for (final entry in artifactsByTask.entries) {
         expect(
@@ -294,15 +322,16 @@ void main() {
     });
   });
 
-  test('a database seeded and shaped by 0.28.1 gains the push-back round once', () async {
+  test('a database seeded and shaped by 0.28.1 gains the push-back round and prompt-job runs once', () async {
     await withPostgresBackend((backend, namespace) async {
       await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
       await seedVisualProfile(backend: backend, dataDir: dataDir, now: now);
-      // Back to what 0.28.1 left: its fixtures, no push-back round, no review_feedback table.
+      // Back to what 0.28.1 left: its fixtures, no push-back round, no review_feedback or prompt_job_runs table.
       await backend.execute('DELETE FROM task_events WHERE task_id = ?', [_pushBackTaskId]);
       await backend.execute('DELETE FROM tasks WHERE id = ?', [_pushBackTaskId]);
       await backend.execute('DELETE FROM agent_executions WHERE id = ?', [_pushBackTaskId]);
       await backend.execute('DROP TABLE review_feedback');
+      await backend.execute('DROP TABLE prompt_job_runs');
       final released = await DatabaseTaskRepository(backend).list();
       expect(released, hasLength(8));
 
@@ -320,6 +349,13 @@ void main() {
         expect(await TaskEventService(backend).listForTask(_pushBackTaskId), hasLength(6), reason: 'seeding $seeding');
         final rows = await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter());
         expect(rows.map((row) => row.taskId), [_pushBackTaskId], reason: 'seeding $seeding');
+        final promptJobRuns = await PromptJobRunRepository(backend).list(const PromptJobRunFilter());
+        expect(promptJobRuns.map((run) => run.jobId), [
+          'test-job',
+          'daily-summary',
+          'daily-summary',
+        ], reason: 'seeding $seeding');
+        expect(promptJobRuns.map((run) => run.id).toSet(), hasLength(3), reason: 'seeding $seeding');
       }
     });
   });
@@ -342,6 +378,20 @@ void main() {
     });
   });
 }
+
+Object _promptJobRunFields(PromptJobRun run) => (
+  run.id,
+  run.jobId,
+  run.startedAt,
+  run.endedAt,
+  run.status,
+  run.sessionId,
+  run.error,
+  run.inputTokens,
+  run.outputTokens,
+  run.cacheReadTokens,
+  run.cacheWriteTokens,
+);
 
 Future<Map<String, Session>> _taskSessions(String dataDir) async {
   final taskSessions = <String, Session>{};

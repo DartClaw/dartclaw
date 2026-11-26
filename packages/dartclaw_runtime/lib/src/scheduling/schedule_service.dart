@@ -5,6 +5,7 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:crypto/crypto.dart';
 import 'package:logging/logging.dart';
+import 'package:uuid/uuid.dart';
 
 import '../api/sse_broadcast.dart';
 import 'delivery.dart';
@@ -72,6 +73,7 @@ class ScheduleService {
   final Timer Function(Duration duration, void Function() callback) _timerFactory;
   final DateTime Function() _now;
   final Future<void> Function(String jobId)? _onOneTimeComplete;
+  final PromptJobRunRepository? _runRecords;
 
   final Map<String, Timer> _timers = {};
   final Set<String> _running = {};
@@ -90,6 +92,7 @@ class ScheduleService {
     Timer Function(Duration duration, void Function() callback)? timerFactory,
     DateTime Function()? now,
     Future<void> Function(String jobId)? onOneTimeComplete,
+    PromptJobRunRepository? runRecords,
   }) : _turns = turns,
        _sessions = sessions,
        _jobs = _withoutShadowedBuiltIns(jobs),
@@ -99,7 +102,8 @@ class ScheduleService {
        _workerPolicy = workerPolicy,
        _timerFactory = timerFactory ?? Timer.new,
        _now = now ?? DateTime.now,
-       _onOneTimeComplete = onOneTimeComplete;
+       _onOneTimeComplete = onOneTimeComplete,
+       _runRecords = runRecords;
 
   /// Drops any config-declared job whose id a built-in already owns.
   ///
@@ -438,13 +442,16 @@ class ScheduleService {
 
   Future<void> _executeWithRetry(ScheduledJob job) async {
     final maxAttempts = job.retryAttempts + 1;
+    final runRecords = _runRecords;
+    final record = runRecords == null ? null : _FireRecord(job.id, runRecords, _now);
     Object? lastError;
 
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        final result = await _runJobTurn(job);
+        final result = await _runJobTurn(job, record);
         if (result == null) {
           _log.fine('Job "${job.id}": nothing to run this fire — skipping');
+          await record?.finish(lastError);
           return;
         }
         // Callback jobs report on durable state the operator has to audit later,
@@ -455,6 +462,7 @@ class ScheduleService {
         if (job.onExecute != null) _log.info('Job "${job.id}": result\n$result');
         await _delivery.deliver(mode: job.deliveryMode, jobId: job.id, result: result, webhookUrl: job.webhookUrl);
         _log.info('Job "${job.id}": completed (attempt $attempt/$maxAttempts)');
+        await record?.finish(null);
         return;
       } catch (e) {
         lastError = e;
@@ -466,6 +474,7 @@ class ScheduleService {
       }
     }
 
+    await record?.finish(lastError);
     // All attempts exhausted — fire alert event if EventBus is wired.
     _eventBus?.fire(
       ScheduledJobFailedEvent(
@@ -477,7 +486,8 @@ class ScheduleService {
     );
   }
 
-  Future<String?> _runJobTurn(ScheduledJob job) async {
+  /// Runs one attempt; [record] is the fire's run record, present only for a prompt job with a run-record store.
+  Future<String?> _runJobTurn(ScheduledJob job, _FireRecord? record) async {
     // Built-in callback jobs run directly — no agent turn needed.
     if (job.onExecute != null) {
       await _sessions.getOrCreateByKey(
@@ -495,6 +505,7 @@ class ScheduleService {
       if (resolved == null) return null;
       prompt = resolved;
     }
+    await record?.begin();
 
     final sessionJobId = _sessionJobId(job);
     final sessionKey = job.perFireSession
@@ -510,6 +521,7 @@ class ScheduleService {
       executionMode: _workerProviderId == null ? null : _workerPolicy?.mode,
       workspace: job.workspace,
     );
+    record?.sessionId = session.id;
 
     Future<void> Function()? release;
     if (job.composePrompt case final compose?) {
@@ -533,6 +545,7 @@ class ScheduleService {
         provenance: TurnProvenance.cron(jobId: job.id),
       );
       final outcome = await _turns.waitForOutcome(session.id, turnId);
+      record?.addTokens(outcome);
 
       if (outcome.status == TurnStatus.failed) {
         throw ScheduleTurnFailureException('Turn failed: ${outcome.errorMessage ?? "unknown error"}');
@@ -569,4 +582,71 @@ String _sessionJobId(ScheduledJob job) {
   if (workspace == null) return job.id;
   final binding = '${workspace.storagePrincipal}\u0000${workspace.directory}';
   return '${job.id}:workspace-${sha256.convert(utf8.encode(binding))}';
+}
+
+/// One prompt-job fire's run record, carried across its attempts.
+///
+/// A write that throws is logged and dropped: bookkeeping never changes how the fire runs, is delivered or alerts.
+final class _FireRecord {
+  new(this._jobId, this._repository, this._now);
+
+  final String _jobId;
+  final PromptJobRunRepository _repository;
+  final DateTime Function() _now;
+  PromptJobRun? _started;
+  String? sessionId;
+  var _inputTokens = 0;
+  var _outputTokens = 0;
+  var _cacheReadTokens = 0;
+  var _cacheWriteTokens = 0;
+
+  /// Stores the `running` record the first time an attempt has a prompt to run.
+  Future<void> begin() async {
+    if (_started != null) return;
+    final run = _started = PromptJobRun(
+      id: const Uuid().v4(),
+      jobId: _jobId,
+      startedAt: _now(),
+      status: PromptJobRunStatus.running,
+    );
+    try {
+      await _repository.insert(run);
+    } on Object catch (error) {
+      _started = null;
+      _log.warning('Job "$_jobId": could not store its run record: $error');
+    }
+  }
+
+  void addTokens(TurnOutcome outcome) {
+    _inputTokens += outcome.inputTokens;
+    _outputTokens += outcome.outputTokens;
+    _cacheReadTokens += outcome.cacheReadTokens;
+    _cacheWriteTokens += outcome.cacheWriteTokens;
+  }
+
+  /// Ends a begun record: `completed` without [lastError], `failed` with it.
+  Future<void> finish(Object? lastError) async {
+    final started = _started;
+    if (started == null) return;
+    _started = null;
+    try {
+      await _repository.finish(
+        PromptJobRun(
+          id: started.id,
+          jobId: _jobId,
+          startedAt: started.startedAt,
+          endedAt: _now(),
+          status: lastError == null ? PromptJobRunStatus.completed : PromptJobRunStatus.failed,
+          sessionId: sessionId,
+          error: lastError?.toString(),
+          inputTokens: _inputTokens,
+          outputTokens: _outputTokens,
+          cacheReadTokens: _cacheReadTokens,
+          cacheWriteTokens: _cacheWriteTokens,
+        ),
+      );
+    } on Object catch (error) {
+      _log.warning('Job "$_jobId": could not finish its run record: $error');
+    }
+  }
 }

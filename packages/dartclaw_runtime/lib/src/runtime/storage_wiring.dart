@@ -138,6 +138,7 @@ class StorageWiring {
   late GoalService _goalService;
   late TurnTraceService _traceService;
   ReviewFeedbackRepository? _reviewFeedbackRepository;
+  PromptJobRunRepository? _promptJobRuns;
   late TaskEventService _taskEventService;
   late TaskEventRecorder _taskEventRecorder;
   late TurnStateStore _turnStateStore;
@@ -175,6 +176,9 @@ class StorageWiring {
 
   /// The review feedback record; `null` in standalone runs, which keep none.
   ReviewFeedbackRepository? get reviewFeedbackRepository => _reviewFeedbackRepository;
+
+  /// The prompt-job run record; `null` in standalone runs, which compose no scheduler.
+  PromptJobRunRepository? get promptJobRuns => _promptJobRuns;
   TaskEventService get taskEventService => _taskEventService;
   TaskEventRecorder get taskEventRecorder => _taskEventRecorder;
   TurnStateStore get turnStateStore => _turnStateStore;
@@ -345,6 +349,8 @@ class StorageWiring {
           reviewFeedback: reviewFeedback,
         );
         _workflowRunRepository = _workflowRunRepositoryFactory?.call(backend) ?? DatabaseWorkflowRunRepository(backend);
+
+        _promptJobRuns = PromptJobRunRepository(backend);
       }
     } catch (e, st) {
       try {

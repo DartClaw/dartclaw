@@ -223,6 +223,19 @@ const _taskTables = [
     SchemaColumn('surface', 'TEXT', notNull: true),
     SchemaColumn('created_at', 'TEXT', notNull: true),
   ]),
+  SchemaTable('prompt_job_runs', [
+    SchemaColumn('id', 'TEXT', primaryKey: true),
+    SchemaColumn('job_id', 'TEXT', notNull: true),
+    SchemaColumn('started_at', 'TEXT', notNull: true),
+    SchemaColumn('ended_at', 'TEXT'),
+    SchemaColumn('status', 'TEXT', notNull: true),
+    SchemaColumn('session_id', 'TEXT'),
+    SchemaColumn('error', 'TEXT'),
+    SchemaColumn('input_tokens', 'INTEGER', notNull: true, defaultValue: '0'),
+    SchemaColumn('output_tokens', 'INTEGER', notNull: true, defaultValue: '0'),
+    SchemaColumn('cache_read_tokens', 'INTEGER', notNull: true, defaultValue: '0'),
+    SchemaColumn('cache_write_tokens', 'INTEGER', notNull: true, defaultValue: '0'),
+  ]),
 ];
 
 const _taskIndexes = [
@@ -251,6 +264,9 @@ const _taskIndexes = [
   SchemaIndex('idx_review_feedback_run', 'review_feedback', ['run_id']),
   SchemaIndex('idx_review_feedback_project', 'review_feedback', ['project_id']),
   SchemaIndex('idx_review_feedback_created', 'review_feedback', ['created_at']),
+  SchemaIndex('idx_prompt_job_runs_job', 'prompt_job_runs', ['job_id']),
+  SchemaIndex('idx_prompt_job_runs_status', 'prompt_job_runs', ['status']),
+  SchemaIndex('idx_prompt_job_runs_started', 'prompt_job_runs', ['started_at']),
 ];
 
 const _taskBootstrap = [
@@ -317,6 +333,14 @@ const _taskBootstrap = [
   'CREATE INDEX idx_review_feedback_run ON review_feedback(run_id)',
   'CREATE INDEX idx_review_feedback_project ON review_feedback(project_id)',
   'CREATE INDEX idx_review_feedback_created ON review_feedback(created_at)',
+  // No foreign key: a run record outlives the cron session it names.
+  '''CREATE TABLE prompt_job_runs (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT,
+    status TEXT NOT NULL, session_id TEXT, error TEXT, input_tokens bigint NOT NULL DEFAULT 0,
+    output_tokens bigint NOT NULL DEFAULT 0, cache_read_tokens bigint NOT NULL DEFAULT 0,
+    cache_write_tokens bigint NOT NULL DEFAULT 0)''',
+  'CREATE INDEX idx_prompt_job_runs_job ON prompt_job_runs(job_id)',
+  'CREATE INDEX idx_prompt_job_runs_status ON prompt_job_runs(status)',
+  'CREATE INDEX idx_prompt_job_runs_started ON prompt_job_runs(started_at)',
 ];
 
 const _searchTables = [

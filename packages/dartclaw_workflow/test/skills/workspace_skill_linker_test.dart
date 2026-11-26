@@ -379,6 +379,7 @@ void _seedDataDir(String dataDir) {
       'dartclaw-discover-andthen-plan',
       'dartclaw-validate-workflow',
       'dartclaw-merge-resolve',
+      'dartclaw-propose-improvements',
     ]) {
       File(p.join(root, name, 'SKILL.md'))
         ..createSync(recursive: true)

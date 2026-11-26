@@ -1,3 +1,4 @@
+import 'improvement_proposals.dart' show WorkflowRecordImprovementProposals;
 import 'workflow_definition.dart' show WorkflowDefinition;
 
 /// Adapter for the turn execution capabilities used by workflow follow-up prompts.
@@ -247,6 +248,10 @@ class WorkflowTurnAdapter {
   final Future<T> Function<T>({required String projectId, required Future<T> Function() body})?
   runResolverAttemptUnderLock;
 
+  /// Hands a completing run's `improvement_proposals` to the host; null on a runtime with no proposal store, where
+  /// such a run fails at completion.
+  final WorkflowRecordImprovementProposals? recordImprovementProposals;
+
   const new({
     required this.reserveTurn,
     this.reserveTurnWithWorkflowWorkspaceDir,
@@ -263,5 +268,6 @@ class WorkflowTurnAdapter {
     this.captureWorkflowBranchSha,
     this.captureAndCleanWorktreeForRetry,
     this.runResolverAttemptUnderLock,
+    this.recordImprovementProposals,
   });
 }

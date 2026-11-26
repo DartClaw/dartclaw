@@ -474,7 +474,7 @@ The pipeline is built in `Server._buildPipeline`. `auth_mode: none` installs `lo
 |--------|---------|
 | `gateway.token` | the unscoped handler: every tool, principal `system`; it authenticates the deployment, not a person |
 | a `gateway.mcp_clients` token | a handler scoped by `ContextEngineCallerPolicy` (deny-by-default over the context-engine read tools), identity `mcp-client:<name>`, shared-knowledge scope only. Discovery and dispatch both filter, and a denied and an unregistered name answer identically so a client cannot enumerate. The policy audits refusals, the dispatch seam audits permitted calls |
-| a host-minted harness bearer (`HarnessMcpBearers`) | a handler bound to that harness's active turn, valid only while the harness lives |
+| a host-minted harness bearer (`HarnessMcpBearers`) | a handler bound to that harness's active turn, valid only while the harness lives. A logical agent's worker is narrowed to the tools its tool policy allows (`_HostAgentToolPolicy`), and any worker leased with a declared `allowedTools` (a workflow step's, or a task's own policy) to the DartClaw tools that list names (`StepToolsCallerPolicy`), in discovery and dispatch alike and on every provider |
 
 Failures count on the same `AuthRateLimiter` as the gateway (`FailedAuthEvent` source `mcp`, 429 past budget); only a gateway-token success resets the window, so the least-trusted credential cannot disable the control protecting the gateway token. `GET` answers 405; the body is capped at 1 MiB; a browser `Origin` must be an exact loopback host.
 

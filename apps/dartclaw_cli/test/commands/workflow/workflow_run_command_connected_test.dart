@@ -47,6 +47,35 @@ void main() {
       });
     }
 
+    test('a start the server refuses as a precondition exits non-zero with its message', () async {
+      const message = 'Project "acme" already has an active improvement run: run-r1 (running).';
+      final transport = FakeApiTransport(
+        sendResponses: [
+          _jsonResponse(409, {
+            'error': {'code': 'WORKFLOW_PRECONDITION_FAILED', 'message': message},
+          }),
+        ],
+      );
+      final errors = <String>[];
+      final runner = CommandRunner<void>('dartclaw', 'test')
+        ..addCommand(
+          WorkflowRunCommand(
+            connection: ApiWorkflowConnection(
+              apiClient: DartclawApiClient(baseUri: Uri.parse('http://localhost:3333'), transport: transport),
+            ),
+            stdoutLine: (_) {},
+            stderrLine: errors.add,
+            exitFn: fakeExit,
+          ),
+        );
+      await expectLater(
+        runner.run(['run', 'propose-improvements', '--var', 'PROJECT=acme']),
+        throwsA(isA<FakeExit>().having((e) => e.code, 'code', isNot(0))),
+      );
+      expect(errors.join('\n'), contains('run-r1'));
+      expect(transport.requests, hasLength(1));
+    });
+
     test('connection refused exits 3 and retains the standalone hint', () async {
       final output = <String>[];
       final errors = <String>[];

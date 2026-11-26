@@ -90,6 +90,7 @@ run_plain_lane() {
       test/task/workflow_gate_feedback_postgres_live_test.dart \
       test/improvement/improvement_signal_reader_postgres_live_test.dart \
       test/improvement/improvement_intake_postgres_live_test.dart \
+      test/improvement/improvement_run_completion_postgres_live_test.dart \
       test/mcp/improvement_signals_tool_postgres_live_test.dart
   )
 

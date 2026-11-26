@@ -97,16 +97,16 @@ void main() {
   // Materialized loading
   // ------------------------------------------------------------------
   group('materialized loading', () {
-    test('populates registry with 3 materialized workflows', () async {
+    test('populates registry with 4 materialized workflows', () async {
       final registry = _makeRegistry();
       await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
-      expect(registry.length, equals(3));
+      expect(registry.length, equals(4));
     });
 
     test('listMaterialized() returns only materialized definitions', () async {
       final registry = _makeRegistry();
       await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
-      expect(registry.listMaterialized(), hasLength(3));
+      expect(registry.listMaterialized(), hasLength(4));
     });
 
     test('listCustom() is empty after materialized loading only', () async {
@@ -174,7 +174,7 @@ steps:
     test('listAll() returns all materialized definitions', () async {
       final registry = _makeRegistry();
       await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
-      expect(registry.listAll(), hasLength(3));
+      expect(registry.listAll(), hasLength(4));
     });
 
     test('listSummaries() returns summary records without full step payloads', () async {
@@ -182,7 +182,7 @@ steps:
       await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
 
       final summaries = registry.listSummaries();
-      expect(summaries, hasLength(3));
+      expect(summaries, hasLength(4));
       final summary = summaries.firstWhere((entry) => entry.name == 'code-review');
       expect(summary.description, isNotEmpty);
       expect(summary.stepCount, greaterThan(0));
@@ -193,7 +193,7 @@ steps:
       final registry = _makeRegistry();
       await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
       final names = registry.listAll().map((d) => d.name).toSet();
-      expect(names, containsAll(['implement-story', 'implement-prd', 'code-review']));
+      expect(names, containsAll(['implement-story', 'implement-prd', 'code-review', 'propose-improvements']));
     });
 
     test('logs one Codex allowedTools warning through the registry load path', () async {
@@ -642,7 +642,7 @@ steps:
       await registry.loadFromDirectory(tempDir.path);
 
       expect(registry.sourceOf('implement-story'), equals(WorkflowSource.materialized));
-      expect(registry.length, equals(3));
+      expect(registry.length, equals(4));
       expect(
         records.any(
           (record) => record.level == Level.WARNING && record.message.toLowerCase().contains('materialized workflow'),
@@ -675,7 +675,7 @@ steps:
 
       expect(registry.getByName('unique-wf'), isNotNull);
       expect(registry.getByName('implement-story'), isNotNull);
-      expect(registry.length, equals(4));
+      expect(registry.length, equals(5));
     });
   });
 
@@ -692,11 +692,11 @@ steps:
       await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
       await registry.loadFromDirectory(tempDir.path);
 
-      // 3 materialized + 2 valid custom (broken excluded)
-      expect(registry.length, equals(5));
-      expect(registry.listMaterialized(), hasLength(3));
+      // 4 materialized + 2 valid custom (broken excluded)
+      expect(registry.length, equals(6));
+      expect(registry.listMaterialized(), hasLength(4));
       expect(registry.listCustom(), hasLength(2));
-      expect(registry.listAll(), hasLength(5));
+      expect(registry.listAll(), hasLength(6));
     });
   });
 

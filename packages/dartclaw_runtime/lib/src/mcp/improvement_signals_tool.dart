@@ -57,19 +57,17 @@ class ImprovementSignalsTool extends ContextualMcpTool {
     final projectId = run.variablesJson['PROJECT']?.trim() ?? '';
     if (projectId.isEmpty) return toolError('project_missing', 'Workflow run ${run.id} has no PROJECT');
 
-    final window = <String, DateTime>{};
-    for (final variable in const ['SINCE', 'UNTIL']) {
-      final raw = run.variablesJson[variable]?.trim() ?? '';
-      if (raw.isEmpty) continue;
-      final parsed = DateTime.tryParse(raw);
-      if (parsed == null) return toolError('invalid_window', '$variable must be an ISO-8601 date-time, got "$raw"');
-      window[variable] = parsed.toUtc();
+    final ({DateTime? since, DateTime? until}) window;
+    try {
+      window = improvementWindowBounds(run.variablesJson);
+    } on FormatException catch (error) {
+      return toolError('invalid_window', error.message);
     }
     final readAt = _now().toUtc();
     // Nothing after the read time has been read, so a later UNTIL would carry the watermark past signals still to come.
-    final requestedUntil = window['UNTIL'];
+    final requestedUntil = window.until;
     final until = requestedUntil == null || requestedUntil.isAfter(readAt) ? readAt : requestedUntil;
-    final since = window['SINCE'] ?? await proposals.watermark(projectId);
+    final since = window.since ?? await proposals.watermark(projectId);
     if (since != null && !since.isBefore(until)) {
       return toolError('invalid_window', 'The window must start before it ends');
     }

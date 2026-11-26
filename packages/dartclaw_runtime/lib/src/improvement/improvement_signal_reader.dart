@@ -4,6 +4,30 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, Work
 
 import '../task/task_budget_policy.dart' show lastFailureKindKey;
 
+/// The `SINCE` and `UNTIL` bounds an improvement run's [variables] set, in UTC; a blank one is absent.
+///
+/// The one reader of those variables: the start guard refuses a bad window up front and the signals tool reads it.
+/// Throws [FormatException] naming the variable when one is not an ISO-8601 date-time, or when the window does not
+/// start before it ends.
+({DateTime? since, DateTime? until}) improvementWindowBounds(Map<String, String> variables) {
+  DateTime? bound(String variable) {
+    final raw = variables[variable]?.trim() ?? '';
+    if (raw.isEmpty) return null;
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) throw FormatException('$variable must be an ISO-8601 date-time, got "$raw"');
+    return parsed.toUtc();
+  }
+
+  final (since, until) = (bound('SINCE'), bound('UNTIL'));
+  if (since != null && until != null && !since.isBefore(until)) {
+    throw FormatException(
+      'The window must start before it ends: SINCE ${variables['SINCE']!.trim()} is not before UNTIL '
+      '${variables['UNTIL']!.trim()}',
+    );
+  }
+  return (since: since, until: until);
+}
+
 /// One read of a project's trusted signals.
 final class ImprovementSignalBatch {
   /// Creates a batch over [signals], oldest first.

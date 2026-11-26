@@ -333,6 +333,33 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
     }
   }
 
+  // The completed improvement run the seeded proposals name as their proposer, under its own fixed id and existence
+  // check. It carries no report: the proposals are seeded rows, not the run's intake.
+  Future<void> insertImprovementProposerRun() async {
+    if (await runs.getById(visualImprovementProposerRunId) != null) return;
+    final definition = builtInDefinition('propose-improvements');
+    const variables = {'PROJECT': 'visual-demo'};
+    final (started, completed) = (
+      timestamp.subtract(const Duration(minutes: 70)),
+      timestamp.subtract(const Duration(minutes: 64)),
+    );
+    await runs.insert(
+      WorkflowRun(
+        id: visualImprovementProposerRunId,
+        definitionName: definition.name,
+        status: WorkflowRunStatus.completed,
+        definitionJson: definition.toJson(),
+        variablesJson: variables,
+        contextJson: WorkflowContext(variables: variables).toJson(),
+        startedAt: started,
+        updatedAt: completed,
+        completedAt: completed,
+        currentStepIndex: definition.steps.length,
+        origin: const RunOrigin(surface: 'web', starter: 'operator'),
+      ),
+    );
+  }
+
   // Rows on tasks that may predate them, so each has its own id and existence check rather than its task fixture's.
   Future<void> insertTurnsAndStatusEvents() async {
     final seeded = [
@@ -401,6 +428,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
       }
     }
     await insertImprovementProposals();
+    await insertImprovementProposerRun();
     await insertTurnsAndStatusEvents();
   });
 }
@@ -730,7 +758,7 @@ const List<_WorkflowFixture> _workflows = [
   ),
 ];
 
-/// The improvement run every seeded proposal names as its proposer; the improvement workflow's fixture seeds its row.
+/// The completed `propose-improvements` run every seeded proposal names as its proposer.
 const visualImprovementProposerRunId = '77777777-7777-4777-8777-777777777777';
 
 typedef _ProposalFixture = ({

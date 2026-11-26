@@ -4,7 +4,7 @@ DartClaw workflows are multi-step agent pipelines defined in YAML. Each step run
 
 Every workflow step runs as an `AgentExecution`, DartClaw's shared runtime record for provider, model, session, workspace, and token-budget state. The task and workflow surfaces look the same to operators.
 
-This guide walks through a progressive refinement process – from a single rough step to a production-ready pipeline. The built-in workflows (`implement-story`, `implement-prd`, and `code-review`) are worked examples of the fully matured end state.
+This guide walks through a progressive refinement process – from a single rough step to a production-ready pipeline. The built-in workflows (`implement-story`, `implement-prd`, `code-review`, and `propose-improvements`) are worked examples of the fully matured end state.
 
 ## Schema-Aware Editing
 
@@ -115,8 +115,8 @@ The executor resolves project binding in this order:
 
 In practice:
 
-- Project-discovery and project-mutating steps inherit the workflow project automatically.
-- Review, planning, and other project-agnostic steps stay unbound unless the workflow declares a project at the top level.
+- Project-discovery and project-mutating steps inherit the workflow project automatically: an agent step with no `allowedTools`, a step whose `allowedTools` include `file_write` or `file_edit`, a map step, and a step declaring a `format: path` output.
+- A read-only step (`allowedTools` with neither write tool) stays unbound, even when the workflow declares a project, unless it declares a `format: path` output or an `improvement_proposals` output. A bound read-only step reads the checkout, and a change it makes there fails the step as a read-only violation.
 - Per-step `project:` is rejected at parse time; workflow-level `project:` is the only declaration. The same applies to per-step `review:`, which was removed – model human checkpoints with dedicated review or `approval` steps and gate expressions instead.
 
 ### Step 4: Add Structure
@@ -1072,9 +1072,50 @@ Role usage:
 - `@reviewer`: `review-code`, `re-review`
 - `@executor`: `remediate`
 
+### `propose-improvements` – Improvement Proposals
+
+A propose-only workflow that turns a project's recurring review corrections and failures into one reviewable change per pattern. It is a serve workflow: it needs the hosted PostgreSQL store, so `--standalone` refuses it. See [Improvement Proposals](#improvement-proposals).
+
+Notable patterns:
+- **Propose-only by construction**: its one agent step, `propose`, runs `dartclaw-propose-improvements` with `allowedTools: [file_read, improvement_signals]` and `gitStrategy.publish.enabled: false`. The host, not the step, writes every branch, pull request and draft.
+- **Read-only project binding**: the `improvement_proposals` output binds the step read-only to `PROJECT`'s checkout (`worktree: inline`), so the model reads the files it proposes to rewrite.
+
+Role usage:
+- `@planner`: `propose`
+
+### Improvement Proposals
+
+Start one run per project, optionally over a time range:
+
+```bash
+dartclaw workflow run propose-improvements --var PROJECT=acme
+dartclaw workflow run propose-improvements --var PROJECT=acme --var SINCE=2026-11-01T00:00:00Z --var UNTIL=2026-11-20T00:00:00Z
+```
+
+The web launch form, `POST /api/workflows/run` and the `workflow_run` MCP tool start it the same way.
+
+- **Inputs**: `PROJECT` (required), and `SINCE` / `UNTIL` (optional ISO-8601). With no `SINCE`, the window starts after the project's last completed improvement run (its watermark); with no `UNTIL`, it ends now.
+- **Signals**: the step reads them only through the `improvement_signals` tool: `admin` review feedback and host-recorded failures (failed runs and steps, task errors, task retries) for the project. It is never granted `feedback_list`, and a step's `allowedTools` bound DartClaw's own MCP tools on every provider.
+- **Evidence bar**: the host decides, not the model. A proposal stands only on at least 3 distinct runs, all among the signals the run was supplied. A pattern with fewer is held back and gains runs across later runs; an open proposal for the same pattern and target blocks a duplicate; a rejected pattern needs 3 runs newer than the rejection.
+- **Targets**: a project file is `workflows/<name>.yaml` (directly in `workflows/`) or a file under `.claude/skills/<skill>/` or `.agents/skills/<skill>/` other than a `dartclaw-*` skill; any other path is refused as `path_not_allowed` before the intake. An AndThen skill is `andthen:<name>`. Only config-declared projects load their `workflows/*.yaml`, and only at startup, so a merged workflow change takes effect after a restart.
+
+When the run completes, each accepted proposal is published once:
+
+| Target | Outcome |
+| --- | --- |
+| Project file, `github-pr` project with a usable `github-token` | One pull request from branch `dartclaw/improve/<proposal id>` into the default branch, with one commit changing only the target file. Its body states the problem, the fix and each cited run, linked to `/workflows/<id>` or `/tasks/<id>` (under `server.baseUrl` when set). |
+| AndThen skill | An issue draft: title line, problem, fix, skill and cited runs. Nothing leaves the machine; file it yourself. |
+| Project file the host cannot publish | A patch draft: title line, problem, fix, cited runs, the reason, and a unified diff that `git apply` applies to the base ref. |
+
+A patch draft's reason is `held_path` (the target is an execution-surface path such as `.claude/`, held before pushing), `no_pr_strategy` (no project record, a strategy other than `github-pr`, no github.com remote, or the zero-server lane), `credential_unusable` (the project's GitHub credential is missing or incompatible) or `publish_failed` (the push or the pull request failed). No proposal fails the run, the project checkout keeps its HEAD, branch and working tree, and no `dartclaw/improve/*` branch is left in it.
+
+The run report is stored with the run under `contextJson._improvement`, read through `GET /api/workflows/runs/<id>` or `dartclaw workflow status <id> --json`. It lists `raised` proposals (target, cited runs, and the PR URL or draft kind and reason), `held_back` patterns with their run count, `duplicates` naming the open proposal and the new citing runs, and `refused` patterns with their reason (`path_not_allowed`, `invalid`, `not_supplied`, `not_distinct`, `no_signals_supplied`). A completion resumed after a crash publishes only what is still unpublished and sets `repeated`. A failed run stores no proposal and moves no watermark.
+
+A second start on a project whose improvement run is still `pending`, `running`, `paused` or `awaitingApproval` is refused, naming that run: HTTP 409 `WORKFLOW_PRECONDITION_FAILED`, an inline form error, `precondition_failed` from `workflow_run`, and a non-zero CLI exit. A bad window or a runtime with no PostgreSQL store is refused the same way.
+
 ### Choosing Defaults
 
-The three shipped built-ins all use the same four workflow roles:
+The four shipped built-ins all use the same four workflow roles:
 
 | Role | Typical work |
 | --- | --- |
@@ -1097,13 +1138,14 @@ correctness for speed, which is a test-fixture trade rather than a production on
 
 ### Built-In Skill Library
 
-DartClaw ships four DC-native skills and resolves all other workflow steps through canonical AndThen references:
+DartClaw ships five DC-native skills and resolves all other workflow steps through canonical AndThen references:
 
 **DC-native (shipped with DartClaw)**:
 - `dartclaw-discover-andthen-spec` – existing FIS path guard for `implement-story`
 - `dartclaw-discover-andthen-plan` – AndThen PRD/plan/story-spec discovery for `implement-prd`
 - `dartclaw-validate-workflow` – workflow YAML validation helper
 - `dartclaw-merge-resolve` – agent-assisted workflow promotion conflict resolution
+- `dartclaw-propose-improvements` – recurring-pattern proposals for `propose-improvements`
 
 **AndThen provider skills**:
 

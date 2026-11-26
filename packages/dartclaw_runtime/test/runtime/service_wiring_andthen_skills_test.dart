@@ -93,6 +93,7 @@ void main() {
       'dartclaw-discover-andthen-plan',
       'dartclaw-validate-workflow',
       'dartclaw-merge-resolve',
+      'dartclaw-propose-improvements',
     ]) {
       expect(File(p.join(dataDir, '.agents', 'skills', name, 'SKILL.md')).existsSync(), isTrue, reason: name);
       expect(File(p.join(dataDir, '.claude', 'skills', name, 'SKILL.md')).existsSync(), isTrue, reason: name);
@@ -120,7 +121,7 @@ void main() {
     // without filesystem skill-reference validation at load time.
     final workflowRegistry = result.workflowRegistry;
     final registeredNames = workflowRegistry.listAll().map((w) => w.name).toSet();
-    for (final builtIn in const ['implement-prd', 'implement-story', 'code-review']) {
+    for (final builtIn in const ['implement-prd', 'implement-story', 'code-review', 'propose-improvements']) {
       expect(
         registeredNames,
         contains(builtIn),
@@ -160,6 +161,7 @@ List<String> _unexpectedDataDirSkillEntries(String dataDir) {
     'dartclaw-discover-andthen-plan',
     'dartclaw-validate-workflow',
     'dartclaw-merge-resolve',
+    'dartclaw-propose-improvements',
   };
   final roots = [Directory(p.join(dataDir, '.agents', 'skills')), Directory(p.join(dataDir, '.claude', 'skills'))];
   return [

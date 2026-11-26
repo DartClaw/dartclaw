@@ -286,6 +286,7 @@ List<String> unexpectedDataDirSkillEntries(String dataDir) {
     'dartclaw-discover-andthen-plan',
     'dartclaw-validate-workflow',
     'dartclaw-merge-resolve',
+    'dartclaw-propose-improvements',
   };
   final roots = [Directory(p.join(dataDir, '.agents', 'skills')), Directory(p.join(dataDir, '.claude', 'skills'))];
   return [
@@ -303,6 +304,7 @@ Directory seedDcNativeSkillsSource(String sourceDir) {
     'dartclaw-discover-andthen-plan',
     'dartclaw-validate-workflow',
     'dartclaw-merge-resolve',
+    'dartclaw-propose-improvements',
   ];
   for (final name in skillNames) {
     File(p.join(dir.path, name, 'SKILL.md'))

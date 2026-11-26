@@ -1,0 +1,186 @@
+import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, validateArgumentSafePath;
+
+import 'improvement_intake.dart';
+import 'improvement_publisher.dart';
+
+/// Whether [path] is a project file an improvement proposal may rewrite: a workflow definition directly in
+/// `workflows/` (the registry loads that directory non-recursively, and `.yaml` only), or a file of a project-local
+/// skill under `.claude/skills/<skill>/` or `.agents/skills/<skill>/` other than a DartClaw-managed `dartclaw-*` one.
+bool isImprovementTargetPath(String path) {
+  try {
+    validateArgumentSafePath(path, fieldName: 'target', rawPath: path);
+  } on FormatException {
+    return false;
+  }
+  final segments = path.split('/');
+  if (segments.any((segment) => segment.isEmpty || segment == '.')) return false;
+  return switch (segments) {
+    ['workflows', final name] => name.endsWith('.yaml') && name.length > '.yaml'.length,
+    ['.claude' || '.agents', 'skills', final skill, _, ...] => !skill.startsWith('dartclaw-'),
+    _ => false,
+  };
+}
+
+final _andthenSkillName = RegExp(r'^andthen:[a-z0-9]+(?:-[a-z0-9]+)*$');
+
+/// Completes an improvement run on the host: refuses what may not reach the intake, decides the rest through
+/// [ImprovementIntake], publishes each raised proposal not yet published, and returns the run report.
+///
+/// The report is the value stored under the run's `_improvement` context key: `repeated`, and the `raised`,
+/// `held_back`, `duplicates` and `refused` lists, each entry naming its pattern and its outcome's reason.
+final class ImprovementRunCompletion {
+  /// Creates the completion; [publish] is [ImprovementPublisher.publish] outside tests.
+  new({required ImprovementIntake intake, required ImprovementPublish publish}) : _intake = intake, _publish = publish;
+
+  final ImprovementIntake _intake;
+  final ImprovementPublish _publish;
+
+  /// Decides and publishes [proposals], the run's `improvement_proposals` entries, and answers [run]'s report.
+  ///
+  /// An intake failure throws, having stored nothing and moved no watermark. A repeated intake (a completion run
+  /// again after a crash) publishes only the stored proposals still unpublished, each matched to its entry by
+  /// normalized pattern and target.
+  Future<Map<String, Object?>> record(WorkflowRun run, List<Map<String, Object?>> proposals) async {
+    final refused = <Map<String, Object?>>[];
+    final admitted = <({int index, ProposalCandidate candidate, String? content})>[];
+    for (final (index, entry) in proposals.indexed) {
+      switch (_admit(entry)) {
+        case _Admitted(:final candidate, :final content):
+          admitted.add((index: index, candidate: candidate, content: content));
+        case _NotAdmitted(:final reason, :final detail):
+          refused.add({'index': index, 'pattern': entry['pattern'], 'reason': reason, 'detail': detail});
+      }
+    }
+
+    final intake = await _intake.accept(runId: run.id, candidates: [for (final entry in admitted) entry.candidate]);
+    final raised = <Map<String, Object?>>[];
+    final heldBack = <Map<String, Object?>>[];
+    final duplicates = <Map<String, Object?>>[];
+    for (final outcome in intake.outcomes) {
+      final source = switch (outcome.candidateIndex) {
+        final int index => admitted[index],
+        null => null,
+      };
+      switch (outcome) {
+        case ProposalRaised(:final proposal):
+          final content = (source ?? _matching(admitted, proposal))?.content;
+          raised.add(await _raised(run, proposal, content: content));
+        case ProposalHeldBack(:final pattern, :final target, :final count, :final sinceRejection):
+          heldBack.add({
+            'pattern': pattern,
+            'target': target.toJson(),
+            'count': count,
+            'since_rejection': sinceRejection?.toUtc().toIso8601String(),
+          });
+        case ProposalDuplicate(:final openProposalId, :final newCitingRuns):
+          duplicates.add({
+            'pattern': source?.candidate.pattern,
+            'target': source?.candidate.target.toJson(),
+            'open_proposal_id': openProposalId,
+            'new_citing_runs': [for (final cited in newCitingRuns) _citedRun(cited)],
+          });
+        case ProposalRefused(:final reason, :final detail):
+          refused.add({
+            'index': source?.index,
+            'pattern': source?.candidate.pattern,
+            'reason': _snakeCase(reason.name),
+            'detail': detail,
+          });
+      }
+    }
+    refused.sort((a, b) => (a['index']! as int).compareTo(b['index']! as int));
+    return {
+      'repeated': intake.repeated,
+      'raised': raised,
+      'held_back': heldBack,
+      'duplicates': duplicates,
+      'refused': refused,
+    };
+  }
+
+  Future<Map<String, Object?>> _raised(WorkflowRun run, ImprovementProposal proposal, {String? content}) async {
+    final publication = proposal.kind == null
+        ? await _publish(run, proposal, content: content)
+        : (kind: proposal.kind, url: proposal.url, draftReason: null);
+    return {
+      'proposal_id': proposal.id,
+      'pattern': proposal.pattern,
+      'target': proposal.target.toJson(),
+      'cited_runs': [for (final cited in proposal.citedRuns) _citedRun(cited)],
+      'published': publication.kind?.wireName,
+      'url': ?publication.url,
+      'draft_reason': ?publication.draftReason?.wireName,
+    };
+  }
+
+  /// [entry] as a candidate and its project file's content, or the reason and detail it is refused before the intake.
+  static _Admission _admit(Map<String, Object?> entry) {
+    if (entry
+        case {
+          'pattern': final String pattern,
+          'problem': final String problem,
+          'fix': final String fix,
+          'target': {'kind': final String kindName, 'value': final String value},
+          'cited_run_ids': final List<Object?> cited,
+        }
+        when cited.every((id) => id is String)) {
+      final content = entry['content'];
+      final kind = ProposalTargetKind.tryParse(kindName);
+      switch (kind) {
+        case null:
+          return _NotAdmitted('invalid', 'Unknown target kind "$kindName"');
+        case ProposalTargetKind.projectFile:
+          if (!isImprovementTargetPath(value)) return _NotAdmitted('path_not_allowed', value);
+          if (content is! String || content.trim().isEmpty) return _NotAdmitted('invalid', 'Empty content for $value');
+        case ProposalTargetKind.andthenSkill:
+          if (!_andthenSkillName.hasMatch(value)) return _NotAdmitted('invalid', 'Not an AndThen skill name: "$value"');
+      }
+      final candidate = ProposalCandidate(
+        pattern: pattern,
+        problem: problem,
+        fix: fix,
+        target: ProposalTarget(kind: kind, value: value),
+        citedRunIds: cited.cast<String>(),
+      );
+      return _Admitted(candidate, kind == ProposalTargetKind.projectFile ? content as String : null);
+    }
+    return const _NotAdmitted('invalid', 'Not a proposal with pattern, problem, fix, target and cited_run_ids');
+  }
+
+  /// The admitted entry a repeated intake's stored [proposal] came from.
+  static ({int index, ProposalCandidate candidate, String? content})? _matching(
+    List<({int index, ProposalCandidate candidate, String? content})> admitted,
+    ImprovementProposal proposal,
+  ) => admitted
+      .where(
+        (entry) =>
+            normalizePattern(entry.candidate.pattern) == proposal.pattern &&
+            entry.candidate.target.sameAs(proposal.target),
+      )
+      .firstOrNull;
+
+  static Map<String, Object?> _citedRun(CitedRun run) => {'id': run.id, 'kind': run.kind.name};
+
+  static String _snakeCase(String name) => name.replaceAllMapped(RegExp('[A-Z]'), (m) => '_${m[0]!.toLowerCase()}');
+}
+
+sealed class _Admission {
+  const new();
+}
+
+final class _Admitted extends _Admission {
+  const new(this.candidate, this.content);
+
+  final ProposalCandidate candidate;
+
+  /// The project file's full new content; `null` for an AndThen skill.
+  final String? content;
+}
+
+final class _NotAdmitted extends _Admission {
+  const new(this.reason, this.detail);
+
+  final String reason;
+  final String detail;
+}

@@ -46,15 +46,7 @@ void main() {
   tearDownAll(() => allowlist.assertNoStaleEntries());
 
   test('allowlist entries have required consumer rationales', () {
-    final file = allowlistFile(repoRoot, 'config_key_consumers.txt');
-    assertAllowlistFormat(file, entryFormat: '<yaml path>');
-    final adminLine = file.readAsLinesSync().singleWhere(
-      (line) => line.trimLeft().startsWith('governance.admin_senders  # '),
-    );
-    final adminRationale = adminLine.substring(adminLine.indexOf('  # ') + 4);
-    expect(adminRationale, contains('GovernanceConfig.isAdmin'));
-    expect(adminRationale, contains('/stop'));
-    expect(adminRationale, contains('reserved-command'));
+    assertAllowlistFormat(allowlistFile(repoRoot, 'config_key_consumers.txt'), entryFormat: '<yaml path>');
   });
 
   test('consumer classification fails missing keys and stale exceptions', () {

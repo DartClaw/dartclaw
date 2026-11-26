@@ -11,8 +11,9 @@ import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRu
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../helpers/factories.dart';
 import 'task_review_test_support.dart';
-import 'task_executor_test_support.dart' show initGitRepo;
+import 'task_executor_test_support.dart' show fakeProjectServiceFor, initGitRepo;
 import 'host_worktree_tamper_fixture.dart';
 
 void main() {
@@ -821,12 +822,12 @@ void main() {
 
     test('project-backed accept holds before sweep and pushes nothing', () async {
       write('.mcp.json');
-      final project = _makeProject(id: 'my-app').copyWith(localPath: repo.path);
+      final project = makeProject(id: 'my-app').copyWith(localPath: repo.path);
       await tasks.updateFields('surface-task', projectId: project.id);
       final push = FakeRemotePushService(result: const PushSuccess());
       final service = TaskReviewService(
         tasks: tasks,
-        projectService: _projectService(project: project),
+        projectService: fakeProjectServiceFor(project),
         remotePushService: push,
       );
       final before = (await git(['rev-parse', worktree.branch])).stdout;
@@ -843,14 +844,14 @@ void main() {
       test('host commit sweep runs no git hooks from $hooksPath', () async {
         final marker = await installMarkerGitHook(worktree.path, hooksPath: hooksPath);
         write('work.txt');
-        final project = _makeProject(
+        final project = makeProject(
           id: 'my-app',
           pr: const PrConfig(strategy: PrStrategy.branchOnly),
         ).copyWith(localPath: repo.path);
         await tasks.updateFields('surface-task', projectId: project.id);
         final service = TaskReviewService(
           tasks: tasks,
-          projectService: _projectService(project: project),
+          projectService: fakeProjectServiceFor(project),
           remotePushService: FakeRemotePushService(result: const PushSuccess()),
         );
         expect(
@@ -892,8 +893,8 @@ void main() {
   group('tampered task worktree', () {
     TaskReviewService personAccept(HostWorktreeTamperFixture fixture, FakeRemotePushService push) => TaskReviewService(
       tasks: tasks,
-      projectService: _projectService(
-        project: _makeProject(
+      projectService: fakeProjectServiceFor(
+        makeProject(
           id: 'my-app',
           localPath: fixture.projectDir,
           pr: const PrConfig(strategy: PrStrategy.branchOnly),
@@ -913,7 +914,7 @@ void main() {
     };
     for (final tamper in tampers.entries) {
       test('a person accept refuses a project task whose ${tamper.key}', () async {
-        final fixture = await _putProjectTaskInReview(tasks, 'task-tampered');
+        final fixture = await putProjectTaskInReview(tasks, 'task-tampered');
         fixture.write('dirty.txt');
         final tipBefore = await branchTip(fixture);
         await tamper.value(fixture);
@@ -965,7 +966,7 @@ void main() {
     });
 
     test('a person accept runs no config of a repository nested in the worktree', () async {
-      final fixture = await _putProjectTaskInReview(tasks, 'task-nested');
+      final fixture = await putProjectTaskInReview(tasks, 'task-nested');
       await fixture.nestRepository();
 
       await personAccept(
@@ -974,341 +975,6 @@ void main() {
       ).review('task-nested', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(fixture.existingMarkers, isEmpty);
-    });
-  });
-
-  group('project-backed accept', () {
-    test('push + PR created → task accepted, PR URL artifact stored', () async {
-      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
-
-      final fixture = await _putProjectTaskInReview(tasks, 'task-proj');
-
-      final projectService = _projectService(
-        project: _makeProject(
-          id: 'my-app',
-          localPath: fixture.projectDir,
-          pr: const PrConfig(strategy: PrStrategy.githubPr),
-        ),
-      );
-      final pushService = FakeRemotePushService(result: const PushSuccess());
-      final prCreator = FakePrCreator(result: const PrCreated('https://github.com/u/r/pull/42'));
-      final worktreeManager = RecordingWorktreeManager();
-      final service = TaskReviewService(
-        tasks: tasks,
-        remotePushService: pushService,
-        prCreator: prCreator,
-        projectService: projectService,
-        worktreeManager: worktreeManager,
-        dataDir: tempDir.path,
-      );
-
-      final result = await service.review('task-proj', 'accept', trigger: 'user', resolver: webReviewResolver);
-
-      expect(result, const TypeMatcher<ReviewSuccess>());
-      expect((await tasks.get('task-proj'))!.status, TaskStatus.accepted);
-      final artifacts = await tasks.listArtifacts('task-proj');
-      expect(artifacts, isNotEmpty);
-      final prArtifact = artifacts.firstWhere((a) => a.kind == ArtifactKind.pr);
-      expect(prArtifact.name, 'Pull Request');
-      expect(prArtifact.path, 'https://github.com/u/r/pull/42');
-      expect(worktreeManager.cleanedTaskIds, contains('task-proj'));
-      expect(worktreeManager.forceDeleteBranches, [false]);
-      expect(worktreeManager.cleanedProjectIds, contains('my-app'));
-    });
-
-    test('branch-only strategy → task accepted, branch name artifact stored', () async {
-      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
-
-      final fixture = await _putProjectTaskInReview(tasks, 'task-branch');
-
-      final projectService = _projectService(
-        project: _makeProject(
-          id: 'my-app',
-          localPath: fixture.projectDir,
-          pr: const PrConfig(strategy: PrStrategy.branchOnly),
-        ),
-      );
-      final pushService = FakeRemotePushService(result: const PushSuccess());
-      final service = TaskReviewService(
-        tasks: tasks,
-        remotePushService: pushService,
-        projectService: projectService,
-        dataDir: tempDir.path,
-      );
-
-      final result = await service.review('task-branch', 'accept', trigger: 'user', resolver: webReviewResolver);
-
-      expect(result, const TypeMatcher<ReviewSuccess>());
-      final artifacts = await tasks.listArtifacts('task-branch');
-      final branchArtifact = artifacts.firstWhere((a) => a.kind == ArtifactKind.pr);
-      expect(branchArtifact.name, 'Branch');
-      expect(branchArtifact.path, 'dartclaw/task-task-branch');
-    });
-
-    test('project-backed accept commits dirty worktree changes before push', () async {
-      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
-
-      final fixture = await _putProjectTaskInReview(tasks, 'task-dirty');
-      fixture.write('notes/spec-publish.md');
-
-      final projectService = _projectService(
-        project: _makeProject(
-          id: 'my-app',
-          localPath: fixture.projectDir,
-          pr: const PrConfig(strategy: PrStrategy.branchOnly),
-        ),
-      );
-      final pushService = FakeRemotePushService(result: const PushSuccess());
-      final calls = <({List<String> arguments, bool noSystemConfig})>[];
-      Future<ProcessResult> recordingGit(
-        List<String> arguments, {
-        String? workingDirectory,
-        ProcessEnvironmentPlan plan = const EmptyProcessEnvironmentPlan(),
-        bool noSystemConfig = true,
-      }) {
-        calls.add((arguments: arguments, noSystemConfig: noSystemConfig));
-        return runGit(arguments, workingDirectory: workingDirectory, plan: plan, noSystemConfig: noSystemConfig);
-      }
-
-      final service = TaskReviewService(
-        tasks: tasks,
-        remotePushService: pushService,
-        projectService: projectService,
-        dataDir: tempDir.path,
-        processRunner: recordingGit,
-      );
-
-      final result = await service.review('task-dirty', 'accept', trigger: 'user', resolver: webReviewResolver);
-
-      expect(result, const TypeMatcher<ReviewSuccess>());
-      expect(pushService.callCount, 1);
-      final commit = calls.singleWhere((call) => call.arguments.contains('commit'));
-      expect(
-        commit.arguments,
-        containsAll([
-          'core.hooksPath=/dev/null',
-          '--git-dir=${fixture.adminDir}',
-          '--work-tree=${fixture.worktreePath}',
-        ]),
-      );
-      expect(commit.noSystemConfig, isTrue);
-      final committed = await HostWorktreeTamperFixture.git(fixture.worktreePath, [
-        'show',
-        'HEAD:notes/spec-publish.md',
-      ]);
-      expect(committed.stdout, 'changed\n');
-    });
-
-    test('PR creation failure keeps task in review and preserves the worktree', () async {
-      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
-
-      final fixture = await _putProjectTaskInReview(tasks, 'task-pr-failure');
-
-      final projectService = _projectService(
-        project: _makeProject(
-          id: 'my-app',
-          localPath: fixture.projectDir,
-          pr: const PrConfig(strategy: PrStrategy.githubPr),
-        ),
-      );
-      final pushService = FakeRemotePushService(result: const PushSuccess());
-      final prCreator = FakePrCreator(
-        result: const PrCreationFailed(
-          error: 'GitHub PR creation failed (HTTP 422)',
-          details: 'A pull request already exists for this branch.',
-        ),
-      );
-      final worktreeManager = RecordingWorktreeManager();
-      final service = TaskReviewService(
-        tasks: tasks,
-        remotePushService: pushService,
-        prCreator: prCreator,
-        projectService: projectService,
-        worktreeManager: worktreeManager,
-        dataDir: tempDir.path,
-      );
-
-      final result = await service.review('task-pr-failure', 'accept', trigger: 'user', resolver: webReviewResolver);
-
-      expect(result, isA<ReviewActionFailed>());
-      expect((await tasks.get('task-pr-failure'))!.status, TaskStatus.review);
-      expect(worktreeManager.cleanedTaskIds, isEmpty);
-      final artifacts = await tasks.listArtifacts('task-pr-failure');
-      final prArtifact = artifacts.firstWhere((a) => a.kind == ArtifactKind.pr);
-      expect(prArtifact.name, 'PR Creation Error');
-    });
-
-    test('push auth failure → task stays in review, error artifact stored', () async {
-      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
-
-      final fixture = await _putProjectTaskInReview(tasks, 'task-auth');
-
-      final projectService = _projectService(
-        project: _makeProject(id: 'my-app', localPath: fixture.projectDir),
-      );
-      final pushService = FakeRemotePushService(
-        result: const PushAuthFailure('Authentication denied. Check credentials.'),
-      );
-      final worktreeManager = RecordingWorktreeManager();
-      final service = TaskReviewService(
-        tasks: tasks,
-        remotePushService: pushService,
-        projectService: projectService,
-        worktreeManager: worktreeManager,
-        dataDir: tempDir.path,
-      );
-
-      final result = await service.review('task-auth', 'accept', trigger: 'user', resolver: webReviewResolver);
-
-      expect(result, const TypeMatcher<ReviewActionFailed>());
-      expect((await tasks.get('task-auth'))!.status, TaskStatus.review);
-      // Worktree preserved on failure.
-      expect(worktreeManager.cleanedTaskIds, isEmpty);
-      final artifacts = await tasks.listArtifacts('task-auth');
-      expect(artifacts.any((a) => a.kind == ArtifactKind.data && a.name == 'Push Error'), isTrue);
-    });
-
-    test('push rejected → task stays in review, error artifact stored', () async {
-      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
-
-      final fixture = await _putProjectTaskInReview(tasks, 'task-reject');
-
-      final projectService = _projectService(
-        project: _makeProject(id: 'my-app', localPath: fixture.projectDir),
-      );
-      final pushService = FakeRemotePushService(result: const PushRejected('non-fast-forward update rejected'));
-      final service = TaskReviewService(
-        tasks: tasks,
-        remotePushService: pushService,
-        projectService: projectService,
-        dataDir: tempDir.path,
-      );
-
-      final result = await service.review('task-reject', 'accept', trigger: 'user', resolver: webReviewResolver);
-
-      expect(result, const TypeMatcher<ReviewActionFailed>());
-      expect((await tasks.get('task-reject'))!.status, TaskStatus.review);
-    });
-
-    test('project-backed reject cleans up using the project clone context', () async {
-      final fixture = await _putProjectTaskInReview(tasks, 'task-reject-cleanup');
-
-      final worktreeManager = RecordingWorktreeManager();
-      final service = TaskReviewService(
-        tasks: tasks,
-
-        projectService: _projectService(
-          project: _makeProject(id: 'my-app', localPath: fixture.projectDir),
-        ),
-        worktreeManager: worktreeManager,
-      );
-
-      final result = await service.review(
-        'task-reject-cleanup',
-        'reject',
-        trigger: 'user',
-        resolver: webReviewResolver,
-      );
-
-      expect(result, const TypeMatcher<ReviewSuccess>());
-      expect((await tasks.get('task-reject-cleanup'))!.status, TaskStatus.rejected);
-      expect(worktreeManager.cleanedTaskIds, contains('task-reject-cleanup'));
-      expect(worktreeManager.forceDeleteBranches, [false]);
-      expect(worktreeManager.cleanedProjectIds, contains('my-app'));
-    });
-
-    test('_local task accept → existing merge flow (regression)', () async {
-      await tasks.create(
-        id: 'task-local',
-        title: 'Local task',
-        description: 'Fix locally.',
-        configJson: const {'needsWorktree': true},
-        autoStart: true,
-        now: DateTime.parse('2026-03-13T10:00:00Z'),
-      );
-      await tasks.updateFields('task-local', projectId: '_local');
-      await tasks.transition('task-local', TaskStatus.running, now: DateTime.parse('2026-03-13T10:05:00Z'));
-      await tasks.transition('task-local', TaskStatus.review, now: DateTime.parse('2026-03-13T10:10:00Z'));
-      await tasks.updateFields(
-        'task-local',
-        worktreeJson: const {
-          'path': '/tmp/worktree-local',
-          'branch': 'dartclaw/task-task-local',
-          'createdAt': '2026-03-13T10:00:00.000Z',
-        },
-      );
-
-      final mergeExecutor = RecordingMergeExecutor(
-        result: const MergeSuccess(commitSha: 'abc123', commitMessage: 'task(task-local): Local task'),
-      );
-      final worktreeManager = RecordingWorktreeManager();
-      final service = TaskReviewService(tasks: tasks, mergeExecutor: mergeExecutor, worktreeManager: worktreeManager);
-
-      final result = await service.review('task-local', 'accept', trigger: 'user', resolver: webReviewResolver);
-
-      expect(result, const TypeMatcher<ReviewSuccess>());
-      expect(mergeExecutor.callCount, 1);
-      expect(worktreeManager.cleanedTaskIds, contains('task-local'));
-    });
-
-    test('task without worktreeJson → no push, no merge', () async {
-      await tasks.create(
-        id: 'task-no-wt',
-        title: 'Task without worktree',
-        description: 'Research something.',
-        autoStart: true,
-        now: DateTime.parse('2026-03-13T10:00:00Z'),
-      );
-      await tasks.updateFields('task-no-wt', projectId: 'my-app');
-      await tasks.transition('task-no-wt', TaskStatus.running, now: DateTime.parse('2026-03-13T10:05:00Z'));
-      await tasks.transition('task-no-wt', TaskStatus.review, now: DateTime.parse('2026-03-13T10:10:00Z'));
-
-      final pushService = FakeRemotePushService(result: const PushSuccess());
-      final service = TaskReviewService(
-        tasks: tasks,
-
-        remotePushService: pushService,
-        projectService: _projectService(project: _makeProject(id: 'my-app')),
-      );
-
-      final result = await service.review('task-no-wt', 'accept', trigger: 'user', resolver: webReviewResolver);
-
-      expect(result, const TypeMatcher<ReviewSuccess>());
-      expect(pushService.callCount, 0);
-    });
-
-    test('push infrastructure unavailable → ReviewActionFailed', () async {
-      await _putProjectTaskInReview(tasks, 'task-no-push');
-
-      final service = TaskReviewService(
-        tasks: tasks,
-
-        // No remotePushService or projectService
-      );
-
-      final result = await service.review('task-no-push', 'accept', trigger: 'user', resolver: webReviewResolver);
-
-      expect(result, const TypeMatcher<ReviewActionFailed>());
-      expect((result as ReviewActionFailed).message, contains('not available'));
-      expect((await tasks.get('task-no-push'))!.status, TaskStatus.review);
     });
   });
 
@@ -1452,7 +1118,7 @@ void main() {
     test('a retried project-backed accept keeps the worktree, then reuses the first pull request', () async {
       final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_retry_');
       addTearDown(() => tempDir.delete(recursive: true));
-      final fixture = await _putProjectTaskInReview(recording, 'task-proj');
+      final fixture = await putProjectTaskInReview(recording, 'task-proj');
       final pushService = FakeRemotePushService(result: const PushSuccess());
       final prCreator = FakePrCreator(result: const PrCreated('https://github.com/u/r/pull/42'));
       final worktreeManager = RecordingWorktreeManager();
@@ -1460,8 +1126,8 @@ void main() {
         tasks: recording,
         remotePushService: pushService,
         prCreator: prCreator,
-        projectService: _projectService(
-          project: _makeProject(
+        projectService: fakeProjectServiceFor(
+          makeProject(
             id: 'my-app',
             localPath: fixture.projectDir,
             pr: const PrConfig(strategy: PrStrategy.githubPr),
@@ -1538,57 +1204,4 @@ class _ThrowingMergeExecutor extends MergeExecutor {
   }) async {
     throw error;
   }
-}
-
-// ── Project-backed test helpers ──────────────────────────────────────────────
-
-Project _makeProject({
-  required String id,
-  PrConfig pr = const PrConfig.defaults(),
-  String localPath = '/data/projects/my-app',
-}) => Project(
-  id: id,
-  name: 'My App',
-  remoteUrl: 'git@github.com:u/my-app.git',
-  localPath: localPath,
-  defaultBranch: 'main',
-  status: ProjectStatus.ready,
-  createdAt: DateTime.now(),
-  pr: pr,
-);
-
-/// Creates a project-backed task in review state whose worktree is a real
-/// linked worktree of a real project, with one commit on the task branch and an
-/// `origin/main` that the branch is ahead of.
-Future<HostWorktreeTamperFixture> _putProjectTaskInReview(TaskService tasks, String id) async {
-  final fixture = await HostWorktreeTamperFixture.create(branch: 'dartclaw/task-$id', worktreeName: id);
-  addTearDown(fixture.dispose);
-  await HostWorktreeTamperFixture.git(fixture.projectDir, ['update-ref', 'refs/remotes/origin/main', 'main']);
-  fixture.write('work.txt');
-  await HostWorktreeTamperFixture.git(fixture.worktreePath, ['add', 'work.txt']);
-  await HostWorktreeTamperFixture.git(fixture.worktreePath, ['commit', '-q', '-m', 'task work']);
-  await tasks.create(
-    id: id,
-    title: 'Project task $id',
-    description: 'Do work.',
-    configJson: const {'needsWorktree': true},
-    autoStart: true,
-    now: DateTime.parse('2026-03-13T10:00:00Z'),
-  );
-  await tasks.updateFields(id, projectId: 'my-app');
-  await tasks.transition(id, TaskStatus.running, now: DateTime.parse('2026-03-13T10:05:00Z'));
-  await tasks.transition(id, TaskStatus.review, now: DateTime.parse('2026-03-13T10:10:00Z'));
-  await tasks.updateFields(
-    id,
-    worktreeJson: {'path': fixture.worktreePath, 'branch': fixture.branch, 'createdAt': '2026-03-13T10:00:00.000Z'},
-  );
-  return fixture;
-}
-
-FakeProjectService _projectService({required Project? project}) {
-  return FakeProjectService(
-    projects: project == null ? const [] : [project],
-    includeLocalProjectInGetAll: false,
-    defaultProjectId: project?.id,
-  );
 }

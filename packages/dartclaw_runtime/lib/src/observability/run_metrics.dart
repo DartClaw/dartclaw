@@ -24,7 +24,8 @@ const runMetricDefinitions = <String, String>{
       'Input (cache reads excluded), output, cache-read and cache-write tokens of every turn, counted the same way for '
       'every provider.',
   'Estimated USD':
-      "The provider's own estimate; partial when some turns reported none, \"not reported\" when none did.",
+      "The provider's own estimate; partial when some turns reported none, \"not reported\" when none did or when a "
+      'scheduled fire shares its session with other fires.',
 };
 
 /// What a metrics row measures: a top-level task, a workflow run with its child tasks, or a prompt-job fire.
@@ -287,8 +288,9 @@ RunMetricsRecords selectRunMetricsRecords({
 /// Derives the report over [records], each metric from its own source and nothing stored.
 ///
 /// [firstRunning] maps a top-level task to its first move to running, [turnTokens] are the token sums of the
-/// [RunMetricsRecords.turnTaskIds], [feedback] holds at least every review row of the records, and [sessionUsage] maps
-/// a session id to its `session_cost:` entry.
+/// [RunMetricsRecords.turnTaskIds], [feedback] holds at least every review row of the records, [sessionUsage] maps
+/// a session id to its `session_cost:` entry, and [promptJobRunsBySession] counts the stored prompt-job runs, in range
+/// or not, on each fire's session: a fire's USD reports only when its session has exactly one.
 RunMetricsReport deriveRunMetrics(
   RunMetricsRecords records, {
   required DateTime since,
@@ -297,6 +299,7 @@ RunMetricsReport deriveRunMetrics(
   Iterable<TaskSessionTokens> turnTokens = const [],
   Iterable<ReviewFeedback> feedback = const [],
   Map<String, SessionUsageRecord> sessionUsage = const {},
+  Map<String, int> promptJobRunsBySession = const {},
 }) {
   final tokensByTask = <String, List<TaskSessionTokens>>{};
   for (final sum in turnTokens) {
@@ -387,7 +390,12 @@ RunMetricsReport deriveRunMetrics(
               cacheWrite: fire.cacheWriteTokens,
             )
           : null,
-      usd: settled ? _usd([?fire.sessionId], sessionUsage) : null,
+      usd: !settled
+          ? null
+          // A shared session's cost entry holds every fire's turns, and no one fire's share of it is recorded.
+          : promptJobRunsBySession[fire.sessionId] == 1
+          ? _usd([?fire.sessionId], sessionUsage)
+          : (state: .notReported, estimate: null),
     );
   }
 

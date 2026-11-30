@@ -3,7 +3,7 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'unused_database_backend.dart';
 
 /// In-memory prompt-job run repository for tests that do not exercise SQL; it holds [insert]ed records and answers
-/// [list] and [count] with the production filter and order.
+/// [list], [count] and [countBySession] with the production filter and order.
 ///
 /// [listCalls] and [countCalls] record each read, so a test can bound how often a caller reads.
 final class InMemoryPromptJobRunRepository extends PromptJobRunRepository {
@@ -33,6 +33,16 @@ final class InMemoryPromptJobRunRepository extends PromptJobRunRepository {
   Future<int> count(PromptJobRunFilter filter) async {
     countCalls.add(filter);
     return _matching(filter).length;
+  }
+
+  @override
+  Future<Map<String, int>> countBySession(Iterable<String> sessionIds) async {
+    final ids = sessionIds.toSet();
+    final counts = <String, int>{};
+    for (final run in _runs) {
+      if (run.sessionId case final id? when ids.contains(id)) counts[id] = (counts[id] ?? 0) + 1;
+    }
+    return counts;
   }
 
   List<PromptJobRun> _matching(PromptJobRunFilter filter) =>

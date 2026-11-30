@@ -140,9 +140,17 @@ final class RunsListQuery {
   static const _promptChunk = 500;
 
   /// Tasks in review, workflow child tasks included, plus runs awaiting approval; the filter and toggle play no part.
+  ///
+  /// Reads only the waiting statuses, since every status change on every open page asks again.
   Future<int> waitingCount() async {
-    final (tasks, runs) = await _readTasksAndRuns();
-    return _waitingCount(tasks, runs);
+    var count = 0;
+    for (final status in waitingOnYouTaskStatuses) {
+      count += (await _tasks?.list(status: status))?.length ?? 0;
+    }
+    for (final status in waitingOnYouWorkflowRunStatuses) {
+      count += (await _workflows?.list(status: status))?.length ?? 0;
+    }
+    return count;
   }
 
   /// The [page] of [pageSize] rows matching [status] (every row when `null`), with background rows only when

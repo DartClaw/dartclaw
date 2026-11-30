@@ -75,7 +75,7 @@ class RunsPage extends DashboardPage {
     }
     return Response.ok(
       runsPageTemplate(
-        sidebarData: await context.sidebar.build(),
+        sidebarData: await context.sidebar.build(waitingCount: page.waitingCount),
         navItems: navItems,
         page: page,
         status: status,

@@ -101,6 +101,19 @@ class PromptJobRunRepository {
     return (rows.single['cnt'] as num).toInt();
   }
 
+  /// The number of records on each of [sessionIds], whatever their status or start; an id no record carries has no
+  /// entry. One read for the whole set.
+  Future<Map<String, int>> countBySession(Iterable<String> sessionIds) async {
+    final ids = sessionIds.toSet();
+    if (ids.isEmpty) return const {};
+    final rows = await _backend.query(
+      'SELECT session_id, COUNT(*) AS cnt FROM prompt_job_runs '
+      'WHERE session_id IN (${List.filled(ids.length, '?').join(', ')}) GROUP BY session_id',
+      [...ids],
+    );
+    return {for (final row in rows) row['session_id'] as String: (row['cnt'] as num).toInt()};
+  }
+
   ({String clause, List<Object?> params}) _where(PromptJobRunFilter filter) {
     final where = <String>[];
     final params = <Object?>[];

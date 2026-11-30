@@ -89,6 +89,7 @@ class RunMetricsQuery {
               ),
             ),
       sessionUsage: {for (final id in sessionIds) id: await readSessionUsage(_kv, id)},
+      promptJobRunsBySession: await _promptJobRuns.countBySession([for (final fire in records.fires) ?fire.sessionId]),
     );
   }
 

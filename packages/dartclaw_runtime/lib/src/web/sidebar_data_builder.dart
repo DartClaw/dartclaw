@@ -8,7 +8,7 @@ import '../task/task_service.dart';
 import '../templates/sidebar.dart';
 import 'session_usage.dart';
 
-typedef _SidebarDataCallback = Future<SidebarData> Function({String? activeSessionId});
+typedef _SidebarDataCallback = Future<SidebarData> Function({String? activeSessionId, int? waitingCount});
 
 /// Builds sidebar view data from the request-scoped services.
 class SidebarDataBuilder {
@@ -32,7 +32,7 @@ class SidebarDataBuilder {
       taskService = null,
       workflowService = null,
       inbox = null,
-      _callback = (({String? activeSessionId}) async {
+      _callback = (({String? activeSessionId, int? waitingCount}) async {
         final data = await loadSidebarData();
         return (
           main: data.main,
@@ -40,7 +40,7 @@ class SidebarDataBuilder {
           groupChannels: data.groupChannels,
           activeEntries: data.activeEntries,
           archivedEntries: data.archivedEntries,
-          waitingCount: data.waitingCount,
+          waitingCount: waitingCount ?? data.waitingCount,
           showChannels: data.showChannels,
           tasksEnabled: data.tasksEnabled,
           activeSessionId: activeSessionId,
@@ -57,10 +57,12 @@ class SidebarDataBuilder {
   final ConversationInboxService? inbox;
   final _SidebarDataCallback? _callback;
 
-  Future<SidebarData> build({String? activeSessionId}) async {
+  /// The sidebar data; a page that has already counted what waits on the operator passes it as [waitingCount], so the
+  /// count is not read twice.
+  Future<SidebarData> build({String? activeSessionId, int? waitingCount}) async {
     final callback = _callback;
     if (callback != null) {
-      return callback(activeSessionId: activeSessionId);
+      return callback(activeSessionId: activeSessionId, waitingCount: waitingCount);
     }
 
     final sessionService = sessions!;
@@ -97,15 +99,13 @@ class SidebarDataBuilder {
       }
     }
 
-    final waitingCount = await RunsListQuery(tasks: taskService, workflows: workflowService).waitingCount();
-
     return (
       main: main,
       dmChannels: dmChannels,
       groupChannels: groupChannels,
       activeEntries: activeEntries,
       archivedEntries: archivedEntries,
-      waitingCount: waitingCount,
+      waitingCount: waitingCount ?? await RunsListQuery(tasks: taskService, workflows: workflowService).waitingCount(),
       showChannels: showChannels,
       tasksEnabled: tasksEnabled,
       activeSessionId: activeSessionId,

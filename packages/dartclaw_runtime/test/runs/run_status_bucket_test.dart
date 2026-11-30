@@ -56,6 +56,21 @@ void main() {
     }
   });
 
+  test('the exported waiting statuses are exactly the ones runStatusBucket puts in waiting on you', () {
+    expect(waitingOnYouTaskStatuses, {
+      for (final status in TaskStatus.values)
+        if (runStatusBucket(_task(status)) == RunStatusBucket.waitingOnYou) status,
+    });
+    expect(waitingOnYouWorkflowRunStatuses, {
+      for (final status in WorkflowRunStatus.values)
+        if (runStatusBucket(
+              WorkflowRun(id: 'run', definitionName: 'flow', status: status, startedAt: _at, updatedAt: _at),
+            ) ==
+            RunStatusBucket.waitingOnYou)
+          status,
+    });
+  });
+
   test('any other record throws ArgumentError', () {
     expect(() => runStatusBucket('review'), throwsArgumentError);
   });

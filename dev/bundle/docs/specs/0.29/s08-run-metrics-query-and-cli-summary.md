@@ -253,3 +253,4 @@ Reviewed: a fresh reviewer ran `andthen:review --quick --fix --auto` (code and g
 
 #### Plan review remediation (2026-11-26)
 - The ASSUMPTION on the USD total is superseded: with no priced row the total is `not_reported` with a null estimate, never `reported` 0.0, per PRD FR2 "never zero" (`0.29-andthen-mixed-review-claude-2026-11-26.md` Finding 6). `run_metrics_test.dart` covers the no-match case.
+- A fire's USD reads `not_reported` when any other stored prompt-job run, in range or not, carries its session id, since a shared cron session's `session_cost:` entry covers every fire on it; `PromptJobRunRepository.countBySession` supplies the counts in one read, and the Estimated USD definition says so (`0.29-andthen-mixed-review-claude-2026-11-26.md` Finding 1). `run_metrics_test.dart` and `run_metrics_postgres_live_test.dart` cover two fires on one session and a per-fire session.

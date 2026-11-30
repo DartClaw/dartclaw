@@ -137,6 +137,11 @@ RunMetricsReport _report({
   turnTokens: turnTokens,
   feedback: feedback,
   sessionUsage: sessionUsage,
+  // Counted over every fire passed, out-of-range ones included, as the repository counts every stored record.
+  promptJobRunsBySession: {
+    for (final id in fires.map((fire) => fire.sessionId).nonNulls)
+      id: fires.where((other) => other.sessionId == id).length,
+  },
 );
 
 RunMetricsRow _row(RunMetricsReport report, String id) => report.rows.singleWhere((row) => row.id == id);
@@ -324,6 +329,31 @@ void main() {
     expect(report.totals.interventions, (sum: 0, counted: 0, excluded: 2));
     expect(report.totals.duration, (sum: Duration.zero, counted: 0, excluded: 2));
     expect(report.totals.meanDuration, isNull);
+  });
+
+  test('a fire sharing its session with another fire, in range or not, reads USD not reported', () {
+    final report = _report(
+      fires: [
+        _fire('shared-1', sessionId: 'cron-shared', startedAt: _at(8)),
+        _fire('shared-2', sessionId: 'cron-shared', startedAt: _at(9)),
+        _fire('with-old', sessionId: 'cron-mixed', startedAt: _at(10)),
+        _fire('old', sessionId: 'cron-mixed', startedAt: _since.subtract(const Duration(days: 1))),
+        _fire('own', sessionId: 'per-fire', startedAt: _at(11)),
+      ],
+      sessionUsage: {
+        'cron-shared': _cost(turns: 2, reported: 2, usd: 0.02),
+        'cron-mixed': _cost(turns: 2, reported: 2, usd: 0.04),
+        'per-fire': _cost(turns: 1, reported: 1, usd: 0.01),
+      },
+    );
+
+    for (final id in ['shared-1', 'shared-2', 'with-old']) {
+      expect(_row(report, id).usd, (state: RunUsdState.notReported, estimate: null), reason: id);
+    }
+    expect(_row(report, 'own').usd!.state, RunUsdState.reported);
+    expect(_row(report, 'own').usd!.estimate, closeTo(0.01, 1e-9));
+    expect((report.totals.usd.state, report.totals.usdNotReported), (RunUsdState.partial, 3));
+    expect(report.totals.usd.estimate, closeTo(0.01, 1e-9));
   });
 
   test('USD is never a made-up zero: partial and not reported are marked, and the total says so', () {

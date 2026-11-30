@@ -571,13 +571,15 @@ void repositoryContractGroups(ContractBackend Function() current) {
     final day2 = DateTime.utc(2026, 9, 2, 10);
     final day3 = DateTime.utc(2026, 9, 3, 10);
 
-    PromptJobRun run(String id, String jobId, PromptJobRunStatus status, DateTime startedAt) => PromptJobRun(
-      id: id,
-      jobId: jobId,
-      startedAt: startedAt,
-      endedAt: status == PromptJobRunStatus.running ? null : startedAt.add(const Duration(minutes: 1)),
-      status: status,
-    );
+    PromptJobRun run(String id, String jobId, PromptJobRunStatus status, DateTime startedAt, {String? sessionId}) =>
+        PromptJobRun(
+          id: id,
+          jobId: jobId,
+          startedAt: startedAt,
+          endedAt: status == PromptJobRunStatus.running ? null : startedAt.add(const Duration(minutes: 1)),
+          status: status,
+          sessionId: sessionId,
+        );
 
     Future<PromptJobRunRepository> seeded() async {
       final repository = PromptJobRunRepository(current().backend);
@@ -734,6 +736,28 @@ void repositoryContractGroups(ContractBackend Function() current) {
       expect(await repository.count(const PromptJobRunFilter()), 5);
       expect(await repository.count(const PromptJobRunFilter(jobId: 'missing')), 0);
     });
+
+    test(
+      'countBySession counts every record on each session, whatever its status or start, and omits the rest',
+      () async {
+        final repository = await seeded();
+        for (final row in [
+          run('s1', 'daily-summary', PromptJobRunStatus.completed, day1, sessionId: 'cron-shared'),
+          run('s2', 'daily-summary', PromptJobRunStatus.failed, day2, sessionId: 'cron-shared'),
+          run('s3', 'daily-summary', PromptJobRunStatus.running, day3, sessionId: 'cron-shared'),
+          run('s4', 'heartbeat', PromptJobRunStatus.completed, day2, sessionId: 'per-fire'),
+          run('s5', 'heartbeat', PromptJobRunStatus.completed, day3, sessionId: 'unasked'),
+        ]) {
+          await repository.insert(row);
+        }
+
+        expect(await repository.countBySession(['cron-shared', 'per-fire', 'missing', 'per-fire']), {
+          'cron-shared': 3,
+          'per-fire': 1,
+        });
+        expect(await repository.countBySession(const []), isEmpty);
+      },
+    );
 
     test('limit and offset page the newest-first order, and limit is capped at 500', () async {
       final repository = await seeded();

@@ -14,15 +14,16 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         TaskEventService,
         TaskStatus;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show Project, ProjectStatus, WorkflowRunStatus;
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService;
 import 'package:dartclaw_runtime/src/runs/run_status_bucket.dart';
 import 'package:dartclaw_runtime/src/runs/runs_list_query.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart'
     show FakeProjectService, InMemoryPromptJobRunRepository, InMemoryTaskEventService, InMemoryTaskRepository;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowService;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun;
 import 'package:dartclaw_workflow/testing.dart' show InMemoryWorkflowRunRepository;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'counting_run_services_test_support.dart';
 
 final _now = DateTime.utc(2026, 11, 26, 12);
 
@@ -64,6 +65,14 @@ void main() {
         expect(await fixture.query.waitingCount(), 3);
       },
     );
+  });
+
+  test('waitingCount reads only the waiting statuses, never an unfiltered list', () async {
+    await fixture.seedScenarioRows();
+
+    expect(await fixture.query.waitingCount(), 3);
+    expect(fixture.tasks.listStatuses, waitingOnYouTaskStatuses.toList());
+    expect(fixture.workflows.listStatuses, waitingOnYouWorkflowRunStatuses.toList());
   });
 
   group('status filters', () {
@@ -306,8 +315,8 @@ List<String> _withChildCompleted(List<String> ids) {
 final class _Fixture {
   new() {
     final eventBus = EventBus();
-    tasks = _CountingTaskService(InMemoryTaskRepository(), eventBus: eventBus);
-    workflows = _CountingWorkflowService(
+    tasks = CountingTaskService(InMemoryTaskRepository(), eventBus: eventBus);
+    workflows = CountingWorkflowService(
       repository: _workflowRuns,
       taskService: tasks,
       messageService: MessageService(baseDir: p.join(_dir.path, 'sessions')),
@@ -327,8 +336,8 @@ final class _Fixture {
 
   final _dir = Directory.systemTemp.createTempSync('runs_list_query_');
   final _workflowRuns = InMemoryWorkflowRunRepository();
-  late final _CountingTaskService tasks;
-  late final _CountingWorkflowService workflows;
+  late final CountingTaskService tasks;
+  late final CountingWorkflowService workflows;
   final promptJobRuns = InMemoryPromptJobRunRepository();
   final projects = _CountingProjectService();
   final taskEvents = _RecordingTaskEventService();
@@ -401,38 +410,6 @@ final class _Fixture {
     await workflows.dispose();
     await tasks.dispose();
     _dir.deleteSync(recursive: true);
-  }
-}
-
-final class _CountingTaskService extends TaskService {
-  new(this.repository, {super.eventBus}) : super(repository);
-
-  final InMemoryTaskRepository repository;
-  var listCalls = 0;
-
-  @override
-  Future<List<Task>> list({TaskStatus? status}) {
-    listCalls++;
-    return super.list(status: status);
-  }
-}
-
-final class _CountingWorkflowService extends WorkflowService {
-  new({
-    required super.repository,
-    required super.taskService,
-    required super.messageService,
-    required super.eventBus,
-    required super.kvService,
-    required super.dataDir,
-  }) : super.lifecycleOnly();
-
-  var listCalls = 0;
-
-  @override
-  Future<List<WorkflowRun>> list({WorkflowRunStatus? status, String? definitionName}) {
-    listCalls++;
-    return super.list(status: status, definitionName: definitionName);
   }
 }
 

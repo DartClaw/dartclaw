@@ -246,3 +246,6 @@ NOTICED BUT NOT TOUCHING: `dartclaw_testing`'s `in_memory_turn_trace_service.dar
 - P3 (visual review), Routing: Note – `templates/runs.dart#runsContentFragment`: the page header's left side is empty (no title or subtitle; the topbar carries "Runs"). Part of the recorded header-placement deviation.
 
 Reviewed: a fresh reviewer ran `andthen:review --quick --fix --auto` against this FIS and found nothing to fix (0 findings; format, analyze, the runs/web/static/templates and core storage suites, the live PostgreSQL test, arch_check and the per-file limit all green); a fresh reviewer ran `andthen:visual-validation` on `/runs` at 1280px and 375px – PASS on all six required views (default, background, waiting and failed filters, no-match, in-place swaps with Back and the New task dialog, mobile restack with no horizontal scroll), no console errors, two P3 notes above. No repair round was needed. Not judged visually: the pager and the empty-instance and background-only states, which the visual seed cannot reach (the page tests assert their markup and copy).
+
+#### DRIFT
+- spec-stale: SC02 claims a bounded number of prompt-job calls; the chunked read costs ceil(25p/500) calls for page p, as the FIS Flow line describes | Stale targets: s06 SC02 | –

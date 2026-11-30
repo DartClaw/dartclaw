@@ -16,6 +16,13 @@ RunStatusBucket? runStatusBucket(Object record) => switch (record) {
   _ => throw ArgumentError.value(record, 'record', 'Not a task, workflow run or prompt-job run'),
 };
 
+/// The task statuses [runStatusBucket] puts in [RunStatusBucket.waitingOnYou], for a reader that lists only those.
+const waitingOnYouTaskStatuses = {TaskStatus.review};
+
+/// The workflow-run statuses [runStatusBucket] puts in [RunStatusBucket.waitingOnYou], for a reader that lists only
+/// those.
+const waitingOnYouWorkflowRunStatuses = {WorkflowRunStatus.awaitingApproval};
+
 RunStatusBucket? _taskBucket(TaskStatus status) => switch (status) {
   TaskStatus.running => .running,
   TaskStatus.review => .waitingOnYou,

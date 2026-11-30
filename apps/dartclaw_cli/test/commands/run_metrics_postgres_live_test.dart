@@ -213,6 +213,29 @@ void main() {
     });
   });
 
+  test(
+    'a fire sharing its session with a fire outside the range reads USD not reported; its own session reports',
+    () async {
+      await _withMetricsStack((stack) async {
+        final now = DateTime.now();
+        await stack.fire('fire-before', startedAt: now.subtract(const Duration(days: 40)), sessionId: 'cron-shared');
+        await stack.fire('fire-shared', startedAt: now.subtract(const Duration(days: 2)), sessionId: 'cron-shared');
+        await stack.fire('fire-own', startedAt: now.subtract(const Duration(days: 1)), sessionId: 'cron-own');
+        await stack.sessionCost('cron-shared', turns: 2, usd: 0.06);
+        await stack.sessionCost('cron-own', turns: 1, usd: 0.02);
+
+        final report = (await stack.query.run(RunMetricsFilter(until: now))).toJson();
+        expect(
+          {for (final row in (report['rows'] as List).cast<Map<String, Object?>>()) row['id']: row['usd']},
+          {
+            'fire-own': {'state': 'reported', 'estimate': 0.02},
+            'fire-shared': {'state': 'not_reported', 'estimate': null},
+          },
+        );
+      });
+    },
+  );
+
   test('the query stays within the page budget at 1,000 runs', () async {
     await _withMetricsStack((stack) async {
       final runner = (await Isolate.resolvePackageUri(Uri.parse('package:dartclaw_cli/src/runner.dart')))!;
@@ -335,15 +358,22 @@ final class _MetricsStack {
     ),
   );
 
-  Future<void> fire(String id, {required DateTime startedAt}) => promptJobRuns.insert(
+  Future<void> fire(String id, {required DateTime startedAt, String? sessionId}) => promptJobRuns.insert(
     PromptJobRun(
       id: id,
       jobId: 'daily-summary',
       startedAt: startedAt,
       endedAt: startedAt.add(const Duration(seconds: 30)),
       status: PromptJobRunStatus.completed,
+      sessionId: sessionId,
       inputTokens: 100,
     ),
+  );
+
+  /// Records [sessionId]'s cost entry with every one of its [turns] turns reporting [usd] in all.
+  Future<void> sessionCost(String sessionId, {required int turns, required double usd}) => kv.set(
+    'session_cost:$sessionId',
+    jsonEncode({'turn_count': turns, 'cost_reported_turn_count': turns, 'estimated_cost_usd': usd}),
   );
 
   /// Inserts one turn; [usdPerTurn] also records its session's cost entry with every turn reported.

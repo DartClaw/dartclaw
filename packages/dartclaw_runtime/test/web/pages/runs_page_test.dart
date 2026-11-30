@@ -14,20 +14,27 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         TaskEventKind,
         TaskStatus;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show Project, ProjectStatus, WorkflowRunStatus;
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService, initTemplates, resetTemplates;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show initTemplates, resetTemplates;
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/web/dashboard_page.dart';
 import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:dartclaw_runtime/src/web/pages/runs_page.dart';
+import 'package:dartclaw_runtime/src/web/sidebar_data_builder.dart';
 import 'package:dartclaw_runtime/src/web/system_pages.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart'
-    show FakeProjectService, InMemoryPromptJobRunRepository, InMemoryTaskEventService, InMemoryTaskRepository;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowService;
+    show
+        FakeProjectService,
+        InMemoryPromptJobRunRepository,
+        InMemorySessionService,
+        InMemoryTaskEventService,
+        InMemoryTaskRepository;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun;
 import 'package:dartclaw_workflow/testing.dart' show InMemoryWorkflowRunRepository;
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
+import '../../runs/counting_run_services_test_support.dart';
 import '../../test_utils.dart';
 
 void main() {
@@ -385,6 +392,23 @@ void main() {
       },
     );
 
+    test('a full page reads tasks and runs once each, the sidebar showing the waiting count the page read', () async {
+      final html = await fixture.render(
+        '/runs',
+        registry: registry,
+        sidebar: SidebarDataBuilder(
+          sessions: InMemorySessionService(),
+          taskService: fixture.tasks,
+          workflowService: fixture.workflows,
+        ),
+      );
+
+      expect(fixture.tasks.listStatuses, [null]);
+      expect(fixture.workflows.listStatuses, [null]);
+      final workNav = html.substring(html.indexOf('<nav id="sidebar-work-nav"'));
+      expect(RegExp(r'<span class="nav-badge"[^>]*>2</span>').hasMatch(workNav), isTrue);
+    });
+
     test('S05 a chip swap carries the Work group out of band with the same marking and the waiting count', () async {
       for (final (path, current) in const [('/runs?status=waiting', 'Waiting on you'), ('/runs', 'Runs')]) {
         final fragment = await fixture.render(
@@ -404,7 +428,7 @@ void main() {
 
 final class _Fixture {
   new() {
-    workflows = WorkflowService.lifecycleOnly(
+    workflows = CountingWorkflowService(
       repository: _workflowRuns,
       taskService: tasks,
       messageService: MessageService(baseDir: p.join(_dir.path, 'sessions')),
@@ -417,9 +441,9 @@ final class _Fixture {
   final _dir = Directory.systemTemp.createTempSync('runs_page_test_');
   final _eventBus = EventBus();
   final _taskRepository = InMemoryTaskRepository();
-  late final tasks = TaskService(_taskRepository, eventBus: _eventBus);
+  late final tasks = CountingTaskService(_taskRepository, eventBus: _eventBus);
   final _workflowRuns = InMemoryWorkflowRunRepository();
-  late final WorkflowService workflows;
+  late final CountingWorkflowService workflows;
   final promptJobRuns = InMemoryPromptJobRunRepository();
   final _taskEvents = InMemoryTaskEventService();
   final _projects = FakeProjectService(
@@ -443,6 +467,7 @@ final class _Fixture {
     bool workflows = true,
     Map<String, String> headers = const {},
     PageRegistry? registry,
+    SidebarDataBuilder? sidebar,
   }) async {
     final page = RunsPage(promptJobRuns: promptJobRuns, showTasks: showTasks);
     final response = await page.handler(
@@ -453,6 +478,7 @@ final class _Fixture {
         workflowService: workflows ? this.workflows : null,
         projectService: _projects,
         taskEventService: _taskEvents,
+        sidebar: sidebar,
         sidebarData: () async => _emptySidebarData,
         restartBannerHtml: () => '',
         buildNavItems: ({required String activePage}) => registry?.navItems(activePage: activePage) ?? [],

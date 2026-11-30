@@ -106,7 +106,8 @@ const Map<String, FieldMeta> _governanceFields = {
     description:
         'Sender IDs exempt from per-sender rate limits and queue caps (not the token budget); may write shared '
         'knowledge, resolve workflow run approvals and accept or reject tasks from a Google Chat review card. An '
-        'empty list makes every sender an admin, so in a group channel every member.',
+        'empty list makes every sender an admin, so in a group channel every member, but records their review '
+        'feedback as channel, not admin.',
     nullable: true,
   ),
   'governance.turn_limits.stall_timeout': FieldMeta(

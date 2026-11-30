@@ -1,5 +1,6 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, validateArgumentSafePath;
+import 'package:logging/logging.dart';
 
 import 'improvement_intake.dart';
 import 'improvement_publisher.dart';
@@ -31,19 +32,23 @@ final _andthenSkillName = RegExp(r'^andthen:[a-z0-9]+(?:-[a-z0-9]+)*$');
 /// [ImprovementIntake], publishes each raised proposal not yet published, and returns the run report.
 ///
 /// The report is the value stored under the run's `_improvement` context key: `repeated`, and the `raised`,
-/// `held_back`, `duplicates` and `refused` lists, each entry naming its pattern and its outcome's reason.
+/// `held_back`, `duplicates` and `refused` lists, each entry naming its pattern and its outcome's reason. A raised
+/// entry whose publishing threw has `published: null` and the error in `detail`.
 final class ImprovementRunCompletion {
   /// Creates the completion; [publish] is [ImprovementPublisher.publish] outside tests.
   new({required ImprovementIntake intake, required ImprovementPublish publish}) : _intake = intake, _publish = publish;
+
+  static final _log = Logger('ImprovementRunCompletion');
 
   final ImprovementIntake _intake;
   final ImprovementPublish _publish;
 
   /// Decides and publishes [proposals], the run's `improvement_proposals` entries, and answers [run]'s report.
   ///
-  /// An intake failure throws, having stored nothing and moved no watermark. A repeated intake (a completion run
-  /// again after a crash) publishes only the stored proposals still unpublished, each matched to its entry by
-  /// normalized pattern and target.
+  /// An intake failure throws, having stored nothing and moved no watermark. A publish failure does not throw: the
+  /// intake has committed by then, so that proposal is reported unpublished and the others still publish. A repeated
+  /// intake (a completion run again after a crash) publishes only the stored proposals still unpublished, each matched
+  /// to its entry by normalized pattern and target.
   Future<Map<String, Object?>> record(WorkflowRun run, List<Map<String, Object?>> proposals) async {
     final refused = <Map<String, Object?>>[];
     final admitted = <_AdmittedEntry>[];
@@ -103,14 +108,23 @@ final class ImprovementRunCompletion {
   }
 
   Future<Map<String, Object?>> _raised(WorkflowRun run, ImprovementProposal proposal, {String? content}) async {
-    final publication = proposal.kind == null
-        ? await _publish(run, proposal, content: content)
-        : (kind: proposal.kind, url: proposal.url, draftReason: null);
-    return {
+    final entry = <String, Object?>{
       'proposal_id': proposal.id,
       'pattern': proposal.pattern,
       'target': proposal.target.toJson(),
       'cited_runs': [for (final cited in proposal.citedRuns) _citedRun(cited)],
+    };
+    final ImprovementPublication publication;
+    try {
+      publication = proposal.kind == null
+          ? await _publish(run, proposal, content: content)
+          : (kind: proposal.kind, url: proposal.url, draftReason: null);
+    } catch (error, stackTrace) {
+      _log.warning('Improvement proposal ${proposal.id}: not published', error, stackTrace);
+      return {...entry, 'published': null, 'detail': 'Not published: $error'};
+    }
+    return {
+      ...entry,
       'published': publication.kind?.wireName,
       'url': ?publication.url,
       'draft_reason': ?publication.draftReason?.wireName,
@@ -118,37 +132,29 @@ final class ImprovementRunCompletion {
   }
 
   /// [entry] as a candidate and its project file's content, or the reason and detail it is refused before the intake.
+  ///
+  /// [entry] has the `improvement_proposals` preset's shape: the step's finalizer envelope was validated against it
+  /// strictly, failing the step on a mismatch. What remains here is what that schema cannot express: the project file
+  /// policy, content being required for a project file only, and the AndThen skill name's form.
   static _Admission _admit(Map<String, Object?> entry) {
-    if (entry
-        case {
-          'pattern': final String pattern,
-          'problem': final String problem,
-          'fix': final String fix,
-          'target': {'kind': final String kindName, 'value': final String value},
-          'cited_run_ids': final List<Object?> cited,
-        }
-        when cited.every((id) => id is String)) {
-      final content = entry['content'];
-      final kind = ProposalTargetKind.tryParse(kindName);
-      switch (kind) {
-        case null:
-          return _NotAdmitted('invalid', 'Unknown target kind "$kindName"');
-        case ProposalTargetKind.projectFile:
-          if (!isImprovementTargetPath(value)) return _NotAdmitted('path_not_allowed', value);
-          if (content is! String || content.trim().isEmpty) return _NotAdmitted('invalid', 'Empty content for $value');
-        case ProposalTargetKind.andthenSkill:
-          if (!_andthenSkillName.hasMatch(value)) return _NotAdmitted('invalid', 'Not an AndThen skill name: "$value"');
-      }
-      final candidate = ProposalCandidate(
-        pattern: pattern,
-        problem: problem,
-        fix: fix,
-        target: ProposalTarget(kind: kind, value: value),
-        citedRunIds: cited.cast<String>(),
-      );
-      return _Admitted(candidate, kind == ProposalTargetKind.projectFile ? content as String : null);
+    final {'kind': kindName as String, 'value': value as String} = entry['target']! as Map<String, Object?>;
+    final kind = ProposalTargetKind.tryParse(kindName)!;
+    final content = entry['content'];
+    switch (kind) {
+      case ProposalTargetKind.projectFile:
+        if (!isImprovementTargetPath(value)) return _NotAdmitted('path_not_allowed', value);
+        if (content is! String || content.trim().isEmpty) return _NotAdmitted('invalid', 'Empty content for $value');
+      case ProposalTargetKind.andthenSkill:
+        if (!_andthenSkillName.hasMatch(value)) return _NotAdmitted('invalid', 'Not an AndThen skill name: "$value"');
     }
-    return const _NotAdmitted('invalid', 'Not a proposal with pattern, problem, fix, target and cited_run_ids');
+    final candidate = ProposalCandidate(
+      pattern: entry['pattern']! as String,
+      problem: entry['problem']! as String,
+      fix: entry['fix']! as String,
+      target: ProposalTarget(kind: kind, value: value),
+      citedRunIds: (entry['cited_run_ids']! as List<Object?>).cast<String>(),
+    );
+    return _Admitted(candidate, kind == ProposalTargetKind.projectFile ? content as String : null);
   }
 
   /// The admitted entry a repeated intake's stored [proposal] came from.

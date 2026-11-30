@@ -223,7 +223,11 @@ void main() {
             return recordingPublish(run, proposal, content: content);
           },
         );
-        await expectLater(crashing.record(proposerRun('run-r'), proposals), throwsStateError);
+        final crashed = await crashing.record(proposerRun('run-r'), proposals);
+        expect(
+          [for (final entry in crashed['raised']! as List<Object?>) (entry! as Map)['published']],
+          ['pull_request', null],
+        );
         final first = published.single.proposalId;
 
         published.clear();
@@ -240,6 +244,38 @@ void main() {
         expect({for (final entry in raised) entry['proposal_id']}, {first, second.proposalId});
         expect(raised.every((entry) => entry['published'] == 'pull_request'), isTrue);
         expect(await f.proposals.listProposals(runId: 'run-r'), hasLength(2));
+      });
+    });
+
+    test('a proposal whose publishing throws is reported unpublished and the next one still publishes', () async {
+      await withStore((f) async {
+        await f.completedSupply('run-previous', 'acme', DateTime.utc(2026, 10, 1));
+        await supply(f, 'run-r', ['task-a', 'task-b']);
+        final completion = ImprovementRunCompletion(
+          intake: ImprovementIntake(f.backend),
+          publish: (run, proposal, {content}) async {
+            if (proposal.pattern == 'skills not read first') throw StateError('project store unavailable');
+            return recordingPublish(run, proposal, content: content);
+          },
+        );
+
+        final report = await completion.record(proposerRun('run-r'), [
+          proposal('skills not read first', _skillPath, ['task-a', 'task-c', 'task-b']),
+          proposal('plan before code', 'workflows/build.yaml', ['task-b', 'task-a', 'run-w'], content: 'name: b\n'),
+        ]);
+
+        final raised = {
+          for (final entry in (report['raised']! as List<Object?>).cast<Map<String, Object?>>())
+            entry['pattern']: entry,
+        };
+        final failed = raised['skills not read first']!;
+        expect(failed['published'], isNull);
+        expect(failed['detail'], contains('project store unavailable'));
+        expect(raised['plan before code']!['published'], 'pull_request');
+        expect(published.single.content, 'name: b\n');
+        expect(await f.proposals.listProposals(runId: 'run-r'), hasLength(2));
+        expect((await f.proposals.supplyFor('run-r'))?.completedAt, isNotNull);
+        expect(await f.proposals.watermark('acme'), u);
       });
     });
 

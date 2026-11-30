@@ -25,7 +25,7 @@ bool definitionRecordsImprovementProposals(WorkflowDefinition definition) =>
 
 /// The proposal entries every `improvement_proposals` output of [definition] holds in [context], in step order.
 ///
-/// The value was validated against the preset's schema when the step's outputs were extracted, so only its
+/// The value was validated strictly against the preset's schema in the step's finalizer envelope, so only its
 /// `proposals` list is read here; an output the step never produced contributes nothing.
 List<Map<String, Object?>> collectImprovementProposals(WorkflowDefinition definition, WorkflowContext context) => [
   for (final step in definition.steps)

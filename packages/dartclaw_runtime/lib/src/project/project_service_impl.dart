@@ -375,7 +375,13 @@ class ProjectServiceImpl implements ProjectService {
   }
 
   Future<void> _fetchExternal(Project project, {String? ref, bool strict = false}) async {
-    final prepared = await _requireCompatibleAuth(project, persistFailure: strict || project.configDefined);
+    final Project prepared;
+    try {
+      prepared = await _requireCompatibleAuth(project, persistFailure: strict || project.configDefined);
+    } on ProjectAuthException catch (error) {
+      if (strict) throw WorkflowStartPreconditionException(error.message);
+      rethrow;
+    }
     final targetRef = _normalizeExternalRef(ref, defaultBranch: project.defaultBranch);
     final plan = _resolveGitPlan(project.remoteUrl, project.credentialsRef);
     final result = await _gitRunner(

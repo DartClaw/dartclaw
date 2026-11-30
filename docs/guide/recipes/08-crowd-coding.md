@@ -218,8 +218,9 @@ for operators who want deterministic workflow initiation.
 
 When a run reaches an approval step, its post in the thread carries Approve and Reject buttons. Only a sender in
 `governance.admin_senders` can use them, so participants cannot approve their own requests; an empty list would let
-every member of the room approve or reject runs. A click from anyone else is refused and the buttons stay. See
-[Approving from chat](../workflows.md#approving-from-chat).
+every member of the room approve or reject runs, and such an approval is recorded as `channel`, not `admin`, so it is
+not read as admin feedback ([Review feedback](../tasks.md#review-feedback)). A click from anyone else is refused and
+the buttons stay. See [Approving from chat](../workflows.md#approving-from-chat).
 
 ### Deterministic controls (all scenarios)
 
@@ -306,7 +307,9 @@ matters, and `warn` only when a facilitator is actively monitoring the session.
 
 List facilitator identities under `governance.admin_senders`. An empty list grants administrator command access to all
 participants, including the emergency commands and approving or rejecting workflow runs, which is suitable only for a
-small trusted room. Google Chat identities use the `users/<numeric-id>` form.
+small trusted room. A resolution made under an empty list is recorded as `channel`, not `admin`, so it is not read as
+admin feedback ([Review feedback](../tasks.md#review-feedback)). Google Chat identities use the
+`users/<numeric-id>` form.
 
 ## Customization Tips
 

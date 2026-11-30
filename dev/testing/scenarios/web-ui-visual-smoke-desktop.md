@@ -290,8 +290,10 @@ This sub-scenario checks the inbox over the seeded proposals and both card modes
 
 ### Expected
 
-- The strip reads `50%` with `1 approved ÷ 2 resolved` on both tabs; the tabs read `Needs review (1)` and `Resolved (2)`
+- The strip reads `50%` with `1 approved ÷ 2 resolved` on both tabs; the tabs read `Needs review (2)` and `Resolved (2)`
+- A warning banner reads `GitHub can't be reached. PR states are as of <time> and may be out of date.`, and the strip's note reads `PR state from GitHub · last refreshed <time>` (the profile's project has no GitHub credential)
 - Needs review holds the open issue draft: its problem, its fix, target `AndThen skill` `andthen:plan`, project `visual-demo`, a `3 runs` evidence chip that expands to the cited runs, a `View draft` disclosure, and `Mark as filed` and `Dismiss`
+- Needs review also holds the open pull request, badge `PR #43 open (as of <time>)`, target `Project file` `workflows/implement-story.yaml`, and `Open PR #43`
 - `Mark as filed` swaps the card to an `Issue URL (optional)` form with `Mark as filed` and `Cancel`; `Dismiss` shows `Dismiss this proposal? It moves to Resolved as rejected.`; each Cancel restores the plain card and the proposal stays open
 - Resolved holds the approved pull request, badge `Approved`, with the line `PR #42 merged <date>`, and the rejected patch draft, badge `Rejected`, with the line `Patch draft dismissed <date>`
 - Each card's Raised line links the completed `propose-improvements` run rather than reading `deleted run`, and the link opens that run's detail page

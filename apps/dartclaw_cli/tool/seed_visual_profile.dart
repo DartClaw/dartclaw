@@ -159,6 +159,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
               description: fixture.description,
               createdAt: created.subtract(const Duration(seconds: 5)),
               agentExecutionId: execution.id,
+              projectId: _visualProject,
               configJson: const {'pushBackCount': 1},
             )
             .transition(TaskStatus.queued, now: created)
@@ -184,6 +185,8 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
       ReviewFeedback(
         id: fixture.feedbackId,
         taskId: fixture.id,
+        // The task review writer's resolution reads the task's own project first, which the task carries here.
+        projectId: task.projectId,
         resolution: ReviewFeedbackResolution.pushBack,
         text: fixture.comment,
         resolver: webReviewResolver,
@@ -245,24 +248,23 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
       '${gate.id}.approval.revision': 1,
       '${gate.id}.tokenCount': 0,
     };
-    await runs.insert(
-      WorkflowRun(
-        id: fixture.id,
-        definitionName: definition.name,
-        status: WorkflowRunStatus.completed,
-        definitionJson: definition.toJson(),
-        variablesJson: fixture.variables,
-        contextJson: {
-          ...WorkflowContext(data: {'plan': 'plan-summary.md', ...gateContext}, variables: fixture.variables).toJson(),
-          ...gateContext,
-        },
-        startedAt: started,
-        updatedAt: completed,
-        completedAt: completed,
-        currentStepIndex: definition.steps.length,
-        origin: const RunOrigin(surface: 'web', starter: 'operator'),
-      ),
+    final run = WorkflowRun(
+      id: fixture.id,
+      definitionName: definition.name,
+      status: WorkflowRunStatus.completed,
+      definitionJson: definition.toJson(),
+      variablesJson: fixture.variables,
+      contextJson: {
+        ...WorkflowContext(data: {'plan': 'plan-summary.md', ...gateContext}, variables: fixture.variables).toJson(),
+        ...gateContext,
+      },
+      startedAt: started,
+      updatedAt: completed,
+      completedAt: completed,
+      currentStepIndex: definition.steps.length,
+      origin: const RunOrigin(surface: 'web', starter: 'operator'),
     );
+    await runs.insert(run);
     for (final (id, resolution, text, resolver, at) in [
       (
         fixture.changesRequestedId,
@@ -283,6 +285,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
         ReviewFeedback(
           id: id,
           runId: fixture.id,
+          projectId: workflowRunProjectId(run),
           stepId: gate.id,
           revision: 1,
           resolution: resolution,
@@ -304,7 +307,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
       await proposals.insertProposal(
         ImprovementProposal(
           id: fixture.id,
-          projectId: 'visual-demo',
+          projectId: _visualProject,
           runId: visualImprovementProposerRunId,
           pattern: fixture.pattern,
           problem: fixture.problem,
@@ -324,8 +327,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
           draftBody: fixture.draftBody,
           state: fixture.state,
           remoteStatus: fixture.remoteStatus,
-          // Only a pull request's state is refreshed from GitHub.
-          stateRefreshedAt: fixture.kind == ImprovementProposalKind.pullRequest ? after(fixture.resolvedAfter) : null,
+          stateRefreshedAt: after(fixture.refreshedAfter),
           createdAt: createdAt,
           resolvedAt: after(fixture.resolvedAfter),
         ),
@@ -334,11 +336,39 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
   }
 
   // The completed improvement run the seeded proposals name as their proposer, under its own fixed id and existence
-  // check. It carries no report: the proposals are seeded rows, not the run's intake.
+  // check. Its report, in the shape `ImprovementRunCompletion` stores, raises the open proposals and holds one
+  // pattern back.
   Future<void> insertImprovementProposerRun() async {
     if (await runs.getById(visualImprovementProposerRunId) != null) return;
     final definition = builtInDefinition('propose-improvements');
-    const variables = {'PROJECT': 'visual-demo'};
+    const variables = {'PROJECT': _visualProject};
+    final report = <String, Object?>{
+      'repeated': false,
+      'raised': [
+        for (final fixture in _improvementProposals)
+          if (fixture.state == ImprovementProposalState.open)
+            {
+              'proposal_id': fixture.id,
+              'pattern': fixture.pattern,
+              'target': fixture.target.toJson(),
+              'cited_runs': [
+                for (final (id, kind) in fixture.cited) {'id': id, 'kind': kind.name},
+              ],
+              'published': fixture.kind.wireName,
+              'url': ?fixture.url,
+            },
+      ],
+      'held_back': [
+        {
+          'pattern': _heldBackPattern.pattern,
+          'target': _heldBackPattern.target.toJson(),
+          'count': _heldBackPattern.count,
+          'since_rejection': null,
+        },
+      ],
+      'duplicates': const <Object?>[],
+      'refused': const <Object?>[],
+    };
     final (started, completed) = (
       timestamp.subtract(const Duration(minutes: 70)),
       timestamp.subtract(const Duration(minutes: 64)),
@@ -350,7 +380,10 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
         status: WorkflowRunStatus.completed,
         definitionJson: definition.toJson(),
         variablesJson: variables,
-        contextJson: WorkflowContext(variables: variables).toJson(),
+        contextJson: {
+          ...WorkflowContext(variables: variables).toJson(),
+          workflowImprovementContextKey: report,
+        },
         startedAt: started,
         updatedAt: completed,
         completedAt: completed,
@@ -545,7 +578,8 @@ Map<String, dynamic> _statusChange(TaskStatus from, TaskStatus to, String trigge
   'trigger': trigger,
 };
 
-/// A standalone task in review after one push-back round, with its status events, push-back event and feedback row.
+/// A standalone task on the profile's project in review after one push-back round, with its status events, push-back
+/// event and feedback row.
 const _pushBackRound = (
   id: '87b864c0-8b04-4003-b189-03d0ea1781ad',
   sessionId: 'cc85b13f-021a-4e56-a859-194e0193bf2a',
@@ -556,12 +590,13 @@ const _pushBackRound = (
   comment: "Read the project's skills first",
 );
 
-/// A completed `implement-prd` run whose plan gate was sent back once from the web and then approved from Slack, with
-/// both gate rows; the approver is `channel` because the profile lists no `governance.admin_senders`.
+/// A completed `implement-prd` run on the profile's project whose plan gate was sent back once from the web and then
+/// approved from Slack, with both gate rows; the approver is `channel` because the profile lists no
+/// `governance.admin_senders`.
 const _gateRounds = (
   id: '66666666-6666-4666-8666-666666666666',
   gate: 'plan-approval',
-  variables: {'FEATURE': 'Account recovery', 'PLAN_REVIEW': 'true'},
+  variables: {'FEATURE': 'Account recovery', 'PLAN_REVIEW': 'true', 'PROJECT': _visualProject},
   changeRequest: 'Split the migration into its own story',
   changesRequestedId: '6c0f4a52-2d8e-4b6a-9a51-3f1d7e2b8c01',
   approvedId: '6c0f4a52-2d8e-4b6a-9a51-3f1d7e2b8c02',
@@ -761,6 +796,16 @@ const List<_WorkflowFixture> _workflows = [
 /// The completed `propose-improvements` run every seeded proposal names as its proposer.
 const visualImprovementProposerRunId = '77777777-7777-4777-8777-777777777777';
 
+/// The profile's one configured project.
+const _visualProject = 'visual-demo';
+
+/// The pattern the proposer run's report holds back, cited by fewer runs than a proposal needs.
+const _heldBackPattern = (
+  pattern: 'task summary omits the changed files',
+  target: ProposalTarget(kind: ProposalTargetKind.andthenSkill, value: 'andthen:review'),
+  count: 2,
+);
+
 typedef _ProposalFixture = ({
   String id,
   Duration ago,
@@ -774,11 +819,13 @@ typedef _ProposalFixture = ({
   String? draftBody,
   ImprovementProposalState state,
   String? remoteStatus,
+  Duration? refreshedAfter,
   Duration? resolvedAfter,
 });
 
-/// One open issue draft, one approved merged pull request and one rejected patch draft for `visual-demo`, each citing
-/// three of the seeded runs.
+/// One open issue draft, one open pull request last refreshed before the proposer run ended, one approved merged pull
+/// request and one rejected patch draft for `visual-demo`, each citing three of the seeded runs. The profile's project
+/// has no GitHub credential, so the open pull request renders with its last known state.
 const List<_ProposalFixture> _improvementProposals = [
   (
     id: '7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a01',
@@ -799,6 +846,27 @@ const List<_ProposalFixture> _improvementProposals = [
         'folded into a feature story. Ask `andthen:plan` to give each schema change its own story.',
     state: ImprovementProposalState.open,
     remoteStatus: null,
+    refreshedAfter: null,
+    resolvedAfter: null,
+  ),
+  (
+    id: '7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a04',
+    ago: Duration(minutes: 65),
+    pattern: 'story retried without reading the failure',
+    problem: 'A failed story is retried with the same prompt, so the retry repeats the mistake that failed it.',
+    fix: "Give the implement step the failed attempt's error before it retries the story.",
+    target: ProposalTarget(kind: ProposalTargetKind.projectFile, value: 'workflows/implement-story.yaml'),
+    cited: [
+      ('22222222-2222-4222-8222-222222222222', CitedRunKind.workflow),
+      ('35deacb6-7c33-47db-8dc6-4bf1a2a68dc8', CitedRunKind.task),
+      ('8e7eeab8-8e32-4f14-8687-0378f4591b2e', CitedRunKind.task),
+    ],
+    kind: ImprovementProposalKind.pullRequest,
+    url: 'https://github.com/visual-demo/app/pull/43',
+    draftBody: null,
+    state: ImprovementProposalState.open,
+    remoteStatus: 'open',
+    refreshedAfter: Duration.zero,
     resolvedAfter: null,
   ),
   (
@@ -818,6 +886,7 @@ const List<_ProposalFixture> _improvementProposals = [
     draftBody: null,
     state: ImprovementProposalState.approved,
     remoteStatus: 'merged',
+    refreshedAfter: Duration(hours: 20),
     resolvedAfter: Duration(hours: 20),
   ),
   (
@@ -839,6 +908,7 @@ const List<_ProposalFixture> _improvementProposals = [
         '+    entryGate: git.clean == true\n',
     state: ImprovementProposalState.rejected,
     remoteStatus: null,
+    refreshedAfter: null,
     resolvedAfter: Duration(days: 1),
   ),
 ];

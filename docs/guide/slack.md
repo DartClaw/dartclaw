@@ -192,7 +192,7 @@ The generated entries are [`workflow.chat_notifications.*`](configuration.md#wor
 
 A workflow run's awaiting-approval post carries **Approve** and **Reject** buttons, and when the gate names a revise step a third, **Request changes**; see [Approving from chat](workflows.md#approving-from-chat). Only senders listed under `governance.admin_senders` (Slack user IDs) may use them. A refused click is answered privately to the person who clicked and the post keeps its buttons. Each button works once: the post is then edited to name who resolved the run and when.
 
-**Group channels.** An empty `admin_senders` makes every sender an admin, so in a channel every member can approve, reject and record to the shared wiki and graph. List your admins before you invite the bot to a shared channel ([Admin senders](governance.md#admin-senders)).
+**Group channels.** An empty `admin_senders` makes every sender an admin, so in a channel every member can approve, reject and record to the shared wiki and graph. Such an approval is recorded as `channel`, not `admin`, so it is not read as admin feedback ([Review feedback](tasks.md#review-feedback)). List your admins before you invite the bot to a shared channel ([Admin senders](governance.md#admin-senders)).
 
 The agent resolves a run in conversation with `workflow_resume`, `workflow_cancel`, `workflow_request_changes` and `workflow_status`; WhatsApp and Signal posts carry no buttons, so those channels use the tools only. The write tools need a chat turn from an admin sender. A bound agent with a closed `tools` list must name each tool it should use, because anything omitted is refused:
 

@@ -51,11 +51,11 @@ It is self-hosted and runs on the Claude or Codex subscription you already have,
 <table>
   <tr>
     <td width="50%"><a href="assets/screenshots/chat.jpg"><img src="assets/screenshots/chat.jpg" alt="A project chat: the agent reads the repository with 11 tool calls and explains its structure"></a></td>
-    <td width="50%"><a href="assets/screenshots/tasks.jpg"><img src="assets/screenshots/tasks.jpg" alt="Tasks: agents working in the background on a project, with a review queue"></a></td>
+    <td width="50%"><a href="assets/screenshots/task-review.jpg"><img src="assets/screenshots/task-review.jpg" alt="Task review: a background task waiting on you after one push-back, with its token use, its timeline, and Accept, Reject and Push Back"></a></td>
   </tr>
   <tr>
     <td align="center"><em>Chat with an agent that reads your repository</em></td>
-    <td align="center"><em>Background tasks with a review queue</em></td>
+    <td align="center"><em>Accept, reject or push back a background task</em></td>
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/knowledge.jpg"><img src="assets/screenshots/knowledge.jpg" alt="Knowledge Hub: knowledge-graph facts the agent recorded, each with its source citation"></a></td>

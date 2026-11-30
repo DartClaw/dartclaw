@@ -205,7 +205,7 @@ This sub-scenario checks the inbox cards and their in-card modes at mobile width
 
 ### Expected
 
-- The approval-rate strip (`50%`, `1 approved ÷ 2 resolved`) and the tabs `Needs review (1)` and `Resolved (2)` fit the viewport
+- The `GitHub can't be reached` banner, the approval-rate strip (`50%`, `1 approved ÷ 2 resolved`) and the tabs `Needs review (2)` and `Resolved (2)` fit the viewport
 - The open issue draft's facts (target, project, raised, evidence) stack without clipping, and its `Mark as filed` and `Dismiss` buttons are at least 44px tall
 - The filed form's URL input and buttons, and the dismiss confirmation, stay within the card; each Cancel restores the plain card
 - Resolved shows the `Approved` pull request with `PR #42 merged <date>` and the `Rejected` patch draft with `Patch draft dismissed <date>`

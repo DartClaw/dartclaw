@@ -24,6 +24,15 @@ const _pushBackTaskId = '87b864c0-8b04-4003-b189-03d0ea1781ad';
 const _gateRunId = '66666666-6666-4666-8666-666666666666';
 const _draftTaskId = '157dc0bb-7c00-4a3a-8d26-8a99d4b7aad6';
 const _codexTaskId = '43333333-3333-4333-8333-000000000005';
+const _stalePullRequestId = '7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a04';
+
+/// The held-back pattern the seeded proposer run's report names, as `ImprovementRunCompletion` writes it.
+const _heldBack = {
+  'pattern': 'task summary omits the changed files',
+  'target': {'kind': 'andthen_skill', 'value': 'andthen:review'},
+  'count': 2,
+  'since_rejection': null,
+};
 
 void main() {
   final now = DateTime.utc(2026, 4, 15, 12);
@@ -75,11 +84,20 @@ void main() {
       expect(
         [
           for (final row in pushBackRows)
-            (row.taskId, row.resolution, row.text, row.resolver.kind, row.resolver.surface, row.resolver.id),
+            (
+              row.taskId,
+              row.projectId,
+              row.resolution,
+              row.text,
+              row.resolver.kind,
+              row.resolver.surface,
+              row.resolver.id,
+            ),
         ],
         [
           (
             _pushBackTaskId,
+            'visual-demo',
             ReviewFeedbackResolution.pushBack,
             "Read the project's skills first",
             ReviewResolverKind.admin,
@@ -120,11 +138,21 @@ void main() {
             ),
         ],
         [
-          (gate, null, null, 1, ReviewFeedbackResolution.approved, '', ReviewResolverKind.channel, 'slack', 'U0VISUAL'),
           (
             gate,
             null,
+            'visual-demo',
+            1,
+            ReviewFeedbackResolution.approved,
+            '',
+            ReviewResolverKind.channel,
+            'slack',
+            'U0VISUAL',
+          ),
+          (
+            gate,
             null,
+            'visual-demo',
             1,
             ReviewFeedbackResolution.changesRequested,
             'Split the migration into its own story',
@@ -337,6 +365,18 @@ void main() {
           ),
           (
             'visual-demo',
+            ImprovementProposalState.open,
+            ImprovementProposalKind.pullRequest,
+            ProposalTargetKind.projectFile,
+            3,
+            visualImprovementProposerRunId,
+            'https://github.com/visual-demo/app/pull/43',
+            'open',
+            false,
+            false,
+          ),
+          (
+            'visual-demo',
             ImprovementProposalState.approved,
             ImprovementProposalKind.pullRequest,
             ProposalTargetKind.projectFile,
@@ -365,10 +405,33 @@ void main() {
       expect(proposer.definitionName, 'propose-improvements');
       expect(proposer.status, WorkflowRunStatus.completed);
       expect(proposer.variablesJson, {'PROJECT': 'visual-demo'});
-      expect(proposer.contextJson.containsKey('_improvement'), isFalse);
       expect(proposals.map((proposal) => proposal.runId), everyElement(proposer.id));
-      expect(Uri.parse(proposals[1].url!).host, 'github.com');
-      expect(proposals[1].stateRefreshedAt, isNotNull);
+      final report = workflowImprovementReport(proposer)!;
+      final open = proposals.where((proposal) => proposal.state == ImprovementProposalState.open);
+      expect(report, containsPair('repeated', false));
+      expect(report['held_back'], [_heldBack]);
+      expect([report['duplicates'], report['refused']], everyElement(isEmpty));
+      expect(report['raised'], [
+        for (final proposal in open)
+          {
+            'proposal_id': proposal.id,
+            'pattern': proposal.pattern,
+            'target': proposal.target.toJson(),
+            'cited_runs': [
+              for (final run in proposal.citedRuns) {'id': run.id, 'kind': run.kind.name},
+            ],
+            'published': proposal.kind!.wireName,
+            'url': ?proposal.url,
+          },
+      ]);
+      final pullRequests = proposals.where((proposal) => proposal.kind == ImprovementProposalKind.pullRequest);
+      for (final proposal in pullRequests) {
+        expect(Uri.parse(proposal.url!).host, 'github.com', reason: proposal.pattern);
+        expect(proposal.stateRefreshedAt, isNotNull, reason: proposal.pattern);
+      }
+      // The open PR's last refresh predates the run's end, so a load that cannot reach GitHub reads it as stale.
+      final stale = proposals.singleWhere((proposal) => proposal.id == _stalePullRequestId);
+      expect(stale.stateRefreshedAt!.isBefore(proposer.completedAt!), isTrue);
       final seededRunIds = {
         ...tasksById.keys.where((id) => tasksById[id]!.workflowRunId == null),
         ...allRuns.map((run) => run.id),
@@ -611,6 +674,7 @@ void main() {
         final proposals = await ImprovementProposalRepository(backend).listProposals();
         expect(proposals.map((proposal) => proposal.state), [
           ImprovementProposalState.open,
+          ImprovementProposalState.open,
           ImprovementProposalState.approved,
           ImprovementProposalState.rejected,
         ], reason: 'seeding $seeding');
@@ -734,12 +798,39 @@ void main() {
 
       // Open, approved and rejected proposals, linked to their proposer run.
       final inbox = await server.get('/improvements');
-      expect(inbox, contains('>Needs review (1)</a>'));
+      expect(inbox, contains('>Needs review (2)</a>'));
       final open = _cards(inbox);
-      expect(open.keys, ['proposal-7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a01']);
-      expect(_text(open.values.single), contains('Target AndThen skill andthen:plan'));
-      expect(open.values.single, contains('<summary class="chip chip--ref">3 runs</summary>'));
-      expect(open.values.single, contains('href="/workflows/$visualImprovementProposerRunId"'));
+      expect(open.keys, ['proposal-7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a01', 'proposal-$_stalePullRequestId']);
+      expect(_text(open.values.first), contains('Target AndThen skill andthen:plan'));
+      for (final card in open.values) {
+        expect(card, contains('<summary class="chip chip--ref">3 runs</summary>'));
+        expect(card, contains('href="/workflows/$visualImprovementProposerRunId"'));
+      }
+
+      // The project has no GitHub credential, so the open PR keeps its last known state under the stale banner.
+      final staleAt = (await ImprovementProposalRepository(backend).getProposal(_stalePullRequestId))!
+          .stateRefreshedAt!;
+      expect(
+        _text(inbox),
+        allOf(
+          contains(
+            "GitHub can't be reached. PR states are as of ${_refreshTime(staleAt, seededAt)} and may be out of "
+            'date.',
+          ),
+          contains('PR state from GitHub · last refreshed ${_refreshTime(staleAt, seededAt)}'),
+        ),
+      );
+      expect(_text(open['proposal-$_stalePullRequestId']!), contains('PR #43 open (as of ${_clock(staleAt)})'));
+
+      // The proposer run's report, with its held-back pattern, read through the run.
+      final proposerRun =
+          jsonDecode(await server.get('/api/workflows/runs/$visualImprovementProposerRunId')) as Map<String, dynamic>;
+      final report = (proposerRun['contextJson'] as Map<String, dynamic>)['_improvement'] as Map<String, dynamic>;
+      expect(report['held_back'], [_heldBack]);
+      expect(
+        [for (final entry in report['raised'] as List) (entry as Map)['proposal_id']],
+        ['7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a01', _stalePullRequestId],
+      );
       final resolved = await server.get('/improvements?tab=resolved');
       expect(resolved, contains('>Resolved (2)</a>'));
       final proposals = {
@@ -1072,6 +1163,19 @@ String _runDuration(Duration span) {
   if (hours > 0) return '${hours}h ${minutes}m';
   if (minutes > 0) return seconds == 0 ? '${minutes}m' : '${minutes}m ${seconds}s';
   return '${seconds}s';
+}
+
+/// `HH:mm`, server-local, as the inbox writes a refresh time.
+String _clock(DateTime at) {
+  final local = at.toLocal();
+  return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+}
+
+/// A refresh time as the inbox writes it: `HH:mm`, with the date before it when it is not on [now]'s day.
+String _refreshTime(DateTime at, DateTime now) {
+  final (local, today) = (at.toLocal(), now.toLocal());
+  final sameDay = local.year == today.year && local.month == today.month && local.day == today.day;
+  return sameDay ? _clock(at) : '${_shortDate(at, now)} ${_clock(at)}';
 }
 
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

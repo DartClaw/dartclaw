@@ -338,3 +338,7 @@ Evidence: `.agent_temp/visual-validation/findings-2026-11-26-screens.md` and `fi
 - Chat: Edit and continue and Fork stay disabled after a turn until reload; the generated title appears only after reload; "Draft restored" shows on an empty composer (TC-07A); topbar titles clip at 375 (TC-06, TC-11).
 - Task detail: status and provider badges stretch to their grid cell, and Push Back wraps at 1280 (TC-21). Memory: the Pruner "Config" label abuts its value at 375 (TC-22). The restart banner stays after a reverted port change (TC-25). The `propose-improvements` card reads "1 steps" (TC-26). A never-started draft task's metrics row reads "Started <date>" (TC-33).
 - Not judged on `plain` (prerequisite data unavailable, per each case's text): TC-18, TC-19 visual (its automated proof passed), TC-27, TC-28, TC-07A steps 6–8 and Retry.
+
+#### DRIFT
+
+- spec-stale: the 375px "every control ≥ 44px" capture criterion was applied to the 0.29 Work and System entries only; the 0.27 drawer chat rows keep 20px links in 56px rows | Stale targets: s13 capture criteria | –

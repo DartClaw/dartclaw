@@ -154,19 +154,20 @@ Router workflowRoutes(
 
   // POST /api/workflows/runs/<id>/cancel
   router.post('/api/workflows/runs/<id>/cancel', (Request request, String id) async {
-    // Optional body: { "feedback": "..." } for approval rejection feedback.
-    String? feedback;
+    // Optional rejection feedback: `{"feedback": "..."}` from the API and CLI, or the run page's form-encoded
+    // `feedback` field, which its Reject button sends.
+    Object? feedbackField;
     final contentType = request.headers['content-type'] ?? '';
     if (contentType.contains('application/json')) {
       final body = await readJsonObject(request, maxBytes: _maxWorkflowJsonBodyBytes);
       if (body.error != null) return body.error;
-      if (body.value != null) {
-        final feedbackField = body.value!['feedback'];
-        if (feedbackField is String && feedbackField.trim().isNotEmpty) {
-          feedback = feedbackField.trim();
-        }
-      }
+      feedbackField = body.value?['feedback'];
+    } else if (contentType.contains('application/x-www-form-urlencoded')) {
+      final form = await readFormFields(request, maxBytes: _maxWorkflowFormBodyBytes);
+      if (form.error != null) return form.error;
+      feedbackField = form.fields['feedback']?.firstOrNull;
     }
+    final feedback = feedbackField is String && feedbackField.trim().isNotEmpty ? feedbackField.trim() : null;
     return switch (await runControl.cancelFromWeb(id, feedback: feedback)) {
       RunControlResolved() => Response(204),
       RunControlNotFound() => errorResponse(404, 'WORKFLOW_RUN_NOT_FOUND', 'Workflow run not found: $id'),

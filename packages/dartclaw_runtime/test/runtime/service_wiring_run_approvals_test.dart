@@ -245,6 +245,45 @@ void main() {
       );
     }
 
+    test('a run-page Reject posting its form-encoded reason stores the trimmed text in the gate row', () async {
+      await hold('run-web-reject');
+      final handler = workflowRoutes(
+        recorded,
+        tasks,
+        InMemoryDefinitionSource(const []),
+        runControl: newControl(recorded),
+      ).call;
+
+      final response = await handler(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/workflows/runs/run-web-reject/cancel'),
+          headers: {'content-type': 'application/x-www-form-urlencoded'},
+          body: 'feedback=+Plan+misses+the+migration%2C+redo+it+',
+        ),
+      );
+
+      expect(response.statusCode, 204);
+      final row = feedback.appended.single;
+      expect(
+        (row.runId, row.stepId, row.resolution, row.text, row.resolver.surface),
+        ('run-web-reject', 'gate', ReviewFeedbackResolution.rejected, 'Plan misses the migration, redo it', 'web'),
+      );
+
+      await hold('run-web-reject-blank');
+      final blank = await handler(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/workflows/runs/run-web-reject-blank/cancel'),
+          headers: {'content-type': 'application/x-www-form-urlencoded'},
+          body: 'feedback=+',
+        ),
+      );
+
+      expect(blank.statusCode, 204, reason: 'the reason is optional');
+      expect(feedback.appended.last.text, '');
+    });
+
     test(
       'records a sender governance.admin_senders lists as admin, and any sender as channel under an empty list',
       () async {

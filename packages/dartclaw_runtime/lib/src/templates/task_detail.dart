@@ -38,7 +38,6 @@ String taskDetailPageTemplate({
   int? tokenBudget,
   String? reviewError,
   String reviewComment = '',
-  bool reviewOpen = false,
 }) {
   final sidebar = buildSidebar(sidebarData: sidebarData, navItems: navItems, appName: appName);
   final title = task['title']?.toString() ?? 'Task';
@@ -225,7 +224,6 @@ String taskDetailPageTemplate({
     'reviewAction': '/tasks/${task['id']}/review',
     'reviewError': reviewError,
     'reviewComment': reviewComment,
-    'reviewOpen': reviewOpen,
   });
 
   return layoutTemplate(title: 'Task: $title', body: body, appName: appName, scripts: standardShellScripts());

@@ -392,11 +392,11 @@ void main() {
       final atBound = await render('run-bound', revise: 'draft', revision: 2, maxRevisions: 2);
       final none = await render('run-none');
 
-      expect(open, contains('workflow-request-changes"'));
+      expect(open, contains('>Request changes</button>'));
       expect(open, contains('Revision 0 of 3'));
-      expect(atBound, isNot(contains('workflow-request-changes"')));
+      expect(atBound, isNot(contains('>Request changes</button>')));
       expect(atBound, contains('Revision limit reached (2 of 2)'));
-      expect(none, isNot(contains('workflow-request-changes"')));
+      expect(none, isNot(contains('>Request changes</button>')));
       expect(none, isNot(contains('Revision ')));
     });
 

@@ -564,7 +564,8 @@ immediately after success (not on the next 30s poll)
 **Pass:**
 - Pause banner reads "Approval request: Step "<name>" needs a decision…"; the expanded approval step shows "Waiting
   for approval" with the approval message
-- Approve and Reject buttons render; Reject prompts a confirm via `hx-confirm`
+- Approve and Reject buttons render beside a feedback field; Reject prompts a confirm via `hx-confirm` and stores
+  the field's text, when given, as the gate row's reason (`dartclaw feedback list --run <id>`)
 - After Approve, run resumes; after Reject, run cancels — both update without a full reload
 
 **Fail:** Approval message missing; buttons absent; reject lacks confirm; manual reload required

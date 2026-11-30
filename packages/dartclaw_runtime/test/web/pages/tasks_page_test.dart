@@ -195,7 +195,7 @@ void main() {
       expect(refused.statusCode, 200);
       expect(body, contains('comment must not be empty for push_back'));
       expect(body, contains('aria-invalid="true"'));
-      expect(body, contains('<details class="pushback-comment" open'));
+      expect(body, contains('<div class="form-error t-caption">comment must not be empty for push_back</div>'));
       expect((await tasks.get('push-back'))!.status, TaskStatus.review);
     });
 
@@ -232,6 +232,37 @@ void main() {
       final unchanged = (await tasks.get('refused'))!;
       expect(unchanged.status, TaskStatus.review);
       expect(unchanged.configJson.containsKey('pushBackComment'), isFalse);
+    });
+
+    test('a reject typed into the review form\'s visible comment field is stored as its feedback row text', () async {
+      final tasks = FeedbackRecordingTaskService(InMemoryTaskRepository());
+      addTearDown(tasks.dispose);
+      await tasks.create(id: 'reject', title: 'Reject me', description: 'Review', autoStart: true);
+      await tasks.transition('reject', TaskStatus.running);
+      await tasks.transition('reject', TaskStatus.review);
+      final context = _context(tasks: tasks);
+
+      final detail = await page.handler(Request('GET', Uri.parse('http://localhost/tasks/reject')), context);
+      final form = RegExp(r'<form[^>]*/review"[\s\S]*?</form>').firstMatch(await detail.readAsString())!.group(0)!;
+      final field = RegExp(r'<textarea[^>]*\bid="([^"]+)"[^>]*\bname="([^"]+)"').firstMatch(form)!;
+      expect(form, contains('<label class="form-label t-caption tracking-caps" for="${field.group(1)}">'));
+      expect(form, isNot(contains('<details')), reason: 'the field is on screen without opening Push Back');
+      expect(form, contains('name="action" value="reject"'));
+
+      final rejected = await page.handler(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/tasks/reject/review'),
+          headers: {'content-type': 'application/x-www-form-urlencoded'},
+          body: 'action=reject&${field.group(2)}=+Wrong+approach%2C+start+over+',
+        ),
+        context,
+      );
+
+      expect(rejected.headers['HX-Location'], '/runs');
+      expect((await tasks.get('reject'))!.status, TaskStatus.rejected);
+      final row = tasks.handed.single!;
+      expect((row.resolution, row.text), (ReviewFeedbackResolution.reject, 'Wrong approach, start over'));
     });
 
     test('review route renders the shared invalid and empty action refusals', () async {

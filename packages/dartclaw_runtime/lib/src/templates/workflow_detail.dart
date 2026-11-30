@@ -251,6 +251,7 @@ String workflowDetailPageTemplate({
     'canApprove': canApprove,
     'canReject': canReject,
     'canRequestChanges': canRequestChanges,
+    'gateFeedbackLabel': canRequestChanges ? 'Feedback' : 'Reason for rejecting (optional)',
     'revisionNote': canApprove && revision != null
         ? revision.isOpen
               ? 'Revision ${revision.count} of ${revision.max}'

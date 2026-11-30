@@ -176,18 +176,21 @@
       </div>
 
       <div tl:if="${isReview}" class="card task-review-bar">
-        <form method="post" hx-post="" hx-target="#tasks-content" hx-select="#tasks-content"
+        <form class="task-review-form" method="post" hx-post="" hx-target="#tasks-content" hx-select="#tasks-content"
               hx-swap="outerHTML" tl:attr="action=${reviewAction},hx-post=${reviewAction}">
-          <button type="submit" name="action" value="accept" class="btn btn-accept">Accept</button>
-          <button type="submit" name="action" value="reject" class="btn btn-reject">Reject</button>
-          <details class="pushback-comment" tl:attr="open=${reviewOpen}">
-            <summary class="btn btn-pushback">Push Back</summary>
-            <textarea id="pushback-comment" name="comment" class="form-textarea" rows="2"
-                      placeholder="Explain what needs to change..." tl:text="${reviewComment}"
+          <div class="form-field task-review-comment">
+            <label class="form-label t-caption tracking-caps" for="review-comment">Comment</label>
+            <textarea id="review-comment" name="comment" class="form-textarea" rows="2"
+                      placeholder="What needs to change, or why reject?" tl:text="${reviewComment}"
                       tl:attr="aria-invalid=${reviewError} ? 'true' : null"></textarea>
-            <div tl:if="${reviewError}" class="form-error" tl:text="${reviewError}">Comment is required.</div>
-            <button type="submit" name="action" value="push_back" class="btn btn-primary">Submit</button>
-          </details>
+            <div tl:if="${reviewError}" class="form-error t-caption" tl:text="${reviewError}">Comment is required.</div>
+            <small class="form-hint t-caption">Required to push back; optional with Accept or Reject.</small>
+          </div>
+          <div class="task-review-actions">
+            <button type="submit" name="action" value="accept" class="btn btn-accept">Accept</button>
+            <button type="submit" name="action" value="reject" class="btn btn-reject">Reject</button>
+            <button type="submit" name="action" value="push_back" class="btn btn-pushback">Push Back</button>
+          </div>
         </form>
       </div>
 

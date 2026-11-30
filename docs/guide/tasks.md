@@ -189,6 +189,9 @@ When execution finishes, the task enters `review` with artifacts attached:
 - **Reject**: closes the task without re-queueing it and removes its worktree
 - **Push Back**: requires a comment, moves the task to `running`, and keeps its worktree
 
+The task page's review bar has one **Comment** field beside the three buttons. Push Back requires it; Accept and Reject
+store it as the review's comment when you fill it in, so a reject can say why.
+
 Push-back does not re-run the task: the executor only dispatches `queued` tasks. When the task was created from a channel
 conversation, the feedback is started as a new turn in that conversation's session; a task created from the web UI or
 API gets no delivery. The comment is added to the task's prompt if it is dispatched again.

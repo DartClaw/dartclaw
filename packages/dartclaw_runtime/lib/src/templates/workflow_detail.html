@@ -61,15 +61,20 @@
         </button>
         <button tl:if="${canReject}" type="button" class="btn btn-danger"
                 tl:attr="hx-post='/api/workflows/runs/' + ${runId} + '/cancel'"
+                hx-include="#gate-feedback"
                 hx-swap="none"
                 hx-confirm="Reject this approval? The workflow will be cancelled.">
           Reject
         </button>
-        <form tl:if="${canRequestChanges}" class="workflow-request-changes"
+        <!-- One field for the gate: Reject sends it as the optional reason, Request changes as the required feedback. -->
+        <form tl:if="${canReject}" class="workflow-gate-feedback"
               data-action="submit->dc-workflows#requestChanges" tl:attr="data-run-id=${runId}">
-          <label class="t-label" for="request-changes-feedback">Feedback for the revise step</label>
-          <textarea id="request-changes-feedback" class="form-textarea" name="feedback" rows="3" required></textarea>
-          <button type="submit" class="btn btn-ghost">Request changes</button>
+          <label class="form-label t-caption tracking-caps" for="gate-feedback"
+                 tl:text="${gateFeedbackLabel}">Reason for rejecting (optional)</label>
+          <textarea id="gate-feedback" class="form-textarea" name="feedback" rows="3"
+                    tl:attr="required=${canRequestChanges}"></textarea>
+          <small tl:if="${canRequestChanges}" class="form-hint t-caption">Request changes sends it to the revise step; Reject records it as the reason.</small>
+          <button tl:if="${canRequestChanges}" type="submit" class="btn btn-ghost">Request changes</button>
         </form>
       </div>
       <p tl:if="${revisionNote}" class="t-caption workflow-revision-note" tl:text="${revisionNote}">Revision 1 of 3</p>

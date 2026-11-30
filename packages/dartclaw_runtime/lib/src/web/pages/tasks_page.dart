@@ -103,7 +103,6 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
       context,
       reviewError: refusal.field == 'comment' ? refusal.message : null,
       reviewComment: reviewComment,
-      reviewOpen: refusal.field == 'comment',
       toastError: refusal.field == 'comment' ? null : refusal.message,
     );
   }
@@ -239,7 +238,6 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
     PageContext context, {
     String? reviewError,
     String reviewComment = '',
-    bool reviewOpen = false,
     String? toastError,
   }) async {
     final taskService = context.taskService;
@@ -388,7 +386,6 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
       tokenBudget: tokenBudget,
       reviewError: reviewError,
       reviewComment: reviewComment,
-      reviewOpen: reviewOpen,
     );
 
     return Response.ok(

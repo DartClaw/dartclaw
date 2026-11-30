@@ -3,15 +3,23 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService, channelReviewResolver, workflowRoutes;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService, workflowRoutes;
+import 'package:dartclaw_runtime/src/runtime/service_wiring.dart' show wireRunControl;
 import 'package:dartclaw_runtime/src/task/workflow_run_control.dart';
-import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTaskRepository;
+import 'package:dartclaw_testing/dartclaw_testing.dart'
+    show
+        InMemoryAgentExecutionRepository,
+        InMemoryExecutionRepositoryTransactor,
+        InMemoryTaskRepository,
+        InMemoryWorkflowStepExecutionRepository,
+        RecordingReviewFeedbackRepository;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         WorkflowApprovalInteraction,
         WorkflowApprovalPost,
         WorkflowApprovalSource,
         WorkflowDefinition,
+        WorkflowPersistencePorts,
         WorkflowRun,
         WorkflowService,
         WorkflowStep,
@@ -42,11 +50,9 @@ void main() {
     dataDir: tempDir.path,
   );
 
-  WorkflowRunControl newControl(WorkflowService service, {List<String> adminSenders = const []}) => WorkflowRunControl(
+  WorkflowRunControl newControl(WorkflowService service, {List<String> adminSenders = const []}) => wireRunControl(
+    config: DartclawConfig(governance: GovernanceConfig(adminSenders: adminSenders)),
     workflows: service,
-    isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
-    channelResolver: (channelType, senderId) =>
-        channelReviewResolver(channelType: channelType, senderId: senderId, adminSenders: adminSenders),
     auditLogger: audit,
   );
 
@@ -189,5 +195,67 @@ void main() {
     final resolution = WorkflowApprovalInteraction.of((await repository.getById('run-1'))!)!.resolution!;
     expect(resolution.source, WorkflowApprovalSource.button);
     expect(resolution.senderId, 'users/1');
+  });
+  group('a click through the wired control', () {
+    late RecordingReviewFeedbackRepository feedback;
+    late WorkflowService recorded;
+
+    setUp(() {
+      final taskRepository = InMemoryTaskRepository();
+      final agentExecutions = InMemoryAgentExecutionRepository();
+      const transactor = InMemoryExecutionRepositoryTransactor();
+      feedback = RecordingReviewFeedbackRepository();
+      recorded = WorkflowService(
+        repository: repository,
+        taskService: tasks,
+        messageService: MessageService(baseDir: p.join(tempDir.path, 'sessions')),
+        persistencePorts: WorkflowPersistencePorts(
+          taskRepository: taskRepository,
+          agentExecutionRepository: agentExecutions,
+          workflowStepExecutionRepository: InMemoryWorkflowStepExecutionRepository(),
+          executionRepositoryTransactor: transactor,
+          reviewFeedback: feedback,
+        ),
+        eventBus: eventBus,
+        kvService: KvService(filePath: p.join(tempDir.path, 'kv-recorded.json')),
+        dataDir: tempDir.path,
+      );
+    });
+
+    tearDown(() => recorded.dispose());
+
+    Future<ChannelRunApprovalResult> click(String runId, String sender, {required List<String> adminSenders}) async {
+      await hold(runId);
+      final interaction = (await recorded.issueApprovalInteraction(runId, 'gate'))!;
+      await recorded.bindApprovalPost(
+        runId,
+        nonce: interaction.nonce,
+        post: const WorkflowApprovalPost(channelType: 'slack', recipientId: 'C1', messageId: '1700.01'),
+      );
+      return newControl(recorded, adminSenders: adminSenders).handleApproval(
+        ChannelRunApprovalRequest(
+          action: ChannelRunApprovalAction.approve,
+          runId: runId,
+          stepId: 'gate',
+          nonce: interaction.nonce,
+          senderId: sender,
+          channelType: 'slack',
+          postMessageId: '1700.01',
+        ),
+      );
+    }
+
+    test(
+      'records a sender governance.admin_senders lists as admin, and any sender as channel under an empty list',
+      () async {
+        expect(await click('run-listed', 'U-ADMIN', adminSenders: ['U-ADMIN']), isA<ChannelRunApprovalResolved>());
+        expect(await click('run-open', 'U-MEMBER', adminSenders: const []), isA<ChannelRunApprovalResolved>());
+
+        expect(feedback.appended.map((row) => (row.runId, row.resolver.kind, row.resolver.surface, row.resolver.id)), [
+          ('run-listed', ReviewResolverKind.admin, 'slack', 'U-ADMIN'),
+          ('run-open', ReviewResolverKind.channel, 'slack', 'U-MEMBER'),
+        ]);
+      },
+    );
   });
 }

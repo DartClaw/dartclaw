@@ -79,8 +79,12 @@ void main() {
   WorkflowRunControl newControl() => WorkflowRunControl(
     workflows: workflows,
     isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
-    channelResolver: (channelType, senderId) =>
-        channelReviewResolver(channelType: channelType, senderId: senderId, adminSenders: adminSenders),
+    channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
+      channelType: channelType,
+      senderId: senderId,
+      displayName: displayName,
+      adminSenders: adminSenders,
+    ),
     auditLogger: audit,
   );
 
@@ -263,7 +267,10 @@ void main() {
         // The real button still works, and once resolved elsewhere the same nonce is "already resolved".
         await workflows.resume(
           'run-2',
-          resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web, kind: ReviewResolverKind.admin),
+          resolver: const WorkflowApprovalResolver(
+            source: WorkflowApprovalSource.web,
+            identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
+          ),
         );
         final late = await control.handleApproval(click(other, runId: 'run-2'));
         expect(
@@ -504,8 +511,12 @@ void main() {
     WorkflowRunControl fullControl() => WorkflowRunControl(
       workflows: full,
       isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
-      channelResolver: (channelType, senderId) =>
-          channelReviewResolver(channelType: channelType, senderId: senderId, adminSenders: adminSenders),
+      channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
+        channelType: channelType,
+        senderId: senderId,
+        displayName: displayName,
+        adminSenders: adminSenders,
+      ),
       auditLogger: audit,
     );
 
@@ -756,7 +767,15 @@ void main() {
     group('gate feedback rows', () {
       List<Object?> rows() => [
         for (final row in feedback.appended)
-          (row.runId, row.resolution, row.text, row.resolver.kind, row.resolver.surface, row.resolver.id),
+          (
+            row.runId,
+            row.resolution,
+            row.text,
+            row.resolver.kind,
+            row.resolver.surface,
+            row.resolver.id,
+            row.resolver.displayName,
+          ),
       ];
 
       ChannelRunApprovalRequest press(
@@ -786,10 +805,9 @@ void main() {
         expect(await fullControl().handleApproval(press(listed, runId: 'run-2')), isA<ChannelRunApprovalResolved>());
 
         expect(rows(), [
-          ('run-1', ReviewFeedbackResolution.approved, '', ReviewResolverKind.channel, 'slack', 'U-ADA'),
-          ('run-2', ReviewFeedbackResolution.approved, '', ReviewResolverKind.admin, 'slack', 'U-ADA'),
+          ('run-1', ReviewFeedbackResolution.approved, '', ReviewResolverKind.channel, 'slack', 'U-ADA', 'Ada'),
+          ('run-2', ReviewFeedbackResolution.approved, '', ReviewResolverKind.admin, 'slack', 'U-ADA', 'Ada'),
         ]);
-        expect(feedback.appended.map((row) => row.resolver.displayName), everyElement('Ada'));
       });
 
       test('a Google Chat request-changes submission records googlechat and its sender', () async {
@@ -815,6 +833,7 @@ void main() {
             ReviewResolverKind.channel,
             'googlechat',
             'users/42',
+            'Ada',
           ),
         ]);
         expect(feedback.appended.single.revision, 1);
@@ -837,7 +856,26 @@ void main() {
 
         expect(cancelled, isA<RunControlResolved>());
         expect(rows(), [
-          ('run-1', ReviewFeedbackResolution.rejected, 'Out of budget', ReviewResolverKind.agent, 'slack', 'U-ADA'),
+          (
+            'run-1',
+            ReviewFeedbackResolution.rejected,
+            'Out of budget',
+            ReviewResolverKind.agent,
+            'slack',
+            'U-ADA',
+            null,
+          ),
+        ]);
+      });
+
+      test('a tool resolution from a chat turn with no sender records no id', () async {
+        await holdAtGate();
+
+        final approved = await fullControl().resumeFromTool('run-1', chatTurn(sender: null));
+
+        expect(approved, isA<RunControlResolved>());
+        expect(rows(), [
+          ('run-1', ReviewFeedbackResolution.approved, '', ReviewResolverKind.agent, 'slack', null, null),
         ]);
       });
 
@@ -852,14 +890,15 @@ void main() {
         await control.requestChangesFromWeb('revise', feedback: 'Name the rollback');
 
         expect(rows(), [
-          ('approve', ReviewFeedbackResolution.approved, '', ReviewResolverKind.admin, 'web', null),
-          ('reject', ReviewFeedbackResolution.rejected, 'Wrong scope', ReviewResolverKind.admin, 'web', null),
+          ('approve', ReviewFeedbackResolution.approved, '', ReviewResolverKind.admin, 'web', null, null),
+          ('reject', ReviewFeedbackResolution.rejected, 'Wrong scope', ReviewResolverKind.admin, 'web', null, null),
           (
             'revise',
             ReviewFeedbackResolution.changesRequested,
             'Name the rollback',
             ReviewResolverKind.admin,
             'web',
+            null,
             null,
           ),
         ]);

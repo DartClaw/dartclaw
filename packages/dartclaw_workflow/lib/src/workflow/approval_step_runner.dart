@@ -7,7 +7,8 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         ReviewFeedbackResolution,
         WorkflowApprovalRequestedEvent,
         WorkflowApprovalResolvedEvent,
-        WorkflowRunStatusChangedEvent;
+        WorkflowRunStatusChangedEvent,
+        systemReviewResolver;
 import 'package:logging/logging.dart';
 
 import 'workflow_definition.dart' show ActionNode, WorkflowStep, WorkflowTaskType;
@@ -172,7 +173,7 @@ Future<bool> executeApprovalStep({
           step.id,
           ReviewFeedbackResolution.approved,
           revision: workflowGateRevision(context, step.id),
-          resolver: systemGateResolver,
+          resolver: systemReviewResolver,
           at: resolvedTime,
         ),
         approve,

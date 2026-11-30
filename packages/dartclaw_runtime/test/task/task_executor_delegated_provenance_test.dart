@@ -351,8 +351,12 @@ void main() {
       final control = WorkflowRunControl(
         workflows: workflows,
         isAdmin: const GovernanceConfig(adminSenders: [_admin]).isAdmin,
-        channelResolver: (channelType, senderId) =>
-            channelReviewResolver(channelType: channelType, senderId: senderId, adminSenders: const [_admin]),
+        channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
+          channelType: channelType,
+          senderId: senderId,
+          displayName: displayName,
+          adminSenders: const [_admin],
+        ),
         auditLogger: audit,
       );
       tools = McpProtocolHandler()

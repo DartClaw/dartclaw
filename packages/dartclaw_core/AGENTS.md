@@ -133,7 +133,7 @@
   Display records project provider-owned tool/approval state and never own a second approval decision path.
 - `lib/src/storage/postgres_provisioner.dart` – one-time administrator provisioning of the runtime role, database and schema for `dartclaw init`.
 - `lib/src/storage/postgres_backend.dart` – pooled PostgreSQL implementation; `postgres_schema_gate.dart` prepares and validates the application schema before repository use.
-- `lib/src/task/review_feedback.dart` and `lib/src/storage/review_feedback_repository.dart` – the review feedback row, its resolution and resolver kinds, the listing filter, and the append-only repository.
+- `lib/src/task/review_feedback.dart` and `lib/src/storage/review_feedback_repository.dart` – the review feedback row, its resolution and resolver kinds, `systemReviewResolver` (the one automatic resolver, shared by task reviews in `dartclaw_runtime` and gates in `dartclaw_workflow`), the listing filter, and the append-only repository.
 - `lib/src/storage/prompt_job_run.dart` and `prompt_job_run_repository.dart` – the prompt-job run record, its status, the listing filter, and its repository.
 - `lib/src/storage/database_task_repository.dart` and sibling repositories – relational persistence against PostgreSQL.
 - `lib/src/storage/file_execution_store.dart` and sibling file repositories – standalone checkpoint authority and adapters. All execution collections share the store's read/update/transaction boundary.

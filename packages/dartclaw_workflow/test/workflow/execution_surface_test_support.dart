@@ -1,4 +1,4 @@
-import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolverKind;
+import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolver, ReviewResolverKind;
 
 import 'dart:async';
 import 'dart:io';
@@ -39,7 +39,10 @@ WorkflowService executionSurfaceService(WorkflowExecutorHarness h, WorkflowTurnA
 
 Future<void> _resumeReviewedCandidate(WorkflowService service, WorkflowRun held) => service.resume(
   held.id,
-  resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web, kind: ReviewResolverKind.admin),
+  resolver: const WorkflowApprovalResolver(
+    source: WorkflowApprovalSource.web,
+    identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
+  ),
   executionSurfaceCandidate: WorkflowExecutionSurfaceHold.read(held.contextJson)!.candidate,
 );
 
@@ -160,8 +163,7 @@ void executionSurfacePromotionTests({required bool foreach}) {
         null,
         const WorkflowApprovalResolver(
           source: WorkflowApprovalSource.tool,
-          kind: ReviewResolverKind.agent,
-          channelType: 'slack',
+          identity: ReviewResolver(kind: ReviewResolverKind.agent, surface: 'slack'),
         ),
       ]) {
         await expectLater(
@@ -206,8 +208,7 @@ void executionSurfacePromotionTests({required bool foreach}) {
             run.id,
             resolver: const WorkflowApprovalResolver(
               source: WorkflowApprovalSource.button,
-              kind: ReviewResolverKind.admin,
-              channelType: 'slack',
+              identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'slack'),
             ),
             expect: unconsumedButton,
           ),
@@ -238,7 +239,7 @@ void executionSurfacePromotionTests({required bool foreach}) {
             run.id,
             resolver: const WorkflowApprovalResolver(
               source: WorkflowApprovalSource.web,
-              kind: ReviewResolverKind.admin,
+              identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
             ),
             executionSurfaceCandidate: initialCandidate,
           ),
@@ -249,8 +250,7 @@ void executionSurfacePromotionTests({required bool foreach}) {
             run.id,
             resolver: const WorkflowApprovalResolver(
               source: WorkflowApprovalSource.button,
-              kind: ReviewResolverKind.admin,
-              channelType: 'slack',
+              identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'slack'),
             ),
             expect: staleButton,
           ),
@@ -275,8 +275,7 @@ void executionSurfacePromotionTests({required bool foreach}) {
           run.id,
           resolver: const WorkflowApprovalResolver(
             source: WorkflowApprovalSource.button,
-            kind: ReviewResolverKind.admin,
-            channelType: 'slack',
+            identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'slack'),
           ),
           expect: await _approvalButton(service, held),
         );
@@ -370,8 +369,7 @@ void executionSurfacePublishTests() {
               run.id,
               resolver: const WorkflowApprovalResolver(
                 source: WorkflowApprovalSource.tool,
-                kind: ReviewResolverKind.agent,
-                channelType: 'slack',
+                identity: ReviewResolver(kind: ReviewResolverKind.agent, surface: 'slack'),
               ),
             ),
             throwsA(_refusedWith(WorkflowApprovalRefusal.personRequired)),
@@ -381,7 +379,7 @@ void executionSurfacePublishTests() {
               run.id,
               resolver: const WorkflowApprovalResolver(
                 source: WorkflowApprovalSource.web,
-                kind: ReviewResolverKind.admin,
+                identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
               ),
             ),
             throwsA(_refusedWith(WorkflowApprovalRefusal.invalidNonce)),

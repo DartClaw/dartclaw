@@ -77,6 +77,7 @@ class StorageWiring {
     AgentExecutionRepository Function(DatabaseBackend)? agentExecutionRepositoryFactory,
     WorkflowStepExecutionRepository Function(DatabaseBackend)? workflowStepExecutionRepositoryFactory,
     ExecutionRepositoryTransactor Function(DatabaseBackend)? executionRepositoryTransactorFactory,
+    ReviewFeedbackRepository Function(DatabaseBackend)? reviewFeedbackRepositoryFactory,
     EmbeddingProvider Function()? embeddingProviderFactory,
     required ExitFn exitFn,
     this.personalMemoryEnabled = true,
@@ -95,6 +96,7 @@ class StorageWiring {
        _agentExecutionRepositoryFactory = agentExecutionRepositoryFactory,
        _workflowStepExecutionRepositoryFactory = workflowStepExecutionRepositoryFactory,
        _executionRepositoryTransactorFactory = executionRepositoryTransactorFactory,
+       _reviewFeedbackRepositoryFactory = reviewFeedbackRepositoryFactory,
        _embeddingProviderFactory = embeddingProviderFactory,
        _exitFn = exitFn,
        _injectedIndexReconciler = indexReconciler,
@@ -112,6 +114,7 @@ class StorageWiring {
   final AgentExecutionRepository Function(DatabaseBackend)? _agentExecutionRepositoryFactory;
   final WorkflowStepExecutionRepository Function(DatabaseBackend)? _workflowStepExecutionRepositoryFactory;
   final ExecutionRepositoryTransactor Function(DatabaseBackend)? _executionRepositoryTransactorFactory;
+  final ReviewFeedbackRepository Function(DatabaseBackend)? _reviewFeedbackRepositoryFactory;
   final EmbeddingProvider Function()? _embeddingProviderFactory;
   final ExitFn _exitFn;
   final bool personalMemoryEnabled;
@@ -343,7 +346,9 @@ class StorageWiring {
         _taskEventRecorder = TaskEventRecorder(eventService: _taskEventService, eventBus: _eventBus);
         // Review feedback is hosted-only: a standalone composition wires no store and writes no rows, whatever backend
         // it was handed, so a standalone gate resolution, which has no resolver, is never refused.
-        final reviewFeedback = _reviewFeedbackRepository = _standaloneMode ? null : ReviewFeedbackRepository(backend);
+        final reviewFeedback = _reviewFeedbackRepository = _standaloneMode
+            ? null
+            : _reviewFeedbackRepositoryFactory?.call(backend) ?? ReviewFeedbackRepository(backend);
         _taskService = TaskService(
           _taskRepository,
           agentExecutionRepository: _agentExecutionRepository,

@@ -1,7 +1,8 @@
 @Tags(['component'])
 library;
 
-import 'package:dartclaw_core/dartclaw_core.dart' show ReviewFeedbackResolution, ReviewResolverKind, RunOrigin;
+import 'package:dartclaw_core/dartclaw_core.dart'
+    show ReviewFeedbackResolution, ReviewResolver, ReviewResolverKind, RunOrigin;
 
 import 'dart:async';
 
@@ -37,12 +38,12 @@ import 'workflow_service_test_support.dart';
 const _post = WorkflowApprovalPost(channelType: 'slack', recipientId: 'C1', messageId: '1700.01');
 const _admin = WorkflowApprovalResolver(
   source: WorkflowApprovalSource.button,
-  kind: ReviewResolverKind.admin,
-  channelType: 'slack',
-  senderId: 'U-ADMIN',
-  displayName: 'Ada',
+  identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'slack', id: 'U-ADMIN', displayName: 'Ada'),
 );
-const _web = WorkflowApprovalResolver(source: WorkflowApprovalSource.web, kind: ReviewResolverKind.admin);
+const _web = WorkflowApprovalResolver(
+  source: WorkflowApprovalSource.web,
+  identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
+);
 const _gate = 'review-gate';
 
 void main() {

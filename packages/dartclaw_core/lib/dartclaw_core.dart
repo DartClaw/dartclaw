@@ -344,7 +344,7 @@ export 'src/agents/tool_policy_cascade.dart' show ToolPolicyCascade, ToolPolicyG
 export 'src/task/goal.dart' show Goal;
 export 'src/task/goal_repository.dart' show GoalRepository;
 export 'src/task/review_feedback.dart'
-    show ReviewFeedback, ReviewFeedbackResolution, ReviewResolver, ReviewResolverKind;
+    show ReviewFeedback, ReviewFeedbackResolution, ReviewResolver, ReviewResolverKind, systemReviewResolver;
 export 'src/task/run_origin.dart' show RunOrigin;
 export 'src/task/task.dart' show Task, TaskLegacyRefusal;
 export 'src/task/task_artifact.dart' show ArtifactKind, TaskArtifact;

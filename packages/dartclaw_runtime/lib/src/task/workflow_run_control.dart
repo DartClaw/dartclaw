@@ -93,15 +93,15 @@ final class WorkflowRunControl {
 
   final WorkflowService _workflows;
   final bool Function(String senderId) _isAdmin;
-  final ReviewResolver Function(String channelType, String senderId) _channelResolver;
+  final ReviewResolver Function(String channelType, String senderId, String? displayName) _channelResolver;
   final GuardAuditLogger _auditLogger;
 
-  /// [channelResolver] classifies a clicking chat sender for the gate's feedback row, as `channelReviewResolver`
-  /// does against `governance.admin_senders`.
+  /// [channelResolver] classifies a clicking chat sender, carrying the display name the click supplies, for the
+  /// gate's feedback row, as `channelReviewResolver` does against `governance.admin_senders`.
   new({
     required WorkflowService workflows,
     required bool Function(String senderId) isAdmin,
-    required ReviewResolver Function(String channelType, String senderId) channelResolver,
+    required ReviewResolver Function(String channelType, String senderId, String? displayName) channelResolver,
     required GuardAuditLogger auditLogger,
   }) : _workflows = workflows,
        _isAdmin = isAdmin,
@@ -121,13 +121,11 @@ final class WorkflowRunControl {
     final result = await _resolve(
       hook: 'button',
       source: WorkflowApprovalSource.button,
-      identity: _channelResolver(request.channelType, request.senderId),
+      identity: _channelResolver(request.channelType, request.senderId, request.senderDisplayName),
       action: action,
       runId: request.runId,
       stepId: request.stepId,
       channel: request.channelType,
-      senderId: request.senderId,
-      displayName: request.senderDisplayName,
       feedback: request.feedback,
       expect: WorkflowApprovalExpectation(
         stepId: request.stepId,
@@ -230,12 +228,10 @@ final class WorkflowRunControl {
     return _resolve(
       hook: 'tool',
       source: WorkflowApprovalSource.tool,
-      // Only its kind and channel are taken: the row's id is the turn's sender, which every channel turn names.
-      identity: toolReviewResolver(turn: turn, authorityId: turn.sessionKey ?? channel),
+      identity: toolReviewResolver(turn: turn, authorityId: null),
       action: action,
       runId: runId,
       channel: channel,
-      senderId: turn.senderId,
       feedback: feedback,
     );
   }
@@ -248,8 +244,6 @@ final class WorkflowRunControl {
     required String runId,
     String? stepId,
     String? channel,
-    String? senderId,
-    String? displayName,
     String? principal,
     String? feedback,
     String? executionSurfaceCandidate,
@@ -264,6 +258,7 @@ final class WorkflowRunControl {
       readFailure = error;
     }
     final step = stepId ?? existing?.contextJson['_approval.pending.stepId'] as String?;
+    final senderId = identity.id;
     Future<void> audit({required bool allowed, String? reason, bool failed = false}) => _audit(
       hook: hook,
       action: action,
@@ -295,13 +290,7 @@ final class WorkflowRunControl {
       return const RunControlNotFound();
     }
 
-    final resolver = WorkflowApprovalResolver(
-      source: source,
-      kind: identity.kind,
-      channelType: source == WorkflowApprovalSource.web ? null : identity.surface,
-      senderId: senderId,
-      displayName: displayName,
-    );
+    final resolver = WorkflowApprovalResolver(source: source, identity: identity);
     try {
       WorkflowRun? continued;
       switch (action) {

@@ -800,16 +800,7 @@ class _RuntimeAssembly {
     // Chat, tools and HTTP resolve runs through this one gate and audit writer. A server-less build has none.
     final runControl = channel == null
         ? null
-        : WorkflowRunControl(
-            workflows: workflowService,
-            isAdmin: config.governance.isAdmin,
-            channelResolver: (channelType, senderId) => channelReviewResolver(
-              channelType: channelType,
-              senderId: senderId,
-              adminSenders: config.governance.adminSenders,
-            ),
-            auditLogger: security.auditLogger,
-          );
+        : wireRunControl(config: config, workflows: workflowService, auditLogger: security.auditLogger);
     if (runControl != null) channel!.bindRunApprovals(runControl.handleApproval);
     final lifecycleManager = channel == null ? null : await _wireThreadBinding(ctx, storage, workflowService, channel);
     final runNotifications = channel == null

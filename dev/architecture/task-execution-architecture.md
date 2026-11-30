@@ -256,7 +256,7 @@ Credentials are referenced, never copied: a project stores `credentialsRef`, and
 
 Review actions on one task are serialized by a per-task async lock (`_reviewLocks`). `ReviewResult` distinguishes a success, an execution-surface hold, a merge conflict, an action failure, and an invalid or missing task or request.
 
-**Review feedback.** Every review hands `TaskService.transition` one `ReviewFeedback` row, built by `taskReviewFeedback`: the action's resolution (`accept`, `reject`, `push_back`), the trimmed comment or empty text, `taskProjectId`, the task's workflow run id, the resolver and the transition time. `resolver` is required on `TaskReviewService.review`, `reviewForChannel` and `TaskActionService.review`, and every surface's `ReviewResolver` is built in `task/review_resolvers.dart`, the one home of the admin-sender rule:
+**Review feedback.** Every review hands `TaskService.transition` one `ReviewFeedback` row, built by `taskReviewFeedback`: the action's resolution (`accept`, `reject`, `push_back`), the trimmed comment or empty text, `taskProjectId`, the task's workflow run id, the resolver and the transition time. `resolver` is required on `TaskReviewService.review`, `reviewForChannel` and `TaskActionService.review`, and every surface's `ReviewResolver` is built in `task/review_resolvers.dart`, the one home of the admin-sender rule, except `system`, which is `dartclaw_core`'s `systemReviewResolver` so gates record the same value:
 
 | Path | Kind | Surface | Id |
 |---|---|---|---|

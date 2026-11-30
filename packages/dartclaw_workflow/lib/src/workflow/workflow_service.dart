@@ -838,8 +838,8 @@ class WorkflowService {
         approved: approved,
         changesRequested: changesRequested,
         source: resolver?.source,
-        senderId: resolver?.senderId,
-        displayName: resolver?.displayName,
+        senderId: resolver?.identity.id,
+        displayName: resolver?.identity.displayName,
         at: at,
       ),
     );
@@ -1372,7 +1372,7 @@ class WorkflowService {
       resolution,
       text: text,
       revision: revision,
-      resolver: gateReviewResolver(resolver),
+      resolver: resolver.identity,
       at: at,
     );
   }

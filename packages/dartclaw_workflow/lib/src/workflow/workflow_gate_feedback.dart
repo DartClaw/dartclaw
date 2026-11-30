@@ -1,15 +1,10 @@
 import 'package:dartclaw_core/dartclaw_core.dart'
-    show ReviewFeedback, ReviewFeedbackRepository, ReviewFeedbackResolution, ReviewResolver, ReviewResolverKind;
+    show ReviewFeedback, ReviewFeedbackRepository, ReviewFeedbackResolution, ReviewResolver;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show ExecutionRepositoryTransactor;
 import 'package:uuid/uuid.dart';
 
-import 'workflow_approval_interaction.dart' show WorkflowApprovalResolver, WorkflowApprovalSource;
 import 'workflow_context.dart' show WorkflowContext;
 import 'workflow_run.dart' show WorkflowRun;
-
-/// The resolver of a gate the `workflow.approvals` policy approved.
-// The same value as dartclaw_runtime's `systemReviewResolver`, which this package cannot import.
-const systemGateResolver = ReviewResolver(kind: ReviewResolverKind.system, surface: 'system');
 
 /// The project [run] targets: its `PROJECT` variable, else the one its context carries, trimmed; `null` when neither
 /// names one.
@@ -32,23 +27,6 @@ int? workflowGateRevision(WorkflowContext context, String stepId) => switch (con
   final num round => round.toInt(),
   _ => null,
 };
-
-/// The resolver a gate row records for [resolver]: surface `web` for the web, else the chat channel the click or turn
-/// came from.
-///
-/// Throws [ArgumentError] for a chat resolution that carries no channel type.
-ReviewResolver gateReviewResolver(WorkflowApprovalResolver resolver) {
-  final surface = resolver.source == WorkflowApprovalSource.web ? 'web' : resolver.channelType;
-  if (surface == null) {
-    throw ArgumentError.value(resolver.source.name, 'resolver', 'A chat resolution needs its channel type');
-  }
-  return ReviewResolver(
-    kind: resolver.kind,
-    surface: surface,
-    id: resolver.senderId,
-    displayName: resolver.displayName,
-  );
-}
 
 /// The feedback row recording [resolver]'s [resolution] of [run]'s gate [stepId] at [at]: the one gate row builder.
 ///

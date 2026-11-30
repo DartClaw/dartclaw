@@ -220,7 +220,11 @@ WorkflowRunControl testRunControl(
 }) => WorkflowRunControl(
   workflows: workflows,
   isAdmin: isAdmin ?? (_) => true,
-  channelResolver: (channelType, senderId) =>
-      channelReviewResolver(channelType: channelType, senderId: senderId, adminSenders: const []),
+  channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
+    channelType: channelType,
+    senderId: senderId,
+    displayName: displayName,
+    adminSenders: const [],
+  ),
   auditLogger: auditLogger ?? GuardAuditLogger(),
 );

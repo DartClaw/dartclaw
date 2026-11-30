@@ -3,8 +3,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show WorkflowRunStatus;
 import 'package:dartclaw_testing/dartclaw_testing.dart'
     show InMemoryExecutionRepositoryTransactor, RecordingReviewFeedbackRepository;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowApprovalResolver, WorkflowApprovalSource, WorkflowContext, WorkflowRun;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowContext, WorkflowRun;
 import 'package:dartclaw_workflow/src/workflow/workflow_gate_feedback.dart';
 import 'package:test/test.dart';
 
@@ -95,54 +94,6 @@ void main() {
     expect(workflowGateRevision(WorkflowContext(data: {'plan-approval.approval.revision': 1}), 'plan-approval'), 1);
     expect(workflowGateRevision(WorkflowContext(data: {'plan-approval.approval.revision': 2.0}), 'plan-approval'), 2);
     expect(workflowGateRevision(WorkflowContext(), 'plan-approval'), isNull);
-  });
-
-  group('gateReviewResolver', () {
-    test('the web is surface web with no sender; a click records its channel, sender and name', () {
-      final web = gateReviewResolver(
-        const WorkflowApprovalResolver(source: WorkflowApprovalSource.web, kind: ReviewResolverKind.admin),
-      );
-      final slack = gateReviewResolver(
-        const WorkflowApprovalResolver(
-          source: WorkflowApprovalSource.button,
-          kind: ReviewResolverKind.channel,
-          channelType: 'slack',
-          senderId: 'U-ADA',
-          displayName: 'Ada',
-        ),
-      );
-      final googleChat = gateReviewResolver(
-        const WorkflowApprovalResolver(
-          source: WorkflowApprovalSource.tool,
-          kind: ReviewResolverKind.agent,
-          channelType: 'googlechat',
-          senderId: 'users/42',
-        ),
-      );
-
-      expect((web.kind, web.surface, web.id, web.displayName), (ReviewResolverKind.admin, 'web', null, null));
-      expect(
-        (slack.kind, slack.surface, slack.id, slack.displayName),
-        (ReviewResolverKind.channel, 'slack', 'U-ADA', 'Ada'),
-      );
-      expect(
-        (googleChat.kind, googleChat.surface, googleChat.id),
-        (ReviewResolverKind.agent, 'googlechat', 'users/42'),
-      );
-      expect(
-        (systemGateResolver.kind, systemGateResolver.surface, systemGateResolver.id),
-        (ReviewResolverKind.system, 'system', null),
-      );
-    });
-
-    test('a chat resolution with no channel type is refused', () {
-      expect(
-        () => gateReviewResolver(
-          const WorkflowApprovalResolver(source: WorkflowApprovalSource.button, kind: ReviewResolverKind.admin),
-        ),
-        throwsArgumentError,
-      );
-    });
   });
 
   group('WorkflowGateFeedback.commit', () {

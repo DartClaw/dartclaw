@@ -48,6 +48,25 @@ WorkflowRunNotificationSubscriber? wireRunNotifications({
   )..subscribe(eventBus);
 }
 
+/// Builds the one run-approval authority over [workflows], gating chat and tool resolutions and classifying a
+/// clicking sender for its gate feedback row, both against `governance.admin_senders` in [config].
+@visibleForTesting
+WorkflowRunControl wireRunControl({
+  required DartclawConfig config,
+  required WorkflowService workflows,
+  required GuardAuditLogger auditLogger,
+}) => WorkflowRunControl(
+  workflows: workflows,
+  isAdmin: config.governance.isAdmin,
+  channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
+    channelType: channelType,
+    senderId: senderId,
+    displayName: displayName,
+    adminSenders: config.governance.adminSenders,
+  ),
+  auditLogger: auditLogger,
+);
+
 /// Drops the bindings left behind by a stopped server and returns how many were dropped.
 ///
 /// A binding survives only while the task or run it names is still active, so a task binding whose task

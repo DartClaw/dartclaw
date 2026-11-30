@@ -216,3 +216,4 @@ DECIDED: The 0.29 branch is cut with `dartclawVersion` 0.29.0 and an open `## [0
 
 - spec-stale: TI04 and § Architecture Decision name an `isListedAdmin` argument on `WorkflowRunControl`; it takes `channelResolver` (see the first ASSUMPTION) | Stale targets: this FIS | –
 - spec-stale: § Work Areas scopes `storage_wiring.dart` to exposing the repository; it also wires no store in standalone mode (see the fifth ASSUMPTION) | Stale targets: this FIS | –
+- design-changed: review round 2 finding 8 retired the third and fourth ASSUMPTIONs: `systemReviewResolver` moved into `dartclaw_core` (`systemGateResolver` deleted), `WorkflowApprovalResolver` carries the run-control `ReviewResolver` as `identity` (`gateReviewResolver` deleted), a click's display name rides `channelResolver`, and a tool resolution passes `toolReviewResolver` no `authorityId`, so gate rows store the same fields as before | Stale targets: this FIS § Architecture Decision | –

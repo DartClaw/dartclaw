@@ -1,6 +1,16 @@
+import 'dart:io';
+
+import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
 import 'package:dartclaw_runtime/src/runtime/task_wiring.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_testing/dartclaw_testing.dart'
+    show
+        InMemoryTaskRepository,
+        InMemoryTemporalKnowledgeGraphService,
+        RecordingReviewFeedbackRepository,
+        openPreparedTaskBackend;
 import 'package:test/test.dart';
 
 void main() {
@@ -130,6 +140,86 @@ void main() {
 
       expect(callback, isNotNull);
       await expectLater(callback!('task-1'), completes);
+    });
+  });
+  group('channel review handler', () {
+    late Directory tempDir;
+    late EventBus eventBus;
+    late RecordingReviewFeedbackRepository feedback;
+    late StorageWiring storage;
+    late TaskWiring wiring;
+
+    setUp(() async {
+      tempDir = Directory.systemTemp.createTempSync('dartclaw_task_wiring_review_');
+      eventBus = EventBus();
+      feedback = RecordingReviewFeedbackRepository();
+      final config = DartclawConfig(
+        server: ServerConfig(dataDir: tempDir.path),
+        governance: const GovernanceConfig(adminSenders: ['users/admin']),
+      );
+      storage = StorageWiring(
+        config: config,
+        eventBus: eventBus,
+        taskBackendFactory: (_) async => openPreparedTaskBackend(),
+        taskBackendIsPrepared: true,
+        taskRepositoryFactory: (_) => InMemoryTaskRepository(),
+        reviewFeedbackRepositoryFactory: (_) => feedback,
+        knowledgeGraphFactory: (_) => InMemoryTemporalKnowledgeGraphService(),
+        exitFn: (code) => throw StateError('exit($code)'),
+      );
+      await storage.wire();
+      wiring = TaskWiring(
+        config: config,
+        dataDir: tempDir.path,
+        runtimeCwd: tempDir.path,
+        localRepositoryDir: tempDir.path,
+        eventBus: eventBus,
+        storage: storage,
+      );
+      await wiring.wirePreServer();
+    });
+
+    tearDown(() async {
+      await wiring.dispose();
+      await storage.dispose();
+      await eventBus.dispose();
+      tempDir.deleteSync(recursive: true);
+    });
+
+    Future<void> rejectFrom(String taskId, String sender) async {
+      final tasks = storage.taskService;
+      await tasks.create(id: taskId, title: 'Fix login', description: 'Fix login');
+      for (final status in [TaskStatus.queued, TaskStatus.running, TaskStatus.review]) {
+        await tasks.transition(taskId, status);
+      }
+      final result = await wiring.reviewHandler(taskId, 'reject', channelType: 'googlechat', senderId: sender);
+      expect(result, isA<ChannelReviewSuccess>());
+    }
+
+    List<(String?, ReviewResolverKind, String?)> rows() => [
+      for (final row in feedback.appended) (row.taskId, row.resolver.kind, row.resolver.id),
+    ];
+
+    test('records a sender governance.admin_senders lists as admin and any other as channel', () async {
+      await rejectFrom('task-admin', 'users/admin');
+      await rejectFrom('task-member', 'users/member');
+
+      expect(rows(), [
+        ('task-admin', ReviewResolverKind.admin, 'users/admin'),
+        ('task-member', ReviewResolverKind.channel, 'users/member'),
+      ]);
+    });
+
+    test('keeps the admin list when the push-back delivery rebuilds it', () async {
+      wiring.setPushBackFeedbackDelivery(({required taskId, required origin, required feedback}) async {});
+
+      await rejectFrom('task-admin', 'users/admin');
+      await rejectFrom('task-member', 'users/member');
+
+      expect(rows(), [
+        ('task-admin', ReviewResolverKind.admin, 'users/admin'),
+        ('task-member', ReviewResolverKind.channel, 'users/member'),
+      ]);
     });
   });
 }

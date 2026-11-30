@@ -50,6 +50,11 @@ final class ReviewResolver {
   final String? displayName;
 }
 
+/// The resolver of an automatic resolution, for task reviews and gates alike: an `auto-accept` review mode (every
+/// workflow child task has it), a `worktree-only` task without a worktree, `tasks.completion_action: accept`, or a
+/// gate `workflow.approvals: auto` approves.
+const systemReviewResolver = ReviewResolver(kind: ReviewResolverKind.system, surface: 'system');
+
 /// One append-only record of a task review or gate resolution.
 ///
 /// A task row carries [taskId], plus [runId] when the task belongs to a workflow run; a gate row carries [runId]

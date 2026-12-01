@@ -825,7 +825,7 @@ Content-Type: application/json
 {"feedback": "Not ready yet"}
 ```
 
-Cancels a running or paused workflow. Approval rejections can include optional feedback. Successful cancellation returns `204 No Content`. Like resume, it is audited as a `web` resolution and not limited to `governance.admin_senders`.
+Cancels a running or paused workflow. Approval rejections can include optional feedback, as JSON or as a form-encoded `feedback` field (what the run page's Reject sends); blank feedback counts as none. Successful cancellation returns `204 No Content`. Like resume, it is audited as a `web` resolution and not limited to `governance.admin_senders`.
 
 #### Request changes at an approval gate
 

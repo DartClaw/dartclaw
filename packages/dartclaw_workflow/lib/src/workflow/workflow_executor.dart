@@ -1058,7 +1058,8 @@ class WorkflowExecutor {
   /// Hands the run's proposals to the host before the completing write, so the report lands in that same update.
   ///
   /// The `running` re-check keeps a concurrently cancelled run from publishing anything. The host stores and
-  /// publishes before answering, so its failure fails the run and stores no report.
+  /// publishes before answering, so an intake failure fails the run and stores no report; a proposal whose
+  /// publishing fails is reported in it.
   Future<({Map<String, Object?>? report, String? failure})> _recordImprovementProposals(
     WorkflowRun run,
     WorkflowDefinition definition,

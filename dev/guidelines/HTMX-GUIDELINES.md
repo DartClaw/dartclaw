@@ -74,6 +74,7 @@ DartClaw vendors HTMX 4.0.2 and its matching hx-sse, both unmodified, in `packag
 
 - **Stimulus** ([ADR-036](../adrs/036-web-ui-interaction-layer-stimulus-on-htmx.md)): HTMX owns navigation, requests, swaps, and SSE fragments; `dc-*` controllers own browser-local behavior, set up in `connect()` and torn down in `disconnect()`, so HTMX swaps create and remove them. Naming, registration, and attributes: `lib/src/static/controllers/CONVENTIONS.md`.
 - **Shell.** `hx-history-elt` sits on the `.shell` root, so `#topbar`, `#sidebar`, `#restart-banner-slot`, and `#main-content` restore together. `layout.html` inherits `#nav-progress` as the indicator and `swap:none` for 4xx and 5xx. `wantsFragment` (`web/web_utils.dart`) is the fragment-or-page test; a page whose own controls swap a root narrower than `#main-content` uses `wantsFragmentFor(request, targetId)` instead, because a sidebar navigation is an HTMX request too. `auth/security_headers.dart` sends `Vary: HX-Request`. The shell controller derives forced history scrolling from the restore request's header, so unrelated polling can't consume a pending flag.
+- **A 400 refusal is a per-form opt-in.** The layout's `swap:none` for 4xx stands; a form whose refusal is a 400 with a rendered warning (the run metrics custom range) declares `hx-status:400:inherited="swap:outerHTML"` on the form itself, so only that form swaps its refusal. Any other validation error renders as a 200 fragment.
 
 ### Server-rendered fragment conventions for CRUD surfaces
 

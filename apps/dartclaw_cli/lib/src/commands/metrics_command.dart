@@ -4,7 +4,7 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart' show RunMetricsKind, run
 import 'connected_command_support.dart';
 
 class MetricsCommand extends ConnectedCommand {
-  new({super.config, super.apiClient, super.writeLine, super.exitFn}) {
+  new({super.config, super.apiClient, super.writeLine, super.exitFn, super.stderrLine}) {
     argParser
       ..addOption(
         'since',
@@ -16,6 +16,11 @@ class MetricsCommand extends ConnectedCommand {
         'kind',
         help: 'Only this kind of row',
         allowed: [for (final kind in RunMetricsKind.values) kind.wireName],
+      )
+      ..addOption(
+        'workflow',
+        help: 'Only workflow runs of this definition, by the name recorded on the run (implies --kind workflow)',
+        valueHelp: 'name',
       )
       ..addFlag('json', negatable: false, help: 'Output the report as JSON');
   }
@@ -43,6 +48,7 @@ class MetricsCommand extends ConnectedCommand {
         'until': normalizeDateFilter(argResults!['until'] as String?),
         'projectId': argResults!['project'] as String?,
         'kind': argResults!['kind'] as String?,
+        'workflow': argResults!['workflow'] as String?,
       },
     );
     if (argResults!['json'] as bool) {
@@ -116,21 +122,27 @@ String _usd(Map<String, dynamic>? usd) {
   return usd['state'] == 'partial' ? '$amount partial' : amount;
 }
 
+/// A metric total that counted no row reads n/a, as on the metrics page; with no tokens counted there was nothing to
+/// price, so USD reads n/a too.
 String _totalsLine(Map<String, dynamic> totals) {
   Map<String, dynamic> part(String key) => Map<String, dynamic>.from(totals[key] as Map? ?? const {});
   final interventions = part('interventions');
   final duration = part('duration');
   final tokens = part('tokens');
   final usd = part('usd');
+  bool counted(Map<String, dynamic> metric) => (metric['counted'] as num? ?? 0) > 0;
   String excluded(Map<String, dynamic> metric) => '(${_count(metric['excluded'] ?? 0)} excluded)';
-  final tokenSums = [
-    for (final key in ['input', 'output', 'cacheRead', 'cacheWrite']) _count(tokens[key] ?? 0),
-  ];
+  final tokenSums = counted(tokens)
+      ? [
+          for (final key in ['input', 'output', 'cacheRead', 'cacheWrite']) _count(tokens[key] ?? 0),
+        ].join(' / ')
+      : 'n/a';
   return [
     'TOTAL ${_count(totals['runs'] ?? 0)} runs',
-    'interventions ${_count(interventions['sum'] ?? 0)} ${excluded(interventions)}',
-    'time ${_duration(duration['sumMs'] ?? 0)}, mean ${_duration(duration['meanMs'])} ${excluded(duration)}',
-    'tokens in/out/cache-r/cache-w ${tokenSums.join(' / ')} ${excluded(tokens)}',
-    'USD ${_usd(usd)} (${_count(usd['notReported'] ?? 0)} not reported)',
+    'interventions ${_count(counted(interventions) ? interventions['sum'] : null)} ${excluded(interventions)}',
+    'time ${_duration(counted(duration) ? duration['sumMs'] : null)}, mean ${_duration(duration['meanMs'])} '
+        '${excluded(duration)}',
+    'tokens in/out/cache-r/cache-w $tokenSums ${excluded(tokens)}',
+    'USD ${counted(tokens) ? _usd(usd) : 'n/a'} (${_count(usd['notReported'] ?? 0)} not reported)',
   ].join('  ');
 }

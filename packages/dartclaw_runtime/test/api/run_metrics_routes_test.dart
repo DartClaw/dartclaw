@@ -37,6 +37,19 @@ void main() {
     expect(query.filters, isEmpty);
   });
 
+  test('a workflow name beside any kind but workflow answers 400 naming workflow before the query runs', () async {
+    for (final kind in ['task', 'prompt_job']) {
+      final response = await get('workflow=implement-story&kind=$kind');
+      final body = jsonDecode(await response.readAsString()) as Map<String, dynamic>;
+
+      expect(response.statusCode, 400, reason: kind);
+      expect(body['error']['code'], 'INVALID_PARAM', reason: kind);
+      expect(body['error']['details'], {'field': 'workflow'}, reason: kind);
+      expect(body['error']['message'], allOf(startsWith('workflow'), contains('kind $kind')), reason: kind);
+    }
+    expect(query.filters, isEmpty);
+  });
+
   test('valid parameters reach the query as the matching filter, absent ones as null', () async {
     for (final (params, filter) in [
       (
@@ -53,6 +66,12 @@ void main() {
         RunMetricsFilter(since: DateTime.utc(2026, 11, 20), until: DateTime.utc(2026, 11, 20)),
       ),
       ('kind=workflow', const RunMetricsFilter(kind: RunMetricsKind.workflow)),
+      ('workflow=implement-story', const RunMetricsFilter(workflow: 'implement-story')),
+      (
+        'workflow=implement-story&kind=workflow',
+        const RunMetricsFilter(kind: RunMetricsKind.workflow, workflow: 'implement-story'),
+      ),
+      ('workflow=', const RunMetricsFilter()),
       ('kind=task&projectId=', const RunMetricsFilter(kind: RunMetricsKind.task)),
       ('', const RunMetricsFilter()),
     ]) {

@@ -245,7 +245,7 @@ All live UI updates use Server-Sent Events, not WebSocket: it works through reve
 
 ### Task stream (`GET /api/tasks/events`)
 
-The first frame is `connected` with `waitingCount`, runners plus capacity, and projects; clients then apply deltas. Frames carry a `type` field. `waitingCount` is `RunsListQuery.waitingCount()` (tasks in review, workflow child tasks included, plus runs awaiting approval), the rail's Work group count.
+The first frame is `connected` with `waitingCount`, runners plus capacity, and projects; clients then apply deltas. Frames carry a `type` field. `waitingCount` is `RunsListQuery.waitingCount()` (tasks in review or interrupted, workflow child tasks included, plus runs awaiting approval or paused), the rail's Work group count.
 
 | `type` | Trigger |
 |--------|---------|

@@ -507,6 +507,7 @@ or relative `30m`, `2h`, `7d`). `--limit` defaults to the server's 50 and caps a
 dartclaw metrics
 dartclaw metrics --since 7d
 dartclaw metrics --since 2026-11-01T00:00:00Z --until 2026-11-15T00:00:00Z --project acme --kind workflow
+dartclaw metrics --since 14d --workflow implement-story
 dartclaw metrics --json
 ```
 
@@ -522,14 +523,19 @@ providers' session cost estimates when the command runs.
 - `--project`: tasks bound to the project and workflow runs whose `PROJECT` is it; prompt-job fires have no project, so
   none are listed.
 - `--kind`: `task`, `workflow` or `prompt_job`. Any other value is a usage error (exit 64) that lists the allowed values.
+- `--workflow <name>`: only workflow runs of that definition, with totals over them alone, matched on the definition
+  name recorded on each run, so runs of a since-deleted definition still count. It implies `--kind workflow`; beside
+  any other `--kind` the server refuses it and the command prints the refusal and exits 5. Use it to compare one
+  workflow over two ranges, such as the two weeks before and after a change.
 
 A metric whose input is missing reads `n/a` for that row alone and is left out of that metric's total; the totals line
 says how many rows each total excluded, and gives the time total as a sum with the mean over the rows it counted.
 Prompt-job fires show tokens only. USD reads `partial` when some of a row's turns reported no estimate and
 `not reported` when none did or when a scheduled fire shares its session with other fires, never `$0`.
 `dartclaw metrics --help` prints the definition of each metric; the [tasks guide](tasks.md#run-outcome-metrics)
-explains them. No match prints `No runs found.` with zero totals, or an empty `rows` list with `--json`. Requires a
-server on PostgreSQL storage.
+explains them. A total that counted no row reads `n/a`, and USD reads `n/a` when no row had tokens. No match prints
+`No runs found.` and a totals line reading `n/a`, exiting 0, or an empty `rows` list with `--json`. Requires a server on
+PostgreSQL storage.
 
 ## Search and Index
 

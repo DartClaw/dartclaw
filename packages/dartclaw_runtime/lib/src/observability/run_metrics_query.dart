@@ -58,9 +58,10 @@ class RunMetricsQuery {
       until: until,
       projectId: filter.projectId,
       kind: kind,
+      workflow: filter.workflow,
       tasks: kind == RunMetricsKind.promptJob ? const [] : await _tasks.list(),
       runs: kind == null || kind == RunMetricsKind.workflow ? await _runs.list() : const [],
-      fires: (kind == null || kind == RunMetricsKind.promptJob) && filter.projectId == null
+      fires: (kind == null || kind == RunMetricsKind.promptJob) && filter.projectId == null && filter.workflow == null
           ? await _pages(
               (offset) => _promptJobRuns.list(
                 PromptJobRunFilter(since: since, until: until),

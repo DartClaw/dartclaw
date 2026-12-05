@@ -50,7 +50,8 @@ final class WaitingRecords {
     await setRunStatus(approvalRun, WorkflowRunStatus.running);
   }
 
-  /// Creates a task and walks it through the lifecycle to [status], firing each status change on [eventBus].
+  /// Creates a task and walks it through the lifecycle to [status], one step past running at most, firing each
+  /// status change on [eventBus].
   Future<void> taskIn(String id, TaskStatus status, {String? workflowRunId}) async {
     await tasks.create(
       id: id,
@@ -61,7 +62,7 @@ final class WaitingRecords {
       workflowRunId: workflowRunId,
     );
     await tasks.transition(id, TaskStatus.running);
-    if (status == TaskStatus.review) await tasks.transition(id, TaskStatus.review);
+    if (status != TaskStatus.running) await tasks.transition(id, status);
   }
 
   Future<void> run(String id, WorkflowRunStatus status) {

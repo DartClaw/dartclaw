@@ -38,11 +38,12 @@ WorkflowRun _run(
   DateTime? startedAt,
   DateTime? completedAt,
   String? project,
+  String definition = 'implement-story',
 }) {
   final start = startedAt ?? _at(11);
   return WorkflowRun(
     id: id,
-    definitionName: 'implement-story',
+    definitionName: definition,
     status: status,
     variablesJson: {'PROJECT': ?project},
     startedAt: start,
@@ -121,12 +122,14 @@ RunMetricsReport _report({
   Map<String, SessionUsageRecord> sessionUsage = const {},
   String? projectId,
   RunMetricsKind? kind,
+  String? workflow,
 }) => deriveRunMetrics(
   selectRunMetricsRecords(
     since: _since,
     until: _until,
     projectId: projectId,
     kind: kind,
+    workflow: workflow,
     tasks: tasks,
     runs: runs,
     fires: fires,
@@ -460,6 +463,57 @@ void main() {
     expect(ids(kind: .workflow), unorderedEquals(['acme-run', 'other-run']));
     expect(ids(kind: .promptJob), ['fire']);
     expect(ids(projectId: 'acme', kind: .promptJob), isEmpty);
+  });
+
+  test('a workflow name keeps only runs of that recorded definition, totals over them, and drops tasks and fires', () {
+    final report = _report(
+      tasks: [
+        _task('task'),
+        _task('story-child', runId: 'story', createdAt: _at(11, 1)),
+        _task('plan-child', runId: 'plan', createdAt: _at(11, 1)),
+      ],
+      // No definition registry takes part: `retired-flow` stands for a definition deleted since its run.
+      runs: [
+        _run('story', startedAt: _at(11)),
+        _run('plan', definition: 'plan-and-implement', startedAt: _at(12)),
+        _run('retired', definition: 'retired-flow', startedAt: _at(13)),
+      ],
+      fires: [_fire('fire')],
+      turnTokens: [
+        _turns('task', 's-task', (input: 1, output: 1, cacheRead: 0, cacheWrite: 0)),
+        _turns('story-child', 's-story', (input: 100, output: 10, cacheRead: 0, cacheWrite: 0)),
+        _turns('plan-child', 's-plan', (input: 7000, output: 700, cacheRead: 0, cacheWrite: 0)),
+      ],
+      feedback: [
+        _feedback(.admin, .pushBack, taskId: 'story-child', runId: 'story'),
+        _feedback(.admin, .reject, taskId: 'plan-child', runId: 'plan'),
+        _feedback(.admin, .pushBack, taskId: 'task'),
+      ],
+      workflow: 'implement-story',
+    );
+
+    expect(report.rows.map((row) => (row.kind, row.id)), [(RunMetricsKind.workflow, 'story')]);
+    expect(report.totals.runs, 1);
+    expect(report.totals.interventions.sum, 1);
+    expect(report.totals.tokens.sum, (input: 100, output: 10, cacheRead: 0, cacheWrite: 0));
+    expect(report.totals.duration.sum, const Duration(minutes: 30));
+
+    final retired = _report(
+      runs: [_run('retired', definition: 'retired-flow')],
+      workflow: 'retired-flow',
+    );
+    expect(retired.rows.map((row) => row.id), ['retired']);
+    expect(_report(tasks: [_task('task')], fires: [_fire('fire')], workflow: 'unknown').rows, isEmpty);
+  });
+
+  test('the workflow name takes part in filter equality and toString', () {
+    expect(const RunMetricsFilter(workflow: 'implement-story'), const RunMetricsFilter(workflow: 'implement-story'));
+    expect(
+      const RunMetricsFilter(workflow: 'implement-story').hashCode,
+      const RunMetricsFilter(workflow: 'implement-story').hashCode,
+    );
+    expect(const RunMetricsFilter(workflow: 'implement-story'), isNot(const RunMetricsFilter()));
+    expect(const RunMetricsFilter(workflow: 'implement-story').toString(), contains('workflow: implement-story'));
   });
 
   test('toJson fixes the report keys, uses null for n/a and writes times in UTC', () {

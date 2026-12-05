@@ -46,7 +46,7 @@ enum RunMetricsKind {
 /// Selects a report's rows; every set field must match, and [since] and [until] are inclusive.
 final class RunMetricsFilter {
   /// Creates a filter; an unset range bound takes its default when the report is built.
-  const new({this.since, this.until, this.projectId, this.kind});
+  const new({this.since, this.until, this.projectId, this.kind, this.workflow});
 
   /// Rows created at or after this time; defaults to 30 days before [until].
   final DateTime? since;
@@ -58,6 +58,10 @@ final class RunMetricsFilter {
   final String? projectId;
 
   final RunMetricsKind? kind;
+
+  /// Workflow runs whose recorded definition name is this, whether or not the definition still exists; tasks and
+  /// prompt-job fires have none and drop.
+  final String? workflow;
 
   /// The range this filter covers at [now], defaults applied.
   ({DateTime since, DateTime until}) rangeAt(DateTime now) {
@@ -74,13 +78,15 @@ final class RunMetricsFilter {
       other.since == since &&
       other.until == until &&
       other.projectId == projectId &&
-      other.kind == kind;
+      other.kind == kind &&
+      other.workflow == workflow;
 
   @override
-  int get hashCode => Object.hash(since, until, projectId, kind);
+  int get hashCode => Object.hash(since, until, projectId, kind, workflow);
 
   @override
-  String toString() => 'RunMetricsFilter(since: $since, until: $until, projectId: $projectId, kind: $kind)';
+  String toString() =>
+      'RunMetricsFilter(since: $since, until: $until, projectId: $projectId, kind: $kind, workflow: $workflow)';
 }
 
 /// Input, output, cache-read and cache-write token sums.
@@ -242,23 +248,29 @@ final class RunMetricsRecords {
 ///
 /// A task belongs by its creation, a run and a fire by their start. A task with a workflow run is a child task: it
 /// is never selected itself, only as a child of a selected run. [projectId] keeps tasks bound to it and runs whose
-/// `PROJECT` is it, and drops every fire; [kind] keeps only that kind.
+/// `PROJECT` is it, and drops every fire; [kind] keeps only that kind; [workflow] keeps only the runs whose recorded
+/// definition name it is.
 RunMetricsRecords selectRunMetricsRecords({
   required DateTime since,
   required DateTime until,
   String? projectId,
   RunMetricsKind? kind,
+  String? workflow,
   required Iterable<Task> tasks,
   required Iterable<WorkflowRun> runs,
   required Iterable<PromptJobRun> fires,
 }) {
   bool inRange(DateTime time) => !time.isBefore(since) && !time.isAfter(until);
-  bool wanted(RunMetricsKind rowKind) => kind == null || kind == rowKind;
+  bool wanted(RunMetricsKind rowKind) =>
+      (kind == null || kind == rowKind) && (workflow == null || rowKind == RunMetricsKind.workflow);
 
   final selectedRuns = wanted(.workflow)
       ? [
           for (final run in runs)
-            if (inRange(run.startedAt) && (projectId == null || workflowRunProjectId(run) == projectId)) run,
+            if (inRange(run.startedAt) &&
+                (projectId == null || workflowRunProjectId(run) == projectId) &&
+                (workflow == null || run.definitionName == workflow))
+              run,
         ]
       : const <WorkflowRun>[];
   final runIds = {for (final run in selectedRuns) run.id};

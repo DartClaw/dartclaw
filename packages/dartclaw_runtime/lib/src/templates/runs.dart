@@ -253,10 +253,12 @@ const runOriginLabels = <String, String>{
   'github': 'GitHub',
 };
 
-/// A bucketed row reads its bucket, except that what waits names how; the rest read their own status.
+/// A bucketed row reads its bucket, so queued and pending read Running (the list shows no queue state), except that a
+/// waiting row names how it waits; an unbucketed row reads its own status.
 String _statusLabel(RunsListRow row) => switch ((row.bucket, row.status)) {
   (RunStatusBucket.waitingOnYou, TaskStatus.review) => 'Review',
   (RunStatusBucket.waitingOnYou, WorkflowRunStatus.awaitingApproval) => 'Awaiting approval',
+  (RunStatusBucket.waitingOnYou, final status) => titleCase(status.name),
   (final RunStatusBucket bucket, _) => _bucketLabel(bucket),
   (null, final status) => titleCase(status.name),
 };

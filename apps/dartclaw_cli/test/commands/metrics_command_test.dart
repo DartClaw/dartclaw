@@ -8,6 +8,7 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart' show runMetricDefinition
 import 'package:test/test.dart';
 
 import '../helpers/fake_api_transport.dart';
+import '../helpers/fake_exit.dart';
 
 const _report = {
   'since': '2026-11-19T00:00:00.000Z',
@@ -76,13 +77,18 @@ void main() {
   late FakeApiTransport transport;
   late List<String> output;
 
-  CommandRunner<void> runnerFor(Map<String, Object?> report) {
-    transport = FakeApiTransport(sendResponses: [jsonResponse(200, report)]);
+  late List<String> errors;
+
+  CommandRunner<void> runnerFor(Map<String, Object?> report, {int status = 200}) {
+    transport = FakeApiTransport(sendResponses: [jsonResponse(status, report)]);
     output = [];
+    errors = [];
     return CommandRunner<void>('dartclaw', 'test')..addCommand(
       MetricsCommand(
         apiClient: DartclawApiClient(baseUri: Uri.parse('http://localhost:3333'), transport: transport),
         writeLine: output.add,
+        stderrLine: errors.add,
+        exitFn: fakeExit,
       ),
     );
   }
@@ -100,6 +106,31 @@ void main() {
     expect(query, {'until': '2026-11-26T00:00:00.000Z', 'projectId': 'acme', 'kind': 'prompt_job'});
     expect(since.isAfter(before), isTrue);
     expect(since.isBefore(DateTime.now().subtract(const Duration(days: 6))), isTrue);
+  });
+
+  test('--workflow sends the definition name as the workflow parameter', () async {
+    await runnerFor(_emptyReport).run(['metrics', '--workflow', 'implement-story']);
+
+    expect(transport.requests.single.uri.queryParameters, {'workflow': 'implement-story'});
+  });
+
+  test("the server's refusal of --workflow beside another --kind prints on stderr and exits non-zero", () async {
+    const message = 'workflow selects workflow runs only and cannot be combined with kind task';
+    final runner = runnerFor({
+      'error': {
+        'code': 'INVALID_PARAM',
+        'message': message,
+        'details': {'field': 'workflow'},
+      },
+    }, status: 400);
+
+    await expectLater(
+      runner.run(['metrics', '--workflow', 'implement-story', '--kind', 'task']),
+      throwsA(isA<FakeExit>().having((exit) => exit.code, 'code', 5)),
+    );
+    expect(transport.requests.single.uri.queryParameters, {'workflow': 'implement-story', 'kind': 'task'});
+    expect(errors, [message]);
+    expect(output, isEmpty);
   });
 
   test('no flags send no filter, leaving the range to the server', () async {
@@ -160,14 +191,15 @@ void main() {
     expect(jsonDecode(output.join('\n')), _report);
   });
 
-  test('an empty report prints No runs found., USD not reported, and an empty rows list with --json', () async {
-    await runnerFor(_emptyReport).run(['metrics']);
+  test('an empty report prints No runs found., totals reading n/a, and an empty rows list with --json', () async {
+    await runnerFor(_emptyReport).run(['metrics', '--workflow', 'never-ran']);
     expect(output, [
       'No runs found.',
       '',
-      'TOTAL 0 runs  interventions 0 (0 excluded)  time 0s, mean n/a (0 excluded)  '
-          r'tokens in/out/cache-r/cache-w 0 / 0 / 0 / 0 (0 excluded)  USD not reported (0 not reported)',
+      'TOTAL 0 runs  interventions n/a (0 excluded)  time n/a, mean n/a (0 excluded)  '
+          'tokens in/out/cache-r/cache-w n/a (0 excluded)  USD n/a (0 not reported)',
     ]);
+    expect(errors, isEmpty);
 
     await runnerFor(_emptyReport).run(['metrics', '--json']);
     expect((jsonDecode(output.join('\n')) as Map)['rows'], isEmpty);

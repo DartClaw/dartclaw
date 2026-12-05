@@ -7,12 +7,12 @@ import 'package:test/test.dart';
 final _at = DateTime.utc(2026, 11, 26, 10);
 
 void main() {
-  test('every task status maps to its bucket, a workflow child task in review included', () {
+  test('every task status maps to its bucket, a workflow child task in review or interrupted included', () {
     const expected = <TaskStatus, RunStatusBucket?>{
       TaskStatus.draft: null,
-      TaskStatus.queued: null,
+      TaskStatus.queued: RunStatusBucket.running,
       TaskStatus.running: RunStatusBucket.running,
-      TaskStatus.interrupted: null,
+      TaskStatus.interrupted: RunStatusBucket.waitingOnYou,
       TaskStatus.review: RunStatusBucket.waitingOnYou,
       TaskStatus.accepted: RunStatusBucket.completed,
       TaskStatus.rejected: null,
@@ -24,13 +24,14 @@ void main() {
       expect(runStatusBucket(_task(status)), expected[status], reason: status.name);
     }
     expect(runStatusBucket(_task(TaskStatus.review, workflowRunId: 'run-1')), RunStatusBucket.waitingOnYou);
+    expect(runStatusBucket(_task(TaskStatus.interrupted, workflowRunId: 'run-1')), RunStatusBucket.waitingOnYou);
   });
 
   test('every workflow run status maps to its bucket', () {
     const expected = <WorkflowRunStatus, RunStatusBucket?>{
-      WorkflowRunStatus.pending: null,
+      WorkflowRunStatus.pending: RunStatusBucket.running,
       WorkflowRunStatus.running: RunStatusBucket.running,
-      WorkflowRunStatus.paused: null,
+      WorkflowRunStatus.paused: RunStatusBucket.waitingOnYou,
       WorkflowRunStatus.awaitingApproval: RunStatusBucket.waitingOnYou,
       WorkflowRunStatus.completed: RunStatusBucket.completed,
       WorkflowRunStatus.failed: RunStatusBucket.failed,

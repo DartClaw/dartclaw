@@ -203,10 +203,11 @@ Task detail and workflow run detail mark Runs as the current entry. Controller c
 `PromptJobRunRepository` only as deep as the requested page (`count`, then `list` in chunks of at most 500), and the
 page's task start times in one `TaskEventService.firstRunningTimes` call, then merges the kinds in memory. Every row's
 status group comes from `runStatusBucket` (`runs/run_status_bucket.dart`), the one classifier of "waiting on you" (a
-task in review, workflow child tasks included, or a run awaiting approval); waiting rows sort first, the rest newest
-first, and paging is server-side. Filter, toggle and pager requests target `#runs-content`, which the page answers as a
-fragment; the shell's task-stream handler re-fetches it the same way on a `task_status_changed` frame or a
-`workflow_sidebar_update` frame carrying a `runId`.
+task in review or interrupted, workflow child tasks included, or a run awaiting approval or paused); queued tasks and
+pending runs count as running, and only draft, rejected and cancelled records stay outside the four groups. Waiting
+rows sort first, the rest newest first, and paging is server-side. Filter, toggle and pager requests target
+`#runs-content`, which the page answers as a fragment; the shell's task-stream handler re-fetches it the same way on a
+`task_status_changed` frame or a `workflow_sidebar_update` frame carrying a `runId`.
 
 `RunMetricsPage` (`/runs/metrics`) is the Runs page's Metrics tab, registered with `RunsPage` only where
 `ServerTaskDeps.runMetrics` is set (PostgreSQL storage); `RunsPage` then renders the shared `runsHead` fragment's

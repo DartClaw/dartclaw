@@ -214,7 +214,7 @@ void main() {
 
     test('each filter lists its rows under one group named for it, the pressed chip and the waiting count', () async {
       final expected = {
-        'running': (group: 'Running', hrefs: ['/tasks/task-running'], chip: 'Running'),
+        'running': (group: 'Running', hrefs: ['/tasks/task-queued', '/tasks/task-running'], chip: 'Running'),
         'waiting': (
           group: 'Waiting on you · 3',
           hrefs: ['/tasks/child-review', '/tasks/task-review', '/workflows/run-approval'],
@@ -235,14 +235,86 @@ void main() {
         final html = await fixture.render(path);
         expect(_pressedChips(html), ['All'], reason: path);
         expect(_chipTexts(html), contains('Waiting on you (3)'), reason: path);
-        expect(
-          _rowHrefs(html),
-          containsAll(['/tasks/task-queued', '/workflows/run-cancelled', '/tasks/task-rejected']),
-          reason: path,
-        );
-        expect(_cell(html, '/tasks/task-queued', 'Status'), contains('status-dot--idle'));
+        expect(_rowHrefs(html), containsAll(['/workflows/run-cancelled', '/tasks/task-rejected']), reason: path);
         expect(_cell(html, '/workflows/run-cancelled', 'Status'), contains('status-dot--idle'));
         expect(_cell(html, '/tasks/task-rejected', 'Status'), contains('status-dot--idle'));
+      }
+    });
+  });
+
+  group('interrupted and paused wait on you, queued and pending run', () {
+    setUp(() async {
+      final now = DateTime.now();
+      await fixture.run('run-paused', WorkflowRunStatus.paused, now.subtract(const Duration(days: 2, hours: 1)));
+      await fixture.task(
+        'child-interrupted',
+        'Implement: Billing export',
+        TaskStatus.interrupted,
+        now.subtract(const Duration(days: 2)),
+        workflowRunId: 'run-paused',
+      );
+      await fixture.task('task-review', 'Review me', TaskStatus.review, now.subtract(const Duration(hours: 1)));
+      await fixture.run('run-approval', WorkflowRunStatus.awaitingApproval, now.subtract(const Duration(hours: 5)));
+      await fixture.run('run-pending', WorkflowRunStatus.pending, now.subtract(const Duration(minutes: 1)));
+      await fixture.task('task-queued', 'Queued', TaskStatus.queued, now.subtract(const Duration(minutes: 5)));
+      await fixture.task('task-draft', 'Draft', TaskStatus.draft, now.subtract(const Duration(minutes: 2)));
+      await fixture.task('task-rejected', 'Rejected', TaskStatus.rejected, now.subtract(const Duration(days: 1)));
+      await fixture.task('task-cancelled', 'Cancelled', TaskStatus.cancelled, now.subtract(const Duration(days: 1)));
+      await fixture.run('run-cancelled', WorkflowRunStatus.cancelled, now.subtract(const Duration(hours: 6)));
+    });
+
+    test('waiting rows name how they wait and lead the list with the toggle off, in the waiting count', () async {
+      final html = await fixture.render('/runs');
+      expect(_groups(html), ['Waiting on you · 4', 'All runs']);
+      expect(_rowHrefs(html).take(4), [
+        '/tasks/task-review',
+        '/workflows/run-approval',
+        '/tasks/child-interrupted',
+        '/workflows/run-paused',
+      ]);
+      expect(_chipTexts(html), contains('Waiting on you (4)'));
+      final rows = _rowsById(html);
+      expect(rows['/tasks/task-review']!.first, 'Review');
+      expect(rows['/workflows/run-approval']!.first, 'Awaiting approval');
+      expect(rows['/tasks/child-interrupted']!.first, 'Interrupted');
+      expect(rows['/workflows/run-paused']!.first, 'Paused');
+      expect(_cell(html, '/tasks/child-interrupted', 'Status'), contains('status-dot--attention'));
+      expect(_cell(html, '/workflows/run-paused', 'Status'), contains('status-dot--attention'));
+    });
+
+    test('queued and pending rows read Running under Running; the rest of All keep their own status', () async {
+      final running = await fixture.render('/runs?status=running');
+      expect(_rowHrefs(running), ['/workflows/run-pending', '/tasks/task-queued']);
+      for (final href in ['/workflows/run-pending', '/tasks/task-queued']) {
+        expect(_rowsById(running)[href]!.first, 'Running', reason: href);
+        expect(_cell(running, href, 'Status'), contains('status-dot--live'), reason: href);
+      }
+
+      final all = _rowsById(await fixture.render('/runs'));
+      expect(
+        {
+          for (final href in [
+            '/tasks/task-draft',
+            '/tasks/task-rejected',
+            '/tasks/task-cancelled',
+            '/workflows/run-cancelled',
+          ])
+            href: all[href]!.first,
+        },
+        {
+          '/tasks/task-draft': 'Draft',
+          '/tasks/task-rejected': 'Rejected',
+          '/tasks/task-cancelled': 'Cancelled',
+          '/workflows/run-cancelled': 'Cancelled',
+        },
+      );
+      for (final status in ['running', 'waiting', 'failed', 'completed']) {
+        final hrefs = _rowHrefs(await fixture.render('/runs?status=$status'));
+        expect(
+          hrefs.where((href) => href.contains('draft') || href.contains('cancelled') || href.contains('rejected')),
+          isEmpty,
+          reason: status,
+        );
       }
     });
   });

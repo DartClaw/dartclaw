@@ -132,7 +132,7 @@ void main() {
     });
   });
 
-  test('range, project and kind filters select the rows, and no match is reported', () async {
+  test('range, project, kind and workflow filters select the rows, and no match is reported', () async {
     await _withMetricsStack((stack) async {
       final today = DateTime.now();
       DateTime daysAgo(int days, int hour) => DateTime(today.year, today.month, today.day - days, hour);
@@ -143,7 +143,7 @@ void main() {
       await stack.task('task-29d', createdAt: daysAgo(29, 10));
       await stack.task('task-40d', createdAt: daysAgo(40, 10));
       await stack.run('run-acme', project: 'acme', startedAt: daysAgo(2, 11));
-      await stack.run('run-other', project: 'other', startedAt: daysAgo(1, 11));
+      await stack.run('run-other', project: 'other', definition: 'plan-and-implement', startedAt: daysAgo(1, 11));
       await stack.task('child-acme', runId: 'run-acme', projectId: 'acme', createdAt: daysAgo(1, 9));
       await stack.fire('fire-old', startedAt: daysAgo(3, 12));
       await stack.fire('fire-new', startedAt: daysAgo(1, 12));
@@ -176,11 +176,13 @@ void main() {
       expect(await ids(['--kind', 'task']), ['task-none', 'task-other', 'task-acme', 'task-29d']);
       expect(await ids(['--kind', 'workflow']), ['run-other', 'run-acme']);
       expect(await ids(['--kind', 'prompt_job']), ['fire-new', 'fire-old']);
+      expect(await ids(['--workflow', 'implement-story']), ['run-acme']);
+      expect(await ids(['--workflow', 'plan-and-implement', '--kind', 'workflow']), ['run-other']);
 
       final none = ['--project', 'acme', '--kind', 'prompt_job'];
       final table = await stack.cli(['metrics', ...none]);
       expect(table.first, 'No runs found.');
-      expect(table.last, startsWith('TOTAL 0 runs  interventions 0 (0 excluded)'));
+      expect(table.last, startsWith('TOTAL 0 runs  interventions n/a (0 excluded)'));
       final empty = jsonDecode((await stack.cli(['metrics', ...none, '--json'])).join('\n')) as Map;
       expect(empty['rows'], isEmpty);
       expect((empty['totals'] as Map)['runs'], 0);
@@ -346,10 +348,16 @@ final class _MetricsStack {
     }
   }
 
-  Future<void> run(String id, {String? project, required DateTime startedAt, DateTime? completedAt}) => runs.insert(
+  Future<void> run(
+    String id, {
+    String? project,
+    String definition = 'implement-story',
+    required DateTime startedAt,
+    DateTime? completedAt,
+  }) => runs.insert(
     WorkflowRun(
       id: id,
-      definitionName: 'implement-story',
+      definitionName: definition,
       status: completedAt == null ? WorkflowRunStatus.running : WorkflowRunStatus.completed,
       variablesJson: {'PROJECT': ?project},
       startedAt: startedAt,

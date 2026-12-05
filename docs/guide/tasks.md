@@ -368,7 +368,7 @@ See [Scheduling](scheduling.md) for the broader scheduler model.
 ## Goals and Observability
 
 - Tasks can be grouped under goals for planning and reporting
-- the runs list (`/runs`) lists tasks with what waits on you first, and the rail's **Waiting on you** entry counts the tasks in review and runs awaiting approval; `GET /api/runners` and `dartclaw runners` report lease-derived worker utilization
+- the runs list (`/runs`) lists tasks with what waits on you first, and the rail's **Waiting on you** entry counts the tasks in review or interrupted and runs awaiting approval or paused; `GET /api/runners` and `dartclaw runners` report lease-derived worker utilization
 - task detail pages expose recent session messages plus artifacts for operator review
 
 ### Run outcome metrics

@@ -85,7 +85,7 @@ void main() {
 
     test('each filter selects exactly the rows of its bucket, and waitingCount holds under every filter', () async {
       final expected = <RunStatusBucket?, List<String>>{
-        RunStatusBucket.running: ['task-running'],
+        RunStatusBucket.running: ['task-queued', 'task-running'],
         RunStatusBucket.waitingOnYou: ['child-review', 'task-review', 'run-approval'],
         RunStatusBucket.failed: ['run-failed'],
         RunStatusBucket.completed: ['task-completed'],
@@ -113,6 +113,62 @@ void main() {
           expect(page.waitingCount, 3, reason: '${status?.name ?? 'all'}, background $background');
         }
       }
+    });
+  });
+
+  group('interrupted and paused wait on you, queued and pending run', () {
+    setUp(() async {
+      await fixture.seedScenarioRows();
+      await fixture.run('run-paused', WorkflowRunStatus.paused, _ago(const Duration(days: 2, hours: 1)));
+      await fixture.task(
+        'child-interrupted',
+        TaskStatus.interrupted,
+        _ago(const Duration(days: 2)),
+        workflowRunId: 'run-paused',
+      );
+      await fixture.run('run-pending', WorkflowRunStatus.pending, _ago(const Duration(minutes: 1)));
+      await fixture.task('task-queued', TaskStatus.queued, _ago(const Duration(minutes: 5)));
+      await fixture.task('task-draft', TaskStatus.draft, _ago(const Duration(minutes: 2)));
+      await fixture.task('task-rejected', TaskStatus.rejected, _ago(const Duration(days: 1)));
+      await fixture.task('task-cancelled', TaskStatus.cancelled, _ago(const Duration(days: 1, hours: 1)));
+      await fixture.run('run-cancelled', WorkflowRunStatus.cancelled, _ago(const Duration(hours: 6)));
+    });
+
+    const waiting = ['child-review', 'task-review', 'run-approval', 'child-interrupted', 'run-paused'];
+
+    test('the interrupted child task and the paused run sort first with the toggle off and count as waiting', () async {
+      final off = await fixture.query.page();
+      expect(_ids(off), [
+        ...waiting,
+        'run-pending',
+        'task-draft',
+        'task-queued',
+        'task-running',
+        'run-failed',
+        'run-cancelled',
+        'task-rejected',
+        'task-cancelled',
+        'task-completed',
+      ]);
+      expect(off.waitingCount, 5);
+      expect(await fixture.query.waitingCount(), 5);
+    });
+
+    test('queued and pending list under Running; draft, rejected and cancelled only with no filter', () async {
+      const unbucketed = ['task-draft', 'run-cancelled', 'task-rejected', 'task-cancelled'];
+      final expected = <RunStatusBucket, List<String>>{
+        RunStatusBucket.running: ['run-pending', 'task-queued', 'task-running'],
+        RunStatusBucket.waitingOnYou: waiting,
+        RunStatusBucket.failed: ['run-failed'],
+        RunStatusBucket.completed: ['task-completed'],
+      };
+      for (final MapEntry(key: status, value: ids) in expected.entries) {
+        final page = await fixture.query.page(status: status);
+        expect(_ids(page), ids, reason: status.name);
+        expect(_ids(page), isNot(anyOf(unbucketed.map(contains).toList())), reason: status.name);
+        expect(page.waitingCount, 5, reason: status.name);
+      }
+      expect(_ids(await fixture.query.page()), containsAll(unbucketed));
     });
   });
 

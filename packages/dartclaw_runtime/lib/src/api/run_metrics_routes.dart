@@ -12,9 +12,10 @@ final _log = Logger('RunMetricsRoutes');
 
 /// Creates a [Router] serving `GET /api/metrics/runs`, the run metrics report over one range.
 ///
-/// Query: `since` and `until` (ISO-8601, inclusive; the last 30 days by default), `projectId` and `kind` (`task`,
-/// `workflow` or `prompt_job`). An unknown kind, an unparsable time or `since` after `until` answers 400
-/// `INVALID_PARAM` naming the field before the query runs.
+/// Query: `since` and `until` (ISO-8601, inclusive; the last 30 days by default), `projectId`, `kind` (`task`,
+/// `workflow` or `prompt_job`) and `workflow` (a definition name, implying kind `workflow`). An unknown kind, a
+/// `workflow` beside another kind, an unparsable time or `since` after `until` answers 400 `INVALID_PARAM` naming the
+/// field before the query runs.
 Router runMetricsRoutes(RunMetricsQuery query) {
   final router = Router();
 
@@ -31,6 +32,13 @@ Router runMetricsRoutes(RunMetricsQuery query) {
           'kind must be one of: ${RunMetricsKind.values.map((value) => value.wireName).join(', ')}',
         );
       }
+    }
+    final workflow = _present(params['workflow']);
+    if (workflow != null && kind != null && kind != RunMetricsKind.workflow) {
+      return invalid(
+        'workflow',
+        'workflow selects workflow runs only and cannot be combined with kind ${kind.wireName}',
+      );
     }
     final times = <String, DateTime>{};
     for (final field in const ['since', 'until']) {
@@ -49,11 +57,9 @@ Router runMetricsRoutes(RunMetricsQuery query) {
         RunMetricsFilter(
           since: times['since'],
           until: times['until'],
-          projectId: switch (params['projectId']) {
-            final String id when id.isNotEmpty => id,
-            _ => null,
-          },
+          projectId: _present(params['projectId']),
           kind: kind,
+          workflow: workflow,
         ),
       );
       return Response.ok(jsonEncode(report.toJson()), headers: {'content-type': 'application/json; charset=utf-8'});
@@ -65,3 +71,6 @@ Router runMetricsRoutes(RunMetricsQuery query) {
 
   return router;
 }
+
+/// An empty query value reads as unset.
+String? _present(String? value) => value == null || value.isEmpty ? null : value;

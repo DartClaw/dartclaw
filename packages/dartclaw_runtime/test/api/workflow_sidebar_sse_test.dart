@@ -105,6 +105,33 @@ void main() {
     }
   });
 
+  test('the count follows a task interrupted and requeued, and a run paused and resumed', () async {
+    await records.run('run-1', WorkflowRunStatus.running);
+    final it = await connect();
+    expect((await framesThrough(it, 'connected')).last['waitingCount'], 0);
+
+    await records.taskIn('cut-off', TaskStatus.interrupted);
+    final interrupted = await framesThrough(it, 'task_status_changed');
+    while (interrupted.last['newStatus'] != 'interrupted') {
+      interrupted.addAll(await framesThrough(it, 'task_status_changed'));
+    }
+    expect(interrupted.last['waitingCount'], 1);
+
+    await records.workflows.pause('run-1');
+    expect((await framesThrough(it, 'workflow_sidebar_update')).last, {
+      'type': 'workflow_sidebar_update',
+      'runId': 'run-1',
+      'newStatus': 'paused',
+      'waitingCount': 2,
+    });
+
+    await records.tasks.transition('cut-off', TaskStatus.queued);
+    expect((await framesThrough(it, 'task_status_changed')).last, containsPair('waitingCount', 1));
+
+    await records.setRunStatus('run-1', WorkflowRunStatus.running);
+    expect((await framesThrough(it, 'workflow_sidebar_update')).last, containsPair('waitingCount', 0));
+  });
+
   test('a step completion and a runner capacity change send no frame', () async {
     final it = await connect();
     await framesThrough(it, 'connected');

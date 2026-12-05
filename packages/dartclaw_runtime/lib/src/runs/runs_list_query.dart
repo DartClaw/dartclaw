@@ -139,7 +139,8 @@ final class RunsListQuery {
   /// [PromptJobRunRepository.list] caps each read at this many rows.
   static const _promptChunk = 500;
 
-  /// Tasks in review, workflow child tasks included, plus runs awaiting approval; the filter and toggle play no part.
+  /// Tasks in review or interrupted, workflow child tasks included, plus runs awaiting approval or paused; the filter
+  /// and toggle play no part.
   ///
   /// Reads only the waiting statuses, since every status change on every open page asks again.
   Future<int> waitingCount() async {

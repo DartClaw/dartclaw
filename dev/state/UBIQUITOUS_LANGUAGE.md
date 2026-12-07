@@ -324,9 +324,10 @@ Owned by [observability-operations-architecture.md](../architecture/observabilit
 | Project | Project Registry | `Project` – the git checkout record and its clone lifecycle | Workflow Orchestration | `WorkflowDefinition.project` – the authoring field binding steps to a checkout |
 | Tool | Tool Surface | An MCP tool published to provider binaries or consumed from an external server | Provider Mediation | A Canonical Tool Taxonomy name (`shell`, `file_read`, …) |
 | Drain | Workflow Orchestration | Cancelling and re-queueing in-flight foreach iterations on Serialize-remaining | Runtime Governance | `/resume (drain queue)` – replaying the paused message queue |
-| Waiting on you | Conversation & Session | A chat with an Attention Event blocked on the owner, counted by the "N chats waiting on you" button | Task & Review | A task in review or a workflow run awaiting approval, counted by the Work group and a runs list filter |
+| Waiting on you | Conversation & Session | A chat with an Attention Event blocked on the owner, counted by the "N chats waiting on you" button | Task & Review | A task in review or interrupted, or a workflow run awaiting approval or paused, counted by the Work group and a runs list filter |
 
 ## Changelog
+- 2026-12-01: Waiting on you (Task & Review) also covers interrupted tasks and paused runs (0.29 PRD review answers).
 - 2026-11-26: Added the 0.29 terms Review Feedback, Prompt-Job Run and Improvement Proposal and the Overloaded Terms row Waiting on you; cut those rows and Worktree to under 200 characters.
 - 2026-11-26: Run Origin covers tasks as well as runs (`RunOrigin`), with the `mcp` surface and a run's starter; Sender Attribution names it.
 - 2026-10-16: Cut every row to one sentence under 200 characters, moved mechanism to the owning docs each section now names, and corrected Memory Role, Memory Provenance, Default Branch, Parallel Group, Loop Escalation, Resolution Verification, Story Branch and Integration Branch against the code.

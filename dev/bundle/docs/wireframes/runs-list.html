@@ -320,7 +320,7 @@
           <ul>
             <li><b>Design system mapping:</b> wide container (<code>.content-inner--wide</code>); tabs <code>.tabs</code>/<code>.tab</code>; filter chips are <code>button.chip[aria-pressed]</code> (accent tint marks selection, never an error tint on "Failed"); table <code>.data-table</code>; status cell is a <code>.status-dot</code> plus a word: <code>--live</code> running, <code>--attention</code> waiting, <code>--error</code> failed, <code>--success</code> completed; origin and kind are neutral <code>.chip</code>s, since they name a thing and not a state; pager <code>.pager</code> with server-side paging; empty state <code>.empty-state</code> with one primary action.</li>
             <li>Waiting rows sort first and show whatever the background toggle says, so a waiting child task is never hidden (FR6). A status filter applies to them like to any row.</li>
-            <li>Statuses outside the four chips (queued, paused, cancelled, rejected) list under All only; planning pins the mapping.</li>
+            <li>Status-to-filter mapping: PRD 0.29 FR6 (amended 2026-12-01); draft, rejected and cancelled list under All only.</li>
             <li>A scheduled prompt-job run has no detail page today; drawn linking to the Scheduling page; planning confirms.</li>
             <li>A skipped scheduled fire (FR7) is not drawn: planning decides whether it is a row here or only a line on the Scheduling page.</li>
             <li>At 768px and below each row restacks into a labelled block; chips wrap.</li>

@@ -8,6 +8,9 @@ PRD written 2026-11-20 from the brief, a code survey of `feat/0.28.1` at `90e072
 day. Built in parallel with 0.30 on its own branch from the 0.28.1 squash; merges first (§ Constraints).
 Amended at planning the same day: FR7 and FR8 carved, the five open questions closed from the 0.28.1 code
 ([`preflight/`](preflight/)), and the owner's planning answers folded in (§ Decisions Log, planning rows).
+Amended 2026-12-01 from the 0.29 mixed review (Findings 21, 25, 26, 27): runs-list status mapping (FR5, FR6), a
+per-workflow metrics filter (FR2, User Flow 3), and FR3's credential clause scoped to publishing at run completion,
+with a start refused when the project cannot be fetched (§ Decisions Log, review rows).
 
 
 ## Executive Summary
@@ -128,7 +131,7 @@ current runtime role; the feedback record is the history beside them.
 - An AndThen GitHub credential, or an outbound GitHub MCP server for proposal steps. AndThen findings are
   ready-to-file drafts.
 - Per-proposal UI beyond FR4, and answering proposals from Slack.
-- Queue and admission states in the runs list (Parallel Threads Phase A).
+- A queue or admission filter, column or state display in the runs list (Parallel Threads Phase A); queued tasks and pending runs list under Running.
 - The per-harness cost dashboard (Cross-Surface UX TR-13 keeps the per-harness breakdown).
 - A scheduled job type that starts a workflow run (FR7) and the workflow definition view (FR8): carved to a point
   release at planning, 2026-11-20. FR8 is reworked first (see its section).
@@ -199,13 +202,14 @@ only. Shown by a CLI summary and one web page with a time range and a definition
 - [ ] The runtime shall report **tokens** per task and per workflow run as input, output and cache tokens from `turns`, with input semantics normalized across providers before summing (public LEARNINGS, Codex reports cache-inclusive input).
 - [ ] Where the provider reported a cost estimate for the sessions involved, the runtime shall show **estimated USD** beside tokens. A run where some sessions lack an estimate shall show the figure marked partial. A run with no estimate shall show "not reported" and never zero.
 - [ ] When the operator runs the CLI summary for a time range, the CLI shall print per-run rows and totals for the three metrics, as a table and as JSON.
+- [ ] When the operator runs the CLI summary with a workflow name (`dartclaw metrics --workflow <name>`), the summary shall list only workflow runs of that definition, and its totals shall cover only those runs, matched on the run's recorded definition name, so runs of a deleted definition still count. The filter implies `--kind workflow`; combined with any other kind it shall be refused with a clear error. A name with no runs in the range shall print an empty summary whose totals read "n/a", and exit 0. The metrics page has no workflow filter.
 - [ ] When the operator opens the metrics page with a time range, the page shall show per-run rows and totals, each metric with its one-line definition.
 - [ ] Totals shall be sums for interventions and tokens, and for time a sum with the per-run mean beside it, each mean dividing by the rows counted for that metric.
 - [ ] Scheduled prompt-job runs shall show tokens from their run record; their interventions and time read "n/a".
 - [ ] If a metric's input is missing for a row (no turns → tokens; no acceptance or completion → start → accepted/completed), then that metric alone shall read "n/a" and be excluded from that metric's total, with the excluded count shown.
 
 **Inputs / Outputs**:
-- **Inputs**: time range, optional project and kind filters.
+- **Inputs**: time range, optional project and kind filters, and an optional workflow-name filter (CLI only).
 - **Outputs**: CLI table and JSON, one web page; no new stored metrics.
 
 **Priority**: Must / P0
@@ -236,7 +240,8 @@ rule are the host's.
 - [ ] The workflow shall write nothing to a workflow definition, skill or prompt outside a PR branch, and the proposer step shall have no write tool.
 - [ ] A step's declared tool list shall be enforced at DartClaw's own MCP endpoint on every provider, so that the proposer step can call its signals tool and no other feedback tool. On Codex the list is advisory today.
 - [ ] The run report (raised, held-back and refused patterns) shall be stored with the run and readable through the run API and `dartclaw workflow status <id> --json`. It adds no page section.
-- [ ] If the project has no GitHub PR strategy configured, its GitHub credential cannot be used, or the target path is one the host holds for approval before pushing (anything under `.claude/`, for example), then the proposal shall be stored as a draft with the patch attached, the same way AndThen drafts are, and the run shall not fail for it.
+- [ ] If, at run completion, the project has no GitHub PR strategy configured, its GitHub credential cannot be used to push the branch or open the PR, or the target path is one the host holds for approval before pushing (anything under `.claude/`, for example), then the proposal shall be stored as a draft with the patch attached, the same way AndThen drafts are, and the run shall not fail for it.
+- [ ] If the project cannot be fetched at start (for example, a GitHub remote with no usable credential), then the start shall be refused before a run exists, with the project's own failure message in the launch form, the CLI and the API (409, not 500). This holds for every workflow start on a remote-backed project, since the proposer reads the project's current files.
 
 **Inputs / Outputs**:
 - **Inputs**: project, optional time range overriding the watermark.
@@ -267,7 +272,7 @@ you, and Improvements (FR4). Run metrics is a tab of Runs, not an entry.
 
 **Acceptance Criteria**:
 - [ ] The sidebar shall show the Work group expanded, in the fixed part of the rail above the project scope and Chats, with Runs, Workflows, Waiting on you (with a count) and Improvements.
-- [ ] When anything is waiting on the operator (a task in review, including workflow child tasks, or a run awaiting approval), the Waiting on you entry shall show the count and open the runs list filtered to it.
+- [ ] When anything is waiting on the operator (a task in review or interrupted, including workflow child tasks, or a run awaiting approval or paused), the Waiting on you entry shall show the count and open the runs list filtered to it.
 - [ ] The System menu shall keep Health, Settings, Memory, Knowledge, Scheduling and Projects; Tasks and Workflows shall leave it. Timeline has no menu entry today and gains none.
 - [ ] The rail's live Running and Workflows sections and the Tasks and Workflows count badges shall be removed, so that the Waiting on you count is the rail's one signal for work. The conversations' attention button shall read "N chats waiting on you".
 - [ ] Work entries shall follow the existing visibility rules: task entries only while tasks are enabled, and workflow entries only while the workflow service exists.
@@ -287,8 +292,9 @@ additions: a minimal per-run record for scheduled prompt jobs, and a run origin 
 - [ ] The runs list shall show tasks, workflow runs and scheduled prompt-job runs with kind, title, status, origin badge, starter, start time and duration, and link each row to its existing detail page. The starter is a task's `created_by` and, for a workflow run, a starter recorded with its origin.
 - [ ] A task's duration in the list shall follow FR2's clock, from its first move to running to its terminal time; its start column and the sort use its creation time.
 - [ ] The Tasks list page shall redirect to the runs list, and its Execution Capacity panel goes with it (`GET /api/runners` and `dartclaw runners` keep the data); the New Task dialog and the task detail pages stay, registered whenever the task service exists, with the New task action shown only where tasks are shown. The Workflows page shall keep its definitions and launch forms and lose its run list. The New Task dialog shall lose its workflow tab.
-- [ ] Waiting-on-you rows (task in review, run awaiting approval) shall sort first.
-- [ ] Status filters shall cover running, waiting on you, failed and completed. A "show background runs" toggle, off by default, shall add workflow child tasks and scheduled prompt-job runs. Waiting-on-you rows shall always show, whatever the toggle.
+- [ ] Waiting-on-you rows (task in review or interrupted, run awaiting approval or paused) shall sort first.
+- [ ] Status filters shall cover running, waiting on you, failed and completed, beside All, the default. A "show background runs" toggle, off by default, shall add workflow child tasks and scheduled prompt-job runs. Waiting-on-you rows shall always show, whatever the toggle.
+- [ ] Each status shall belong to one filter: running holds running, queued and pending; waiting on you holds review, awaiting approval, interrupted and paused; failed holds failed; completed holds accepted and completed. Draft, rejected and cancelled list only under All, and the user guide shall say so.
 - [ ] When a scheduled prompt job fires, the runtime shall persist one run record with job id, start, end, status, session, error and token totals, so that a failure survives a restart. The record sits beside the `usage.jsonl` `cron:<id>` entries, which the daily budget check keeps reading.
 - [ ] When a task is created, the runtime shall record a run origin of the `WorkflowRunOrigin` shape (surface, plus channel fields for a chat start). That origin shall replace the task's `TaskOrigin` in `configJson['origin']`, and push-back delivery shall read it, so that a task carries one origin.
 - [ ] When a workflow run or task is started through an MCP client, its origin surface shall be `mcp`.
@@ -368,7 +374,7 @@ with content.
 2. **AndThen finding.** The same pattern traces to an AndThen skill. The workflow stores an issue draft. The operator
    opens it in the inbox, copies it to a new issue on IT-HUSET/andthen, and marks it filed with the URL.
 3. **Measuring a change.** After merging, the operator compares interventions and tokens per run for that workflow
-   over the two weeks before and after, in the CLI summary.
+   over the two weeks before and after, in the CLI summary filtered to it (`dartclaw metrics --workflow <name>`).
 4. **Failure and recovery.** GitHub is unreachable when the inbox loads. The inbox shows the last known PR states
    with their refresh time. The next load after GitHub returns updates them.
 
@@ -521,3 +527,9 @@ of the Decisions Log, with evidence in [`preflight/`](preflight/).
 | – The Tasks page's Execution Capacity panel is removed with the list; task detail and the New Task dialog stay registered whenever the task service exists (rule 4; rule 3 for the 404 a default workflow install would hit) | `GET /api/runners` keeps the data; with container isolation opt-in, tasks are hidden by default and child-task links would break | Move the panel to Health |
 | – The 0.29 branch is cut with its 0.29.0 pin and CHANGELOG section before S01 (rule 1, § Constraints "own CHANGELOG section and `dartclawVersion`") | Stories' CHANGELOG checks need the section; when the branch is cut is the owner's | Each story parks its entry for the last story |
 | – The signal reader reads runs through the workflow run repository; the per-run record of supplied signals stays (rule 4) | One repository owner per table; recomputing the supplied set at intake would refuse real citations after a deletion or a resumed run | SQL over `workflow_runs` in core; recompute at intake |
+| Review answers (owner, 2026-12-01, from the 0.29 mixed review, Findings 21, 25, 26, 27) | The PRD named the four filters, the metrics inputs and the credential clause without settling these cases | – |
+| – Paused runs and interrupted tasks are waiting on you: they sort first, ignore the background toggle and count in the rail badge | Both sit idle until the operator resumes or retries; US06 asks for what waits on the operator. Cost: after a restart an interrupted child task and its paused run count once each | Failed; Running; All only |
+| – Rejected and cancelled list only under All; the four filter chips stay | Ended on purpose, nothing to act on; keeps the approved wireframe | Completed; a fifth "Stopped" chip; Failed |
+| – Queued tasks and pending runs are running; drafts list only under All | Queued and pending are in flight; a draft in Waiting on you would inflate the badge with scheduled drafts. No queue chip (queue states stay out of scope) | All only; draft under Waiting on you |
+| – Per-workflow metrics through `dartclaw metrics --workflow <name>`, CLI only | User Flow 3 compares one workflow in the CLI; `--kind workflow` mixed every definition into one total. The page stays as wireframed | The filter on the page too; per-row reading with hand sums |
+| – FR3's unusable-credential draft path covers publishing at run completion only; a start whose project cannot be fetched is refused with its message (409) | The proposer reads the project's current files, so it needs a fresh checkout; the refusal is the shared start check every workflow runs | Start without the fetch and draft every proposal |

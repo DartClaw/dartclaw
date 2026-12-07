@@ -87,6 +87,8 @@
     </div>
   </details>
 
+  <p tl:if="${publishError}" class="improvements-publish-error"><span class="improvements-label t-caption tracking-caps">Error</span><span tl:text="${publishError}">Not published: Bad state: project store unavailable</span></p>
+
   <div tl:if="${actions.pr}" class="improvements-actions">
     <a tl:if="${actions.prHref}" class="btn btn-ghost" target="_blank" rel="noopener noreferrer" title="Opens the PR on GitHub"
        tl:attr="href=${actions.prHref}" tl:text="${actions.prLabel}">Open PR #212</a>
@@ -94,6 +96,10 @@
   </div>
   <div tl:if="${actions.prMissing}" class="improvements-actions">
     <span class="t-caption improvements-muted">The PR was deleted or moved. Dismiss the proposal to clear it.</span>
+    <button class="btn btn-ghost" type="button" tl:attr="hx-get=${dismissViewHref}" hx-target="closest article" hx-swap="outerHTML">Dismiss</button>
+  </div>
+  <div tl:if="${actions.unpublished}" class="improvements-actions">
+    <span class="t-caption improvements-muted">Publishing did not finish. Dismiss the proposal to clear it.</span>
     <button class="btn btn-ghost" type="button" tl:attr="hx-get=${dismissViewHref}" hx-target="closest article" hx-swap="outerHTML">Dismiss</button>
   </div>
   <div tl:if="${actions.issue}" class="improvements-actions">

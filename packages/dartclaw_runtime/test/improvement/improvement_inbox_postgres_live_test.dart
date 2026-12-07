@@ -26,6 +26,7 @@ void main() {
     Map<String, (int, String)> answers = const {},
     PrCreator? client,
     FakeProjectService? projects,
+    Map<String, Object?>? proposerReport,
   }) => withPostgresBackend((backend, _) async {
     await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
     final repository = ImprovementProposalRepository(backend);
@@ -36,7 +37,7 @@ void main() {
     final eventBus = EventBus();
     final taskRepo = InMemoryTaskRepository();
     final runRepo = InMemoryWorkflowRunRepository();
-    await InboxFixture.seedRuns(taskRepo, runRepo);
+    await InboxFixture.seedRuns(taskRepo, runRepo, proposerReport: proposerReport);
     final tasks = TaskService(taskRepo, eventBus: eventBus);
     final kv = KvService(filePath: p.join(dir.path, 'kv.json'));
     final workflows = WorkflowService.lifecycleOnly(
@@ -203,6 +204,40 @@ void main() {
       });
     });
 
+    test('an unpublished proposal carries the publish error its proposer run reported for it', () async {
+      final report = {
+        'repeated': false,
+        'raised': [
+          {'proposal_id': 'proposal-a', 'published': 'pull_request', 'url': InboxFixture.prA},
+          {'proposal_id': 'proposal-u', 'published': null, 'detail': InboxFixture.unpublishedDetail},
+          {'proposal_id': 'proposal-b', 'published': null, 'detail': 'Not published: an earlier failure'},
+        ],
+        'held_back': const <Object?>[],
+        'duplicates': const <Object?>[],
+        'refused': const <Object?>[],
+      };
+      await withInbox(
+        proposals: [InboxFixture.unpublished, ...InboxFixture.all],
+        answers: {'/repos/acme/website/pulls/212': prOpen},
+        proposerReport: report,
+        (f) async {
+          final snapshot = await f.inbox.load(now: now);
+          final errors = {for (final item in snapshot.needsReview) item.proposal.id: item.publishError};
+          expect(errors, {
+            'proposal-u': InboxFixture.unpublishedDetail,
+            'proposal-a': null,
+            'proposal-b': null,
+            'proposal-c': null,
+          });
+          expect((await f.inbox.item('proposal-u'))!.publishError, InboxFixture.unpublishedDetail);
+        },
+      );
+
+      await withInbox(proposals: [InboxFixture.unpublished], (f) async {
+        expect((await f.inbox.item('proposal-u'))!.publishError, isNull, reason: 'the run stored no report');
+      });
+    });
+
     test('S06 counts approved and rejected proposals, never open ones', () async {
       await withInbox(answers: {'/repos/acme/website/pulls/212': prOpen}, (f) async {
         final snapshot = await f.inbox.load(now: now);
@@ -290,7 +325,7 @@ void main() {
       });
     });
 
-    test('S08 marks a patch draft applied, and dismisses drafts and a not-found PR as rejected', () async {
+    test('S08 marks a patch draft applied, and dismisses drafts, a not-found PR and an unpublished proposal', () async {
       final missing = InboxFixture.proposal(
         'pr-missing',
         project: 'website',
@@ -302,7 +337,7 @@ void main() {
         remoteStatus: 'not_found',
         stateRefreshedAt: DateTime(2026, 11, 25),
       );
-      await withInbox(proposals: [missing, ...InboxFixture.all], (f) async {
+      await withInbox(proposals: [missing, InboxFixture.unpublished, ...InboxFixture.all], (f) async {
         expect(await f.inbox.markApplied('proposal-c', now: now), ImprovementAction.done);
         expect(await stored(f, 'proposal-c'), (ImprovementProposalState.approved, null, now.toUtc()));
 
@@ -315,6 +350,15 @@ void main() {
           (pr.state, pr.remoteStatus, pr.resolvedAt),
           (ImprovementProposalState.rejected, 'not_found', now.toUtc()),
         );
+
+        expect(await f.inbox.dismiss('proposal-u', now: now), ImprovementAction.done);
+        expect(await stored(f, 'proposal-u'), (ImprovementProposalState.rejected, null, now.toUtc()));
+        final held = await f.proposals.heldPattern(
+          projectId: 'website',
+          pattern: InboxFixture.unpublished.pattern,
+          target: InboxFixture.unpublished.target,
+        );
+        expect(held?.lastRejectedAt, now.toUtc(), reason: 'a dismissal is a rejection of the pattern');
       });
 
       await withInbox((f) async {
@@ -324,7 +368,7 @@ void main() {
     });
 
     test('S09 an action that does not apply changes nothing and says why', () async {
-      await withInbox((f) async {
+      await withInbox(proposals: [InboxFixture.unpublished, ...InboxFixture.all], (f) async {
         final before = {
           for (final proposal in await f.proposals.listProposals()) proposal.id: await stored(f, proposal.id),
         };
@@ -332,6 +376,8 @@ void main() {
         expect(await f.inbox.markApplied('proposal-b', now: now), ImprovementAction.notApplicable);
         expect(await f.inbox.markFiled('proposal-c', now: now), ImprovementAction.notApplicable);
         expect(await f.inbox.dismiss('proposal-a', now: now), ImprovementAction.notApplicable);
+        expect(await f.inbox.markApplied('proposal-u', now: now), ImprovementAction.notApplicable);
+        expect(await f.inbox.markFiled('proposal-u', now: now), ImprovementAction.notApplicable);
         expect(await f.inbox.dismiss('proposal-g', now: now), ImprovementAction.alreadyResolved);
         expect(await f.inbox.markFiled('proposal-f', now: now), ImprovementAction.alreadyResolved);
         expect(await f.inbox.markApplied('no-such-id', now: now), ImprovementAction.notFound);

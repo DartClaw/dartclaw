@@ -107,6 +107,19 @@ final class ImprovementRunCompletion {
     };
   }
 
+  /// The `detail` [report] holds for proposal [proposalId] when its publishing threw, else `null`.
+  static String? publishFailure(Map<String, Object?> report, String proposalId) {
+    if (report['raised'] case final List<Object?> raised) {
+      for (final entry in raised) {
+        if (entry case {'proposal_id': final String id, 'published': null, 'detail': final String detail}
+            when id == proposalId) {
+          return detail;
+        }
+      }
+    }
+    return null;
+  }
+
   Future<Map<String, Object?>> _raised(WorkflowRun run, ImprovementProposal proposal, {String? content}) async {
     final entry = <String, Object?>{
       'proposal_id': proposal.id,

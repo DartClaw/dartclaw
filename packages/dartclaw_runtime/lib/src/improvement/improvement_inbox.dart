@@ -1,8 +1,9 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowService;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowService, workflowImprovementReport;
 
 import '../task/pr_creator.dart';
 import '../task/task_service.dart';
+import 'improvement_run_completion.dart';
 
 /// What an inbox action did to the proposal it named.
 enum ImprovementAction {
@@ -23,6 +24,9 @@ typedef ImprovementRunLink = ({String title, String href});
 /// One cited run: the citation as stored, and the run it names, or `null` once that run is deleted.
 typedef ImprovementCitation = ({CitedRun citation, ImprovementRunLink? run});
 
+/// A run one load read: its link, and the improvement report it stored, if any.
+typedef _LoadedRun = ({ImprovementRunLink link, Map<String, Object?>? report});
+
 /// One proposal with what the page shows beside it.
 final class ImprovementInboxItem {
   const new({
@@ -31,6 +35,7 @@ final class ImprovementInboxItem {
     required this.proposerRun,
     required this.citations,
     this.refreshFailed = false,
+    this.publishError,
   });
 
   final ImprovementProposal proposal;
@@ -44,6 +49,9 @@ final class ImprovementInboxItem {
 
   /// Whether this load could not read the proposal's pull request from GitHub, leaving its last known state.
   final bool refreshFailed;
+
+  /// For an open proposal never published, the error its proposer run reported when publishing threw, else `null`.
+  final String? publishError;
 }
 
 /// When the PR states a load could not refresh were last read: [lastRefreshedAt] is the oldest, or `null` when one
@@ -140,7 +148,7 @@ class ImprovementInbox {
     ];
 
     final names = <String, String>{};
-    final runs = <String, ImprovementRunLink?>{};
+    final runs = <String, _LoadedRun?>{};
     final failedIds = {for (final proposal in failed) proposal.id};
     final needsReview = <ImprovementInboxItem>[];
     final resolved = <ImprovementInboxItem>[];
@@ -192,9 +200,10 @@ class ImprovementInbox {
     write: () => _proposals.resolveDraft(id, state: ImprovementProposalState.approved, at: now ?? DateTime.now()),
   );
 
-  /// Rejects draft [id], or PR proposal [id] whose PR GitHub last answered as not found.
+  /// Rejects draft [id], PR proposal [id] whose PR GitHub last answered as not found, or proposal [id] never published.
   ///
-  /// A PR GitHub still finds has no dismiss: its merge or close decides it.
+  /// A PR GitHub still finds has no dismiss: its merge or close decides it. Each is a rejection of the pattern, so it
+  /// is raised again only on 3 citing runs newer than the dismissal.
   Future<ImprovementAction> dismiss(String id, {DateTime? now}) async {
     final at = now ?? DateTime.now();
     final proposal = await _proposals.getProposal(id);
@@ -202,18 +211,19 @@ class ImprovementInbox {
       id,
       proposal: proposal,
       appliesTo: (proposal) => switch (proposal.kind) {
-        ImprovementProposalKind.issueDraft || ImprovementProposalKind.patchDraft => true,
+        ImprovementProposalKind.issueDraft || ImprovementProposalKind.patchDraft || null => true,
         ImprovementProposalKind.pullRequest => proposal.remoteStatus == 'not_found',
-        null => false,
       },
-      write: () => proposal?.kind == ImprovementProposalKind.pullRequest
-          ? _proposals.recordPullRequestState(
-              id,
-              remoteStatus: 'not_found',
-              state: ImprovementProposalState.rejected,
-              refreshedAt: at,
-            )
-          : _proposals.resolveDraft(id, state: ImprovementProposalState.rejected, at: at),
+      write: () => switch (proposal?.kind) {
+        ImprovementProposalKind.pullRequest => _proposals.recordPullRequestState(
+          id,
+          remoteStatus: 'not_found',
+          state: ImprovementProposalState.rejected,
+          refreshedAt: at,
+        ),
+        null => _proposals.rejectUnpublished(id, at: at),
+        _ => _proposals.resolveDraft(id, state: ImprovementProposalState.rejected, at: at),
+      },
     );
   }
 
@@ -278,19 +288,22 @@ class ImprovementInbox {
   Future<ImprovementInboxItem> _item(
     ImprovementProposal proposal,
     Map<String, String> names,
-    Map<String, ImprovementRunLink?> runs, {
+    Map<String, _LoadedRun?> runs, {
     required bool refreshFailed,
   }) async {
-    Future<ImprovementRunLink?> run(String id, CitedRunKind kind) async {
+    Future<_LoadedRun?> run(String id, CitedRunKind kind) async {
       final key = '${kind.name}:$id';
       if (runs.containsKey(key)) return runs[key];
       return runs[key] = switch (kind) {
         CitedRunKind.task => switch (await _tasks?.get(id)) {
-          final task? => (title: task.title, href: '/tasks/${Uri.encodeComponent(id)}'),
+          final task? => (link: (title: task.title, href: '/tasks/${Uri.encodeComponent(id)}'), report: null),
           null => null,
         },
         CitedRunKind.workflow => switch (await _workflows?.get(id)) {
-          final workflowRun? => (title: workflowRun.definitionName, href: '/workflows/${Uri.encodeComponent(id)}'),
+          final workflowRun? => (
+            link: (title: workflowRun.definitionName, href: '/workflows/${Uri.encodeComponent(id)}'),
+            report: workflowImprovementReport(workflowRun),
+          ),
           null => null,
         },
       };
@@ -300,14 +313,20 @@ class ImprovementInbox {
       final project? when project.name.trim().isNotEmpty => project.name,
       _ => proposal.projectId,
     };
+    final proposer = await run(proposal.runId, CitedRunKind.workflow);
+    final report = proposer?.report;
     return ImprovementInboxItem(
       proposal: proposal,
       projectName: projectName,
-      proposerRun: await run(proposal.runId, CitedRunKind.workflow),
+      proposerRun: proposer?.link,
       citations: [
-        for (final citation in proposal.citedRuns) (citation: citation, run: await run(citation.id, citation.kind)),
+        for (final citation in proposal.citedRuns)
+          (citation: citation, run: (await run(citation.id, citation.kind))?.link),
       ],
       refreshFailed: refreshFailed,
+      publishError: proposal.state == ImprovementProposalState.open && proposal.kind == null && report != null
+          ? ImprovementRunCompletion.publishFailure(report, proposal.id)
+          : null,
     );
   }
 }

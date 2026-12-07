@@ -1,6 +1,7 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowRunRepository;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart'
+    show WorkflowRun, WorkflowRunRepository, workflowImprovementContextKey;
 
 /// The FIS's "inbox fixture": projects `website`, `cookbook` and `intranet`, open proposals A, B and C and resolved
 /// G, D, E, F and H, each newest first within its tab. Times are server-local, as the page shows them.
@@ -187,8 +188,24 @@ abstract final class InboxFixture {
 
   static List<ImprovementProposal> get all => [a, b, c, g, d, e, f, h];
 
-  /// The proposer run and every cited run but [deletedTaskId].
-  static Future<void> seedRuns(TaskRepository tasks, WorkflowRunRepository runs) async {
+  /// An open proposal whose publishing threw, so it has no kind; not in [all].
+  static final unpublished = proposal(
+    'proposal-u',
+    project: 'website',
+    problem: 'Implement step edits files before running the project setup',
+    target: const ProposalTarget(kind: ProposalTargetKind.projectFile, value: 'workflows/setup.yaml'),
+    createdAt: DateTime(2026, 11, 26, 9),
+  );
+
+  /// The detail [ImprovementRunCompletion] reports for [unpublished]'s failed publish.
+  static const unpublishedDetail = 'Not published: Bad state: project store unavailable';
+
+  /// The proposer run, storing [proposerReport] as its improvement report, and every cited run but [deletedTaskId].
+  static Future<void> seedRuns(
+    TaskRepository tasks,
+    WorkflowRunRepository runs, {
+    Map<String, Object?>? proposerReport,
+  }) async {
     final at = DateTime(2026, 11, 1);
     for (final (id, title) in [('task-1', 'Add retry to webhook sender'), ('task-2', 'Migrate settings page')]) {
       await tasks.insert(Task(id: id, title: title, description: title, createdAt: at));
@@ -199,7 +216,16 @@ abstract final class InboxFixture {
       ('run-2', 'review'),
     ]) {
       await runs.insert(
-        WorkflowRun(id: id, definitionName: name, status: WorkflowRunStatus.completed, startedAt: at, updatedAt: at),
+        WorkflowRun(
+          id: id,
+          definitionName: name,
+          status: WorkflowRunStatus.completed,
+          startedAt: at,
+          updatedAt: at,
+          contextJson: {
+            if (id == proposerRunId && proposerReport != null) workflowImprovementContextKey: proposerReport,
+          },
+        ),
       );
     }
   }

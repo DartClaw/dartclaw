@@ -13,12 +13,14 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart'
         ImprovementPublisher,
         ImprovementRunCompletion,
         PrCreated,
+        PrCreator,
         PushError,
         PushRejected,
         PushResult,
         PushSuccess,
         RemotePushService,
         TaskService;
+import 'package:dartclaw_runtime/src/improvement/improvement_inbox.dart';
 import 'package:dartclaw_runtime/src/runtime/service_wiring.dart' show publishWorkflowBranchWithProjectAuth;
 import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeProjectService, InMemoryTaskRepository;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun;
@@ -278,6 +280,74 @@ void main() {
         expect(await f.proposals.watermark('acme'), u);
       });
     });
+
+    test(
+      'a proposal whose publishing threw is dismissed as a rejection, and its pattern returns on 3 newer runs',
+      () async {
+        await withStore((f) async {
+          final entry = proposal('skills not read first', _skillPath, ['task-a', 'task-c', 'task-b']);
+          await supply(f, 'run-r', ['task-a', 'task-b']);
+          final failed = await ImprovementRunCompletion(
+            intake: ImprovementIntake(f.backend),
+            publish: (run, proposal, {content}) async => throw StateError('project store unavailable'),
+          ).record(proposerRun('run-r'), [entry]);
+          final stuckId =
+              ((failed['raised']! as List<Object?>).single! as Map<String, Object?>)['proposal_id']! as String;
+
+          final inbox = ImprovementInbox(proposals: f.proposals, pullRequests: PrCreator());
+          final dismissedAt = u.add(const Duration(days: 1));
+          expect(await inbox.markApplied(stuckId, now: dismissedAt), ImprovementAction.notApplicable);
+          expect(await inbox.markFiled(stuckId, now: dismissedAt), ImprovementAction.notApplicable);
+          expect(await inbox.dismiss(stuckId, now: dismissedAt), ImprovementAction.done);
+          final dismissed = (await f.proposals.getProposal(stuckId))!;
+          expect(
+            (dismissed.state, dismissed.kind, dismissed.resolvedAt),
+            (ImprovementProposalState.rejected, null, dismissedAt),
+          );
+
+          // The next run cites the same runs, all older than the dismissal: no duplicate, and nothing counts yet.
+          final completion = ImprovementRunCompletion(intake: ImprovementIntake(f.backend), publish: recordingPublish);
+          await supply(f, 'run-n', ['task-a', 'task-b']);
+          final next = await completion.record(proposerRun('run-n'), [entry]);
+          expect(next['duplicates'], isEmpty);
+          expect(next['raised'], isEmpty);
+          expect(next['held_back'], [
+            {
+              'pattern': 'skills not read first',
+              'target': {'kind': 'project_file', 'value': _skillPath},
+              'count': 0,
+              'since_rejection': dismissedAt.toIso8601String(),
+            },
+          ]);
+
+          // Three citing runs newer than the dismissal raise it again, as a new proposal.
+          final later = dismissedAt.add(const Duration(days: 1));
+          await f.proposals.recordSupply(
+            SignalSupply(
+              runId: 'run-m',
+              projectId: 'acme',
+              readUntil: later,
+              runs: {
+                for (final id in ['task-x', 'task-y', 'task-z'])
+                  id: CitedRun(id: id, kind: CitedRunKind.task, signalAt: later),
+              },
+              aliases: const {},
+              readAt: later,
+            ),
+          );
+          final again = await completion.record(proposerRun('run-m'), [
+            proposal('skills not read first', _skillPath, ['task-x', 'task-y', 'task-z']),
+          ]);
+          final raised = (again['raised']! as List<Object?>).single! as Map<String, Object?>;
+          expect(raised['proposal_id'], isNot(stuckId));
+          expect(raised['published'], 'pull_request');
+          expect(raised['cited_runs'], [
+            for (final id in ['task-x', 'task-y', 'task-z']) {'id': id, 'kind': 'task'},
+          ]);
+          expect(again['held_back'], isEmpty);
+        });
+      },
+    );
 
     test('scenario S06: an intake that throws stores nothing and moves no watermark', () async {
       await withStore((f) async {

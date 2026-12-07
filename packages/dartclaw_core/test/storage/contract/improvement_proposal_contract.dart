@@ -287,6 +287,25 @@ void improvementProposalContractGroup(ContractBackend Function() current) {
       expect(await store.listHeldPatterns('beta'), isEmpty);
     });
 
+    test('an unpublished proposal can be rejected, never approved, and its rejection sets the pattern time', () async {
+      final store = repository();
+      await store.insertProposal(proposal('unpublished'));
+      await store.insertProposal(proposal('draft', pattern: 'draft'));
+      await store.setDraft('draft', kind: ImprovementProposalKind.issueDraft, body: 'Issue body');
+
+      expect(await store.resolveDraft('unpublished', state: .approved, at: day2), isFalse);
+      expect(await store.rejectUnpublished('draft', at: day2), isFalse);
+      expect(await store.rejectUnpublished('missing', at: day2), isFalse);
+      expect(await store.rejectUnpublished('unpublished', at: day2), isTrue);
+      expect(await store.rejectUnpublished('unpublished', at: day3), isFalse);
+
+      final rejected = (await store.getProposal('unpublished'))!;
+      expect((rejected.state, rejected.kind, rejected.resolvedAt), (ImprovementProposalState.rejected, null, day2));
+      final held = await store.heldPattern(projectId: 'acme', pattern: 'skills not read first', target: skillFile);
+      expect(held?.lastRejectedAt, day2);
+      expect((await store.getProposal('draft'))!.state, ImprovementProposalState.open);
+    });
+
     test('held-back records upsert by their normalized pattern and target, and delete', () async {
       final store = repository();
       await store.upsertHeldPattern(

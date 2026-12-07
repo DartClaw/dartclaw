@@ -8,9 +8,9 @@ import 'stored_time.dart';
 
 /// The improvement proposals, held-back patterns and signal supplies on the shared task backend.
 ///
-/// Every method but [recordPullRequestState] and [resolveDraft] runs its statements on the backend, so inside a
-/// caller's transaction they commit or roll back with it. Those two open their own transaction and must not be called
-/// inside another, which throws.
+/// Every method but [recordPullRequestState], [resolveDraft] and [rejectUnpublished] runs its statements on the backend,
+/// so inside a caller's transaction they commit or roll back with it. Those three open their own transaction and must
+/// not be called inside another, which throws.
 class ImprovementProposalRepository {
   /// Creates the repository on [_backend], the backend the task and run repositories share.
   const new(this._backend);
@@ -175,9 +175,16 @@ class ImprovementProposalRepository {
     );
   }
 
+  /// Rejects an open proposal that was never published (it has no kind) at [at]; `false` for any other proposal.
+  ///
+  /// Like a draft's rejection, it also sets the pattern's rejection time, in one transaction of its own. An unpublished
+  /// proposal is never approved.
+  Future<bool> rejectUnpublished(String id, {required DateTime at}) =>
+      _resolve(id, kinds: const {null}, state: ImprovementProposalState.rejected, at: at);
+
   Future<bool> _resolve(
     String id, {
-    required Set<ImprovementProposalKind> kinds,
+    required Set<ImprovementProposalKind?> kinds,
     required ImprovementProposalState state,
     required DateTime at,
     String? remoteStatus,

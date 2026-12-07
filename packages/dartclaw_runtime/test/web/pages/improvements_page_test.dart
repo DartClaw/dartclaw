@@ -442,6 +442,42 @@ void main() {
     expect(cardOf(resolved, 'bad-issue'), contains('<span>javascript:alert(1)</span>'));
   });
 
+  group('an unpublished proposal', () {
+    test('shows Not published, the publish error and Dismiss, and no draft action', () async {
+      inbox.snapshot = _snapshot(
+        [InboxFixture.unpublished, ...InboxFixture.all],
+        publishErrors: {'proposal-u': '${InboxFixture.unpublishedDetail} <b>'},
+      );
+      final u = cardOf(await page(), 'proposal-u');
+
+      expect(u, contains('<span class="status-badge status-badge-warning">Not published</span>'));
+      expect(u, contains('>Error</span><span>${InboxFixture.unpublishedDetail} &lt;b&gt;</span>'));
+      expect(u, contains('Publishing did not finish. Dismiss the proposal to clear it.'));
+      expect(
+        u,
+        contains(
+          '<button class="btn btn-ghost" type="button" hx-target="closest article" hx-swap="outerHTML" '
+          'hx-get="/improvements/proposal-u?view=dismiss">Dismiss</button>',
+        ),
+      );
+      expect(u, isNot(contains('Mark as')));
+      expect(u, isNot(contains('Open PR')));
+
+      final dismiss = await send('GET', '/improvements/proposal-u?view=dismiss', htmx: true);
+      expect(dismiss.body, contains('class="delete-confirm-bar improvements-confirm" role="alert"'));
+      expect(dismiss.body, contains('hx-post="/improvements/proposal-u/dismiss"'));
+    });
+
+    test('without a reported error it shows Not published and Dismiss, and no error line', () async {
+      inbox.snapshot = _snapshot([InboxFixture.unpublished]);
+      final u = cardOf(await page(), 'proposal-u');
+
+      expect(u, contains('>Not published</span>'));
+      expect(u, contains('hx-get="/improvements/proposal-u?view=dismiss"'));
+      expect(u, isNot(contains('>Error</span>')));
+    });
+  });
+
   group('S07/S08 card modes', () {
     test('view=filed opens the form, view=dismiss the confirm bar, and no view restores the card', () async {
       final filed = await send('GET', '/improvements/proposal-b?view=filed', htmx: true);
@@ -521,6 +557,7 @@ ImprovementInboxSnapshot _fixtureSnapshot({Set<String> failedIds = const {}, Dat
 ImprovementInboxSnapshot _snapshot(
   List<ImprovementProposal> proposals, {
   Set<String> failedIds = const {},
+  Map<String, String> publishErrors = const {},
   bool stale = false,
   DateTime? staleAt,
 }) {
@@ -539,6 +576,7 @@ ImprovementInboxSnapshot _snapshot(
         proposerRun: (title: 'improvement-proposals', href: '/workflows/${InboxFixture.proposerRunId}'),
         citations: [for (final citation in proposal.citedRuns) (citation: citation, run: runs[citation.id])],
         refreshFailed: failedIds.contains(proposal.id),
+        publishError: publishErrors[proposal.id],
       ),
   ];
   final hasOpenPr = proposals.any(

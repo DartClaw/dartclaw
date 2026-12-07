@@ -2272,7 +2272,8 @@ select.form-select.channel-mode-select-hidden {
 }
 .improvements-proposal-head h2 { flex: 1 1 240px; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .improvements-label { display: inline-block; margin-right: var(--sp-2); color: var(--fg-sub0); }
-.improvements-fix { margin: 0; overflow-wrap: anywhere; }
+.improvements-fix,
+.improvements-publish-error { margin: 0; overflow-wrap: anywhere; }
 .improvements-resolution { margin: 0; padding-top: var(--sp-3); border-top: var(--border); overflow-wrap: anywhere; }
 .improvements-facts {
   display: grid;

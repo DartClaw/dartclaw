@@ -337,11 +337,11 @@ final class PostgresProvisioner {
     }
   }
 
-  /// Best effort: the original failure is what the operator needs to see.
   static String _createdRole(String name) => 'created role $name';
 
   static String _createdDatabase(String name) => 'created database $name';
 
+  /// Best effort: the original failure is what the operator needs to see.
   static Future<void> _rollback(pg.Connection connection, String name, List<String> changes) async {
     for (final (change, sql) in [
       (_createdDatabase(name), 'DROP DATABASE IF EXISTS "$name"'),

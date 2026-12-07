@@ -467,7 +467,7 @@ abstract class _InitImpl extends Command<void> {
         }
         _logger.warn(error.message);
         final entered = _readSecret(
-          'PostgreSQL administrator URL, e.g. postgresql://postgres:<password>@127.0.0.1:5432/postgres '
+          'PostgreSQL administrator URL, e.g. postgresql://postgres:<password>@127.0.0.1:5432/postgres?sslmode=disable '
           '(input is masked; leave empty to set up the database yourself):',
         )?.trim();
         if (entered == null || entered.isEmpty) {
@@ -583,30 +583,45 @@ abstract class _InitImpl extends Command<void> {
     final configPath = state.configPath;
     final binPath = await _resolveBinPath();
     final sourceDir = _detectSourceDir();
+    // The administrator URL is for provisioning only; inherited, it would reach the server and every agent it spawns,
+    // since SafeProcess.sanitize does not strip *_URL variables.
+    final launchEnvironment = Map.of(_environment)..remove(postgresAdminUrlEnvVar);
 
     switch (launch) {
       case 'foreground':
         _writeLine('');
         _writeLine('Starting server in foreground...');
         _writeLine('Press Ctrl+C to stop.');
-        final result = await Process.start(binPath, [
-          'serve',
-          '--config',
-          configPath,
-          if (sourceDir != null) ...['--source-dir', sourceDir],
-        ], mode: ProcessStartMode.inheritStdio);
+        final result = await Process.start(
+          binPath,
+          [
+            'serve',
+            '--config',
+            configPath,
+            if (sourceDir != null) ...['--source-dir', sourceDir],
+          ],
+          environment: launchEnvironment,
+          includeParentEnvironment: false,
+          mode: ProcessStartMode.inheritStdio,
+        );
         exitCode = await result.exitCode;
         return;
 
       case 'background':
         _writeLine('');
         _writeLine('Starting server in background...');
-        await Process.start(binPath, [
-          'serve',
-          '--config',
-          configPath,
-          if (sourceDir != null) ...['--source-dir', sourceDir],
-        ], mode: ProcessStartMode.detached);
+        await Process.start(
+          binPath,
+          [
+            'serve',
+            '--config',
+            configPath,
+            if (sourceDir != null) ...['--source-dir', sourceDir],
+          ],
+          environment: launchEnvironment,
+          includeParentEnvironment: false,
+          mode: ProcessStartMode.detached,
+        );
         _writeLine('Server started. Logs: ${state.instanceDir}/logs/');
         return;
 

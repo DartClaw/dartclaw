@@ -349,6 +349,37 @@ void main() {
       },
     );
 
+    test('a completion run again after its unpublished proposal was dismissed publishes nothing', () async {
+      await withStore((f) async {
+        final entry = proposal('skills not read first', _skillPath, ['task-a', 'task-c', 'task-b']);
+        await supply(f, 'run-r', ['task-a', 'task-b']);
+        final failed = await ImprovementRunCompletion(
+          intake: ImprovementIntake(f.backend),
+          publish: (run, proposal, {content}) async => throw StateError('project store unavailable'),
+        ).record(proposerRun('run-r'), [entry]);
+        final stuckId =
+            ((failed['raised']! as List<Object?>).single! as Map<String, Object?>)['proposal_id']! as String;
+        final inbox = ImprovementInbox(proposals: f.proposals, pullRequests: PrCreator());
+        final dismissedAt = u.add(const Duration(days: 1));
+        expect(await inbox.dismiss(stuckId, now: dismissedAt), ImprovementAction.done);
+
+        final repeated = await ImprovementRunCompletion(
+          intake: ImprovementIntake(f.backend),
+          publish: recordingPublish,
+        ).record(proposerRun('run-r'), [entry]);
+
+        expect(published, isEmpty);
+        expect(repeated['repeated'], isTrue);
+        final raised = (repeated['raised']! as List<Object?>).single! as Map<String, Object?>;
+        expect((raised['proposal_id'], raised['published'], raised['detail']), (stuckId, null, null));
+        final dismissed = (await f.proposals.getProposal(stuckId))!;
+        expect(
+          (dismissed.state, dismissed.kind, dismissed.resolvedAt),
+          (ImprovementProposalState.rejected, null, dismissedAt),
+        );
+      });
+    });
+
     test('scenario S06: an intake that throws stores nothing and moves no watermark', () async {
       await withStore((f) async {
         await f.completedSupply('run-previous', 'acme', DateTime.utc(2026, 10, 1));

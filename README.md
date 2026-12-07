@@ -89,7 +89,7 @@ This also installs PostgreSQL 18. Keep the full name `DartClaw/dartclaw/dartclaw
 dartclaw init
 ```
 
-`init` asks a few questions. If PostgreSQL is not running, it offers to start it. It then asks "Create the PostgreSQL database now?". Say yes and it creates its own database and a restricted login, stores the connection, and writes the config. There is no SQL to run and no connection string to write. Where your login is not a PostgreSQL administrator (Debian, Ubuntu, a managed service), `init` asks for an administrator URL instead, uses it once, and does not store it ([details](docs/guide/postgresql.md#provision-the-database)).
+`init` asks a few questions, then "Create the PostgreSQL database now?". If PostgreSQL is not running, it offers to start it. Say yes and it creates its own database and a restricted login, stores the connection, and writes the config. There is no SQL to run and no connection string to write. Where your login is not a PostgreSQL administrator (Debian, Ubuntu, a managed service), `init` asks for an administrator URL instead, uses it once, and does not store it ([details](docs/guide/postgresql.md#provision-the-database)).
 
 **3. Start**
 

@@ -47,8 +47,8 @@ final class ImprovementRunCompletion {
   ///
   /// An intake failure throws, having stored nothing and moved no watermark. A publish failure does not throw: the
   /// intake has committed by then, so that proposal is reported unpublished and the others still publish. A repeated
-  /// intake (a completion run again after a crash) publishes only the stored proposals still unpublished, each matched
-  /// to its entry by normalized pattern and target.
+  /// intake (a completion run again after a crash) publishes only the stored proposals still open and unpublished, each
+  /// matched to its entry by normalized pattern and target; a dismissed one is reported unpublished with no detail.
   Future<Map<String, Object?>> record(WorkflowRun run, List<Map<String, Object?>> proposals) async {
     final refused = <Map<String, Object?>>[];
     final admitted = <_AdmittedEntry>[];
@@ -129,7 +129,7 @@ final class ImprovementRunCompletion {
     };
     final ImprovementPublication publication;
     try {
-      publication = proposal.kind == null
+      publication = proposal.kind == null && proposal.state == ImprovementProposalState.open
           ? await _publish(run, proposal, content: content)
           : (kind: proposal.kind, url: proposal.url, draftReason: null);
     } catch (error, stackTrace) {

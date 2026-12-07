@@ -128,10 +128,10 @@ The fastest path to a running DartClaw instance:
 brew install DartClaw/dartclaw/dartclaw
 
 # 2. Set up the instance. If the claude CLI is missing, init stops before writing anything and prints its
-#    install command. Accept "Start it now with brew services start postgresql@18?" and
-#    "Create the PostgreSQL database now?": init starts the server once, creates the restricted "dartclaw"
-#    role, database and schema through your local administrator access, stores the generated connection,
-#    and bootstraps the schema.
+#    install command. Accept "Create the PostgreSQL database now?" and, if the server is not running,
+#    "Start it now with brew services start postgresql@18?": init starts the server once, creates the
+#    restricted "dartclaw" role, database and schema through your local administrator access, stores the
+#    generated connection, and bootstraps the schema.
 dartclaw init
 
 # 3. Store a provider credential against the instance step 2 just wrote.

@@ -531,7 +531,7 @@ providers' session cost estimates when the command runs.
 A metric whose input is missing reads `n/a` for that row alone and is left out of that metric's total; the totals line
 says how many rows each total excluded, and gives the time total as a sum with the mean over the rows it counted.
 Prompt-job fires show tokens only. USD reads `partial` when some of a row's turns reported no estimate and
-`not reported` when none did or when a scheduled fire shares its session with other fires, never `$0`.
+`not reported` when none did or when a scheduled fire's session holds more than that fire's one turn, never `$0`.
 `dartclaw metrics --help` prints the definition of each metric; the [tasks guide](tasks.md#run-outcome-metrics)
 explains them. A total that counted no row reads `n/a`, and USD reads `n/a` when no row had tokens. No match prints
 `No runs found.` and a totals line reading `n/a`, exiting 0, or an empty `rows` list with `--json`. Requires a server on

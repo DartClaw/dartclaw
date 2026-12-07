@@ -25,7 +25,7 @@ const runMetricDefinitions = <String, String>{
       'every provider.',
   'Estimated USD':
       "The provider's own estimate; partial when some turns reported none, \"not reported\" when none did or when a "
-      'scheduled fire shares its session with other fires.',
+      "scheduled fire's session holds more than that fire's one turn.",
 };
 
 /// What a metrics row measures: a top-level task, a workflow run with its child tasks, or a prompt-job fire.
@@ -302,7 +302,7 @@ RunMetricsRecords selectRunMetricsRecords({
 /// [firstRunning] maps a top-level task to its first move to running, [turnTokens] are the token sums of the
 /// [RunMetricsRecords.turnTaskIds], [feedback] holds at least every review row of the records, [sessionUsage] maps
 /// a session id to its `session_cost:` entry, and [promptJobRunsBySession] counts the stored prompt-job runs, in range
-/// or not, on each fire's session: a fire's USD reports only when its session has exactly one.
+/// or not, on each fire's session: a fire's USD reports only when its session has exactly one fire and one turn.
 RunMetricsReport deriveRunMetrics(
   RunMetricsRecords records, {
   required DateTime since,
@@ -404,8 +404,10 @@ RunMetricsReport deriveRunMetrics(
           : null,
       usd: !settled
           ? null
-          // A shared session's cost entry holds every fire's turns, and no one fire's share of it is recorded.
-          : promptJobRunsBySession[fire.sessionId] == 1
+          // A session's cost entry covers every turn in it, and no one fire's share is recorded: a shared session
+          // holds other fires' turns, and one carried over from 0.28 holds turns from before fires were recorded.
+          // So only a session of one fire and one turn is that fire's cost.
+          : promptJobRunsBySession[fire.sessionId] == 1 && sessionUsage[fire.sessionId]?.turnCount == 1
           ? _usd([?fire.sessionId], sessionUsage)
           : (state: .notReported, estimate: null),
     );

@@ -309,7 +309,7 @@ void main() {
         ),
       ],
       sessionUsage: {
-        'cron-1': _cost(turns: 2, reported: 2, usd: 0.02),
+        'cron-1': _cost(turns: 1, reported: 1, usd: 0.02),
         'cron-2': _cost(turns: 1, reported: 1, usd: 0.01),
       },
     );
@@ -357,6 +357,16 @@ void main() {
     expect(_row(report, 'own').usd!.estimate, closeTo(0.01, 1e-9));
     expect((report.totals.usd.state, report.totals.usdNotReported), (RunUsdState.partial, 3));
     expect(report.totals.usd.estimate, closeTo(0.01, 1e-9));
+  });
+
+  test('a lone fire on a session holding older turns, as after an upgrade from 0.28, reads USD not reported', () {
+    final report = _report(
+      fires: [_fire('first-recorded', sessionId: 'cron-history', startedAt: _at(8))],
+      sessionUsage: {'cron-history': _cost(turns: 40, reported: 40, usd: 3.20)},
+    );
+
+    expect(_row(report, 'first-recorded').usd, (state: RunUsdState.notReported, estimate: null));
+    expect((report.totals.usd.state, report.totals.usdNotReported), (RunUsdState.notReported, 1));
   });
 
   test('USD is never a made-up zero: partial and not reported are marked, and the total says so', () {

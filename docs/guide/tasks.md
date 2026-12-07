@@ -383,16 +383,17 @@ in a time range (the last 30 days by default), four figures derived when you ask
 | Human interventions | Push-backs, rejections and change requests by a person on the task, or on a workflow run's child tasks and gates; accepts, approvals and agent, MCP or automatic resolutions do not count. |
 | Start → accepted | A task from its first move to running until accepted; a workflow run from start to completed. |
 | Tokens | Input (cache reads excluded), output, cache-read and cache-write tokens of every turn, counted the same way for every provider. |
-| Estimated USD | The provider's own estimate; partial when some turns reported none, "not reported" when none did or when a scheduled fire shares its session with other fires. |
+| Estimated USD | The provider's own estimate; partial when some turns reported none, "not reported" when none did or when a scheduled fire's session holds more than that fire's one turn. |
 
 Interventions are [review feedback](#review-feedback) rows whose resolver is `admin`, `channel` or `unknown` (backfilled)
 and whose resolution is `push_back`, `reject`, `rejected` or `changes_requested`. A task's time starts at its first move
 to running, so a push-back round does not reset it, and only an accepted task has one; a workflow run has one only once
 completed. A workflow run's child tasks are summed into the run's row, so they are never rows of their own and never
 counted twice. Prompt-job fires show tokens only, and none while still running. Codex reports no cost, so its turns
-make a row's USD `partial` or `not reported`, never `$0`. A scheduled job's fire that shares its session with other
-fires reads `not reported`, because that session's cost covers every fire on it; a configured job keeps one session
-across its fires, so this holds from its second fire on.
+make a row's USD `partial` or `not reported`, never `$0`. A scheduled job's fire reads `not reported` unless its session
+holds only that fire's one turn, because a session's cost covers every turn on it and no fire's share is recorded. A
+configured job keeps one session across its fires, so this holds from its second fire on, from its first when that
+fire was retried, and from its first after an upgrade from 0.28, whose session already holds earlier turns.
 
 A metric whose input is missing (no turns for tokens, no acceptance or completion for time) reads n/a for that row
 alone and is left out of that metric's total, which reports how many rows it excluded. Totals are sums; time also shows

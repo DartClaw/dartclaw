@@ -200,11 +200,13 @@ abstract final class InboxFixture {
   /// The detail [ImprovementRunCompletion] reports for [unpublished]'s failed publish.
   static const unpublishedDetail = 'Not published: Bad state: project store unavailable';
 
-  /// The proposer run, storing [proposerReport] as its improvement report, and every cited run but [deletedTaskId].
+  /// The proposer run in [proposerStatus], storing [proposerReport] as its improvement report, and every cited run but
+  /// [deletedTaskId].
   static Future<void> seedRuns(
     TaskRepository tasks,
     WorkflowRunRepository runs, {
     Map<String, Object?>? proposerReport,
+    WorkflowRunStatus proposerStatus = WorkflowRunStatus.completed,
   }) async {
     final at = DateTime(2026, 11, 1);
     for (final (id, title) in [('task-1', 'Add retry to webhook sender'), ('task-2', 'Migrate settings page')]) {
@@ -219,7 +221,7 @@ abstract final class InboxFixture {
         WorkflowRun(
           id: id,
           definitionName: name,
-          status: WorkflowRunStatus.completed,
+          status: id == proposerRunId ? proposerStatus : WorkflowRunStatus.completed,
           startedAt: at,
           updatedAt: at,
           contextJson: {

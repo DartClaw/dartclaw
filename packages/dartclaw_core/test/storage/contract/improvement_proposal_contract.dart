@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
@@ -304,6 +305,44 @@ void improvementProposalContractGroup(ContractBackend Function() current) {
       final held = await store.heldPattern(projectId: 'acme', pattern: 'skills not read first', target: skillFile);
       expect(held?.lastRejectedAt, day2);
       expect((await store.getProposal('draft'))!.state, ImprovementProposalState.open);
+    });
+
+    test('a rejection that loses a race to a concurrent publish changes nothing', () async {
+      final backend = current().backend;
+      final store = repository();
+      await store.insertProposal(proposal('racing'));
+      final published = Completer<void>();
+      final commit = Completer<void>();
+      // The publish holds the row's lock uncommitted, so the rejection reads the row as unpublished and its write waits.
+      final publish = backend.transaction((tx) async {
+        expect(
+          await ImprovementProposalRepository(tx).setPullRequest('racing', url: 'https://github.com/x/y/pull/1'),
+          isTrue,
+        );
+        published.complete();
+        await commit.future;
+      });
+      await published.future;
+      final reject = store.rejectUnpublished('racing', at: day2);
+      for (var attempt = 0; ; attempt++) {
+        final waiting = await backend.query(
+          "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database() "
+          "AND query LIKE '%UPDATE improvement_proposals%'",
+        );
+        if (waiting.isNotEmpty) break;
+        if (attempt == 200) fail('the rejection never waited on the publish');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      commit.complete();
+      await publish;
+
+      expect(await reject, isFalse);
+      final stored = (await store.getProposal('racing'))!;
+      expect(
+        (stored.state, stored.kind, stored.resolvedAt),
+        (ImprovementProposalState.open, ImprovementProposalKind.pullRequest, null),
+      );
+      expect(await store.heldPattern(projectId: 'acme', pattern: 'skills not read first', target: skillFile), isNull);
     });
 
     test('held-back records upsert by their normalized pattern and target, and delete', () async {

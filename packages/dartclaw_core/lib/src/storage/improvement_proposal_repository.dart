@@ -190,21 +190,26 @@ class ImprovementProposalRepository {
     String? remoteStatus,
     String? issueUrl,
   }) => _backend.transaction((tx) async {
-    final rows = await tx.query('SELECT $_proposalColumns FROM improvement_proposals WHERE id = ?', [id]);
-    if (rows.isEmpty) return false;
-    final proposal = _proposalFromRow(rows.single);
-    if (proposal.state != ImprovementProposalState.open || !kinds.contains(proposal.kind)) return false;
+    final named = [for (final kind in kinds) ?kind?.wireName];
+    final kindMatches = [
+      if (kinds.contains(null)) 'kind IS NULL',
+      if (named.isNotEmpty) 'kind IN (${List.filled(named.length, '?').join(', ')})',
+    ].join(' OR ');
     final resolved = state != ImprovementProposalState.open;
     final time = storedUtcTime(at);
-    await tx.execute(
+    // One guarded statement, so a publish or resolution committing concurrently makes it match no row.
+    final rows = await tx.query(
       '''
       UPDATE improvement_proposals
       SET state = ?, remote_status = COALESCE(?, remote_status), state_refreshed_at = COALESCE(?, state_refreshed_at),
         url = COALESCE(?, url), resolved_at = ?
-      WHERE id = ?
+      WHERE id = ? AND state = 'open' AND ($kindMatches)
+      RETURNING $_proposalColumns
       ''',
-      [state.name, remoteStatus, remoteStatus == null ? null : time, issueUrl, resolved ? time : null, id],
+      [state.name, remoteStatus, remoteStatus == null ? null : time, issueUrl, resolved ? time : null, id, ...named],
     );
+    if (rows.isEmpty) return false;
+    final proposal = _proposalFromRow(rows.single);
     if (state == ImprovementProposalState.rejected) {
       await tx.execute(
         '''

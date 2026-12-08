@@ -1197,8 +1197,9 @@ server whose task store is PostgreSQL. Each one closes one of three ways:
 - **Patch draft** (a project with no GitHub PR strategy): apply the diff under **View patch** yourself, then press
   **Mark as applied**.
 
-A proposal whose publishing failed reads "Not published", with the error from its run report when the run stored one,
-and offers only **Dismiss**.
+A proposal its run is still publishing reads "Publishing…" and offers no action until the run ends. One whose
+publishing ended without a pull request or draft reads "Not published", with the error from its run report when the run
+stored one, and offers only **Dismiss**.
 
 **Dismiss** rejects a draft or an unpublished proposal after a confirmation in its row. A rejected pattern is proposed again only once 3 runs newer than the
 rejection cite it. The strip at the top of the inbox reads the approval rate, approved ÷ resolved with both counts;

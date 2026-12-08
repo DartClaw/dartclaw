@@ -207,7 +207,8 @@ String proposalCardFragment(
         'prMissing': showActions && prMissing,
         'issue': showActions && kind == ImprovementProposalKind.issueDraft,
         'patch': showActions && kind == ImprovementProposalKind.patchDraft,
-        'unpublished': showActions && kind == null,
+        'unpublished': showActions && kind == null && !item.publishing,
+        'publishing': item.publishing,
       },
       'publishError': item.publishError,
       'filedForm': open && mode == ProposalCardMode.filed && kind == ImprovementProposalKind.issueDraft
@@ -220,7 +221,10 @@ String proposalCardFragment(
             }
           : null,
       'dismissConfirm':
-          open && mode == ProposalCardMode.dismiss && (kind != ImprovementProposalKind.pullRequest || prMissing),
+          open &&
+          mode == ProposalCardMode.dismiss &&
+          !item.publishing &&
+          (kind != ImprovementProposalKind.pullRequest || prMissing),
       'resolution': open ? null : _resolution(proposal, prName, now),
       'plainViewHref': base,
       'filedViewHref': '$base?view=filed',
@@ -240,6 +244,7 @@ Map<String, String> _badge(ImprovementInboxItem item, String prName, DateTime no
     (_, ImprovementProposalKind.issueDraft) => {'variant': '', 'text': 'Issue draft'},
     (_, ImprovementProposalKind.patchDraft) => {'variant': '', 'text': 'Patch draft'},
     (_, ImprovementProposalKind.pullRequest) => {'variant': '', 'text': _pullRequestBadge(item, prName)},
+    (_, null) when item.publishing => {'variant': 'status-badge-running', 'text': 'Publishing…'},
     (_, null) => {'variant': 'status-badge-warning', 'text': 'Not published'},
   };
 }

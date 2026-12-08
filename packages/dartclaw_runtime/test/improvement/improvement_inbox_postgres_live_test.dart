@@ -4,6 +4,7 @@ library;
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show WorkflowRunStatus;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show PrCreator, TaskService;
 import 'package:dartclaw_runtime/src/improvement/improvement_inbox.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeProjectService, InMemoryTaskRepository;
@@ -27,6 +28,7 @@ void main() {
     PrCreator? client,
     FakeProjectService? projects,
     Map<String, Object?>? proposerReport,
+    WorkflowRunStatus proposerStatus = WorkflowRunStatus.completed,
   }) => withPostgresBackend((backend, _) async {
     await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
     final repository = ImprovementProposalRepository(backend);
@@ -37,7 +39,7 @@ void main() {
     final eventBus = EventBus();
     final taskRepo = InMemoryTaskRepository();
     final runRepo = InMemoryWorkflowRunRepository();
-    await InboxFixture.seedRuns(taskRepo, runRepo, proposerReport: proposerReport);
+    await InboxFixture.seedRuns(taskRepo, runRepo, proposerReport: proposerReport, proposerStatus: proposerStatus);
     final tasks = TaskService(taskRepo, eventBus: eventBus);
     final kv = KvService(filePath: p.join(dir.path, 'kv.json'));
     final workflows = WorkflowService.lifecycleOnly(
@@ -365,6 +367,26 @@ void main() {
         expect(await f.inbox.dismiss('proposal-c', now: now), ImprovementAction.done);
         expect(await stored(f, 'proposal-c'), (ImprovementProposalState.rejected, null, now.toUtc()));
       });
+    });
+
+    test('an unpublished proposal whose proposer run is still running is publishing and cannot be dismissed', () async {
+      for (final status in [WorkflowRunStatus.running, WorkflowRunStatus.paused]) {
+        await withInbox(proposals: [InboxFixture.unpublished], proposerStatus: status, (f) async {
+          final snapshot = await f.inbox.load(now: now);
+          expect(snapshot.needsReview.single.publishing, isTrue, reason: status.name);
+          expect((await f.inbox.item('proposal-u'))!.publishing, isTrue, reason: status.name);
+
+          expect(await f.inbox.dismiss('proposal-u', now: now), ImprovementAction.notApplicable, reason: status.name);
+          expect(await stored(f, 'proposal-u'), (ImprovementProposalState.open, null, null), reason: status.name);
+        });
+      }
+
+      for (final status in [WorkflowRunStatus.completed, WorkflowRunStatus.failed, WorkflowRunStatus.cancelled]) {
+        await withInbox(proposals: [InboxFixture.unpublished], proposerStatus: status, (f) async {
+          expect((await f.inbox.item('proposal-u'))!.publishing, isFalse, reason: status.name);
+          expect(await f.inbox.dismiss('proposal-u', now: now), ImprovementAction.done, reason: status.name);
+        });
+      }
     });
 
     test('S09 an action that does not apply changes nothing and says why', () async {

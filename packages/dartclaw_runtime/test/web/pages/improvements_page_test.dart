@@ -468,13 +468,28 @@ void main() {
       expect(dismiss.body, contains('hx-post="/improvements/proposal-u/dismiss"'));
     });
 
-    test('without a reported error it shows Not published and Dismiss, and no error line', () async {
+    test('once its run ended without a reported error it shows Not published and Dismiss, and no error line', () async {
       inbox.snapshot = _snapshot([InboxFixture.unpublished]);
       final u = cardOf(await page(), 'proposal-u');
 
       expect(u, contains('>Not published</span>'));
       expect(u, contains('hx-get="/improvements/proposal-u?view=dismiss"'));
       expect(u, isNot(contains('>Error</span>')));
+    });
+
+    test('while its run is still publishing it reads Publishing… and offers no Dismiss', () async {
+      inbox.snapshot = _snapshot([InboxFixture.unpublished], publishing: {'proposal-u'});
+      final u = cardOf(await page(), 'proposal-u');
+
+      expect(u, contains('<span class="status-badge status-badge-running">Publishing…</span>'));
+      expect(u, contains('The improvement run is still publishing this proposal.'));
+      expect(u, isNot(contains('Not published')));
+      expect(u, isNot(contains('Publishing did not finish')));
+      expect(u, isNot(contains('Dismiss')));
+
+      final dismiss = await send('GET', '/improvements/proposal-u?view=dismiss', htmx: true);
+      expect(dismiss.body, isNot(contains('delete-confirm-bar')));
+      expect(dismiss.body, isNot(contains('hx-post="/improvements/proposal-u/dismiss"')));
     });
   });
 
@@ -558,6 +573,7 @@ ImprovementInboxSnapshot _snapshot(
   List<ImprovementProposal> proposals, {
   Set<String> failedIds = const {},
   Map<String, String> publishErrors = const {},
+  Set<String> publishing = const {},
   bool stale = false,
   DateTime? staleAt,
 }) {
@@ -577,6 +593,7 @@ ImprovementInboxSnapshot _snapshot(
         citations: [for (final citation in proposal.citedRuns) (citation: citation, run: runs[citation.id])],
         refreshFailed: failedIds.contains(proposal.id),
         publishError: publishErrors[proposal.id],
+        publishing: publishing.contains(proposal.id),
       ),
   ];
   final hasOpenPr = proposals.any(

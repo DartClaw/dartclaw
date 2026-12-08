@@ -1,5 +1,5 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowService, workflowImprovementReport;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowService, workflowImprovementReport;
 
 import '../task/pr_creator.dart';
 import '../task/task_service.dart';
@@ -24,8 +24,8 @@ typedef ImprovementRunLink = ({String title, String href});
 /// One cited run: the citation as stored, and the run it names, or `null` once that run is deleted.
 typedef ImprovementCitation = ({CitedRun citation, ImprovementRunLink? run});
 
-/// A run one load read: its link, and the improvement report it stored, if any.
-typedef _LoadedRun = ({ImprovementRunLink link, Map<String, Object?>? report});
+/// A run one load read: its link, and the workflow run itself when it is one.
+typedef _LoadedRun = ({ImprovementRunLink link, WorkflowRun? workflowRun});
 
 /// One proposal with what the page shows beside it.
 final class ImprovementInboxItem {
@@ -36,6 +36,7 @@ final class ImprovementInboxItem {
     required this.citations,
     this.refreshFailed = false,
     this.publishError,
+    this.publishing = false,
   });
 
   final ImprovementProposal proposal;
@@ -52,6 +53,10 @@ final class ImprovementInboxItem {
 
   /// For an open proposal never published, the error its proposer run reported when publishing threw, else `null`.
   final String? publishError;
+
+  /// Whether this open proposal is never published yet because its proposer run is still publishing it: the run is
+  /// not terminal and reported no publish error. A proposal still publishing cannot be dismissed.
+  final bool publishing;
 }
 
 /// When the PR states a load could not refresh were last read: [lastRefreshedAt] is the oldest, or `null` when one
@@ -200,18 +205,21 @@ class ImprovementInbox {
     write: () => _proposals.resolveDraft(id, state: ImprovementProposalState.approved, at: now ?? DateTime.now()),
   );
 
-  /// Rejects draft [id], PR proposal [id] whose PR GitHub last answered as not found, or proposal [id] never published.
+  /// Rejects draft [id], PR proposal [id] whose PR GitHub last answered as not found, or proposal [id] never published
+  /// once its publishing is over ([ImprovementInboxItem.publishing] is false).
   ///
   /// A PR GitHub still finds has no dismiss: its merge or close decides it. Each is a rejection of the pattern, so it
   /// is raised again only on 3 citing runs newer than the dismissal.
   Future<ImprovementAction> dismiss(String id, {DateTime? now}) async {
     final at = now ?? DateTime.now();
-    final proposal = await _proposals.getProposal(id);
+    final item = await this.item(id);
+    final proposal = item?.proposal;
     return _settle(
       id,
       proposal: proposal,
       appliesTo: (proposal) => switch (proposal.kind) {
-        ImprovementProposalKind.issueDraft || ImprovementProposalKind.patchDraft || null => true,
+        ImprovementProposalKind.issueDraft || ImprovementProposalKind.patchDraft => true,
+        null => !item!.publishing,
         ImprovementProposalKind.pullRequest => proposal.remoteStatus == 'not_found',
       },
       write: () => switch (proposal?.kind) {
@@ -296,13 +304,13 @@ class ImprovementInbox {
       if (runs.containsKey(key)) return runs[key];
       return runs[key] = switch (kind) {
         CitedRunKind.task => switch (await _tasks?.get(id)) {
-          final task? => (link: (title: task.title, href: '/tasks/${Uri.encodeComponent(id)}'), report: null),
+          final task? => (link: (title: task.title, href: '/tasks/${Uri.encodeComponent(id)}'), workflowRun: null),
           null => null,
         },
         CitedRunKind.workflow => switch (await _workflows?.get(id)) {
           final workflowRun? => (
             link: (title: workflowRun.definitionName, href: '/workflows/${Uri.encodeComponent(id)}'),
-            report: workflowImprovementReport(workflowRun),
+            workflowRun: workflowRun,
           ),
           null => null,
         },
@@ -314,7 +322,12 @@ class ImprovementInbox {
       _ => proposal.projectId,
     };
     final proposer = await run(proposal.runId, CitedRunKind.workflow);
-    final report = proposer?.report;
+    final proposerRun = proposer?.workflowRun;
+    final report = proposerRun == null ? null : workflowImprovementReport(proposerRun);
+    final unpublished = proposal.state == ImprovementProposalState.open && proposal.kind == null;
+    final publishError = unpublished && report != null
+        ? ImprovementRunCompletion.publishFailure(report, proposal.id)
+        : null;
     return ImprovementInboxItem(
       proposal: proposal,
       projectName: projectName,
@@ -324,9 +337,9 @@ class ImprovementInbox {
           (citation: citation, run: (await run(citation.id, citation.kind))?.link),
       ],
       refreshFailed: refreshFailed,
-      publishError: proposal.state == ImprovementProposalState.open && proposal.kind == null && report != null
-          ? ImprovementRunCompletion.publishFailure(report, proposal.id)
-          : null,
+      publishError: publishError,
+      // The completion publishes before the run's completing write, so a live run may still be publishing.
+      publishing: unpublished && publishError == null && proposerRun != null && !proposerRun.status.terminal,
     );
   }
 }

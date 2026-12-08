@@ -385,15 +385,25 @@ class SetupChecks {
         ..._skippedConfigRows(capabilities),
       ]);
     }
+    // Validity is judged on the view serve loads, where a credential reference
+    // may resolve from the named store; the declared view stays for the audit.
+    // If that view refuses, as a Slack reference resolving to nothing makes it,
+    // keep the declared view's rows: the Slack rows below report that case.
+    DartclawConfig served;
+    try {
+      served = loadCliConfig(configPath: configPath, env: env);
+    } on FormatException {
+      served = config;
+    }
     final validRows = <DiagnosticRow>[
-      for (final warning in config.warnings)
+      for (final warning in served.warnings)
         DiagnosticRow(
           id: 'config.valid',
-          status: config.reloadBlockingWarnings.contains(warning) ? DiagnosticStatus.fail : DiagnosticStatus.warn,
+          status: served.reloadBlockingWarnings.contains(warning) ? DiagnosticStatus.fail : DiagnosticStatus.warn,
           summary: warning,
           remediation: 'Correct the reported setting in $configPath.',
         ),
-      if (config.warnings.isEmpty)
+      if (served.warnings.isEmpty)
         const DiagnosticRow(id: 'config.valid', status: DiagnosticStatus.pass, summary: 'Config values are valid.'),
     ];
     final providers = config.providers.entries.isEmpty

@@ -67,7 +67,6 @@ run_plain_lane() {
       test/storage/postgres_schema_gate_live_test.dart \
       test/storage/postgres_provisioner_live_test.dart \
       test/storage/postgres_interlock_live_test.dart \
-      test/storage/sqlite_to_postgres_migration_live_test.dart \
       test/storage/index_reconciler_postgres_live_test.dart \
       test/search/postgres_fts_index_live_test.dart \
       test/search/conversation_index_postgres_live_test.dart \

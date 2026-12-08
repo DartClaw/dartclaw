@@ -935,7 +935,8 @@ class HarnessWiring {
           model: trimmedModel == null || trimmedModel.isEmpty ? null : trimmedModel,
           effort: trimmedEffort == null || trimmedEffort.isEmpty ? null : trimmedEffort,
           behaviorOverride: agentBehavior,
-          allowedTools: definition.allowedTools.toList(growable: false),
+          // TaskToolFilterGuard matches canonical names only; `tools:` may be spelled provider-natively.
+          allowedTools: definition.allowedTools.map(ToolPolicyCascade.normalizeEntry).toSet().toList(growable: false),
           workerPolicy: sessionPolicy,
           outputSchema: definition.outputSchema,
           outputSchemaWhenSupported: true,

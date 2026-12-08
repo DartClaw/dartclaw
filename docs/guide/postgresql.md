@@ -291,65 +291,36 @@ the relative archive layout keeps managed agent homes under that directory even 
 sessions can still carry the old absolute workspace binding; create a new conversation for work in a relocated managed
 home. Verify both the database and canonical-file restore before serving traffic.
 
-## Move a 0.26.2 SQLite Installation
+## Upgrade from a SQLite Installation
 
-The transition utility supports the authoritative SQLite shape shipped by v0.26.2. That shape is unchanged from
-v0.26.1, which supplied the pinned manifest at commit `ef24b3302e936c4ff6183158da8462b866dbd7d2`; snapshots
-from either release are accepted. This is an offline, one-shot import into an empty current PostgreSQL schema, not
-synchronization, merge, upsert, overwrite, or reverse migration.
+DartClaw 0.26.x and earlier kept their records in SQLite. Moving to PostgreSQL is a fresh start: tasks, turns,
+workflow runs, knowledge-graph facts and the other database records do not move, while the canonical files do.
 
-1. Stop the v0.26.2 DartClaw process and keep it stopped. The same procedure applies to v0.26.1.
-2. From the old installation's effective `data_dir`, back up **`dartclaw.db`** with SQLite's backup command. This
-   produces one consistent snapshot including committed WAL data; copying only the main file can lose it. Keep the
-   snapshot outside the instance directory and verify the result is `ok`:
-
-   ```bash
-   sqlite3 "/path/to/old/data_dir/dartclaw.db" ".backup 'dartclaw-v0.26.2.db'"
-   sqlite3 dartclaw-v0.26.2.db 'PRAGMA integrity_check;'
-   ```
-
-   The old `search.db` and `vectors.db` are derived indexes, not inputs to this importer. It refuses a snapshot with
-   `-wal`, `-shm`, or journal sidecars.
-3. Back up `sessions/`, `workspace/`, configuration, projects, credentials, any retained `agents/` homes, and logs you
-   need separately. The database importer never copies or changes canonical files.
-4. Use the 0.27 source checkout matching the new binary for `dev/tools/migrate_sqlite_to_postgres.py` and its adjacent
-   pinned manifest; release binary archives do not contain the utility. Install/provision PostgreSQL, add exactly one
-   `database.url` or `database.credential` to the existing config, and remove any `database.backend: sqlite` setting.
-   Keep the same effective `data_dir` and config path for `doctor`, rebuild, and serve. Run `dartclaw doctor --fix`
-   with the new binary. Do not start the server against the target; it must have the current schema and no application
-   rows.
-5. Export libpq settings for that **same database, role, and schema**. The importer inherits `PGHOST`, `PGPORT`,
-   `PGDATABASE`, `PGUSER`, `PGOPTIONS`, and the normal service/passfile/TLS/password mechanisms. It accepts no target
-   URL argument.
-   Confirm the libpq target with `psql -XAtqc 'SELECT current_database(), current_user, current_schema()'` before
-   importing. The importer does not read DartClaw's `database.url` or named credential.
-6. From the 0.27 source checkout, run the importer and keep its table-count receipt:
+1. Stop the old DartClaw process and keep it stopped.
+2. Back up `sessions/`, `workspace/`, configuration, projects, credentials, any retained `agents/` homes, and logs you
+   need. Keep the old binary and `dartclaw.db` with them until the new deployment is accepted.
+3. To keep the knowledge-graph facts for reference, export them while the old store is still in place. Nothing imports
+   this file back:
 
    ```bash
-   python3 dev/tools/migrate_sqlite_to_postgres.py /path/to/dartclaw-v0.26.2.db
+   sqlite3 -header -csv "/path/to/old/data_dir/dartclaw.db" 'SELECT * FROM kg_facts;' > kg_facts.csv
    ```
 
-7. For configured named agents, 0.27 creates new managed homes under `agents/<id>/workspace`; it does not copy the
+4. Install and provision PostgreSQL, add exactly one `database.url` or `database.credential` to the existing config,
+   and remove any `database.backend: sqlite` setting. Keep the same effective `data_dir` and config path, then run
+   `dartclaw doctor --fix` with the new binary to bootstrap the empty schema.
+5. For configured named agents, DartClaw creates new managed homes under `agents/<id>/workspace`; it does not copy the
    owner's files or memory into them. If selected content should move, run `dartclaw init --launch skip` against the
    updated config to prepare marked homes, review any config edits, then copy only the selected files while stopped.
    Do not copy an `identity.json` marker. See [Workspace](workspace.md#owner-and-named-agent-workspaces).
-8. Run `dartclaw doctor`, then `dartclaw rebuild-index`. The importer intentionally excludes derived lexical and
-   vector tables; those rebuild from the preserved canonical files, including any deliberately copied agent memory.
-9. Start DartClaw, run an operator smoke check, and take a new PostgreSQL-plus-files backup before retiring the old
-   installation. Retained conversations with an obsolete workspace binding remain readable but need a new conversation
-   for further work in a managed home.
+6. Run `dartclaw doctor`, then `dartclaw rebuild-index`, which rebuilds the lexical and vector indexes from the
+   preserved canonical files.
+7. Start DartClaw, run a smoke check, and take a new PostgreSQL-plus-files backup before retiring the old
+   installation. Retained conversations with an obsolete workspace binding remain readable but need a new
+   conversation for further work in a managed home.
 
-The importer verifies the exact source manifest, target compatibility and emptiness, row values and counts,
-constraints, relationships, and the next knowledge-fact identity inside one transaction. Failure rolls back the
-target and leaves the supplied snapshot and canonical files unchanged. Unsupported, ambiguous, populated, repeated,
-or concurrently active targets refuse. Success prints `Migration completed.`, one `<table>: <n> rows` line for each
-of the ten authoritative tables, and a reminder to rebuild from the separately backed-up canonical files. Refusals
-use `Migration refused [<safe-class>]` and do not print credentials or record content.
-
-Retain the old binary, configuration, SQLite snapshot, and canonical-file backup until the new deployment is
-accepted. Rolling back to them is safe only before any new PostgreSQL writes are accepted. After new writes, there is
-no supported reverse conversion or lossless rollback. Choosing a fresh start is explicit: bootstrap an empty target,
-skip the importer, and accept that the old relational records do not move.
+Rolling back to the old binary, configuration and `dartclaw.db` is safe only before PostgreSQL accepts new writes;
+there is no reverse conversion.
 
 ## Failure Reference
 

@@ -10,6 +10,11 @@ Amended 2026-09-29: standalone workflow execution must remain self-contained. It
 files, with no database installation or connection configuration. The original removal incorrectly extended the
 server's PostgreSQL requirement to this separate launch mode.
 
+Amended 2026-12-08: the temporary SQLite converter is removed in 0.29. Its only users were the maintainer's own
+deployments, and it refused real stores upgraded from before 0.26 (an orphan nullable column the pinned manifest did
+not list). Upgrading from 0.26.x is a fresh start that keeps canonical files; the Implementation Notes paragraphs on
+the converter are historical.
+
 For 0.27, this supersedes ADR-045's SQLite-default/dual-backend policy, ADR-048's requirement to bundle SQLite,
 and ADR-050's SQLite vector-storage branch. Their other contracts remain unless explicitly changed below.
 

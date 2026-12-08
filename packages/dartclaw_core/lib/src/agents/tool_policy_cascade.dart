@@ -47,6 +47,9 @@ class ToolPolicyCascade {
     if (agentAllowSet == null || agentAllowSet.isEmpty) return true; // no sandbox = allow all
     // Discovery exposes schemas only; the selected tool is evaluated separately.
     if (canonicalToolName == 'claude:ToolSearch' && rawProviderToolName == 'ToolSearch') return true;
+    // Claude returns a schema-bound reply through this tool; it does no work.
+    // TaskToolFilterGuard admits it only while the turn's schema is active.
+    if (canonicalToolName == 'claude:StructuredOutput' && rawProviderToolName == 'StructuredOutput') return true;
     return agentAllowSet.any(names.contains);
   }
 

@@ -264,7 +264,7 @@ DartClaw stores all configuration and runtime artifacts in a single **instance d
 ```
 
 Relational records and search projections live in PostgreSQL; the instance directory still holds canonical
-workspace and session files. See [PostgreSQL](postgresql.md) for setup, backup, and the v0.26.2 SQLite cutover.
+workspace and session files. See [PostgreSQL](postgresql.md) for setup, backup, and upgrading from SQLite.
 
 To use a different location, set `DARTCLAW_HOME` to point at your instance directory. Config is resolved in this order: `--config` flag > `DARTCLAW_CONFIG` env var > `DARTCLAW_HOME` env var > `~/.dartclaw/dartclaw.yaml`.
 

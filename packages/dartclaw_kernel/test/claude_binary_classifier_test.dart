@@ -46,6 +46,43 @@ void main() {
       expect(() => classifier.classify('Content'), throwsA(isA<ProcessException>()));
     });
 
+    test('a failed run reports the CLI stdout, where its auth failure lands, ahead of stderr', () async {
+      final process =
+          FakeProcess(stdoutController: StreamController<List<int>>(), stderrController: StreamController<List<int>>())
+            ..emitStdout('Failed to authenticate: OAuth session expired\nand could not be refreshed')
+            ..emitStderr('Warning: no stdin data received in 3s')
+            ..exit(1);
+      final classifier = ClaudeBinaryClassifier(
+        processFactory: (executable, args, {required env, baseEnvironment}) async => process,
+      );
+
+      await expectLater(
+        classifier.classify('Content'),
+        throwsA(
+          isA<ProcessException>().having(
+            (e) => e.message,
+            'message',
+            'claude --print exited with code 1: Failed to authenticate: OAuth session expired and could not be '
+                'refreshed | Warning: no stdin data received in 3s',
+          ),
+        ),
+      );
+    });
+
+    test('closes the child stdin, since the prompt travels as an argument', () async {
+      final process = _fakeProcess(stdout: 'safe');
+      var stdinClosed = false;
+      unawaited(process.stdin.done.then((_) => stdinClosed = true));
+      final classifier = ClaudeBinaryClassifier(
+        processFactory: (executable, args, {required env, baseEnvironment}) async => process,
+      );
+
+      await classifier.classify('Content');
+      await pumpEventQueue();
+
+      expect(stdinClosed, isTrue);
+    });
+
     test('passes correct arguments to claude binary', () async {
       String? capturedExecutable;
       List<String>? capturedArgs;

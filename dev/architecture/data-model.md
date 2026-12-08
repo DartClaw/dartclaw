@@ -214,9 +214,8 @@ the `RunOrigin` JSON a task's `config_json.origin` holds too, plus an optional `
 only when set. A task row with no `origin` key, or one that does not decode, reads as `unknown`; a 0.28.1 task origin (no
 `surface` key) is read in place as its channel.
 
-**SQLite import.** A one-shot, stopped-source Python utility (`dev/tools/migrate_sqlite_to_postgres.py`, source checkouts
-only) imports the authoritative SQLite shape of 0.26.1 and 0.26.2 into an empty current schema. It never imports derived
-indexes or canonical files and offers no sync or reverse migration. Procedure: [PostgreSQL guide](../../docs/guide/postgresql.md).
+**SQLite upgrade.** There is no importer: a 0.26.x SQLite installation moves to PostgreSQL as a fresh start that keeps
+canonical files and drops database records. Procedure: [PostgreSQL guide](../../docs/guide/postgresql.md#upgrade-from-a-sqlite-installation).
 
 ---
 
@@ -498,7 +497,7 @@ Commands: [PostgreSQL guide](../../docs/guide/postgresql.md#back-up-and-restore)
 | `execution.json` malformed | The standalone store refuses to load and is not reset; restore from backup |
 
 Rollback to a 0.26 SQLite installation is possible only before the PostgreSQL target accepts new writes; there is no
-reverse migration ([PostgreSQL guide](../../docs/guide/postgresql.md#move-a-0262-sqlite-installation)).
+reverse migration ([PostgreSQL guide](../../docs/guide/postgresql.md#upgrade-from-a-sqlite-installation)).
 
 ---
 

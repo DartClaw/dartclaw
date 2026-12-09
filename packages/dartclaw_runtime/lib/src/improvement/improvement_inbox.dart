@@ -131,11 +131,15 @@ class ImprovementInbox {
 
   static const _pageSize = 100;
 
+  /// The open PR proposals the last refreshing load could not read, kept so a load without refresh still reports them.
+  Set<String> _lastRefreshFailed = const {};
+
   /// Reads each open PR proposal from GitHub, records each answer, then returns every proposal.
   ///
   /// The reads run concurrently and carry no timer of their own: [PrCreator]'s read timeout bounds them, so a silent
-  /// GitHub costs one timeout per load. With [refresh] false GitHub is not asked, as after an action, and
-  /// [ImprovementInboxSnapshot.refreshedAt] is the latest refresh recorded on an open PR proposal.
+  /// GitHub costs one timeout per load. With [refresh] false GitHub is not asked, as after an action:
+  /// [ImprovementInboxSnapshot.refreshedAt] is the latest refresh recorded on an open PR proposal, and the proposals the
+  /// last refreshing load could not read stay marked failed, with [ImprovementInboxSnapshot.staleSince] set.
   Future<ImprovementInboxSnapshot> load({DateTime? now, bool refresh = true}) async {
     final at = now ?? DateTime.now();
     final openPullRequests = [
@@ -147,10 +151,10 @@ class ImprovementInbox {
         ? await Future.wait([for (final proposal in openPullRequests) _refresh(proposal, at)])
         : const <bool>[];
     final failed = [
-      if (refresh)
-        for (final (index, proposal) in openPullRequests.indexed)
-          if (!answered[index]) proposal,
+      for (final (index, proposal) in openPullRequests.indexed)
+        if (refresh ? !answered[index] : _lastRefreshFailed.contains(proposal.id)) proposal,
     ];
+    if (refresh) _lastRefreshFailed = {for (final proposal in failed) proposal.id};
 
     final names = <String, String>{};
     final runs = <String, _LoadedRun?>{};

@@ -266,6 +266,25 @@ void main() {
       });
     });
 
+    test('a load without refresh keeps the last refresh failure, so an action does not hide a stale PR', () async {
+      final unreachable = PrCreator(
+        credentials: InboxFixture.credentials,
+        apiRunner: gitHubAnswering({'/repos/acme/website/pulls/212': (502, 'Bad Gateway')}, []),
+      );
+      await withInbox(client: unreachable, (f) async {
+        await f.inbox.load(now: now);
+        final snapshot = await f.inbox.load(now: now, refresh: false);
+        expect(snapshot.staleSince!.lastRefreshedAt!.isAtSameMomentAs(InboxFixture.aRefreshedAt), isTrue);
+        expect([for (final item in snapshot.needsReview) item.refreshFailed], [true, false, false]);
+      });
+      await withInbox(answers: {'/repos/acme/website/pulls/212': prOpen}, (f) async {
+        await f.inbox.load(now: now);
+        final snapshot = await f.inbox.load(now: now, refresh: false);
+        expect(snapshot.staleSince, isNull);
+        expect(snapshot.needsReview.any((item) => item.refreshFailed), isFalse);
+      });
+    });
+
     test('a silent GitHub costs one read timeout per load, because the reads run concurrently', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));

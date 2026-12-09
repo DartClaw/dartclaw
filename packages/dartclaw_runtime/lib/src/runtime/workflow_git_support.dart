@@ -552,6 +552,70 @@ Future<T> _withIntegrationWorktree<T>({
   }
 }
 
+/// A one-file commit [commitWorkflowFileOnBranch] made: its revision and its unified diff against the base.
+typedef WorkflowFileCommit = ({String revision, String diff});
+
+/// Commits [content] as the project-relative [path] on [branch], cut fresh from [baseRef], in a temporary worktree
+/// under the repo lock, so [projectDir]'s HEAD, current branch and working tree stay as they were.
+///
+/// An existing [branch] is reset, so a retried commit starts again from [baseRef]. The diff applies with `git apply`
+/// to [baseRef]. Throws [StateError], before writing anything, when a segment of [path] is a symlink, and when git
+/// fails or [content] leaves the file unchanged.
+Future<WorkflowFileCommit> commitWorkflowFileOnBranch({
+  required String projectDir,
+  required String branch,
+  required String baseRef,
+  required String path,
+  required String content,
+  required String commitMessage,
+}) => _workflowGitRepoLock.acquire(_repoLockKey(projectDir), () async {
+  final safeBranch = gitBranchName(branch);
+  final safeBaseRef = normalizeGitRefOperand(baseRef, label: 'workflow base ref');
+  final tempDir = Directory.systemTemp.createTempSync('dartclaw_workflow_file_commit_');
+  final worktreePath = p.join(tempDir.path, 'worktree');
+  try {
+    await _readGit(projectDir, ['worktree', 'add', '--quiet', '-B', safeBranch, worktreePath, safeBaseRef]);
+    try {
+      // The base ref is project content, so a committed symlink on [path] would carry the write outside the worktree.
+      var segmentPath = worktreePath;
+      for (final segment in p.split(path)) {
+        segmentPath = p.join(segmentPath, segment);
+        final type = FileSystemEntity.typeSync(segmentPath, followLinks: false);
+        if (type == FileSystemEntityType.notFound) break;
+        if (type == FileSystemEntityType.link) {
+          throw StateError('Refusing to write "$path": "${p.relative(segmentPath, from: worktreePath)}" is a symlink.');
+        }
+      }
+      File(p.join(worktreePath, path))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(content);
+      await _readGit(projectDir, ['add', '--', path], worktreePath: worktreePath);
+      final commit = await runHostWorktreeGit(
+        ['commit', '--quiet', '-m', commitMessage],
+        projectDir: projectDir,
+        worktreePath: worktreePath,
+      );
+      if (_isNothingToCommit(commit)) throw StateError('The proposed content of "$path" leaves it unchanged.');
+      if (commit.exitCode != 0) throw StateError('git commit: ${_processFailureDetail(commit)}');
+      final revision = await _readGit(projectDir, ['rev-parse', 'HEAD'], worktreePath: worktreePath);
+      final diff = await _readGit(projectDir, ['diff', '--no-color', '--no-ext-diff', '$revision^', revision]);
+      return (revision: revision, diff: '$diff\n');
+    } finally {
+      await runHostWorktreeGit(['worktree', 'remove', '--force', worktreePath], projectDir: projectDir);
+    }
+  } finally {
+    if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+  }
+});
+
+/// Deletes the local [branch] of [projectDir] under the repo lock; a branch that is already gone is not an error.
+Future<void> deleteWorkflowLocalBranch({required String projectDir, required String branch}) =>
+    _workflowGitRepoLock.acquire(_repoLockKey(projectDir), () async {
+      final safeBranch = gitBranchName(branch);
+      if (!await workflowLocalRefExists(projectDir, 'refs/heads/$safeBranch')) return;
+      await _readGit(projectDir, ['branch', '--delete', '--force', safeBranch]);
+    });
+
 Future<WorkflowGitPublishResult> publishWorkflowBranchLocally({
   required String projectDir,
   required String branch,

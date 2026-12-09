@@ -1,5 +1,6 @@
-// Systematic prompt and structural contract suite for the three built-in
-// workflow definitions (implement-story, implement-prd, code-review).
+// Systematic prompt and structural contract suite for the four built-in
+// workflow definitions (implement-story, implement-prd, code-review,
+// propose-improvements).
 //
 // These tests are invariants – they assert properties that must hold for every
 // future edit to the YAML definitions. Breaking one of them means either the
@@ -117,7 +118,9 @@ Set<String> _redundantlyDeclaredKeys({
   };
 }
 
-const _builtInWorkflows = ['implement-story.yaml', 'implement-prd.yaml', 'code-review.yaml'];
+/// The built-ins that review and remediate; propose-improvements reviews nothing.
+const _reviewingWorkflows = ['implement-story.yaml', 'implement-prd.yaml', 'code-review.yaml'];
+const _builtInWorkflows = [..._reviewingWorkflows, 'propose-improvements.yaml'];
 const _inlineWorkflows = ['implement-story-inline.yaml', 'implement-prd-inline.yaml'];
 
 // ---------------------------------------------------------------------------
@@ -126,7 +129,7 @@ const _inlineWorkflows = ['implement-story-inline.yaml', 'implement-prd-inline.y
 
 void main() {
   group('Built-in workflow structural invariants', () {
-    test('all three built-in definitions parse cleanly', () {
+    test('all four built-in definitions parse cleanly', () {
       for (final file in _builtInWorkflows) {
         final def = _load(file);
         expect(def.name, isNotEmpty, reason: '$file must declare a name');
@@ -366,6 +369,26 @@ void main() {
     });
   });
 
+  group('propose-improvements is propose-only by construction', () {
+    test('publish is off and the one agent step reads only through file_read and improvement_signals', () {
+      final def = _load('propose-improvements.yaml');
+      expect(def.gitStrategy?.publish, isFalse);
+      expect(def.gitStrategy?.integrationBranch, isFalse);
+      expect(def.project, '{{PROJECT}}');
+      expect(def.variables['PROJECT']?.required, isTrue);
+      expect(def.variables['SINCE']?.required, isFalse);
+      expect(def.variables['UNTIL']?.required, isFalse);
+      final step = def.steps.single;
+      expect(step.id, 'propose');
+      expect(step.skill, 'dartclaw-propose-improvements');
+      expect(step.allowedTools, unorderedEquals(['file_read', 'improvement_signals']));
+      for (final excluded in const ['file_write', 'file_edit', 'shell', 'mcp_call', 'feedback_list']) {
+        expect(step.allowedTools, isNot(contains(excluded)), reason: excluded);
+      }
+      expect(step.outputs?['proposals']?.presetName, 'improvement_proposals');
+    });
+  });
+
   group('Tool permissions – review steps match their output contract', () {
     // Structured review steps declare an explicit allowlist with `file_write`
     // absent so step_config_policy.stepIsReadOnly returns true. File-backed
@@ -461,7 +484,7 @@ void main() {
 
     test('review steps permit independent Claude passes without granting file edits', () {
       final definitions = <String, WorkflowDefinition>{
-        for (final file in _builtInWorkflows) file: _load(file),
+        for (final file in _reviewingWorkflows) file: _load(file),
         for (final file in const [
           'implement-story-inline.yaml',
           'implement-prd-inline.yaml',
@@ -713,7 +736,7 @@ void main() {
 
     test('remediation loop gates use gating findings, not total findings', () {
       final definitions = <String, WorkflowDefinition>{
-        for (final file in _builtInWorkflows) file: _load(file),
+        for (final file in _reviewingWorkflows) file: _load(file),
         for (final file in const [
           'implement-story-inline.yaml',
           'implement-prd-inline.yaml',
@@ -776,7 +799,11 @@ void main() {
     // opt into automation-safe execution via the prompt). Keep this list tight
     // – the moment a skill grows an `--auto` flag, drop it from here so the
     // contract assertion starts enforcing automation-safety on it.
-    const skillsWithoutAutoFlag = {'dartclaw-discover-andthen-spec', 'dartclaw-discover-andthen-plan'};
+    const skillsWithoutAutoFlag = {
+      'dartclaw-discover-andthen-spec',
+      'dartclaw-discover-andthen-plan',
+      'dartclaw-propose-improvements',
+    };
 
     test('custom skill prompts are short and automation-safe when present', () {
       for (final file in _builtInWorkflows) {
@@ -792,7 +819,7 @@ void main() {
           final key = '$file::${step.id}';
           // Coarse blob-backstop, not a ruler: an inputs-only prompt is ≈220,
           // a pasted instruction paragraph 400+. Discipline is the real guard
-          // (dartclaw_workflow/CLAUDE.md § Conventions).
+          // (dartclaw_workflow/AGENTS.md § Conventions).
           expect(text.length, lessThanOrEqualTo(280), reason: '$key prompt should stay a compact routing hint');
           if (!skillsWithoutAutoFlag.contains(step.skill)) {
             expect(text, contains('--auto'), reason: '$key prompt should opt into automation-safe skill execution');

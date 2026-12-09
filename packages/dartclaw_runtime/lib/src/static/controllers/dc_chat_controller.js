@@ -52,6 +52,9 @@ export default class DcChatController extends Stimulus.Controller {
     this.directoryRejected = false;
     this.contextApplying = false;
     this.contextApplyQueued = false;
+    this.readBoundaryPending = false;
+    this.readBoundaryQueued = false;
+    this.refusedReadBoundary = null;
     this.paginationAnchor = null;
     this.paginationAnchorTop = null;
     this.historyViewState = null;
@@ -814,31 +817,55 @@ export default class DcChatController extends Stimulus.Controller {
 
   async handleVisibleReadBoundary() {
     if (document.visibilityState !== 'visible' || !this.sessionId || !this.conversationReady) return;
+    // An accepted write advances the conversation revision, so a second write
+    // sent beside it is refused as stale; later triggers wait for the first.
+    if (this.readBoundaryPending) {
+      this.readBoundaryQueued = true;
+      return;
+    }
     const visible = [...this.element.querySelectorAll('[data-message-id]')].filter((message) => {
       const bounds = message.getBoundingClientRect();
       return bounds.bottom > 0 && bounds.top < globalThis.innerHeight;
     });
     const latest = visible.at(-1);
     if (!latest || latest.dataset.messageId === this.lastReadMessageId) return;
-    let localDraftSessionIds = [];
+    // A refusal stands until the conversation moves on, so scrolling must not
+    // resend the same boundary at the same revision.
+    const revision = this.conversationRevision;
+    const attempt = latest.dataset.messageId + ' ' + revision;
+    if (attempt === this.refusedReadBoundary) return;
+    this.readBoundaryPending = true;
     try {
-      localDraftSessionIds = await conversationDraftSessionIds();
-    } catch (_) {}
-    fetch('/api/inbox/' + encodeURIComponent(this.sessionId) + '/read', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        conversation_revision: this.conversationRevision,
-        visible_message_id: latest.dataset.messageId,
-        foreground: true,
-        local_draft_session_ids: localDraftSessionIds,
-      }),
-    }).then(async (response) => {
-      if (!response.ok) return;
-      const result = await response.json();
-      this.lastReadMessageId = latest.dataset.messageId;
-      this.conversationRevision = Number(result.conversation_revision || this.conversationRevision);
-    }).catch(() => {});
+      let localDraftSessionIds = [];
+      try {
+        localDraftSessionIds = await conversationDraftSessionIds();
+      } catch (_) {}
+      const response = await fetch('/api/inbox/' + encodeURIComponent(this.sessionId) + '/read', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          conversation_revision: revision,
+          visible_message_id: latest.dataset.messageId,
+          foreground: true,
+          local_draft_session_ids: localDraftSessionIds,
+        }),
+      });
+      if (response.ok) {
+        const result = await response.json();
+        this.lastReadMessageId = latest.dataset.messageId;
+        // A conversation-state refresh that landed meanwhile may be newer.
+        this.conversationRevision = Math.max(this.conversationRevision, Number(result.conversation_revision) || 0);
+      } else {
+        this.refusedReadBoundary = attempt;
+      }
+    } catch (_) {
+    } finally {
+      this.readBoundaryPending = false;
+    }
+    if (this.readBoundaryQueued) {
+      this.readBoundaryQueued = false;
+      await this.handleVisibleReadBoundary();
+    }
   }
 
   initTextarea() {

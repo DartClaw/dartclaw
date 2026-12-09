@@ -172,12 +172,33 @@ Only one execution of a job can run at a time. A second request is rejected, and
 on-demand run is active is skipped; the next recurring fire remains on schedule. For a one-time job the on-demand run
 *is* its fire: the job is unloaded and its entry removed, so the pending instant never arrives.
 
+### Run records
+
+With PostgreSQL storage, `dartclaw serve` keeps one durable record per fire of a prompt job -- a config job, the
+heartbeat, or a built-in prompt job such as `memory-curation` -- scheduled or on demand. A record holds the job id, start
+and end time, status (`running`, `completed` or `failed`), the cron session of the last attempt, the last attempt's
+error, and input, output, cache-read and cache-write token totals summed over every attempt. A fire that is retried is
+still one record: it reads `completed` if a later attempt succeeds, and `failed` with the last error once every attempt
+has failed.
+
+Only a fire with a prompt to run is recorded. A heartbeat fire with no checklist, a fire skipped because the job is
+paused or still running, and shell, task and callback jobs leave no record. If the server stops while a fire runs, the
+next `dartclaw serve` start marks that record `failed` with no end time and the error "The server stopped before the
+fire finished.", so a failed fire stays visible after a restart. Records are kept without limit. A record that cannot be
+written is logged as a warning and the job runs as usual. `usage.jsonl` keeps its per-turn `cron:<id>` lines beside the
+records. Standalone runs keep none.
+
+Each fire shows on the runs list (`/runs`) as kind **Scheduled run** once **Show background runs** is on, linking back
+to Scheduling. It also has a row on the runs list's Metrics tab (`/runs/metrics`) and in `dartclaw metrics`, with its
+tokens only: its human interventions and its time read n/a. See [Run outcome metrics](tasks.md#run-outcome-metrics).
+
 ### Memory curation
 
 `memory.curation.enabled` registers a built-in `memory-curation` prompt job on `memory.curation.schedule` (default
 `0 3 * * *`, after the journal's 22:00 default so a run sees that night's observations). It behaves like every other
 built-in prompt job: pause and resume it from the Scheduling page, run it on demand with `dartclaw jobs run
-memory-curation`, and observe the run in the server logs; the built-in job's delivery is `none` and is not configurable. It keeps no durable run record.
+memory-curation`, and observe the run in the server logs and its [run record](#run-records); the built-in job's delivery is `none` and is
+not configurable.
 A refused `memory_apply` change set is logged at WARNING by `MemoryApplyService` with the failure kind and reason (for
 every caller, not only this job), so a run that proposes nothing acceptable is visible without reading the model's reply.
 
@@ -257,7 +278,7 @@ convention for containers.
 
 ## Scheduled Task Jobs
 
-To schedule reviewable tasks (instead of prompt jobs that run and deliver immediately), add a job with `type: task` to `scheduling.jobs`. The task goes through the standard `/tasks` review flow when it runs.
+To schedule reviewable tasks (instead of prompt jobs that run and deliver immediately), add a job with `type: task` to `scheduling.jobs`. The task goes through the standard [review flow](tasks.md#review-workflow) when it runs and lists on the runs list (`/runs`).
 
 ```yaml
 scheduling:

@@ -6,12 +6,14 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/task/channel_review_gate.dart' show adminGatedReviewHandler;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../helpers/factories.dart';
 import 'task_review_test_support.dart';
-import 'task_executor_test_support.dart' show initGitRepo;
+import 'task_executor_test_support.dart' show fakeProjectServiceFor, initGitRepo;
 import 'host_worktree_tamper_fixture.dart';
 
 void main() {
@@ -39,7 +41,7 @@ void main() {
       addTearDown(statusSub.cancel);
       addTearDown(readySub.cancel);
 
-      final result = await service.review('task-1', 'accept', trigger: 'user');
+      final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
       await Future<void>.delayed(Duration.zero);
 
       expect(result, const TypeMatcher<ReviewSuccess>());
@@ -59,7 +61,12 @@ void main() {
       final statusSub = eventBus.on<TaskStatusChangedEvent>().listen(statusEvents.add);
       addTearDown(statusSub.cancel);
 
-      final result = await service.channelReviewHandler()('task-1', 'accept');
+      final result = await service.channelReviewHandler(adminSenders: const [])(
+        'task-1',
+        'accept',
+        channelType: 'googlechat',
+        senderId: 'users/123',
+      );
       await Future<void>.delayed(Duration.zero);
 
       expect(result, const TypeMatcher<ChannelReviewSuccess>());
@@ -72,7 +79,7 @@ void main() {
       await putTaskInReview(tasks, 'task-1', title: 'Fix login');
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-1', 'reject', trigger: 'user');
+      final result = await service.review('task-1', 'reject', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       expect((await tasks.get('task-1'))!.status, TaskStatus.rejected);
@@ -82,7 +89,13 @@ void main() {
       await putTaskInReview(tasks, 'task-1', title: 'Fix login');
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-1', 'push_back', comment: 'try again', trigger: 'user');
+      final result = await service.review(
+        'task-1',
+        'push_back',
+        comment: 'try again',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       final updated = (await tasks.get('task-1'))!;
@@ -95,7 +108,7 @@ void main() {
       await putTaskInReview(tasks, 'task-1', title: 'Fix login');
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-1', 'push_back', trigger: 'user');
+      final result = await service.review('task-1', 'push_back', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewInvalidRequest>());
       expect((result as ReviewInvalidRequest).message, 'comment must not be empty for push_back');
@@ -109,7 +122,13 @@ void main() {
       final sub = eventBus.on<TaskStatusChangedEvent>().listen(statusEvents.add);
       addTearDown(sub.cancel);
 
-      await service.review('task-1', 'push_back', comment: 'revise the auth logic', trigger: 'user');
+      await service.review(
+        'task-1',
+        'push_back',
+        comment: 'revise the auth logic',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
       await Future<void>.delayed(Duration.zero);
 
       expect(statusEvents, hasLength(1));
@@ -120,7 +139,7 @@ void main() {
     test('push_back invokes PushBackFeedbackDelivery callback', () async {
       await putTaskInReview(tasks, 'task-1', title: 'Fix login', sessionKey: 'agent:main:task:task-1');
       final deliveries = <(String taskId, String feedback)>[];
-      final origins = <TaskOrigin>[];
+      final origins = <RunOrigin>[];
       final service = TaskReviewService(
         tasks: tasks,
 
@@ -130,7 +149,13 @@ void main() {
         },
       );
 
-      await service.review('task-1', 'push_back', comment: 'revise the auth logic', trigger: 'user');
+      await service.review(
+        'task-1',
+        'push_back',
+        comment: 'revise the auth logic',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
       await Future<void>.delayed(Duration.zero);
 
       expect(deliveries, hasLength(1));
@@ -138,6 +163,33 @@ void main() {
       expect(deliveries.single.$2, 'revise the auth logic');
       expect(origins.single.sessionKey, 'agent:main:task:task-1');
       expect(origins.single.channelType, 'whatsapp');
+    });
+
+    test('push_back of a task with no chat origin invokes no PushBackFeedbackDelivery', () async {
+      await putTaskInReview(
+        tasks,
+        'task-1',
+        title: 'Fix login',
+        origin: const RunOrigin(surface: 'web', sessionKey: 'agent:main:web:abc'),
+      );
+      var deliveries = 0;
+      final service = TaskReviewService(
+        tasks: tasks,
+        pushBackFeedbackDelivery: ({required taskId, required origin, required feedback}) async => deliveries++,
+      );
+
+      final result = await service.review(
+        'task-1',
+        'push_back',
+        comment: "read the project's skills first",
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
+
+      expect(result, const TypeMatcher<ReviewSuccess>());
+      expect(deliveries, 0);
+      expect((await tasks.get('task-1'))!.status, TaskStatus.running);
+      expect((await tasks.get('task-1'))!.configJson['pushBackComment'], "read the project's skills first");
     });
 
     test('push_back proceeds even when PushBackFeedbackDelivery callback throws', () async {
@@ -151,7 +203,13 @@ void main() {
       );
 
       // Should not rethrow — delivery is best-effort.
-      final result = await service.review('task-1', 'push_back', comment: 'try again', trigger: 'user');
+      final result = await service.review(
+        'task-1',
+        'push_back',
+        comment: 'try again',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       expect((await tasks.get('task-1'))!.status, TaskStatus.running);
@@ -168,7 +226,13 @@ void main() {
         },
       );
 
-      final result = await service.channelReviewHandler()('task-1', 'push_back', comment: 'fix the tests');
+      final result = await service.channelReviewHandler(adminSenders: const [])(
+        'task-1',
+        'push_back',
+        comment: 'fix the tests',
+        channelType: 'googlechat',
+        senderId: 'users/123',
+      );
       await Future<void>.delayed(Duration.zero);
 
       expect(result, const TypeMatcher<ChannelReviewSuccess>());
@@ -202,7 +266,7 @@ void main() {
           taskFileGuard: taskFileGuard,
         );
 
-        final result = await service.review('task-1', 'accept', trigger: 'user');
+        final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
         expect(result, const TypeMatcher<ReviewSuccess>());
         expect(mergeExecutor.callCount, 1);
@@ -227,7 +291,7 @@ void main() {
       );
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-1', 'accept', trigger: 'user');
+      final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewActionFailed>());
       expect(
@@ -253,10 +317,10 @@ void main() {
       );
       final service = TaskReviewService(tasks: tasks, mergeExecutor: mergeExecutor);
 
-      final firstReview = service.review('task-1', 'accept', trigger: 'user');
+      final firstReview = service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
       await mergeExecutor.started.future;
 
-      final secondReview = service.review('task-1', 'accept', trigger: 'user');
+      final secondReview = service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
       await Future<void>.delayed(Duration.zero);
       expect(mergeExecutor.callCount, 1);
 
@@ -300,7 +364,12 @@ void main() {
       final worktreeManager = RecordingWorktreeManager();
       final service = TaskReviewService(tasks: tasks, mergeExecutor: mergeExecutor, worktreeManager: worktreeManager);
 
-      final result = await service.review('task-workflow-review', 'accept', trigger: 'auto_accept');
+      final result = await service.review(
+        'task-workflow-review',
+        'accept',
+        trigger: 'auto_accept',
+        resolver: systemReviewResolver,
+      );
 
       expect(result, const TypeMatcher<ReviewSuccess>());
       expect((await tasks.get('task-workflow-review'))!.status, TaskStatus.accepted);
@@ -338,7 +407,7 @@ void main() {
         dataDir: tempDir.path,
       );
 
-      final result = await service.review('task-1', 'accept', trigger: 'user');
+      final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewMergeConflict>());
       final conflict = result as ReviewMergeConflict;
@@ -357,7 +426,7 @@ void main() {
     test('returns not found when the task does not exist', () async {
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('missing', 'accept', trigger: 'user');
+      final result = await service.review('missing', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewNotFound>());
     });
@@ -372,7 +441,7 @@ void main() {
       );
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-1', 'accept', trigger: 'user');
+      final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewInvalidTransition>());
       expect((result as ReviewInvalidTransition).currentStatus, TaskStatus.draft);
@@ -381,7 +450,7 @@ void main() {
     test('returns invalid request for unknown actions', () async {
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-1', 'ship_it', trigger: 'user');
+      final result = await service.review('task-1', 'ship_it', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewInvalidRequest>());
       expect((result as ReviewInvalidRequest).message, 'action must be one of: accept, reject, push_back');
@@ -392,17 +461,29 @@ void main() {
       await putTaskInReview(tasks, 'task-1', title: 'Fix login');
       final service = TaskReviewService(tasks: tasks);
 
-      final empty = await service.review('task-1', '   ', trigger: 'user');
+      final empty = await service.review('task-1', '   ', trigger: 'user', resolver: webReviewResolver);
       expect(empty, isA<ReviewInvalidRequest>());
       expect((empty as ReviewInvalidRequest).message, 'action must not be empty');
       expect(empty.field, 'action');
 
-      final missingComment = await service.review('task-1', ' push_back ', comment: '   ', trigger: 'user');
+      final missingComment = await service.review(
+        'task-1',
+        ' push_back ',
+        comment: '   ',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
       expect(missingComment, isA<ReviewInvalidRequest>());
       expect((missingComment as ReviewInvalidRequest).message, 'comment must not be empty for push_back');
       expect(missingComment.field, 'comment');
 
-      final success = await service.review('task-1', ' push_back ', comment: '  revise it  ', trigger: 'user');
+      final success = await service.review(
+        'task-1',
+        ' push_back ',
+        comment: '  revise it  ',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
       expect(success, isA<ReviewSuccess>());
       expect((success as ReviewSuccess).task.status, TaskStatus.running);
       expect(success.task.configJson['pushBackComment'], 'revise it');
@@ -425,7 +506,7 @@ void main() {
         mergeExecutor: _ThrowingMergeExecutor(Exception('merge exploded')),
       );
 
-      final result = await service.review('task-1', 'accept', trigger: 'user');
+      final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(result, const TypeMatcher<ReviewActionFailed>());
       expect((result as ReviewActionFailed).message, 'Review action failed. Please try again or use the web UI.');
@@ -450,7 +531,13 @@ void main() {
       await putTaskInReview(tasks, 'task-1', title: 'Review task');
       final service = TaskReviewService(tasks: tasks, eventRecorder: recorder);
 
-      await service.review('task-1', 'push_back', comment: 'Please fix the tests', trigger: 'user');
+      await service.review(
+        'task-1',
+        'push_back',
+        comment: 'Please fix the tests',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
 
       final events = await eventService.listForTask('task-1');
       expect(events, hasLength(1));
@@ -462,7 +549,7 @@ void main() {
       await putTaskInReview(tasks, 'task-1', title: 'Review task');
       final service = TaskReviewService(tasks: tasks, eventRecorder: recorder);
 
-      await service.review('task-1', 'accept', trigger: 'user');
+      await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       final events = await eventService.listForTask('task-1', kind: TaskEventKind.pushBack);
       expect(events, isEmpty);
@@ -472,7 +559,13 @@ void main() {
       await putTaskInReview(tasks, 'task-2', title: 'Another task');
       final service = TaskReviewService(tasks: tasks);
 
-      final result = await service.review('task-2', 'push_back', comment: 'try again', trigger: 'user');
+      final result = await service.review(
+        'task-2',
+        'push_back',
+        comment: 'try again',
+        trigger: 'user',
+        resolver: webReviewResolver,
+      );
 
       expect(result, isA<ReviewSuccess>());
     });
@@ -527,7 +620,10 @@ void main() {
       final worktree = await reviewWorktree();
       final branchTip = (await git(['rev-parse', worktree.branch])).stdout;
 
-      expect(await reviewService().review('cleanup-task', 'accept', trigger: 'user'), isA<ReviewSuccess>());
+      expect(
+        await reviewService().review('cleanup-task', 'accept', trigger: 'user', resolver: webReviewResolver),
+        isA<ReviewSuccess>(),
+      );
 
       expect((await git(['show', 'main:README.md'])).stdout, 'task change\n');
       expect((await git(['rev-parse', 'main'])).stdout, isNot(branchTip));
@@ -539,6 +635,37 @@ void main() {
       expect(Directory(worktree.path).existsSync(), isFalse);
     });
 
+    test('a retried accept merges nothing twice: the base branch carries the change once', () async {
+      await tasks.dispose();
+      final recording = FeedbackRecordingTaskService(InMemoryTaskRepository());
+      tasks = recording;
+      final worktree = await reviewWorktree();
+      recording.failures = 1;
+      const resolver = ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web');
+
+      expect(
+        await reviewService().review('cleanup-task', 'accept', trigger: 'user', resolver: resolver),
+        isA<ReviewActionFailed>(),
+      );
+      expect((await tasks.get('cleanup-task'))!.status, TaskStatus.review);
+      expect(Directory(worktree.path).existsSync(), isTrue);
+
+      expect(
+        await reviewService().review('cleanup-task', 'accept', trigger: 'user', resolver: resolver),
+        isA<ReviewSuccess>(),
+      );
+
+      expect((await tasks.get('cleanup-task'))!.status, TaskStatus.accepted);
+      expect((await git(['show', 'main:README.md'])).stdout, 'task change\n');
+      final subjects = (await git(['log', '--format=%s', 'main'])).stdout.toString().trim().split('\n');
+      expect(subjects.where((subject) => subject == 'task(cleanup-task): Save the changes'), hasLength(1));
+      expect(Directory(worktree.path).existsSync(), isFalse);
+      expect(recording.handed.map((row) => row!.resolution), [
+        ReviewFeedbackResolution.accept,
+        ReviewFeedbackResolution.accept,
+      ]);
+    });
+
     test('keeps the branch and review state on conflict', () async {
       final worktree = await reviewWorktree();
       File(p.join(repo.path, 'README.md')).writeAsStringSync('base change\n');
@@ -546,7 +673,10 @@ void main() {
       await git(['commit', '-m', 'base changes']);
       final baseTip = (await git(['rev-parse', 'main'])).stdout;
 
-      expect(await reviewService().review('cleanup-task', 'accept', trigger: 'user'), isA<ReviewMergeConflict>());
+      expect(
+        await reviewService().review('cleanup-task', 'accept', trigger: 'user', resolver: webReviewResolver),
+        isA<ReviewMergeConflict>(),
+      );
 
       expect((await tasks.get('cleanup-task'))!.status, TaskStatus.review);
       expect((await git(['rev-parse', 'main'])).stdout, baseTip);
@@ -559,7 +689,10 @@ void main() {
       await git(['merge', '--ff-only', worktree.branch]);
       final branchTip = (await git(['rev-parse', worktree.branch])).stdout;
 
-      expect(await reviewService().review('cleanup-task', 'accept', trigger: 'user'), isA<ReviewSuccess>());
+      expect(
+        await reviewService().review('cleanup-task', 'accept', trigger: 'user', resolver: webReviewResolver),
+        isA<ReviewSuccess>(),
+      );
 
       expect((await git(['rev-parse', worktree.branch])).stdout, branchTip);
       expect(Directory(worktree.path).existsSync(), isFalse);
@@ -568,7 +701,8 @@ void main() {
     test('merge strategy retains the non-force deletion path', () async {
       final worktree = await reviewWorktree();
       expect(
-        await reviewService(strategy: 'merge').review('cleanup-task', 'accept', trigger: 'user'),
+        await reviewService(strategy: 'merge')
+            .review('cleanup-task', 'accept', trigger: 'user', resolver: webReviewResolver),
         isA<ReviewSuccess>(),
       );
       expect((await git(['show', 'main:README.md'])).stdout, 'task change\n');
@@ -623,7 +757,12 @@ void main() {
             mergeExecutor: MergeExecutor(projectDir: repo.path),
             worktreeManager: worktrees,
           );
-          final result = await service.review('surface-task', 'accept', trigger: trigger);
+          final result = await service.review(
+            'surface-task',
+            'accept',
+            trigger: trigger,
+            resolver: systemReviewResolver,
+          );
           expect(result, isNot(isA<ReviewSuccess>()));
           expect((await git(['rev-parse', 'main'])).stdout, before);
           final held = (await tasks.get('surface-task'))!;
@@ -634,13 +773,34 @@ void main() {
             'paths': ['.claude/settings.json'],
           });
           if (committed) {
-            expect(await service.review('surface-task', 'accept', trigger: 'user'), isA<ReviewSuccess>());
+            expect(
+              await service.review('surface-task', 'accept', trigger: 'user', resolver: webReviewResolver),
+              isA<ReviewSuccess>(),
+            );
             expect((await tasks.get('surface-task'))!.configJson.containsKey('_executionSurfaceHold'), isFalse);
             expect((await git(['show', 'main:.claude/settings.json'])).stdout, 'changed\n');
           }
         });
       }
     }
+
+    test('a system accept held for its execution surface hands no row', () async {
+      final recording = FeedbackRecordingTaskService(InMemoryTaskRepository());
+      addTearDown(recording.dispose);
+      await putTaskInReview(recording, 'surface-task', title: 'Review changes');
+      await recording.updateFields('surface-task', worktreeJson: worktree.toJson());
+      write('.claude/settings.json');
+
+      final result = await TaskReviewService(
+        tasks: recording,
+        mergeExecutor: MergeExecutor(projectDir: repo.path),
+        worktreeManager: worktrees,
+      ).review('surface-task', 'accept', trigger: 'auto_accept', resolver: systemReviewResolver);
+
+      expect(result, isA<ReviewExecutionSurfaceHold>());
+      expect(recording.handed, isEmpty);
+      expect((await recording.get('surface-task'))!.status, TaskStatus.review);
+    });
 
     test('metadata read errors refuse automatic accept before merge', () async {
       await tasks.updateFields('surface-task', worktreeJson: {...worktree.toJson(), 'path': data.path});
@@ -649,7 +809,12 @@ void main() {
         projectDir: repo.path,
       );
       final service = TaskReviewService(tasks: tasks, mergeExecutor: merge);
-      final result = await service.review('surface-task', 'accept', trigger: 'auto_accept');
+      final result = await service.review(
+        'surface-task',
+        'accept',
+        trigger: 'auto_accept',
+        resolver: systemReviewResolver,
+      );
       expect(result, isA<ReviewActionFailed>());
       expect((await tasks.get('surface-task'))!.status, TaskStatus.review);
       expect(merge.callCount, 0);
@@ -657,16 +822,19 @@ void main() {
 
     test('project-backed accept holds before sweep and pushes nothing', () async {
       write('.mcp.json');
-      final project = _makeProject(id: 'my-app').copyWith(localPath: repo.path);
+      final project = makeProject(id: 'my-app').copyWith(localPath: repo.path);
       await tasks.updateFields('surface-task', projectId: project.id);
       final push = FakeRemotePushService(result: const PushSuccess());
       final service = TaskReviewService(
         tasks: tasks,
-        projectService: _projectService(project: project),
+        projectService: fakeProjectServiceFor(project),
         remotePushService: push,
       );
       final before = (await git(['rev-parse', worktree.branch])).stdout;
-      expect(await service.review('surface-task', 'accept', trigger: 'auto_accept'), isNot(isA<ReviewSuccess>()));
+      expect(
+        await service.review('surface-task', 'accept', trigger: 'auto_accept', resolver: systemReviewResolver),
+        isNot(isA<ReviewSuccess>()),
+      );
       expect(push.callCount, 0);
       expect((await git(['rev-parse', worktree.branch])).stdout, before);
       expect((await git(['status', '--porcelain'], dir: worktree.path)).stdout, contains('.mcp.json'));
@@ -676,17 +844,20 @@ void main() {
       test('host commit sweep runs no git hooks from $hooksPath', () async {
         final marker = await installMarkerGitHook(worktree.path, hooksPath: hooksPath);
         write('work.txt');
-        final project = _makeProject(
+        final project = makeProject(
           id: 'my-app',
           pr: const PrConfig(strategy: PrStrategy.branchOnly),
         ).copyWith(localPath: repo.path);
         await tasks.updateFields('surface-task', projectId: project.id);
         final service = TaskReviewService(
           tasks: tasks,
-          projectService: _projectService(project: project),
+          projectService: fakeProjectServiceFor(project),
           remotePushService: FakeRemotePushService(result: const PushSuccess()),
         );
-        expect(await service.review('surface-task', 'accept', trigger: 'user'), isA<ReviewSuccess>());
+        expect(
+          await service.review('surface-task', 'accept', trigger: 'user', resolver: webReviewResolver),
+          isA<ReviewSuccess>(),
+        );
         expect((await git(['show', 'HEAD:work.txt'], dir: worktree.path)).stdout, 'changed\n');
         expect(marker.existsSync(), isFalse);
       });
@@ -710,7 +881,10 @@ void main() {
         tasks: tasks,
         mergeExecutor: MergeExecutor(projectDir: repo.path),
       );
-      expect(await service.review('surface-task', 'accept', trigger: 'auto_accept'), isA<ReviewSuccess>());
+      expect(
+        await service.review('surface-task', 'accept', trigger: 'auto_accept', resolver: systemReviewResolver),
+        isA<ReviewSuccess>(),
+      );
       expect((await tasks.get('surface-task'))!.configJson.containsKey('_executionSurfaceHold'), isFalse);
       expect((await git(['show', 'main:AGENTS.md'])).stdout, 'changed\n');
     });
@@ -719,8 +893,8 @@ void main() {
   group('tampered task worktree', () {
     TaskReviewService personAccept(HostWorktreeTamperFixture fixture, FakeRemotePushService push) => TaskReviewService(
       tasks: tasks,
-      projectService: _projectService(
-        project: _makeProject(
+      projectService: fakeProjectServiceFor(
+        makeProject(
           id: 'my-app',
           localPath: fixture.projectDir,
           pr: const PrConfig(strategy: PrStrategy.branchOnly),
@@ -740,13 +914,16 @@ void main() {
     };
     for (final tamper in tampers.entries) {
       test('a person accept refuses a project task whose ${tamper.key}', () async {
-        final fixture = await _putProjectTaskInReview(tasks, 'task-tampered');
+        final fixture = await putProjectTaskInReview(tasks, 'task-tampered');
         fixture.write('dirty.txt');
         final tipBefore = await branchTip(fixture);
         await tamper.value(fixture);
         final push = FakeRemotePushService(result: const PushSuccess());
 
-        final result = await personAccept(fixture, push).review('task-tampered', 'accept', trigger: 'user');
+        final result = await personAccept(
+          fixture,
+          push,
+        ).review('task-tampered', 'accept', trigger: 'user', resolver: webReviewResolver);
 
         expect(result, isA<ReviewActionFailed>());
         expect((result as ReviewActionFailed).message, contains('tampered worktree "${fixture.worktreePath}"'));
@@ -779,7 +956,7 @@ void main() {
       );
 
       for (final trigger in ['auto_accept', 'agent_tool']) {
-        final result = await service.review('task-auto', 'accept', trigger: trigger);
+        final result = await service.review('task-auto', 'accept', trigger: trigger, resolver: systemReviewResolver);
         expect(result, isA<ReviewActionFailed>());
         expect((result as ReviewActionFailed).message, contains('tampered worktree'));
       }
@@ -789,345 +966,198 @@ void main() {
     });
 
     test('a person accept runs no config of a repository nested in the worktree', () async {
-      final fixture = await _putProjectTaskInReview(tasks, 'task-nested');
+      final fixture = await putProjectTaskInReview(tasks, 'task-nested');
       await fixture.nestRepository();
 
       await personAccept(
         fixture,
         FakeRemotePushService(result: const PushSuccess()),
-      ).review('task-nested', 'accept', trigger: 'user');
+      ).review('task-nested', 'accept', trigger: 'user', resolver: webReviewResolver);
 
       expect(fixture.existingMarkers, isEmpty);
     });
   });
 
-  group('project-backed accept', () {
-    test('push + PR created → task accepted, PR URL artifact stored', () async {
-      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+  group('review feedback', () {
+    const resolver = ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web');
+    late FeedbackRecordingTaskService recording;
+
+    setUp(() => recording = FeedbackRecordingTaskService(InMemoryTaskRepository()));
+    tearDown(() => recording.dispose());
+
+    Future<void> inReview(String id) async {
+      await recording.create(
+        id: id,
+        title: 'Add retry to sync',
+        description: 'Retry failed syncs.',
+        projectId: 'acme',
+        workflowRunId: 'run-1',
+        autoStart: true,
+      );
+      await recording.transition(id, TaskStatus.running);
+      await recording.transition(id, TaskStatus.review);
+    }
+
+    test('each action hands the transition one row with its text, project, run, resolver and time', () async {
+      final service = TaskReviewService(tasks: recording);
+      for (final (id, action, comment, resolution, text) in [
+        (
+          'push',
+          'push_back',
+          " Read the project's skills first ",
+          ReviewFeedbackResolution.pushBack,
+          "Read the project's skills first",
+        ),
+        ('reject', 'reject', 'Wrong module', ReviewFeedbackResolution.reject, 'Wrong module'),
+        ('accept', 'accept', null, ReviewFeedbackResolution.accept, ''),
+      ]) {
+        await inReview(id);
+        expect(
+          await service.review(id, action, comment: comment, trigger: 'user', resolver: resolver),
+          isA<ReviewSuccess>(),
+          reason: action,
+        );
+        final row = recording.handed.last!;
+        expect(
+          (row.taskId, row.runId, row.projectId, row.stepId, row.revision, row.resolution, row.text, row.resolver),
+          (id, 'run-1', 'acme', null, null, resolution, text, resolver),
+          reason: action,
+        );
+        expect(row.createdAt, recording.handedAt.last!.toUtc(), reason: action);
+      }
+      expect(recording.handed, hasLength(3));
+      expect(recording.handed.map((row) => row!.id).toSet(), hasLength(3));
+    });
+
+    group('a channel card click', () {
+      ChannelReviewHandler cardHandler(List<String> adminSenders) => adminGatedReviewHandler(
+        TaskReviewService(tasks: recording).channelReviewHandler(adminSenders: adminSenders),
+        isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
+      );
+
+      test('by a listed admin sender accepts with an admin row naming the channel and sender', () async {
+        await inReview('task-1');
+
+        final result = await cardHandler(['users/123'])(
+          'task-1',
+          'accept',
+          channelType: 'googlechat',
+          senderId: 'users/123',
+        );
+
+        expect(result, isA<ChannelReviewSuccess>());
+        expect((await recording.get('task-1'))!.status, TaskStatus.accepted);
+        final row = recording.handed.single!;
+        expect(
+          (row.resolution, row.resolver.kind, row.resolver.surface, row.resolver.id),
+          (ReviewFeedbackResolution.accept, ReviewResolverKind.admin, 'googlechat', 'users/123'),
+        );
       });
 
-      final fixture = await _putProjectTaskInReview(tasks, 'task-proj');
+      test('with no admin list rejects with a channel row naming the sender', () async {
+        await inReview('task-1');
 
-      final projectService = _projectService(
-        project: _makeProject(
-          id: 'my-app',
-          localPath: fixture.projectDir,
-          pr: const PrConfig(strategy: PrStrategy.githubPr),
-        ),
-      );
+        final result = await cardHandler(const [])(
+          'task-1',
+          'reject',
+          channelType: 'googlechat',
+          senderId: 'users/456',
+        );
+
+        expect(result, isA<ChannelReviewSuccess>());
+        expect((await recording.get('task-1'))!.status, TaskStatus.rejected);
+        final row = recording.handed.single!;
+        expect(
+          (row.resolution, row.resolver.kind, row.resolver.surface, row.resolver.id),
+          (ReviewFeedbackResolution.reject, ReviewResolverKind.channel, 'googlechat', 'users/456'),
+        );
+      });
+
+      test('that names no sender is refused, and the task stays in review with no row', () async {
+        await inReview('task-1');
+
+        final result = await TaskReviewService(tasks: recording)
+            .channelReviewHandler(adminSenders: const [])('task-1', 'accept', channelType: 'googlechat');
+
+        expect(result, isA<ChannelReviewError>());
+        expect(recording.handed, isEmpty);
+        expect((await recording.get('task-1'))!.status, TaskStatus.review);
+      });
+
+      test('whose row cannot be written answers an error and leaves the task in review', () async {
+        await inReview('task-1');
+        recording.failures = 1;
+
+        final result = await cardHandler(['users/123'])(
+          'task-1',
+          'accept',
+          channelType: 'googlechat',
+          senderId: 'users/123',
+        );
+
+        expect(result, isA<ChannelReviewError>());
+        expect((await recording.get('task-1'))!.status, TaskStatus.review);
+      });
+    });
+
+    test('a failed transition leaves the task in review with its previous config', () async {
+      await inReview('task-1');
+      final before = await recording.get('task-1');
+      recording.failures = 1;
+
+      final result = await TaskReviewService(tasks: recording)
+          .review('task-1', 'push_back', comment: 'Add a test', trigger: 'user', resolver: resolver);
+
+      expect(result, isA<ReviewActionFailed>());
+      final after = (await recording.get('task-1'))!;
+      expect(after.status, TaskStatus.review);
+      expect(after.configJson, before!.configJson);
+      expect(after.configJson.containsKey('pushBackComment'), isFalse);
+    });
+
+    test('a retried project-backed accept keeps the worktree, then reuses the first pull request', () async {
+      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_retry_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final fixture = await putProjectTaskInReview(recording, 'task-proj');
       final pushService = FakeRemotePushService(result: const PushSuccess());
       final prCreator = FakePrCreator(result: const PrCreated('https://github.com/u/r/pull/42'));
       final worktreeManager = RecordingWorktreeManager();
       final service = TaskReviewService(
-        tasks: tasks,
+        tasks: recording,
         remotePushService: pushService,
         prCreator: prCreator,
-        projectService: projectService,
+        projectService: fakeProjectServiceFor(
+          makeProject(
+            id: 'my-app',
+            localPath: fixture.projectDir,
+            pr: const PrConfig(strategy: PrStrategy.githubPr),
+          ),
+        ),
         worktreeManager: worktreeManager,
         dataDir: tempDir.path,
       );
+      recording.failures = 1;
 
-      final result = await service.review('task-proj', 'accept', trigger: 'user');
+      final first = await service.review('task-proj', 'accept', trigger: 'user', resolver: resolver);
 
-      expect(result, const TypeMatcher<ReviewSuccess>());
-      expect((await tasks.get('task-proj'))!.status, TaskStatus.accepted);
-      final artifacts = await tasks.listArtifacts('task-proj');
-      expect(artifacts, isNotEmpty);
-      final prArtifact = artifacts.firstWhere((a) => a.kind == ArtifactKind.pr);
-      expect(prArtifact.name, 'Pull Request');
-      expect(prArtifact.path, 'https://github.com/u/r/pull/42');
-      expect(worktreeManager.cleanedTaskIds, contains('task-proj'));
-      expect(worktreeManager.forceDeleteBranches, [false]);
-      expect(worktreeManager.cleanedProjectIds, contains('my-app'));
-    });
+      expect(first, isA<ReviewActionFailed>());
+      expect((await recording.get('task-proj'))!.status, TaskStatus.review);
+      expect(worktreeManager.cleanedTaskIds, isEmpty);
+      expect(Directory(fixture.worktreePath).existsSync(), isTrue);
 
-    test('branch-only strategy → task accepted, branch name artifact stored', () async {
-      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
+      final retry = await service.review('task-proj', 'accept', trigger: 'user', resolver: resolver);
 
-      final fixture = await _putProjectTaskInReview(tasks, 'task-branch');
-
-      final projectService = _projectService(
-        project: _makeProject(
-          id: 'my-app',
-          localPath: fixture.projectDir,
-          pr: const PrConfig(strategy: PrStrategy.branchOnly),
-        ),
-      );
-      final pushService = FakeRemotePushService(result: const PushSuccess());
-      final service = TaskReviewService(
-        tasks: tasks,
-        remotePushService: pushService,
-        projectService: projectService,
-        dataDir: tempDir.path,
-      );
-
-      final result = await service.review('task-branch', 'accept', trigger: 'user');
-
-      expect(result, const TypeMatcher<ReviewSuccess>());
-      final artifacts = await tasks.listArtifacts('task-branch');
-      final branchArtifact = artifacts.firstWhere((a) => a.kind == ArtifactKind.pr);
-      expect(branchArtifact.name, 'Branch');
-      expect(branchArtifact.path, 'dartclaw/task-task-branch');
-    });
-
-    test('project-backed accept commits dirty worktree changes before push', () async {
-      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
-
-      final fixture = await _putProjectTaskInReview(tasks, 'task-dirty');
-      fixture.write('notes/spec-publish.md');
-
-      final projectService = _projectService(
-        project: _makeProject(
-          id: 'my-app',
-          localPath: fixture.projectDir,
-          pr: const PrConfig(strategy: PrStrategy.branchOnly),
-        ),
-      );
-      final pushService = FakeRemotePushService(result: const PushSuccess());
-      final calls = <({List<String> arguments, bool noSystemConfig})>[];
-      Future<ProcessResult> recordingGit(
-        List<String> arguments, {
-        String? workingDirectory,
-        ProcessEnvironmentPlan plan = const EmptyProcessEnvironmentPlan(),
-        bool noSystemConfig = true,
-      }) {
-        calls.add((arguments: arguments, noSystemConfig: noSystemConfig));
-        return runGit(arguments, workingDirectory: workingDirectory, plan: plan, noSystemConfig: noSystemConfig);
-      }
-
-      final service = TaskReviewService(
-        tasks: tasks,
-        remotePushService: pushService,
-        projectService: projectService,
-        dataDir: tempDir.path,
-        processRunner: recordingGit,
-      );
-
-      final result = await service.review('task-dirty', 'accept', trigger: 'user');
-
-      expect(result, const TypeMatcher<ReviewSuccess>());
-      expect(pushService.callCount, 1);
-      final commit = calls.singleWhere((call) => call.arguments.contains('commit'));
-      expect(
-        commit.arguments,
-        containsAll([
-          'core.hooksPath=/dev/null',
-          '--git-dir=${fixture.adminDir}',
-          '--work-tree=${fixture.worktreePath}',
-        ]),
-      );
-      expect(commit.noSystemConfig, isTrue);
-      final committed = await HostWorktreeTamperFixture.git(fixture.worktreePath, [
-        'show',
-        'HEAD:notes/spec-publish.md',
+      expect(retry, isA<ReviewSuccess>());
+      expect((await recording.get('task-proj'))!.status, TaskStatus.accepted);
+      expect(pushService.callCount, 2);
+      expect(prCreator.callCount, 1);
+      final prArtifacts = (await recording.listArtifacts('task-proj')).where((a) => a.kind == ArtifactKind.pr);
+      expect(prArtifacts.map((a) => (a.name, a.path)), [('Pull Request', 'https://github.com/u/r/pull/42')]);
+      expect(worktreeManager.cleanedTaskIds, ['task-proj']);
+      expect(recording.handed.map((row) => row!.resolution), [
+        ReviewFeedbackResolution.accept,
+        ReviewFeedbackResolution.accept,
       ]);
-      expect(committed.stdout, 'changed\n');
-    });
-
-    test('PR creation failure keeps task in review and preserves the worktree', () async {
-      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
-
-      final fixture = await _putProjectTaskInReview(tasks, 'task-pr-failure');
-
-      final projectService = _projectService(
-        project: _makeProject(
-          id: 'my-app',
-          localPath: fixture.projectDir,
-          pr: const PrConfig(strategy: PrStrategy.githubPr),
-        ),
-      );
-      final pushService = FakeRemotePushService(result: const PushSuccess());
-      final prCreator = FakePrCreator(
-        result: const PrCreationFailed(
-          error: 'GitHub PR creation failed (HTTP 422)',
-          details: 'A pull request already exists for this branch.',
-        ),
-      );
-      final worktreeManager = RecordingWorktreeManager();
-      final service = TaskReviewService(
-        tasks: tasks,
-        remotePushService: pushService,
-        prCreator: prCreator,
-        projectService: projectService,
-        worktreeManager: worktreeManager,
-        dataDir: tempDir.path,
-      );
-
-      final result = await service.review('task-pr-failure', 'accept', trigger: 'user');
-
-      expect(result, isA<ReviewActionFailed>());
-      expect((await tasks.get('task-pr-failure'))!.status, TaskStatus.review);
-      expect(worktreeManager.cleanedTaskIds, isEmpty);
-      final artifacts = await tasks.listArtifacts('task-pr-failure');
-      final prArtifact = artifacts.firstWhere((a) => a.kind == ArtifactKind.pr);
-      expect(prArtifact.name, 'PR Creation Error');
-    });
-
-    test('push auth failure → task stays in review, error artifact stored', () async {
-      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
-
-      final fixture = await _putProjectTaskInReview(tasks, 'task-auth');
-
-      final projectService = _projectService(
-        project: _makeProject(id: 'my-app', localPath: fixture.projectDir),
-      );
-      final pushService = FakeRemotePushService(
-        result: const PushAuthFailure('Authentication denied. Check credentials.'),
-      );
-      final worktreeManager = RecordingWorktreeManager();
-      final service = TaskReviewService(
-        tasks: tasks,
-        remotePushService: pushService,
-        projectService: projectService,
-        worktreeManager: worktreeManager,
-        dataDir: tempDir.path,
-      );
-
-      final result = await service.review('task-auth', 'accept', trigger: 'user');
-
-      expect(result, const TypeMatcher<ReviewActionFailed>());
-      expect((await tasks.get('task-auth'))!.status, TaskStatus.review);
-      // Worktree preserved on failure.
-      expect(worktreeManager.cleanedTaskIds, isEmpty);
-      final artifacts = await tasks.listArtifacts('task-auth');
-      expect(artifacts.any((a) => a.kind == ArtifactKind.data && a.name == 'Push Error'), isTrue);
-    });
-
-    test('push rejected → task stays in review, error artifact stored', () async {
-      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
-
-      final fixture = await _putProjectTaskInReview(tasks, 'task-reject');
-
-      final projectService = _projectService(
-        project: _makeProject(id: 'my-app', localPath: fixture.projectDir),
-      );
-      final pushService = FakeRemotePushService(result: const PushRejected('non-fast-forward update rejected'));
-      final service = TaskReviewService(
-        tasks: tasks,
-        remotePushService: pushService,
-        projectService: projectService,
-        dataDir: tempDir.path,
-      );
-
-      final result = await service.review('task-reject', 'accept', trigger: 'user');
-
-      expect(result, const TypeMatcher<ReviewActionFailed>());
-      expect((await tasks.get('task-reject'))!.status, TaskStatus.review);
-    });
-
-    test('project-backed reject cleans up using the project clone context', () async {
-      final fixture = await _putProjectTaskInReview(tasks, 'task-reject-cleanup');
-
-      final worktreeManager = RecordingWorktreeManager();
-      final service = TaskReviewService(
-        tasks: tasks,
-
-        projectService: _projectService(
-          project: _makeProject(id: 'my-app', localPath: fixture.projectDir),
-        ),
-        worktreeManager: worktreeManager,
-      );
-
-      final result = await service.review('task-reject-cleanup', 'reject', trigger: 'user');
-
-      expect(result, const TypeMatcher<ReviewSuccess>());
-      expect((await tasks.get('task-reject-cleanup'))!.status, TaskStatus.rejected);
-      expect(worktreeManager.cleanedTaskIds, contains('task-reject-cleanup'));
-      expect(worktreeManager.forceDeleteBranches, [false]);
-      expect(worktreeManager.cleanedProjectIds, contains('my-app'));
-    });
-
-    test('_local task accept → existing merge flow (regression)', () async {
-      await tasks.create(
-        id: 'task-local',
-        title: 'Local task',
-        description: 'Fix locally.',
-        configJson: const {'needsWorktree': true},
-        autoStart: true,
-        now: DateTime.parse('2026-03-13T10:00:00Z'),
-      );
-      await tasks.updateFields('task-local', projectId: '_local');
-      await tasks.transition('task-local', TaskStatus.running, now: DateTime.parse('2026-03-13T10:05:00Z'));
-      await tasks.transition('task-local', TaskStatus.review, now: DateTime.parse('2026-03-13T10:10:00Z'));
-      await tasks.updateFields(
-        'task-local',
-        worktreeJson: const {
-          'path': '/tmp/worktree-local',
-          'branch': 'dartclaw/task-task-local',
-          'createdAt': '2026-03-13T10:00:00.000Z',
-        },
-      );
-
-      final mergeExecutor = RecordingMergeExecutor(
-        result: const MergeSuccess(commitSha: 'abc123', commitMessage: 'task(task-local): Local task'),
-      );
-      final worktreeManager = RecordingWorktreeManager();
-      final service = TaskReviewService(tasks: tasks, mergeExecutor: mergeExecutor, worktreeManager: worktreeManager);
-
-      final result = await service.review('task-local', 'accept', trigger: 'user');
-
-      expect(result, const TypeMatcher<ReviewSuccess>());
-      expect(mergeExecutor.callCount, 1);
-      expect(worktreeManager.cleanedTaskIds, contains('task-local'));
-    });
-
-    test('task without worktreeJson → no push, no merge', () async {
-      await tasks.create(
-        id: 'task-no-wt',
-        title: 'Task without worktree',
-        description: 'Research something.',
-        autoStart: true,
-        now: DateTime.parse('2026-03-13T10:00:00Z'),
-      );
-      await tasks.updateFields('task-no-wt', projectId: 'my-app');
-      await tasks.transition('task-no-wt', TaskStatus.running, now: DateTime.parse('2026-03-13T10:05:00Z'));
-      await tasks.transition('task-no-wt', TaskStatus.review, now: DateTime.parse('2026-03-13T10:10:00Z'));
-
-      final pushService = FakeRemotePushService(result: const PushSuccess());
-      final service = TaskReviewService(
-        tasks: tasks,
-
-        remotePushService: pushService,
-        projectService: _projectService(project: _makeProject(id: 'my-app')),
-      );
-
-      final result = await service.review('task-no-wt', 'accept', trigger: 'user');
-
-      expect(result, const TypeMatcher<ReviewSuccess>());
-      expect(pushService.callCount, 0);
-    });
-
-    test('push infrastructure unavailable → ReviewActionFailed', () async {
-      await _putProjectTaskInReview(tasks, 'task-no-push');
-
-      final service = TaskReviewService(
-        tasks: tasks,
-
-        // No remotePushService or projectService
-      );
-
-      final result = await service.review('task-no-push', 'accept', trigger: 'user');
-
-      expect(result, const TypeMatcher<ReviewActionFailed>());
-      expect((result as ReviewActionFailed).message, contains('not available'));
-      expect((await tasks.get('task-no-push'))!.status, TaskStatus.review);
     });
   });
 }
@@ -1174,57 +1204,4 @@ class _ThrowingMergeExecutor extends MergeExecutor {
   }) async {
     throw error;
   }
-}
-
-// ── Project-backed test helpers ──────────────────────────────────────────────
-
-Project _makeProject({
-  required String id,
-  PrConfig pr = const PrConfig.defaults(),
-  String localPath = '/data/projects/my-app',
-}) => Project(
-  id: id,
-  name: 'My App',
-  remoteUrl: 'git@github.com:u/my-app.git',
-  localPath: localPath,
-  defaultBranch: 'main',
-  status: ProjectStatus.ready,
-  createdAt: DateTime.now(),
-  pr: pr,
-);
-
-/// Creates a project-backed task in review state whose worktree is a real
-/// linked worktree of a real project, with one commit on the task branch and an
-/// `origin/main` that the branch is ahead of.
-Future<HostWorktreeTamperFixture> _putProjectTaskInReview(TaskService tasks, String id) async {
-  final fixture = await HostWorktreeTamperFixture.create(branch: 'dartclaw/task-$id', worktreeName: id);
-  addTearDown(fixture.dispose);
-  await HostWorktreeTamperFixture.git(fixture.projectDir, ['update-ref', 'refs/remotes/origin/main', 'main']);
-  fixture.write('work.txt');
-  await HostWorktreeTamperFixture.git(fixture.worktreePath, ['add', 'work.txt']);
-  await HostWorktreeTamperFixture.git(fixture.worktreePath, ['commit', '-q', '-m', 'task work']);
-  await tasks.create(
-    id: id,
-    title: 'Project task $id',
-    description: 'Do work.',
-    configJson: const {'needsWorktree': true},
-    autoStart: true,
-    now: DateTime.parse('2026-03-13T10:00:00Z'),
-  );
-  await tasks.updateFields(id, projectId: 'my-app');
-  await tasks.transition(id, TaskStatus.running, now: DateTime.parse('2026-03-13T10:05:00Z'));
-  await tasks.transition(id, TaskStatus.review, now: DateTime.parse('2026-03-13T10:10:00Z'));
-  await tasks.updateFields(
-    id,
-    worktreeJson: {'path': fixture.worktreePath, 'branch': fixture.branch, 'createdAt': '2026-03-13T10:00:00.000Z'},
-  );
-  return fixture;
-}
-
-FakeProjectService _projectService({required Project? project}) {
-  return FakeProjectService(
-    projects: project == null ? const [] : [project],
-    includeLocalProjectInGetAll: false,
-    defaultProjectId: project?.id,
-  );
 }

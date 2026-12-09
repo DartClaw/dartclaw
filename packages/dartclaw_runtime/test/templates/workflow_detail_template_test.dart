@@ -17,8 +17,7 @@ void main() {
     groupChannels: <SidebarSession>[],
     activeEntries: <SidebarSession>[],
     archivedEntries: <SidebarSession>[],
-    activeTasks: <SidebarActiveTask>[],
-    activeWorkflows: <SidebarActiveWorkflow>[],
+    waitingCount: 0,
     showChannels: false,
     tasksEnabled: false,
     activeSessionId: null,
@@ -478,11 +477,13 @@ void main() {
             loopInfo: const [],
           );
 
-      test('a gate with revisions left shows a feedback field and Request changes beside Approve and Reject', () {
+      test('a gate with revisions left shows one feedback field, required for Request changes and sent by Reject', () {
         final html = render(gateRun(revision: const WorkflowRevisionState(count: 1, max: 3)));
 
-        expect(html, contains('class="workflow-request-changes"'));
-        expect(html, contains('name="feedback"'));
+        expect(html, contains('class="workflow-gate-feedback"'));
+        expect(html, contains('for="gate-feedback">Feedback</label>'));
+        expect(html, contains('id="gate-feedback" class="form-textarea" name="feedback" rows="3" required'));
+        expect(html, contains('hx-include="#gate-feedback"'));
         expect(html, contains('data-action="submit->dc-workflows#requestChanges"'));
         expect(html, contains('data-run-id="run-001"'));
         expect(html, contains('>Request changes</button>'));
@@ -492,21 +493,24 @@ void main() {
         expect(html, contains('Use Approve, Reject, or Request changes above.'));
       });
 
-      test('a gate at its bound shows the limit note and no control', () {
+      test('a gate at its bound shows the limit note, no Request changes, and an optional reason Reject sends', () {
         final html = render(gateRun(revision: const WorkflowRevisionState(count: 2, max: 2)));
 
-        expect(html, isNot(contains('workflow-request-changes"')));
-        expect(html, isNot(contains('name="feedback"')));
+        expect(html, isNot(contains('>Request changes</button>')));
+        expect(html, contains('for="gate-feedback">Reason for rejecting (optional)</label>'));
+        expect(html, contains('id="gate-feedback" class="form-textarea" name="feedback" rows="3"></textarea>'));
+        expect(html, contains('hx-include="#gate-feedback"'));
         expect(html, contains('Revision limit reached (2 of 2)'));
         expect(html, contains('Approve'));
         expect(html, contains('Reject'));
         expect(html, contains('Use Approve or Reject above.'));
       });
 
-      test('a gate that names no revise step shows neither the control nor a note', () {
+      test('a gate that names no revise step shows the optional reject reason, no Request changes and no note', () {
         final html = render(gateRun(revision: null));
 
-        expect(html, isNot(contains('workflow-request-changes"')));
+        expect(html, isNot(contains('>Request changes</button>')));
+        expect(html, contains('Reason for rejecting (optional)'));
         expect(html, isNot(contains('Revision ')));
         expect(html, contains('Approve'));
       });
@@ -514,7 +518,7 @@ void main() {
       test('a run in a revision round offers none and its gate card reads Changes requested, never unknown', () {
         final html = render(gateRun(revision: null, status: 'running'), approvalStatus: 'changes_requested');
 
-        expect(html, isNot(contains('workflow-request-changes"')));
+        expect(html, isNot(contains('workflow-gate-feedback"')));
         expect(html, contains('Changes requested'));
         expect(html, isNot(contains('Unknown status')));
         expect(html, isNot(contains('Unknown approval status')));

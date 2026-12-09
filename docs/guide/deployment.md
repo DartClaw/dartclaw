@@ -7,8 +7,7 @@ macOS and Linux; on native Windows, run `dartclaw serve` in a terminal or under 
 
 ```bash
 # 1. Install DartClaw
-brew tap DartClaw/dartclaw
-brew install dartclaw
+brew install DartClaw/dartclaw/dartclaw
 dartclaw --version
 
 # 2. Verify provider CLIs separately
@@ -52,7 +51,7 @@ dartclaw init --launch=service   # Set up and install + start after schema boots
 `dartclaw init` completes with one of two states before any launch handoff:
 
 - `verified`: local checks passed and the selected provider already has a credential DartClaw can resolve – an API key, a subscription credential stored by `dartclaw auth claude` / `dartclaw auth codex`, or the provider CLI's own login. A forced `providers.<id>.auth` that cannot be satisfied is not rescued by the CLI login, exactly as at admission.
-- `configured but unverified`: an empty PostgreSQL schema needs `doctor --fix`, or provider verification was skipped (`--skip-verify`) or still needs login/API-key setup.
+- `configured but unverified`: an empty PostgreSQL schema of a manually provisioned database needs `doctor --fix`, or provider verification was skipped (`--skip-verify`) or still needs login/API-key setup. A database `init` provisioned in the same run is bootstrapped there.
 
 Launch handoff options are `--launch=foreground`, `--launch=background`, `--launch=service`, and `--launch=skip` (default).
 When the PostgreSQL schema is empty, the first three refuse with a `doctor --fix` hint after writing the config.
@@ -89,8 +88,7 @@ directory untouched.
 Use Homebrew for macOS/Linux releases:
 
 ```bash
-brew tap DartClaw/dartclaw
-brew install dartclaw
+brew install DartClaw/dartclaw/dartclaw
 dartclaw --version
 ```
 

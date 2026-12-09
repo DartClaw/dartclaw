@@ -52,7 +52,10 @@ class SetupApply {
   /// Applies [state] to disk. Idempotent on re-runs.
   ///
   /// Returns a list of files created or updated.
-  static Future<List<String>> apply(SetupState state) async {
+  ///
+  /// [databaseCredential] names the stored runtime connection `init` just
+  /// provisioned; it replaces any `database.url` reference.
+  static Future<List<String>> apply(SetupState state, {String? databaseCredential}) async {
     final created = <String>[];
 
     final instanceDir = Directory(state.instanceDir);
@@ -95,8 +98,13 @@ class SetupApply {
       _set(editor, ['gateway', 'auth_mode'], state.gatewayAuthMode);
     }
     _set(editor, ['data_dir'], state.workflowTrack ? '.' : state.instanceDir);
-    if (!configExists && !state.workflowTrack) {
+    if (databaseCredential != null) {
+      _remove(editor, ['database', 'url']);
+      _set(editor, ['database', 'credential'], databaseCredential);
+    } else if (!configExists && !state.workflowTrack) {
       _set(editor, ['database', 'url'], r'${DARTCLAW_DATABASE_URL}');
+    }
+    if (!configExists && !state.workflowTrack) {
       _set(editor, ['search', 'backend'], 'lexical');
     }
     _set(editor, ['agent', 'provider'], state.provider);

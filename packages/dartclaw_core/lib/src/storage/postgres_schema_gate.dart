@@ -1,6 +1,14 @@
+import 'dart:convert';
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
+import '../task/review_feedback.dart';
+import 'review_feedback_repository.dart';
 import 'schema_identity.dart';
+
+/// One object group the 0.29 shape adds to the released 0.28.x shape: a task-store table with its indexes, plus an
+/// optional data step that runs after the DDL inside the transition's transaction.
+typedef _SchemaAddition = ({String table, Future<void> Function(DatabaseBackend tx)? data});
 
 /// Classifies and prepares the current PostgreSQL schema.
 abstract final class PostgresSchemaGate {
@@ -11,7 +19,15 @@ abstract final class PostgresSchemaGate {
     )
   ''';
   static const _markerRowSql = 'INSERT INTO dartclaw_schema (id, epoch) VALUES (1, 1)';
-  static const _missingOriginColumn = 'missing column workflow_runs.origin_json';
+  // A story adding a 0.29 table appends it here and to `schema_identity.dart`; the transition admits exactly the
+  // union of these additions.
+  static const List<_SchemaAddition> _transitionAdditions = [
+    (table: 'review_feedback', data: _backfillPushBacks),
+    (table: 'prompt_job_runs', data: null),
+    (table: 'improvement_proposals', data: null),
+    (table: 'improvement_held_patterns', data: null),
+    (table: 'improvement_signal_reads', data: null),
+  ];
   static final _memoryTable = SchemaTable('memory_chunks', [
     ...SchemaIdentity.search.tables.firstWhere((table) => table.name == 'memory_chunks').columns,
     const SchemaColumn('content_tsv', 'TSVECTOR', notNull: true),
@@ -117,9 +133,10 @@ abstract final class PostgresSchemaGate {
 
   /// Creates an empty schema, validates an exact current schema, or applies the one admitted transition.
   ///
-  /// The transition adds `workflow_runs.origin_json` to the exact released 0.27 shape (epoch 1 marker, that column
-  /// the only difference) inside one transaction that re-validates the full identity before committing. Every other
-  /// shape refuses without mutation.
+  /// The transition takes the exact released 0.28.x shape (epoch 1 marker, the 0.29 tables and their indexes the only
+  /// differences), creates those objects, backfills one `push_back` feedback row per task `pushBack` event, and
+  /// re-validates the full identity before committing, all in one transaction. Every other shape refuses without
+  /// mutation.
   static Future<void> prepare(DatabaseBackend backend, {required String databaseIdentity}) async {
     final found = await _relations(backend);
     if (found.isEmpty) {
@@ -127,44 +144,103 @@ abstract final class PostgresSchemaGate {
       return;
     }
 
-    await _validate(backend, found, databaseIdentity, admitLegacyOrigin: true);
+    await _validate(backend, found, databaseIdentity, admitTransition: true);
   }
 
   /// Validates an exact current schema without bootstrapping an empty namespace or applying the transition.
   static Future<void> validateCurrent(DatabaseBackend backend, {required String databaseIdentity}) async {
-    await _validate(backend, await _relations(backend), databaseIdentity, admitLegacyOrigin: false);
+    await _validate(backend, await _relations(backend), databaseIdentity, admitTransition: false);
   }
 
   static Future<void> _validate(
     DatabaseBackend backend,
     Set<String> found,
     String databaseIdentity, {
-    required bool admitLegacyOrigin,
+    required bool admitTransition,
   }) async {
     final differences = await _differences(backend, found);
     final epoch = await _epoch(backend, found);
     if (epoch.isCurrent && differences.isEmpty) return;
-    final legacyOrigin = epoch.isCurrent && differences.length == 1 && differences.single == _missingOriginColumn;
-    if (legacyOrigin && admitLegacyOrigin) {
-      await _addOriginColumn(backend, databaseIdentity);
+    final released = epoch.isCurrent && _sameSet(differences, _transitionRepairs());
+    if (released && admitTransition) {
+      await _applyTransition(backend, databaseIdentity);
       return;
     }
     throw SchemaIncompatibleException(
       storeName: databaseIdentity,
       foundEpoch: epoch.found,
       differences: [...differences, ...epoch.differences],
-      action: legacyOrigin
+      action: released
           ? 'Start `dartclaw serve` against $databaseIdentity to apply the one supported schema transition from '
-                'the released 0.27 shape.'
+                'the released 0.28.x shape.'
           : 'Back up $databaseIdentity, then reset/recreate it for this release or restore a compatible database.',
     );
   }
 
-  static Future<void> _addOriginColumn(DatabaseBackend backend, String databaseIdentity) {
+  /// The gate differences the released 0.28.x shape reports: each added table, then each of its indexes.
+  static List<String> _transitionRepairs() => [
+    for (final addition in _transitionAdditions) 'missing table ${addition.table}',
+    for (final addition in _transitionAdditions)
+      for (final index in _additionIndexes(addition)) 'missing or mismatched index ${index.name}',
+  ];
+
+  static Iterable<SchemaIndex> _additionIndexes(_SchemaAddition addition) =>
+      SchemaIdentity.tasks.indexes.where((index) => index.table == addition.table);
+
+  static Future<void> _applyTransition(DatabaseBackend backend, String databaseIdentity) {
     return backend.transaction((tx) async {
-      await tx.execute('ALTER TABLE workflow_runs ADD COLUMN origin_json TEXT');
-      await _validate(tx, await _relations(tx), databaseIdentity, admitLegacyOrigin: false);
+      for (final addition in _transitionAdditions) {
+        final indexes = _additionIndexes(addition).map((index) => index.name).toSet();
+        for (final sql in SchemaIdentity.tasks.bootstrapStatements) {
+          final index = RegExp(r'^CREATE (?:UNIQUE )?INDEX (\w+)\s').firstMatch(sql)?.group(1);
+          if (sql.startsWith('CREATE TABLE ${addition.table} ') || indexes.contains(index)) {
+            await tx.execute(sql);
+          }
+        }
+      }
+      for (final addition in _transitionAdditions) {
+        await addition.data?.call(tx);
+      }
+      await _validate(tx, await _relations(tx), databaseIdentity, admitTransition: false);
     });
+  }
+
+  /// Records every task push-back the 0.28.x store kept as a `push_back` feedback row.
+  ///
+  /// Details and times are decoded here rather than in SQL: details that are not a JSON object with a string
+  /// `comment` give empty text instead of failing the transition, and the offset-less local event time becomes UTC.
+  /// Row ids derive from event ids, so the backfill is deterministic.
+  static Future<void> _backfillPushBacks(DatabaseBackend tx) async {
+    final events = await tx.query('''
+      SELECT e.id, e.task_id, e.timestamp, e.details, t.project_id, t.workflow_run_id
+      FROM task_events e LEFT JOIN tasks t ON t.id = e.task_id
+      WHERE e.kind = 'pushBack'
+      ORDER BY e.timestamp, e.id
+    ''');
+    final feedback = ReviewFeedbackRepository(tx);
+    for (final event in events) {
+      await feedback.append(
+        ReviewFeedback(
+          id: 'push-back-${event['id']}',
+          taskId: event['task_id'] as String,
+          runId: event['workflow_run_id'] as String?,
+          projectId: event['project_id'] as String?,
+          resolution: ReviewFeedbackResolution.pushBack,
+          text: _pushBackComment(event['details'] as String),
+          resolver: const ReviewResolver(kind: ReviewResolverKind.unknown, surface: 'unknown'),
+          createdAt: DateTime.parse(event['timestamp'] as String),
+        ),
+      );
+    }
+  }
+
+  static String _pushBackComment(String details) {
+    try {
+      if (jsonDecode(details) case {'comment': final String comment}) return comment;
+    } on FormatException {
+      // Unparseable details keep the push-back, with empty text.
+    }
+    return '';
   }
 
   static Future<Set<String>> _relations(DatabaseBackend backend) async {
@@ -446,6 +522,9 @@ List<String> _indexColumns(String definition) {
       .map((column) => column.trim().replaceAll('"', ''))
       .toList(growable: false);
 }
+
+bool _sameSet(List<String> left, List<String> right) =>
+    left.length == right.length && left.toSet().containsAll(right) && right.toSet().containsAll(left);
 
 bool _sameList(List<String> left, List<String> right) {
   if (left.length != right.length) return false;

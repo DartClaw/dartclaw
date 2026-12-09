@@ -7,10 +7,13 @@ import 'dart:isolate';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/mcp/mcp_server.dart' show McpCaller, McpCallerIdentity;
+import 'package:dartclaw_runtime/src/runtime/improvement_wiring.dart';
+import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_workflow/testing.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowDefinition, WorkflowGitStrategy, WorkflowStep, WorkflowTaskType, WorkflowVariable, WorkflowRunOrigin;
+    show WorkflowDefinition, WorkflowGitStrategy, WorkflowStep, WorkflowTaskType, WorkflowVariable;
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
@@ -340,7 +343,7 @@ void main() {
     final run = await runtime.workflowService.start(definition, {
       'PROJECT': '_local',
       'BRANCH': 'feature/unpublished',
-    }, origin: const WorkflowRunOrigin(surface: 'cli'));
+    }, origin: const RunOrigin(surface: 'cli'));
     for (var i = 0; i < 200; i++) {
       final current = await runtime.workflowService.get(run.id);
       if (current?.status != WorkflowRunStatus.running) break;
@@ -665,6 +668,8 @@ steps:
         'review_list',
         'task_bind',
         'task_unbind',
+        'feedback_list',
+        'improvement_signals',
         ..._orchestrationAndContentTools,
         'context_research',
         'web_fetch',
@@ -694,6 +699,8 @@ steps:
           'memory_read',
           'task_list',
           'review_list',
+          'feedback_list',
+          'improvement_signals',
           'kg_query',
           'kg_timeline',
           'kg_contradictions',
@@ -742,6 +749,56 @@ steps:
       );
     }, tags: ['slow']);
   }
+
+  test('the PostgreSQL composition wires the improvement intake and a file-store composition has none', () async {
+    final hosted = StorageWiring(
+      config: DartclawConfig(server: ServerConfig(dataDir: p.join(tempDir.path, 'hosted'))),
+      eventBus: EventBus(),
+      personalMemoryEnabled: false,
+      serving: true,
+      taskBackendFactory: (_) async => openPreparedTaskBackend(),
+      taskBackendIsPrepared: true,
+      exitFn: _unexpectedExit,
+    );
+    final standalone = StorageWiring(
+      config: DartclawConfig(server: ServerConfig(dataDir: p.join(tempDir.path, 'standalone'))),
+      eventBus: EventBus(),
+      personalMemoryEnabled: false,
+      exitFn: _unexpectedExit,
+    );
+    try {
+      await hosted.wire();
+      await standalone.wire();
+      final wired = ImprovementWiring.of(hosted);
+      expect([wired.intake, wired.signals, wired.proposals], everyElement(isNotNull));
+      // Every composition step reaching for the pieces gets the one instance.
+      expect(ImprovementWiring.of(hosted), same(wired));
+      final none = ImprovementWiring.of(standalone);
+      expect([none.intake, none.signals, none.proposals], everyElement(isNull));
+    } finally {
+      await hosted.dispose();
+      await standalone.dispose();
+    }
+
+    // The composed tool reaches the store: a caller with no workflow step is refused for that, not for the store.
+    final result = await buildRuntime(_schedulingConfig(tempDir));
+    addTearDown(() => _disposeRuntime(result, logService));
+    final refusal = await result.server!.mcpHandler
+        .forCaller(
+          McpCaller(
+            identity: () => const McpCallerIdentity(authorityId: 'system', sessionId: 'chat'),
+          ),
+        )
+        .handleRequest(
+          jsonEncode({
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': {'name': 'improvement_signals', 'arguments': <String, Object?>{}},
+          }),
+        );
+    expect(refusal, contains('not_a_workflow_step'));
+  }, tags: ['slow']);
 
   test('a chat turn and a cron turn reach one MCP endpoint that serves workflow_run with no caller', () async {
     final harnessConfigs = <HarnessFactoryConfig>[];

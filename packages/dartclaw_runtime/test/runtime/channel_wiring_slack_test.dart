@@ -5,7 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show HealthService, TaskService;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show HealthService, TaskService, channelReviewResolver;
 import 'package:dartclaw_runtime/src/task/workflow_run_control.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
@@ -350,7 +350,17 @@ channels:
         expect((await repository.getById('run-1'))!.status, WorkflowRunStatus.awaitingApproval);
 
         wired.channels.bindRunApprovals(
-          WorkflowRunControl(workflows: workflows, isAdmin: (_) => true, auditLogger: audit).handleApproval,
+          WorkflowRunControl(
+            workflows: workflows,
+            isAdmin: (_) => true,
+            channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
+              channelType: channelType,
+              senderId: senderId,
+              displayName: displayName,
+              adminSenders: const [],
+            ),
+            auditLogger: audit,
+          ).handleApproval,
         );
         await wired.channels.slackChannel!.dispatch.dispatch(click(interaction));
         await pumpEventQueue(times: 50);
@@ -382,7 +392,17 @@ channels:
 
         expect(await wired.channels.runApprovalHandler(request), isA<ChannelRunApprovalFailed>());
         wired.channels.bindRunApprovals(
-          WorkflowRunControl(workflows: workflows, isAdmin: (_) => true, auditLogger: audit).handleApproval,
+          WorkflowRunControl(
+            workflows: workflows,
+            isAdmin: (_) => true,
+            channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
+              channelType: channelType,
+              senderId: senderId,
+              displayName: displayName,
+              adminSenders: const [],
+            ),
+            auditLogger: audit,
+          ).handleApproval,
         );
         final result = await wired.channels.runApprovalHandler(request);
 

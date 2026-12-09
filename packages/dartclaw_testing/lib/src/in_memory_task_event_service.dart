@@ -1,9 +1,12 @@
+import 'dart:convert';
+
 import 'package:dartclaw_core/dartclaw_core.dart';
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+
+import 'unused_database_backend.dart';
 
 /// In-memory task-event service for tests that do not exercise SQL.
 final class InMemoryTaskEventService extends TaskEventService {
-  new() : super(_UnusedDatabaseBackend());
+  new() : super(const UnusedDatabaseBackend('task event service'));
 
   final List<TaskEvent> _events = [];
   var _closed = false;
@@ -28,27 +31,34 @@ final class InMemoryTaskEventService extends TaskEventService {
   Future<int> countForTask(String taskId, {TaskEventKind? kind}) async =>
       (await listForTask(taskId, kind: kind)).length;
 
+  @override
+  Future<Map<String, DateTime>> firstRunningTimes(Iterable<String> taskIds) async {
+    _ensureOpen();
+    final ids = taskIds.toSet();
+    final earliest = <String, DateTime>{};
+    for (final event in _events) {
+      if (event.kind != TaskEventKind.statusChanged || !ids.contains(event.taskId)) continue;
+      if (event.details['newStatus'] != 'running') continue;
+      final current = earliest[event.taskId];
+      if (current == null || event.timestamp.isBefore(current)) earliest[event.taskId] = event.timestamp;
+    }
+    return earliest;
+  }
+
+  @override
+  Future<List<TaskEvent>> listByKind(TaskEventKind kind, {String? detailsContaining}) async {
+    _ensureOpen();
+    return _events
+        .where(
+          (event) =>
+              event.kind == kind &&
+              (detailsContaining == null || jsonEncode(event.details).contains(detailsContaining)),
+        )
+        .toList()
+      ..sort((left, right) => left.timestamp.compareTo(right.timestamp));
+  }
+
   void _ensureOpen() {
     if (_closed) throw StateError('Task event service is closed');
   }
-}
-
-final class _UnusedDatabaseBackend implements DatabaseBackend {
-  @override
-  Future<void> close() async {}
-
-  @override
-  Future<int> execute(String sql, [List<Object?> parameters = const []]) =>
-      throw UnsupportedError('The in-memory task event service does not use SQL');
-
-  @override
-  Future<DatabaseStatement> prepare(String sql) =>
-      throw UnsupportedError('The in-memory task event service does not use SQL');
-
-  @override
-  Future<List<Map<String, Object?>>> query(String sql, [List<Object?> parameters = const []]) =>
-      throw UnsupportedError('The in-memory task event service does not use SQL');
-
-  @override
-  Future<T> transaction<T>(Future<T> Function(DatabaseBackend tx) body) => body(this);
 }

@@ -43,6 +43,7 @@ export 'outbound/outbound_mcp_tool_adapter.dart'
     show OutboundMcpCallerProvider, OutboundMcpToolAdapter, outboundMcpToolName;
 export 'outbound/outbound_mcp_transport.dart' show OutboundMcpTransport, OutboundMcpTransportFactory;
 export 'attach_media_tool.dart' show AttachMediaTool;
+export 'review_feedback_tool.dart' show FeedbackListTool;
 export 'schedule_tools.dart' show ScheduleListTool, ScheduleUpsertTool;
 export 'search_provider.dart' show SearchProvider, WebSearchResult;
 export 'sessions_send_tool.dart' show SessionsSendTool;
@@ -56,3 +57,4 @@ export 'wiki_write_tool.dart' show WikiWriteTool, wikiWritePrincipal;
 export 'workflow_run_control_tools.dart'
     show WorkflowCancelTool, WorkflowRequestChangesTool, WorkflowResumeTool, WorkflowStatusTool;
 export 'workflow_tools.dart' show WorkflowListTool, WorkflowRunTool;
+export 'improvement_signals_tool.dart' show ImprovementSignalsTool;

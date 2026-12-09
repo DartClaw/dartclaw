@@ -1,12 +1,12 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
-/// Test decorator that fails one transaction-bound execute call, or with [failQueryAfterExecute]
-/// the first transaction-bound query that follows an execute.
+/// Test decorator that fails one transaction-bound execute call, or with [failQueryAfterExecutes]
+/// the first transaction-bound query once that many executes have run.
 final class FailingDatabaseBackend implements DatabaseBackend {
-  new(this._delegate, {required int failAt, this.failQueryAfterExecute = false}) : _failAt = failAt;
+  new(this._delegate, {required int failAt, this.failQueryAfterExecutes}) : _failAt = failAt;
 
   final DatabaseBackend _delegate;
-  final bool failQueryAfterExecute;
+  final int? failQueryAfterExecutes;
   int? _failAt;
   var _executeCount = 0;
 
@@ -59,7 +59,8 @@ final class _FailingTransaction implements DatabaseBackend {
 
   @override
   Future<List<Map<String, Object?>>> query(String sql, [List<Object?> parameters = const []]) {
-    if (_owner.failQueryAfterExecute && _owner._failAt != null && _owner._executeCount > 0) {
+    final after = _owner.failQueryAfterExecutes;
+    if (after != null && _owner._failAt != null && _owner._executeCount >= after) {
       return Future<List<Map<String, Object?>>>.error(StateError('injected query failure after execute'));
     }
     return _delegate.query(sql, parameters);

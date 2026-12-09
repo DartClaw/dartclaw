@@ -19,6 +19,22 @@ void main() {
     });
   });
 
+  group('formatCompactCount', () {
+    test('keeps units, then one decimal of K and M', () {
+      expect(formatCompactCount(999), '999');
+      expect(formatCompactCount(1500), '1.5K');
+      expect(formatCompactCount(210000), '210.0K');
+      expect(formatCompactCount(2354000), '2.4M');
+    });
+  });
+
+  group('formatDayMonthYear', () {
+    test('reads d MMM yyyy in local time, with the year optional', () {
+      expect(formatDayMonthYear(DateTime(2026, 11, 7, 23, 30)), '7 Nov 2026');
+      expect(formatDayMonthYear(DateTime(2026, 10, 21), withYear: false), '21 Oct');
+    });
+  });
+
   group('formatRelativeTime', () {
     test('stays relative through 30 elapsed days', () {
       expect(formatRelativeTime(DateTime.now()), 'just now');

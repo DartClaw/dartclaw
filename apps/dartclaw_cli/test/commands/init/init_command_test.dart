@@ -1,7 +1,10 @@
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
+import 'package:dartclaw_core/dartclaw_core.dart'
+    show NamedCredentialStore, PostgresProvisioning, postgresAdminUrlEnvVar;
 import 'package:dartclaw_cli/src/commands/init/init_command.dart';
+import 'package:dartclaw_cli/src/commands/init/local_postgres_service.dart';
 import 'package:dartclaw_cli/src/commands/init/setup_checks.dart';
 import 'package:dartclaw_cli/src/commands/init/setup_state.dart';
 import 'package:dartclaw_cli/src/commands/service/service_backend.dart';
@@ -15,6 +18,17 @@ Future<List<DiagnosticRow>> _databaseReady(
   required bool bootstrap,
   required Map<String, String> environment,
 }) async => const [];
+
+/// The manual path: a database URL is already exported, so `init` must not
+/// provision. Tests on the provisioning path pass their own environment.
+const _manualDatabaseEnvironment = {'DARTCLAW_DATABASE_URL': 'postgresql://dartclaw@127.0.0.1/dartclaw'};
+
+Future<PostgresProvisioning> _failIfProvisioned({
+  String? adminUrl,
+  String? storedRuntimeDsn,
+  bool resetPassword = false,
+  required Map<String, String> environment,
+}) async => fail('init provisioned PostgreSQL on the manual path');
 
 class _SetupPromptLogger extends Logger {
   final prompts = <String?>[];
@@ -94,10 +108,12 @@ InitCommand _nonInteractiveCmd({
   DartclawConfig? Function(String? configPath)? loadConfig,
 }) {
   return InitCommand(
+    environment: _manualDatabaseEnvironment,
+    provisionDatabase: _failIfProvisioned,
     workflowOnly: workflowOnly,
     hasTerminal: () => false,
     setupChecks: setupChecks ?? _passingChecks(),
-    applySetup: (state) async {
+    applySetup: (state, {databaseCredential}) async {
       captureInto?.add(state);
       return [state.configPath];
     },
@@ -115,6 +131,7 @@ class _RecordingChecks extends SetupChecks {
   final List<bool> preflightWorkflowTrack = [];
   final List<bool> verifySkipPortCheck = [];
   final List<bool> verifyWorkflowTrack = [];
+  final List<bool> verifyBootstrap = [];
   final List<List<String>> providerCalls = [];
   final List<String> configCalls = [];
 
@@ -149,11 +166,13 @@ class _RecordingChecks extends SetupChecks {
     bool skipNetwork = false,
     bool skipPortCheck = false,
     bool workflowTrack = false,
+    bool bootstrapDatabase = false,
   }) {
     configCalls.add(configPath);
     providerCalls.add(providerIds);
     verifySkipPortCheck.add(skipPortCheck);
     verifyWorkflowTrack.add(workflowTrack);
+    verifyBootstrap.add(bootstrapDatabase);
     return super.verify(
       configPath: configPath,
       providerIds: providerIds,
@@ -162,6 +181,7 @@ class _RecordingChecks extends SetupChecks {
       skipNetwork: skipNetwork,
       skipPortCheck: skipPortCheck,
       workflowTrack: workflowTrack,
+      bootstrapDatabase: bootstrapDatabase,
     );
   }
 }
@@ -350,13 +370,15 @@ void main() {
         final logger = _SetupPromptLogger();
         final states = <SetupState>[];
         final command = InitCommand(
+          environment: _manualDatabaseEnvironment,
+          provisionDatabase: _failIfProvisioned,
           workflowOnly: workflowOnly,
           hasTerminal: () => true,
           logger: logger,
           setupChecks: _passingChecks(),
           loadConfig: (_) => null,
           writeLine: (_) {},
-          applySetup: (state) async {
+          applySetup: (state, {databaseCredential}) async {
             states.add(state);
             return [state.configPath];
           },
@@ -383,12 +405,14 @@ void main() {
         final logger = _SetupPromptLogger();
         final states = <SetupState>[];
         final command = InitCommand(
+          environment: _manualDatabaseEnvironment,
+          provisionDatabase: _failIfProvisioned,
           hasTerminal: () => true,
           logger: logger,
           setupChecks: _passingChecks(),
           loadConfig: (_) => existing == null ? null : DartclawConfig(container: ContainerConfig(enabled: existing)),
           writeLine: (_) {},
-          applySetup: (state) async {
+          applySetup: (state, {databaseCredential}) async {
             states.add(state);
             return [state.configPath];
           },
@@ -406,6 +430,8 @@ void main() {
       final logger = _SetupPromptLogger();
       final states = <SetupState>[];
       final command = InitCommand(
+        environment: _manualDatabaseEnvironment,
+        provisionDatabase: _failIfProvisioned,
         hasTerminal: () => true,
         logger: logger,
         setupChecks: SetupChecks(
@@ -418,7 +444,7 @@ void main() {
         ),
         loadConfig: (_) => null,
         writeLine: (_) {},
-        applySetup: (state) async {
+        applySetup: (state, {databaseCredential}) async {
           states.add(state);
           return [state.configPath];
         },
@@ -440,6 +466,8 @@ void main() {
       Directory.current = tempDir;
       final output = <String>[];
       final cmd = InitCommand(
+        environment: _manualDatabaseEnvironment,
+        provisionDatabase: _failIfProvisioned,
         hasTerminal: () => false,
         setupChecks: _passingChecks(),
         writeLine: output.add,
@@ -654,9 +682,11 @@ void main() {
     test('preflight failure stops before apply', () async {
       var applyCalled = false;
       final cmd = InitCommand(
+        environment: _manualDatabaseEnvironment,
+        provisionDatabase: _failIfProvisioned,
         hasTerminal: () => false,
         setupChecks: _preflightFailureChecks(),
-        applySetup: (_) async {
+        applySetup: (_, {databaseCredential}) async {
           applyCalled = true;
           return [];
         },
@@ -942,4 +972,333 @@ void main() {
       expect(state.containerImage, 'foo');
     });
   });
+
+  group('PostgreSQL provisioning', () {
+    const nonInteractiveArgs = [
+      'init',
+      '--non-interactive',
+      '--provider',
+      'claude',
+      '--auth-claude',
+      'oauth',
+      '--model-claude',
+      'sonnet',
+    ];
+    late Directory instanceDir;
+    late _ProvisionRecorder provisioner;
+    late _RecordingChecks checks;
+    late List<String?> appliedCredentials;
+    late List<String> output;
+    late _FakeLocalPostgres localPostgres;
+
+    setUp(() {
+      localPostgres = _FakeLocalPostgres();
+      instanceDir = Directory.systemTemp.createTempSync('init_provision_test_');
+      provisioner = _ProvisionRecorder();
+      checks = _RecordingChecks();
+      appliedCredentials = [];
+      output = [];
+    });
+
+    tearDown(() {
+      if (instanceDir.existsSync()) instanceDir.deleteSync(recursive: true);
+    });
+
+    InitCommand command({
+      Map<String, String> environment = const {},
+      DartclawConfig? existingConfig,
+      bool terminal = false,
+      Logger? logger,
+      String? Function(String prompt)? readSecret,
+    }) => InitCommand(
+      hasTerminal: () => terminal,
+      logger: logger,
+      setupChecks: checks,
+      environment: environment,
+      provisionDatabase: provisioner.call,
+      readSecret: readSecret,
+      localPostgres: localPostgres,
+      loadConfig: (_) => existingConfig,
+      writeLine: output.add,
+      applySetup: (state, {databaseCredential}) async {
+        appliedCredentials.add(databaseCredential);
+        return [state.configPath];
+      },
+    );
+
+    Future<void> run(InitCommand cmd, [List<String> extra = const []]) => (CommandRunner<void>(
+      'dartclaw',
+      'test',
+    )..addCommand(cmd)).run([...nonInteractiveArgs, '--instance-dir', instanceDir.path, ...extra]);
+
+    String? storedDsn() => NamedCredentialStore.readOnly(
+      credentialsDir: DartclawConfig.credentialsDirFor(instanceDir.path),
+      environment: const {},
+    ).read(provisionedDatabaseCredential)?.secret;
+
+    test('with no database configured, provisions through the local socket and configures the credential', () async {
+      await run(command());
+
+      expect(provisioner.calls.single, (adminUrl: null, storedRuntimeDsn: null, resetPassword: false));
+      expect(storedDsn(), _ProvisionRecorder.generatedDsn);
+      expect(appliedCredentials, [provisionedDatabaseCredential]);
+      expect(checks.verifyBootstrap, [true], reason: 'the empty schema is bootstrapped without doctor --fix');
+      expect(output, contains(contains('created role dartclaw, created database dartclaw, created schema dartclaw')));
+      expect(output.join('\n'), isNot(contains('GeneratedSecretX9')));
+    });
+
+    test('the administrator URL comes from its environment variable and is never stored or printed', () async {
+      const adminUrl = 'postgresql://postgres:AdminSecretX9@127.0.0.1:5432/postgres?sslmode=disable';
+      await run(command(environment: {postgresAdminUrlEnvVar: adminUrl}));
+
+      expect(provisioner.calls.single.adminUrl, adminUrl);
+      expect(storedDsn(), _ProvisionRecorder.generatedDsn);
+      expect(output.join('\n'), isNot(contains('AdminSecretX9')));
+    });
+
+    test('a rerun hands the stored runtime URL back instead of minting a new password', () async {
+      await run(command());
+      await run(command(), ['--provision-database']);
+
+      expect(provisioner.calls.last.storedRuntimeDsn, _ProvisionRecorder.generatedDsn);
+      expect(storedDsn(), _ProvisionRecorder.generatedDsn);
+      expect(output, contains(contains('already in place')));
+    });
+
+    test('--reset-database-password provisions even with a configured reference and stores the new URL', () async {
+      const existing = DartclawConfig(database: DatabaseConfig(credential: provisionedDatabaseCredential));
+      await run(command(existingConfig: existing), ['--reset-database-password']);
+
+      expect(provisioner.calls.single.resetPassword, isTrue);
+      expect(storedDsn(), _ProvisionRecorder.resetDsn);
+      expect(output, contains(contains('reset the password of role dartclaw')));
+    });
+
+    test('an exported DARTCLAW_DATABASE_URL keeps the manual path', () async {
+      await run(command(environment: _manualDatabaseEnvironment));
+
+      expect(provisioner.calls, isEmpty);
+      expect(appliedCredentials, [null]);
+      expect(checks.verifyBootstrap, [false]);
+    });
+
+    test('an existing database reference is left alone unless provisioning is requested', () async {
+      const existing = DartclawConfig(database: DatabaseConfig(credential: 'my-db'));
+      await run(command(existingConfig: existing));
+      expect(provisioner.calls, isEmpty);
+
+      await run(command(existingConfig: existing), ['--provision-database']);
+      expect(provisioner.calls, hasLength(1));
+    });
+
+    test('--no-provision-database never provisions', () async {
+      await run(command(), ['--no-provision-database']);
+
+      expect(provisioner.calls, isEmpty);
+      expect(appliedCredentials, [null]);
+    });
+
+    test('a non-interactive failure names both ways forward and writes nothing', () async {
+      provisioner.failures.add(
+        StorageConnectionException(operation: 'connect administrator', guidance: 'No local PostgreSQL socket.'),
+      );
+
+      await expectLater(
+        run(command()),
+        throwsA(
+          isA<UsageException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('No local PostgreSQL socket'), contains(postgresAdminUrlEnvVar), contains('postgresql.md')),
+          ),
+        ),
+      );
+      expect(appliedCredentials, isEmpty);
+      expect(storedDsn(), isNull);
+      expect(Directory(DartclawConfig.credentialsDirFor(instanceDir.path)).existsSync(), isFalse);
+    });
+
+    test('interactively, a failed local connection asks for an administrator URL through the masked prompt', () async {
+      provisioner.failures.add(
+        StorageConnectionException(operation: 'connect administrator', guidance: 'No local PostgreSQL socket.'),
+      );
+      final prompts = <String>[];
+      final logger = _SetupPromptLogger();
+
+      await (CommandRunner<void>('dartclaw', 'test')..addCommand(
+            command(
+              terminal: true,
+              logger: logger,
+              readSecret: (prompt) {
+                prompts.add(prompt);
+                return 'postgresql://postgres:TypedSecretX9@127.0.0.1:5432/postgres?sslmode=disable';
+              },
+            ),
+          ))
+          .run(['init', '--instance-dir', instanceDir.path]);
+
+      expect(logger.prompts, contains('Create the PostgreSQL database now?'));
+      expect(prompts, hasLength(1));
+      expect(provisioner.calls.map((call) => call.adminUrl), [
+        null,
+        'postgresql://postgres:TypedSecretX9@127.0.0.1:5432/postgres?sslmode=disable',
+      ]);
+      expect(appliedCredentials, [provisionedDatabaseCredential]);
+      expect(output.join('\n'), isNot(contains('TypedSecretX9')));
+    });
+
+    test('interactively, an installed but stopped local server is started once and provisioning retried', () async {
+      localPostgres.command = ['brew', 'services', 'start', 'postgresql@18'];
+      provisioner.failures.add(
+        StorageConnectionException(operation: 'connect administrator', guidance: 'No local PostgreSQL socket.'),
+      );
+      final logger = _SetupPromptLogger();
+
+      await (CommandRunner<void>('dartclaw', 'test')..addCommand(
+            command(terminal: true, logger: logger, readSecret: (_) => fail('must not ask for an administrator URL')),
+          ))
+          .run(['init', '--instance-dir', instanceDir.path]);
+
+      expect(logger.prompts, contains(contains('Start it now with "brew services start postgresql@18"?')));
+      expect(localPostgres.started, [
+        ['brew', 'services', 'start', 'postgresql@18'],
+      ]);
+      expect(provisioner.calls, hasLength(2));
+      expect(appliedCredentials, [provisionedDatabaseCredential]);
+    });
+
+    test('a server that does not come up falls through to the administrator URL prompt', () async {
+      localPostgres
+        ..command = ['brew', 'services', 'start', 'postgresql@18']
+        ..startSucceeds = false;
+      provisioner.failures.add(
+        StorageConnectionException(operation: 'connect administrator', guidance: 'No local PostgreSQL socket.'),
+      );
+      final prompts = <String>[];
+
+      await (CommandRunner<void>('dartclaw', 'test')..addCommand(
+            command(
+              terminal: true,
+              logger: _SetupPromptLogger(),
+              readSecret: (prompt) {
+                prompts.add(prompt);
+                return '';
+              },
+            ),
+          ))
+          .run(['init', '--instance-dir', instanceDir.path]);
+
+      expect(localPostgres.started, hasLength(1));
+      expect(prompts, hasLength(1));
+      expect(appliedCredentials, [null]);
+    });
+
+    test('non-interactively, a stopped local server is named with its start command, never started', () async {
+      localPostgres.command = ['brew', 'services', 'start', 'postgresql@18'];
+      provisioner.failures.add(
+        StorageConnectionException(operation: 'connect administrator', guidance: 'No local PostgreSQL socket.'),
+      );
+
+      await expectLater(
+        run(command()),
+        throwsA(
+          isA<UsageException>().having(
+            (e) => e.message,
+            'message',
+            contains('installed but not running; start it with "brew services start postgresql@18"'),
+          ),
+        ),
+      );
+      expect(localPostgres.started, isEmpty);
+    });
+
+    test('interactively, a malformed administrator URL is asked for again', () async {
+      provisioner.failures
+        ..add(StorageConnectionException(operation: 'connect administrator', guidance: 'No local socket.'))
+        ..add(StorageConnectionException(operation: 'connect', guidance: 'Use a postgres or postgresql URI.'));
+      final answers = ['not a url', 'postgresql://postgres:x@127.0.0.1/postgres?sslmode=disable'];
+
+      await (CommandRunner<void>('dartclaw', 'test')
+            ..addCommand(command(terminal: true, logger: _SetupPromptLogger(), readSecret: (_) => answers.removeAt(0))))
+          .run(['init', '--instance-dir', instanceDir.path]);
+
+      expect(provisioner.calls, hasLength(3));
+      expect(appliedCredentials, [provisionedDatabaseCredential]);
+    });
+
+    test('interactively, an empty administrator URL falls back to the manual path', () async {
+      provisioner.failures.add(
+        StorageConnectionException(operation: 'connect administrator', guidance: 'No local PostgreSQL socket.'),
+      );
+
+      await (CommandRunner<void>('dartclaw', 'test')
+            ..addCommand(command(terminal: true, logger: _SetupPromptLogger(), readSecret: (_) => '')))
+          .run(['init', '--instance-dir', instanceDir.path]);
+
+      expect(appliedCredentials, [null]);
+      expect(output, contains(contains('Database provisioning skipped')));
+    });
+
+    test('interactively, a refusal about existing objects is not retried with another administrator', () async {
+      provisioner.failures.add(
+        StorageConnectionException(operation: 'provision', guidance: 'Role "dartclaw" already exists.'),
+      );
+
+      await expectLater(
+        (CommandRunner<void>('dartclaw', 'test')..addCommand(
+              command(terminal: true, logger: _SetupPromptLogger(), readSecret: (_) => fail('must not prompt')),
+            ))
+            .run(['init', '--instance-dir', instanceDir.path]),
+        throwsA(isA<UsageException>().having((e) => e.message, 'message', contains('already exists'))),
+      );
+    });
+  });
+}
+
+class _ProvisionRecorder {
+  static const generatedDsn = 'postgresql://dartclaw:GeneratedSecretX9@127.0.0.1:5432/dartclaw?sslmode=disable';
+
+  static const resetDsn = 'postgresql://dartclaw:ResetSecretX9@127.0.0.1:5432/dartclaw?sslmode=disable';
+
+  final calls = <({String? adminUrl, String? storedRuntimeDsn, bool resetPassword})>[];
+  final failures = <StorageException>[];
+
+  Future<PostgresProvisioning> call({
+    String? adminUrl,
+    String? storedRuntimeDsn,
+    bool resetPassword = false,
+    required Map<String, String> environment,
+  }) async {
+    calls.add((adminUrl: adminUrl, storedRuntimeDsn: storedRuntimeDsn, resetPassword: resetPassword));
+    if (failures.isNotEmpty) throw failures.removeAt(0);
+    if (resetPassword) {
+      return const PostgresProvisioning(
+        runtimeDsn: resetDsn,
+        databaseIdentity: '127.0.0.1:5432/dartclaw',
+        changes: ['reset the password of role dartclaw'],
+      );
+    }
+    return PostgresProvisioning(
+      runtimeDsn: storedRuntimeDsn ?? generatedDsn,
+      databaseIdentity: '127.0.0.1:5432/dartclaw',
+      changes: storedRuntimeDsn == null
+          ? const ['created role dartclaw', 'created database dartclaw', 'created schema dartclaw']
+          : const [],
+    );
+  }
+}
+
+class _FakeLocalPostgres implements LocalPostgresService {
+  List<String>? command;
+  bool startSucceeds = true;
+  final started = <List<String>>[];
+
+  @override
+  Future<List<String>?> startCommand() async => command;
+
+  @override
+  Future<bool> start(List<String> command) async {
+    started.add(command);
+    return startSucceeds;
+  }
 }

@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../concurrency/session_lock_manager.dart' show SessionLockNow, SessionLockTimerFactory;
 import '../mcp/harness_mcp_bearers.dart';
+import '../mcp/step_tools_caller_policy.dart';
 import '../mcp/mcp_server.dart'
     show McpCaller, McpCallerContext, McpCallerIdentity, McpCallerPolicy, mcpStewardPrincipal;
 import 'model_catalogue_discovery.dart';
@@ -256,14 +257,15 @@ class HarnessWiring {
   /// resolves the turn through [bind], called once the harness has been created.
   /// [logicalAgentId] is the agent the harness is leased for; null for the owner's primary harness and for a worker
   /// that serves no logical agent. A logical agent's caller carries [_HostAgentToolPolicy], so `/mcp` neither lists
-  /// nor runs a DartClaw tool its policy refuses.
-  ({String bearer, void Function(AgentHarness harness) bind}) _mintMcpBearer({String? logicalAgentId}) {
+  /// nor runs a DartClaw tool its policy refuses. A step worker's [tools] narrow it by a [StepToolsCallerPolicy].
+  ({String bearer, void Function(AgentHarness) bind}) _mintMcpBearer({String? logicalAgentId, List<String>? tools}) {
     AgentHarness? owner;
+    final agentPolicy = logicalAgentId == null ? null : _HostAgentToolPolicy(logicalAgentId, this);
     final bearer = mcpBearers.mint(
       McpCaller(
         identity: () => _mcpCallerOf(_activeTurnContextOf(owner), logicalAgentId),
         turn: () => _activeTurnOf(owner),
-        policy: logicalAgentId == null ? null : _HostAgentToolPolicy(logicalAgentId, this),
+        policy: tools == null ? agentPolicy : StepToolsCallerPolicy(tools, _ownMcpToolCanonicals, also: agentPolicy),
       ),
     );
     return (
@@ -580,6 +582,8 @@ class HarnessWiring {
       'attach_media': CanonicalTool.attachMedia,
       'wiki_write': CanonicalTool.wikiWrite,
       'context_research': CanonicalTool.contextResearch,
+      'feedback_list': CanonicalTool.feedbackList,
+      'improvement_signals': CanonicalTool.improvementSignals,
       for (final tool in _semanticMcpTools)
         tool.name: switch (tool.name) {
           'web_fetch' => CanonicalTool.webFetch,
@@ -931,7 +935,8 @@ class HarnessWiring {
           model: trimmedModel == null || trimmedModel.isEmpty ? null : trimmedModel,
           effort: trimmedEffort == null || trimmedEffort.isEmpty ? null : trimmedEffort,
           behaviorOverride: agentBehavior,
-          allowedTools: definition.allowedTools.toList(growable: false),
+          // TaskToolFilterGuard matches canonical names only; `tools:` may be spelled provider-natively.
+          allowedTools: definition.allowedTools.map(ToolPolicyCascade.normalizeEntry).toSet().toList(growable: false),
           workerPolicy: sessionPolicy,
           outputSchema: definition.outputSchema,
           outputSchemaWhenSupported: true,
@@ -1162,7 +1167,7 @@ class HarnessWiring {
         );
         final workerBearer = request.policy.isContainer || _harnessConfig.mcpServerUrl == null
             ? null
-            : _mintMcpBearer(logicalAgentId: request.logicalAgentId);
+            : _mintMcpBearer(logicalAgentId: request.logicalAgentId, tools: executionAllowedTools);
         final workerHarnessConfig = _harnessConfig.copyWith(
           appendSystemPrompt: workerPrompt,
           disallowedTools: disallowedTools,

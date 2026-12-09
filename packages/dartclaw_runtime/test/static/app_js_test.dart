@@ -34,15 +34,15 @@ void main() {
       final core = File('$baseDir/htmx.min.js').readAsBytesSync();
       final sse = File('$baseDir/sse.js').readAsBytesSync();
 
-      expect(core, hasLength(36716));
+      expect(core, hasLength(37477));
       expect(
         sha384.convert(core).toString(),
-        '06f2690623bc2a1df512ab497b90d121e5ab1d69c21a4c32b4ab3d34a162f3a1e1c3de9d12a74433364378af621064dc',
+        'e8dcccc82761d3c519e1be0cd7b48924a40b7438a3c78cf622aa8a2ca0f443f3f308540ba45ba4de4a276345a0a9b4f2',
       );
-      expect(sse, hasLength(6240));
+      expect(sse, hasLength(5912));
       expect(
         sha384.convert(sse).toString(),
-        '061e0a78492367558b5aba7ce306e8f8be066961fd7d3aea16d828391cd387e7726fc35cc849acda7ea701bcdb3a191b',
+        'e7376a38e80423ec356ef0e116351e4b5558a4f2a47350c5738f969ef51ef38f4990ce2ed2cec949e1a92e89fbfec454',
       );
     });
 
@@ -113,16 +113,6 @@ void main() {
         expect(source, isNot(contains('runAllPagesHook')));
         expect(source, isNot(contains('dartclaw.pages')));
       }
-    });
-
-    test('running sidebar rendering is shared outside page controllers', () {
-      final tasksSource = File('$baseDir/controllers/dc_tasks_controller.js').readAsStringSync();
-      final workflowsSource = File('$baseDir/controllers/dc_workflows_controller.js').readAsStringSync();
-      final sharedSource = File('$baseDir/controllers/sidebar_sections.js').readAsStringSync();
-      expect(tasksSource, isNot(contains('function renderRunningSidebar')));
-      expect(workflowsSource, isNot(contains('function renderWorkflowSidebar')));
-      expect(sharedSource, contains('updateRunningTasksSection'));
-      expect(sharedSource, contains('updateRunningWorkflowsSection'));
     });
 
     test('workflow lifecycle events reconcile the server-rendered detail page', () {
@@ -235,14 +225,11 @@ void main() {
       await expectNodeHarness(_customSelectPlacementHarness, [sharedFile.uri.toString()]);
     });
 
-    test('navigation notification badges use hidden state', () {
+    test('the Work count badge uses hidden state', () {
       final tasksSource = File('$baseDir/controllers/dc_tasks_controller.js').readAsStringSync();
-      final workflowsSource = File('$baseDir/controllers/dc_workflows_controller.js').readAsStringSync();
 
       expect(tasksSource, contains('badge.hidden = count <= 0;'));
-      expect(workflowsSource, contains('badge.hidden = count <= 0;'));
       expect(tasksSource, isNot(contains('badge.style.display')));
-      expect(workflowsSource, isNot(contains('badge.style.display')));
     });
 
     test('tasks controller handles turn wait state and early cancel', () {
@@ -331,7 +318,6 @@ void main() {
       final iconsCss = File(iconsCssPath).readAsStringSync();
       final sidebarTemplatePath = p.join(await resolveTemplatesDir(), 'sidebar.html');
       final sidebarSource = File(sidebarTemplatePath).readAsStringSync();
-      final sidebarSectionsSource = File('$baseDir/controllers/sidebar_sections.js').readAsStringSync();
 
       expect(sidebarSource, contains('class="sidebar-body"'));
       expect(sidebarSource, contains('class="sidebar-chat-section"'));
@@ -342,8 +328,6 @@ void main() {
       expect(sidebarSource, isNot(contains('btn-new-session')));
       expect(sidebarSource, isNot(contains('sidebar-chat-divider')));
       expect(sidebarSource, isNot(contains('sidebar-section-heading')));
-      expect(sidebarSectionsSource, contains("sidebar.querySelector('.sidebar-chat-section')"));
-      expect(sidebarSectionsSource, contains('workflowSection || chatsSection'));
       expect(iconsCss, contains('[data-icon="server"]::before'));
       expect(iconsCss, contains('[data-icon="chevron-up"]::before'));
     });
@@ -577,16 +561,7 @@ void main() {
     });
   });
 
-  group('running sidebar styling', () {
-    test('running items reuse live status dots and define review styling', () {
-      final appCss = File(componentsCssPath).readAsStringSync();
-      final designSystemCss = File(designSystemCssPath).readAsStringSync();
-      expect(appCss, contains('.sidebar-running-item .running-review-label'));
-      expect(appCss, contains('.sidebar-running-item .running-elapsed'));
-      expect(designSystemCss, contains('.status-dot--live::before'));
-      expect(designSystemCss, contains('.status-dot--live::after'));
-    });
-
+  group('shell styling', () {
     test('app CSS does not override canon shell containment', () {
       final appCss = File(componentsCssPath).readAsStringSync();
 

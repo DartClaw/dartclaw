@@ -29,6 +29,8 @@ import 'api/memory_routes.dart';
 import 'api/search_inspection_routes.dart';
 import 'api/project_routes.dart';
 import 'api/provider_routes.dart';
+import 'api/review_feedback_routes.dart';
+import 'api/run_metrics_routes.dart';
 import 'api/session_routes.dart';
 import 'api/session_routes_support.dart' show ModelCatalogueLookup, noModelCatalogues;
 import 'api/sse_broadcast.dart';
@@ -58,6 +60,8 @@ import 'memory/memory_admin_service.dart';
 import 'mcp/harness_mcp_bearers.dart';
 import 'mcp/mcp_router.dart';
 import 'mcp/mcp_server.dart';
+import 'improvement/improvement_inbox.dart' show ImprovementInbox;
+import 'observability/run_metrics_query.dart';
 import 'project/project_mutation_service.dart';
 import 'provider_status_service.dart';
 import 'restart_service.dart';
@@ -701,6 +705,14 @@ class DartclawServer {
     if (ts != null) {
       router.mount('/', traceRoutes(ts).call);
     }
+    final feedback = _tasks.reviewFeedbackRepository;
+    if (feedback != null) {
+      router.mount('/', reviewFeedbackRoutes(feedback).call);
+    }
+    final runMetrics = _tasks.runMetrics;
+    if (runMetrics != null) {
+      router.mount('/', runMetricsRoutes(runMetrics).call);
+    }
   }
 
   void _mountEmergencyStopRoutes(Router router) {
@@ -757,6 +769,8 @@ class DartclawServer {
       defaultProvider: defaultProvider,
       showChannels: showChannels,
       tasksEnabled: tasksEnabled,
+      taskService: _tasks.taskService,
+      workflowService: _web.workflowService,
       inbox: _web.inboxService,
     );
     String buildSidebarHtml({required SidebarData sidebarData, List<NavItem> navItems = const []}) {
@@ -925,13 +939,13 @@ class DartclawServer {
       groupChannels: const [],
       activeEntries: const [],
       archivedEntries: const [],
-      activeTasks: const [],
-      activeWorkflows: const [],
+      waitingCount: 0,
       showChannels: false,
       tasksEnabled: false,
       activeSessionId: null,
     ),
     navItems: _pageRegistry.navItems(activePage: ''),
+    navOnly: true,
     appName: _appName,
   );
 }

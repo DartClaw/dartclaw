@@ -86,6 +86,11 @@ const requiredTaskTables = <String>{
   'workflow_runs',
   'workflow_run_migrations',
   'kg_facts',
+  'review_feedback',
+  'prompt_job_runs',
+  'improvement_proposals',
+  'improvement_held_patterns',
+  'improvement_signal_reads',
   'dartclaw_schema',
 };
 
@@ -111,6 +116,18 @@ const requiredTaskIndexes = <String>{
   'idx_workflow_runs_status',
   'idx_workflow_runs_definition',
   'kg_facts_lookup',
+  'idx_review_feedback_task',
+  'idx_review_feedback_run',
+  'idx_review_feedback_project',
+  'idx_review_feedback_created',
+  'idx_prompt_job_runs_job',
+  'idx_prompt_job_runs_status',
+  'idx_prompt_job_runs_started',
+  'idx_improvement_proposals_project_state',
+  'idx_improvement_proposals_run',
+  'idx_improvement_proposals_pattern',
+  'idx_improvement_held_patterns_pattern',
+  'idx_improvement_signal_reads_project',
 };
 
 File contractFixtureFile(String name) {

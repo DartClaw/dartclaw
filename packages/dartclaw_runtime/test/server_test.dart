@@ -19,6 +19,7 @@ import 'package:dartclaw_runtime/src/server.dart'
 import 'package:dartclaw_runtime/src/server_composition.dart';
 
 import 'api/workflow_test_support.dart';
+import 'runs/waiting_records_test_support.dart';
 import 'test_utils.dart';
 import 'execution_coordinator_test_support.dart';
 
@@ -213,6 +214,20 @@ void main() {
     expect(body, contains('href="/"'));
   });
 
+  test('the 404 rail carries no chat list, so it neither claims no chats nor starts the inbox refresh', () async {
+    await sessions.createSession();
+
+    final response = await server.handler(Request('GET', Uri.parse('http://localhost/nonexistent-page')));
+    final body = await response.readAsString();
+
+    expect(response.statusCode, 404);
+    expect(body, contains('id="sidebar"'));
+    // The shell controller runs the inbox refresh for any rail with a chat list;
+    // one rendered without rows would refetch this 404 and fail.
+    expect(body, isNot(matches(RegExp(r'<[^>!]*\sdata-inbox-list[\s=>]'))));
+    expect(body, isNot(contains('No chats yet')));
+  });
+
   test('session reset reaches the reset service the server was composed with', () async {
     final resetServer = composeServer(
       core: ServerCoreDeps(
@@ -292,6 +307,64 @@ void main() {
     expect(workflows.startCalls, 0);
     localWorker.completeSuccess();
     await localServer.turns.waitForCompletion(session.id);
+  });
+
+  test('the session routes render the rail with the Work group count over the composed services', () async {
+    final records = WaitingRecords();
+    await records.seed();
+    final chatDir = p.join(tempDir.path, 'work-count');
+    final localSessions = SessionService(baseDir: chatDir);
+    final localMessages = MessageService(baseDir: chatDir);
+    final localWorker = FakeWorkerService();
+    final localServer = composeServer(
+      core: ServerCoreDeps(
+        sessions: localSessions,
+        messages: localMessages,
+        worker: localWorker,
+        staticDir: _staticDirPath,
+      ),
+      turn: ServerTurnDeps(
+        turns: composeServerTurns(
+          sessions: localSessions,
+          messages: localMessages,
+          worker: localWorker,
+          behavior: BehaviorFileService(workspaceDir: '/tmp/nonexistent-dartclaw-test'),
+        ),
+      ),
+      tasks: ServerTaskDeps(
+        taskService: records.tasks,
+        worktreeManager: WorktreeManager(
+          dataDir: chatDir,
+          projectDir: chatDir,
+          processRunner: RecordingGitRunner().run,
+        ),
+        taskFileGuard: TaskFileGuard(),
+        runnerObserver: _buildRunnerObserver(localWorker, localMessages),
+        mergeExecutor: MergeExecutor(projectDir: chatDir, gitPort: FakeGitGateway()..initWorktree(chatDir)),
+        eventBus: records.eventBus,
+      ),
+      observability: ServerObservabilityDeps(eventBus: records.eventBus),
+      web: ServerWebDeps(
+        workflowService: records.workflows,
+        workflowDefinitionSource: InMemoryDefinitionSource(const []),
+      ),
+    );
+    addTearDown(() async {
+      await localServer.shutdown();
+      await records.dispose();
+      await records.eventBus.dispose();
+    });
+    final session = await localSessions.createSession();
+
+    // The session routes re-render the rail with their own builder, here on archive.
+    final response = await localServer.handler(
+      Request('POST', Uri.parse('http://localhost/api/sessions/${session.id}/archive')),
+    );
+    final html = await response.readAsString();
+
+    expect(response.statusCode, 200, reason: html);
+    final workNav = html.substring(html.indexOf('<nav id="sidebar-work-nav"'));
+    expect(RegExp(r'<span class="nav-badge" data-waiting-count[^>]*>3</span>').hasMatch(workNav), isTrue);
   });
 
   group('MCP route exposure', () {

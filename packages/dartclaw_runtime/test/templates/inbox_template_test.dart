@@ -64,7 +64,7 @@ void main() {
 
     for (final hook in [
       'data-next-attention',
-      'data-waiting-total',
+      'data-waiting-label',
       'data-inbox-announcer',
       'data-inbox-scope',
       'data-inbox-scope-menu',

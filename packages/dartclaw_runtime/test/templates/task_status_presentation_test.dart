@@ -5,16 +5,14 @@ import 'package:dartclaw_runtime/src/templates/loader.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/templates/task_detail.dart';
 import 'package:dartclaw_runtime/src/templates/task_status_display.dart';
-import 'package:dartclaw_runtime/src/templates/tasks.dart';
 import 'package:test/test.dart';
 
 import '../test_utils.dart';
 
-/// One presentation table drives both task consumers. What these tests protect
-/// is that a status cannot read one way in the list and another on the detail
-/// page, and that a status the server does not recognise is reported as unknown
-/// rather than silently presented as a draft — which would offer a Start button
-/// for a task nobody can start.
+/// One presentation table drives task detail. What these tests protect is that a
+/// status the server does not recognise is reported as unknown rather than
+/// silently presented as a draft — which would offer a Start button for a task
+/// nobody can start.
 void main() {
   setUpAll(() async => initTemplates(await resolveTemplatesDir()));
   tearDownAll(() => resetTemplates());
@@ -25,50 +23,48 @@ void main() {
     groupChannels: <SidebarSession>[],
     activeEntries: <SidebarSession>[],
     archivedEntries: <SidebarSession>[],
-    activeTasks: <SidebarActiveTask>[],
-    activeWorkflows: <SidebarActiveWorkflow>[],
+    waitingCount: 0,
     showChannels: true,
     tasksEnabled: false,
     activeSessionId: null,
   );
-  const navItems = <NavItem>[(label: 'Tasks', href: '/tasks', active: true, navGroup: 'system', icon: 'tasks')];
+  const navItems = <NavItem>[(label: 'Runs', href: '/runs', active: true, navGroup: 'work', icon: 'tasks')];
 
   // The full contract, restated here so a change to the map has to be a
   // deliberate change to this table too.
-  const expected = <String, (String label, String pill, String dot)>{
-    'draft': ('Draft', 'info', 'idle'),
-    'queued': ('Queued', 'info', 'attention'),
-    'running': ('Running', 'live', 'live'),
-    'interrupted': ('Interrupted', 'warning', 'warning'),
-    'review': ('Review', 'warning', 'attention'),
-    'accepted': ('Accepted', 'live', 'success'),
-    'rejected': ('Rejected', 'error', 'error'),
-    'cancelled': ('Cancelled', 'error', 'error'),
-    'failed': ('Failed', 'error', 'error'),
+  const expected = <String, (String label, String dot)>{
+    'draft': ('Draft', 'idle'),
+    'queued': ('Queued', 'attention'),
+    'running': ('Running', 'live'),
+    'interrupted': ('Interrupted', 'warning'),
+    'review': ('Review', 'attention'),
+    'accepted': ('Accepted', 'success'),
+    'rejected': ('Rejected', 'error'),
+    'cancelled': ('Cancelled', 'error'),
+    'failed': ('Failed', 'error'),
   };
 
-  test('every TaskStatus resolves to its exact label, pill and dot', () {
+  test('every TaskStatus resolves to its exact label and dot', () {
     expect(TaskStatus.values.length, expected.length, reason: 'a lifecycle status was added without a presentation');
     for (final status in TaskStatus.values) {
       final row = expected[status.name];
       expect(row, isNotNull, reason: '${status.name} has no entry in the contract table');
       final actual = taskStatusPresentation(status.name);
-      expect((actual.label, actual.pill, actual.dot), row, reason: 'presentation drift for ${status.name}');
+      expect((actual.label, actual.dot), row, reason: 'presentation drift for ${status.name}');
     }
   });
 
   test('unknown, null and empty inputs all report Unknown rather than Draft', () {
     for (final input in <Object?>['no-such-status', null, '']) {
       final actual = taskStatusPresentation(input);
-      expect((actual.label, actual.pill, actual.dot), ('Unknown', 'info', 'idle'), reason: 'input=$input');
+      expect((actual.label, actual.dot), ('Unknown', 'idle'), reason: 'input=$input');
       expect(taskStatusKey(input), 'unknown');
     }
   });
 
-  test('every emitted pill and dot suffix resolves to a rule in canon', () async {
+  test('every emitted dot suffix resolves to a rule in canon', () async {
     final canon = File(await resolveDesignSystemCss('components.css')).readAsStringSync();
     for (final p in taskStatusPresentations.values) {
-      expect(canon, contains('.status-pill--${p.pill}'), reason: 'pill variant ${p.pill} is emitted but undefined');
       expect(canon, contains('.status-dot--${p.dot}'), reason: 'dot variant ${p.dot} is emitted but undefined');
     }
   });
@@ -82,7 +78,7 @@ void main() {
     expect(source, isNot(contains('_ =>')));
   });
 
-  group('both consumers render the same presentation', () {
+  group('task detail renders the presentation', () {
     Map<String, dynamic> task(Map<String, dynamic> overrides) => {
       'id': 't1',
       'title': 'A task',
@@ -90,22 +86,13 @@ void main() {
       ...overrides,
     };
 
-    test('an accepted task reads Accepted in the list and on the detail page', () {
-      final list = tasksPageTemplate(
-        sidebarData: sidebar,
-        navItems: navItems,
-        tasks: [
-          task({'status': 'accepted'}),
-        ],
-      );
+    test('an accepted task reads Accepted on the detail page', () {
       final detail = taskDetailPageTemplate(
         sidebarData: sidebar,
         navItems: navItems,
         task: task({'status': 'accepted'}),
         artifacts: const [],
       );
-      expect(list, contains('status-pill--live'));
-      expect(list, contains('Accepted'));
       expect(detail, contains('Accepted'));
       expect(detail, contains('status-dot--success'));
     });
@@ -116,24 +103,15 @@ void main() {
       ('empty status', {'status': ''}),
       ('unrecognised status', {'status': 'wat'}),
     ]) {
-      test('${malformed.$1} shows Unknown at both consumers, never Draft', () {
-        final list = tasksPageTemplate(sidebarData: sidebar, navItems: navItems, tasks: [task(malformed.$2)]);
+      test('${malformed.$1} shows Unknown on the detail page, never Draft', () {
         final detail = taskDetailPageTemplate(
           sidebarData: sidebar,
           navItems: navItems,
           task: task(malformed.$2),
           artifacts: const [],
         );
-        // Scoped to the rendered status, not the whole page: the filter dropdown
-        // legitimately offers a "Draft" option on every task list.
-        final table = list.substring(
-          list.indexOf('task-status-group'),
-          list.indexOf('</table>', list.indexOf('task-status-group')),
-        );
-        expect(table, contains('>Unknown<'));
-        expect(table, isNot(contains('>Draft<')));
-        // Draft and Unknown share a pill and a dot, so the badge variant is what
-        // actually distinguishes "we do not recognise this" from "it is a draft".
+        // Draft and Unknown share a dot, so the badge variant is what actually
+        // distinguishes "we do not recognise this" from "it is a draft".
         expect(detail, contains('status-badge-unknown'));
         expect(detail, isNot(contains('status-badge-draft')));
         // A draft would offer this control; an unknown status must not.

@@ -1,3 +1,5 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolver, ReviewResolverKind, RunOrigin;
+
 import 'dart:convert';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -8,7 +10,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowApprovalSource,
         WorkflowPersistencePorts,
         WorkflowRun,
-        WorkflowRunOrigin,
         WorkflowService,
         TaskStatus,
         workflowFollowUp;
@@ -16,7 +17,10 @@ import 'package:test/test.dart';
 
 import 'workflow_builtin_test_support.dart';
 
-const _web = WorkflowApprovalResolver(source: WorkflowApprovalSource.web);
+const _web = WorkflowApprovalResolver(
+  source: WorkflowApprovalSource.web,
+  identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
+);
 
 void main() {
   final driver = BuiltInWorkflowDriver();
@@ -275,7 +279,7 @@ void main() {
       final requested = <WorkflowApprovalRequestedEvent>[];
       final sub = driver.harness.eventBus.on<WorkflowApprovalRequestedEvent>().listen(requested.add);
       addTearDown(sub.cancel);
-      final run = await service.start(definition, variables, origin: WorkflowRunOrigin.unknown);
+      final run = await service.start(definition, variables, origin: RunOrigin.unknown);
       return (service: service, stubs: stubs, run: run, requested: requested);
     }
 
@@ -351,7 +355,7 @@ void main() {
       final run = await service.start(
         definition,
         variables,
-        origin: WorkflowRunOrigin.unknown,
+        origin: RunOrigin.unknown,
         approvals: WorkflowApprovalPolicy.auto,
       );
       await waitForCompleted(run.id);

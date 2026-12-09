@@ -43,17 +43,6 @@ void main() {
       expect(html, contains('provider-badge-codex'));
     });
 
-    test('count a running task as a visible row for the uniformity decision', () {
-      final html = sidebarTemplate(
-        mainSession: _session('main', 'claude'),
-        activeTasks: [
-          (id: 't1', title: 'Task', status: 'running', startedAt: null, provider: 'codex', providerLabel: 'Codex'),
-        ],
-      );
-
-      expect(html, contains('provider-badge-codex'));
-    });
-
     test('publish the decision so a client-injected row cannot contradict it', () {
       expect(sidebarTemplate(mainSession: _session('main', 'claude')), contains('data-provider-badges="hidden"'));
       expect(

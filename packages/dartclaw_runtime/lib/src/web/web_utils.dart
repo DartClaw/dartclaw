@@ -47,5 +47,12 @@ bool wantsFragment(Request request) {
   return isHx && !isHistoryRestore;
 }
 
+/// Whether the request swaps the element with id [targetId] itself, so it wants that fragment alone.
+///
+/// A sidebar navigation is an HTMX request too, but it targets `#main-content` and selects from the full page, so a
+/// page whose own controls swap a narrower root keys on the target, not the header.
+bool wantsFragmentFor(Request request, String targetId) =>
+    wantsFragment(request) && (request.headers['HX-Target']?.endsWith('#$targetId') ?? false);
+
 /// Returns an HTML fragment response (used for SPA partial swaps).
 Response htmlFragment(String html) => Response.ok(html, headers: htmlHeaders);

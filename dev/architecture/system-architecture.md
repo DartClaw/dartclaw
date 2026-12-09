@@ -5,7 +5,7 @@ topology, the deployment model and the service wiring that assembles it. It stay
 invariants and failure modes live in the document named for it in the [Subsystem Index](#subsystem-index), and this
 document owns only package topology, tier order, the composition root, service wiring and the deployment model.
 
-**Current through**: 0.28.2
+**Current through**: 0.29.0
 
 ---
 
@@ -152,7 +152,7 @@ Startup order matters. Local orphan-turn state is scanned before PostgreSQL open
 before the schema gate, and serving runners acknowledge orphan records only after storage wiring returns. Headless and
 one-shot clients skip the interlock and the scan. The interlock is a PostgreSQL session advisory lock on a dedicated
 connection, so a second serving instance on the same database is refused. The schema gate creates an empty schema, accepts
-the exact current one, applies the one admitted transition from the released 0.27 shape, and refuses every other shape
+the exact current one, applies the one admitted transition from the released 0.28.x shape, and refuses every other shape
 without mutating it. Entities, write safety, retention and recovery are in [Data Model](data-model.md).
 
 [![Serving startup order](diagrams/system-storage-startup.svg)](diagrams/system-storage-startup.svg)
@@ -166,24 +166,67 @@ Server-rendered HTML with declarative interactivity and no JavaScript build step
 | Layer | Technology |
 |-------|-----------|
 | Templates | Trellis 0.11 (`.html` with `tl:` attributes), auto-escaping, fragments |
-| Interactivity | HTMX 4.0.0 owns navigation, requests, swaps and out-of-band updates. Stimulus controllers (`static/controllers/dc_*_controller.js`, `data-controller="dc-*"`) own browser behaviour on server-rendered DOM |
-| Streaming | The bundled HTMX 4 `hx-sse` extension (`static/sse.js`, locally patched); named events feed awaited swaps |
+| Interactivity | HTMX 4.0.2 owns navigation, requests, swaps and out-of-band updates. Stimulus controllers (`static/controllers/dc_*_controller.js`, `data-controller="dc-*"`) own browser behaviour on server-rendered DOM |
+| Streaming | The bundled HTMX 4 `hx-sse` extension (`static/sse.js`); named events feed awaited swaps |
 | Markdown | marked.js and highlight.js, sanitized with DOMPurify |
 | Styling | `tokens.css` and `design-system.css`, then the app-only `app-tokens.css` and `app.css` |
 
 Navigation swaps `#main-content` with out-of-band sidebar and topbar updates. `wantsFragment()` (`web/web_utils.dart`)
-returns a fragment for an `HX-Request` and a full page for a history restore, and each page's `.shell` root carries
-`hx-history-elt` so a history refetch restores the route-dependent regions together. The layout applies the loading
-indicator and `swap:none` for 4xx/5xx by inheritance, so ordinary form validation errors are status-200 fragments.
-Vendored assets are served same-origin; `static/VENDORS.md` records versions and local patches.
+returns a fragment for an `HX-Request` and a full page for a history restore; a page whose own controls swap a narrower
+root keys on that root with `wantsFragmentFor()`, because a sidebar navigation is an `HX-Request` too. Each page's
+`.shell` root carries `hx-history-elt` so a history refetch restores the route-dependent regions together. The layout
+applies the loading indicator and `swap:none` for 4xx/5xx by inheritance, so ordinary form validation errors are
+status-200 fragments; the run metrics filter form alone overrides it for its 400 refusal (`hx-status:400:inherited`).
+Vendored assets are served same-origin; `static/VENDORS.md` records versions, sources and SRI hashes.
 
 `PageRegistry` registers dashboard pages and validates each page's routes at startup: a malformed, reserved or duplicate
 route is fatal rather than a request-time surprise. `system_pages.dart` registers Settings, Knowledge and the Knowledge
-timeline always; Health, Memory, Scheduling, Tasks, Projects and Workflows depend on the active services and
-configuration. SDK hosts add pages with `DartclawServer.registerDashboardPage`. Controller conventions are in
+timeline always; Health, Memory, Scheduling, Projects, Runs, Workflows and Improvements depend on the active services
+and configuration. The task pages (the New Task dialog, task detail and its actions) register wherever the task service
+exists, outside navigation, and `GET /tasks` answers 302 to `/runs`. SDK hosts add pages with
+`DartclawServer.registerDashboardPage`.
+
+The rail renders three nav groups from each page's `DashboardPage.navGroup`: `system` pages in the collapsed System
+menu, `work` pages in the Work group, and any other group under Extensions. The Work group sits in the rail's fixed
+region between Search and the project scope and lists its pages in registration order (Runs, then Workflows), with one
+derived entry, Waiting on you (`/runs?status=waiting`), after them whenever Runs is registered; a page registered
+later in `work` follows it. Its count is `RunsListQuery.waitingCount()`: `SidebarDataBuilder` server-renders it as
+`SidebarData.waitingCount`, and the task stream pushes it as `waitingCount` on its `connected`, `task_status_changed`
+and run-status `workflow_sidebar_update` frames, which the Work group's `dc-tasks` controller writes into the count.
+Task detail and workflow run detail mark Runs as the current entry. Controller conventions are in
 `static/controllers/CONVENTIONS.md`; HTMX and template rules in the [HTMX](../guidelines/HTMX-GUIDELINES.md) and
 [Trellis](../guidelines/TRELLIS-GUIDELINES.md) guidelines; the SSE event protocol in
 [Observability & Operations](observability-operations-architecture.md).
+
+`RunsPage` (`/runs`) is the one list over tasks, workflow runs and scheduled prompt-job runs. `RunsListQuery`
+(`runs/runs_list_query.dart`) reads tasks, runs and projects once per request, prompt-job runs through
+`PromptJobRunRepository` only as deep as the requested page (`count`, then `list` in chunks of at most 500), and the
+page's task start times in one `TaskEventService.firstRunningTimes` call, then merges the kinds in memory. Every row's
+status group comes from `runStatusBucket` (`runs/run_status_bucket.dart`), the one classifier of "waiting on you" (a
+task in review or interrupted, workflow child tasks included, or a run awaiting approval or paused); queued tasks and
+pending runs count as running, and only draft, rejected and cancelled records stay outside the four groups. Waiting
+rows sort first, the rest newest first, and paging is server-side. Filter, toggle and pager requests target
+`#runs-content`, which the page answers as a fragment; the shell's task-stream handler re-fetches it the same way on a
+`task_status_changed` frame or a `workflow_sidebar_update` frame carrying a `runId`.
+
+`RunMetricsPage` (`/runs/metrics`) is the Runs page's Metrics tab, registered with `RunsPage` only where
+`ServerTaskDeps.runMetrics` is set (PostgreSQL storage); `RunsPage` then renders the shared `runsHead` fragment's
+List | Metrics tab bar, and the page, outside navigation, marks Runs as current. It parses `range`, `from`, `to`,
+`project`, `kind` and `page` into a `RunMetricsFilter` (`runs/run_metrics_view.dart`), refusing an unparsable or
+reversed custom range with 400 before querying, calls `RunMetricsQuery.run` once in process and shapes the unpaged
+report through the pure `runMetricsView`: the cards and the totals row cover the whole report, and the table slices 25
+rows per page in memory. Labels and definitions come from `runMetricDefinitions`, and the n/a reasons are derived from
+each row's kind and status. Its controls target `#run-metrics-content`, so the List tab's live refresh leaves it alone.
+
+`ImprovementsPage` (`/improvements`, `work`, registered after Workflows wherever the workflow service exists and the
+task store keeps proposals) renders a snapshot from `ImprovementInbox` (`improvement/improvement_inbox.dart`), the one
+authority that changes a proposal's state. Each load of either tab reads every open pull-request proposal through
+`PrCreator.readPullRequestState`, concurrently and bounded by that client's 5-second read timeout, and records each
+answer through `ImprovementProposalRepository.recordPullRequestState`; an unavailable read records nothing, and the
+page shows the last known state with a banner. The page's declared routes serve a card's filed form or dismiss
+confirmation (`GET /improvements/<id>`) and the filed, applied and dismiss actions, which settle through
+`resolveDraft` (or `recordPullRequestState` for a PR GitHub no longer finds) and answer the `#improvements-content`
+fragment, re-read without a GitHub call, with a toast.
 
 ---
 
@@ -199,8 +242,9 @@ endpoint is in [Control Protocol](control-protocol.md). Tools are registered at 
 | Memory | `memory_apply`, `memory_observe`, `memory_search`, `memory_read` |
 | Knowledge | `context_research`, `kg_query`, `kg_timeline`, `kg_contradictions`, `kg_add`, `kg_invalidate`, `wiki_write` |
 | Agents | `sessions_spawn`, `sessions_send` |
-| Tasks | `task_create`, `task_list`, `review_list`, `task_review`, `task_bind`, `task_unbind` |
+| Tasks | `task_create`, `task_list`, `review_list`, `task_review`, `task_bind`, `task_unbind`, `feedback_list` |
 | Workflows | `workflow_run`, `workflow_list`, `workflow_status`, `workflow_resume`, `workflow_cancel`, `workflow_request_changes` |
+| Improvement | `improvement_signals`: the calling run's project's `admin` feedback and host-recorded failures, under a fixed filter |
 | Scheduling and media | `schedule_upsert`, `schedule_list`, `attach_media` |
 | Web | `web_fetch`; `brave_search` and `tavily_search` when that provider is enabled with an API key |
 | Onboarding | `onboarding_complete`, registered only while `ONBOARDING.md` exists |

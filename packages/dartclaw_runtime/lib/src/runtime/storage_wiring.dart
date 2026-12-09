@@ -77,6 +77,7 @@ class StorageWiring {
     AgentExecutionRepository Function(DatabaseBackend)? agentExecutionRepositoryFactory,
     WorkflowStepExecutionRepository Function(DatabaseBackend)? workflowStepExecutionRepositoryFactory,
     ExecutionRepositoryTransactor Function(DatabaseBackend)? executionRepositoryTransactorFactory,
+    ReviewFeedbackRepository Function(DatabaseBackend)? reviewFeedbackRepositoryFactory,
     EmbeddingProvider Function()? embeddingProviderFactory,
     required ExitFn exitFn,
     this.personalMemoryEnabled = true,
@@ -95,6 +96,7 @@ class StorageWiring {
        _agentExecutionRepositoryFactory = agentExecutionRepositoryFactory,
        _workflowStepExecutionRepositoryFactory = workflowStepExecutionRepositoryFactory,
        _executionRepositoryTransactorFactory = executionRepositoryTransactorFactory,
+       _reviewFeedbackRepositoryFactory = reviewFeedbackRepositoryFactory,
        _embeddingProviderFactory = embeddingProviderFactory,
        _exitFn = exitFn,
        _injectedIndexReconciler = indexReconciler,
@@ -112,6 +114,7 @@ class StorageWiring {
   final AgentExecutionRepository Function(DatabaseBackend)? _agentExecutionRepositoryFactory;
   final WorkflowStepExecutionRepository Function(DatabaseBackend)? _workflowStepExecutionRepositoryFactory;
   final ExecutionRepositoryTransactor Function(DatabaseBackend)? _executionRepositoryTransactorFactory;
+  final ReviewFeedbackRepository Function(DatabaseBackend)? _reviewFeedbackRepositoryFactory;
   final EmbeddingProvider Function()? _embeddingProviderFactory;
   final ExitFn _exitFn;
   final bool personalMemoryEnabled;
@@ -137,6 +140,8 @@ class StorageWiring {
   late TaskService _taskService;
   late GoalService _goalService;
   late TurnTraceService _traceService;
+  ReviewFeedbackRepository? _reviewFeedbackRepository;
+  PromptJobRunRepository? _promptJobRuns;
   late TaskEventService _taskEventService;
   late TaskEventRecorder _taskEventRecorder;
   late TurnStateStore _turnStateStore;
@@ -171,6 +176,15 @@ class StorageWiring {
   TaskService get taskService => _taskService;
   GoalService get goalService => _goalService;
   TurnTraceService get traceService => _traceService;
+
+  /// The review feedback record; `null` in standalone runs, which keep none.
+  ReviewFeedbackRepository? get reviewFeedbackRepository => _reviewFeedbackRepository;
+
+  /// The prompt-job run record; `null` in standalone runs, which compose no scheduler.
+  PromptJobRunRepository? get promptJobRuns => _promptJobRuns;
+
+  /// The prepared PostgreSQL task backend of a hosted composition; `null` in standalone runs.
+  DatabaseBackend? get hostedTaskBackend => _standaloneMode ? null : _taskBackend;
   TaskEventService get taskEventService => _taskEventService;
   TaskEventRecorder get taskEventRecorder => _taskEventRecorder;
   TurnStateStore get turnStateStore => _turnStateStore;
@@ -330,14 +344,22 @@ class StorageWiring {
         _traceService = TurnTraceService(backend);
         _taskEventService = TaskEventService(backend);
         _taskEventRecorder = TaskEventRecorder(eventService: _taskEventService, eventBus: _eventBus);
+        // Review feedback is hosted-only: a standalone composition wires no store and writes no rows, whatever backend
+        // it was handed, so a standalone gate resolution, which has no resolver, is never refused.
+        final reviewFeedback = _reviewFeedbackRepository = _standaloneMode
+            ? null
+            : _reviewFeedbackRepositoryFactory?.call(backend) ?? ReviewFeedbackRepository(backend);
         _taskService = TaskService(
           _taskRepository,
           agentExecutionRepository: _agentExecutionRepository,
           executionTransactor: _executionRepositoryTransactor,
           eventBus: _eventBus,
           eventRecorder: _taskEventRecorder,
+          reviewFeedback: reviewFeedback,
         );
         _workflowRunRepository = _workflowRunRepositoryFactory?.call(backend) ?? DatabaseWorkflowRunRepository(backend);
+
+        _promptJobRuns = PromptJobRunRepository(backend);
       }
     } catch (e, st) {
       try {

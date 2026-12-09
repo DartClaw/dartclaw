@@ -21,6 +21,13 @@
       data-icon="new-session" aria-label="New chat"></button>
   </div>
 
+  <tl:block tl:utext="${workNavHtml}">work</tl:block>
+
+  <!-- Omitted from a rail rendered without the session store (the 404): the
+       shell controller refreshes any rail holding the inbox list, and with no
+       rows for the chats the inbox returns, it refetches the page it is on,
+       and the empty state would claim there are no chats. -->
+  <tl:block tl:unless="${navOnly}">
   <div class="rail-controls rail-scope-row">
     <button type="button" class="rail-scope" data-inbox-scope data-project-controls hidden aria-haspopup="menu" aria-expanded="false">
       <span class="icon-lead"><span class="icon icon-folder-kanban" aria-hidden="true"></span></span>
@@ -91,7 +98,7 @@
   <button type="button" class="rail-attention" data-next-attention hidden
     title="Jump to the next conversation waiting on you">
     <span class="status-dot status-dot--attention" aria-hidden="true"></span>
-    <span class="rail-attention-label"><span data-waiting-total>0</span> waiting on you</span>
+    <span class="rail-attention-label" data-waiting-label>0 chats waiting on you</span>
     <span class="icon-slot"><span class="icon icon-arrow-down" aria-hidden="true"></span></span>
   </button>
 
@@ -143,40 +150,6 @@
     </div>
 
     <hr class="sidebar-divider">
-  </div>
-
-  <div tl:if="${hasActiveTasks}" id="sidebar-running">
-    <div class="sidebar-section-label sidebar-running-label">Running</div>
-    <div tl:each="task : ${activeTasks}" class="session-item sidebar-running-item">
-      <a tl:attr="href=${task.href},hx-get=${task.href}" class="session-item-link"
-        hx-target="#main-content" hx-select="#main-content" hx-swap="outerHTML" hx-push-url="true"
-        hx-select-oob="#topbar,#restart-banner-slot,#sidebar">
-        <span tl:if="${task.isReview}" class="status-dot status-dot--warning" aria-hidden="true"></span>
-        <span tl:unless="${task.isReview}" class="status-dot status-dot--live" aria-hidden="true"></span>
-        <span class="session-item-title" tl:text="${task.title}">Task</span>
-        <span tl:if="${task.isReview}" class="running-review-label">review</span>
-        <span tl:unless="${task.isReview}" class="task-elapsed running-elapsed"
-          tl:attr="data-started-at=${task.startedAt}">--:--</span>
-        <span tl:if="${task.showProvider}" class="provider-badge" tl:classappend="'provider-badge-' + ${task.provider}"
-          tl:text="${task.providerLabel}">Claude</span>
-      </a>
-    </div>
-    <hr class="sidebar-divider sidebar-running-divider">
-  </div>
-
-  <div tl:if="${hasActiveWorkflows}" id="sidebar-workflows">
-    <div class="sidebar-section-label sidebar-workflows-label">Workflows</div>
-    <div tl:each="workflow : ${activeWorkflows}" class="session-item sidebar-workflow-item">
-      <a tl:attr="href=${workflow.href},hx-get=${workflow.href}" class="session-item-link"
-        hx-target="#main-content" hx-select="#main-content" hx-swap="outerHTML" hx-push-url="true"
-        hx-select-oob="#topbar,#restart-banner-slot,#sidebar">
-        <span tl:if="${workflow.isPaused}" class="status-dot status-dot--warning" aria-hidden="true"></span>
-        <span tl:unless="${workflow.isPaused}" class="status-dot status-dot--live" aria-hidden="true"></span>
-        <span class="session-item-title" tl:text="${workflow.title}">Workflow</span>
-        <span class="workflow-step-progress" tl:text="${workflow.progress}">0/0</span>
-      </a>
-    </div>
-    <hr class="sidebar-divider sidebar-workflows-divider">
   </div>
 
   <section class="sidebar-chat-section" aria-label="Chats">
@@ -284,6 +257,9 @@
       data-icon="x" title="Clear selection" aria-label="Clear selection"></button>
     <button type="button" class="btn btn-sm btn-primary bulk-settle" data-inbox-settle-selected>Settle</button>
   </div>
+  </tl:block>
+  <!-- The list is what pushes the footer to the rail's foot. -->
+  <div tl:if="${navOnly}" class="session-list"></div>
 
   <div tl:if="${hasNav}" class="sidebar-footer">
     <nav tl:if="${showExtensionNav}" class="sidebar-section sidebar-extension-nav"
@@ -308,12 +284,25 @@
           tl:attr="href=${nav.href},hx-get=${nav.href},aria-current=${nav.ariaCurrent},data-icon=${nav.icon}"
           hx-target="#main-content" hx-select="#main-content" hx-swap="outerHTML" hx-push-url="true"
           hx-select-oob="#topbar,#restart-banner-slot,#sidebar"
-          tl:utext="${nav.label}">Link</a>
+          tl:text="${nav.label}">Link</a>
       </nav>
     </details>
   </div>
   </div>
 </aside>
+<nav tl:fragment="workNav" id="sidebar-work-nav" class="sidebar-work-nav" aria-label="Work"
+  data-controller="dc-tasks" data-work-nav tl:attr="hx-swap-oob=${outOfBand}">
+  <div class="sidebar-section-label">Work</div>
+  <a tl:each="nav : ${workNavItems}" class="sidebar-nav-item"
+    tl:classappend="${nav.active} ? 'active' : ''"
+    tl:attr="href=${nav.href},hx-get=${nav.href},aria-current=${nav.ariaCurrent},data-icon=${nav.icon}"
+    hx-target="#main-content" hx-select="#main-content" hx-swap="outerHTML" hx-push-url="true"
+    hx-select-oob="#topbar,#restart-banner-slot,#sidebar">
+    <span class="sidebar-nav-label" tl:text="${nav.label}">Runs</span>
+    <span tl:if="${nav.isWaiting}" class="nav-badge" data-waiting-count
+      tl:attr="hidden=${waitingCountHidden}" tl:text="${waitingCount}">0</span>
+  </a>
+</nav>
 <!-- Appended by sidebar.dart, not part of the `sidebar` fragment: the rail clips
      (components.css § Sidebar), so a handle straddling its border and a scrim
      covering the shell both have to be siblings of the rail. The handle is an

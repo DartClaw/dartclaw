@@ -1,7 +1,7 @@
 import 'dart:async' show FutureOr;
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show ProjectService, TaskRepository;
+import 'package:dartclaw_core/dartclaw_core.dart' show ProjectService, ReviewFeedbackRepository, TaskRepository;
 import 'package:uuid/uuid.dart';
 
 import '../skills/provider_auth_preflight.dart';
@@ -18,11 +18,16 @@ final class WorkflowPersistencePorts {
   final WorkflowStepExecutionRepository workflowStepExecutionRepository;
   final ExecutionRepositoryTransactor executionRepositoryTransactor;
 
+  /// The review feedback record each gate resolution appends a row to, in [executionRepositoryTransactor]'s
+  /// transaction; `null` where none is kept (the standalone file store), so gates record nothing.
+  final ReviewFeedbackRepository? reviewFeedback;
+
   const new({
     required this.taskRepository,
     required this.agentExecutionRepository,
     required this.workflowStepExecutionRepository,
     required this.executionRepositoryTransactor,
+    this.reviewFeedback,
   });
 }
 

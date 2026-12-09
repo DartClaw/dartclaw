@@ -11,14 +11,7 @@ import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnMa
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTaskRepository;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show
-        WorkflowApprovalRefusal,
-        WorkflowDefinition,
-        WorkflowLoop,
-        WorkflowRun,
-        WorkflowRunOrigin,
-        WorkflowStep,
-        WorkflowVariable;
+    show WorkflowApprovalRefusal, WorkflowDefinition, WorkflowLoop, WorkflowRun, WorkflowStep, WorkflowVariable;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
@@ -61,7 +54,7 @@ WorkflowRun _makeRun({
   int currentStepIndex = 0,
   Map<String, dynamic>? definitionJson,
   Map<String, dynamic>? contextJson,
-  WorkflowRunOrigin origin = WorkflowRunOrigin.unknown,
+  RunOrigin origin = RunOrigin.unknown,
 }) {
   final now = DateTime.parse('2026-03-24T10:00:00Z');
   return WorkflowRun(
@@ -446,7 +439,7 @@ void main() {
 
   group('run origin', () {
     test('run detail and the run list carry the stored origin', () async {
-      const origin = WorkflowRunOrigin(
+      const origin = RunOrigin(
         surface: 'googlechat',
         channelType: 'googlechat',
         recipientId: 'spaces/AAA',
@@ -508,6 +501,28 @@ void main() {
       expect(steps[0]['id'], 'research');
       expect(steps[0]['index'], 0);
       expect(body['childTaskIds'], isA<List<dynamic>>());
+    });
+
+    test('carries a completed improvement run\'s report under contextJson._improvement', () async {
+      const report = {
+        'repeated': false,
+        'raised': [
+          {'proposal_id': 'p1', 'published': 'patch_draft', 'draft_reason': 'held_path'},
+        ],
+        'held_back': [
+          {'pattern': 'flaky retries', 'count': 2},
+        ],
+        'duplicates': <Object?>[],
+        'refused': [
+          {'index': 3, 'reason': 'path_not_allowed', 'detail': 'lib/main.dart'},
+        ],
+      };
+      workflows.getResult = _makeRun(status: WorkflowRunStatus.completed, contextJson: const {'_improvement': report});
+
+      final response = await handler(Request('GET', Uri.parse('http://localhost/api/workflows/runs/run-001')));
+
+      expect(response.statusCode, 200);
+      expect((decodeObject(await response.readAsString())['contextJson'] as Map)['_improvement'], report);
     });
 
     test('returns 404 for non-existent run', () async {

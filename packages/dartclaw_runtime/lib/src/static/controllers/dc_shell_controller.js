@@ -1086,8 +1086,12 @@ export default class DcShellController extends Stimulus.Controller {
   renderAttentionRow() {
     const row = document.querySelector('[data-next-attention]');
     if (!row) return;
-    row.hidden = !this.waitingTotal;
-    if (this.waitingTotal) row.querySelector('[data-waiting-total]').textContent = String(this.waitingTotal);
+    const total = this.waitingTotal;
+    row.hidden = !total;
+    if (total) {
+      row.querySelector('[data-waiting-label]').textContent =
+        total === 1 ? '1 chat waiting on you' : `${total} chats waiting on you`;
+    }
   }
 
   /// The topbar badge and context crumb are both projections of the inbox row
@@ -1653,6 +1657,9 @@ export default class DcShellController extends Stimulus.Controller {
   syncSidebarNavActiveState() {
     const currentPath = window.location.pathname.replace(/\/$/, '') || '/';
     if (currentPath === '/' || currentPath.startsWith('/sessions/')) return;
+    // The server's marking wins: a path match cannot tell Waiting on you (`/runs?status=waiting`) from Runs, and run
+    // detail (`/workflows/<id>`) sits under Runs, not Workflows.
+    if (document.querySelector('.sidebar-nav-item[aria-current]')) return;
     const links = document.querySelectorAll('.sidebar-nav-item');
     let bestMatchLength = -1;
     const linkPaths = [];

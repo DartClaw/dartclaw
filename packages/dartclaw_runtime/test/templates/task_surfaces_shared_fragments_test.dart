@@ -6,7 +6,6 @@ import 'package:dartclaw_runtime/src/templates/scheduling.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/templates/task_detail.dart';
 import 'package:dartclaw_runtime/src/templates/task_timeline.dart';
-import 'package:dartclaw_runtime/src/templates/tasks.dart';
 import 'package:test/test.dart';
 
 import '../test_utils.dart';
@@ -25,22 +24,19 @@ void main() {
     groupChannels: <SidebarSession>[],
     activeEntries: <SidebarSession>[],
     archivedEntries: <SidebarSession>[],
-    activeTasks: <SidebarActiveTask>[],
-    activeWorkflows: <SidebarActiveWorkflow>[],
+    waitingCount: 0,
     showChannels: true,
     tasksEnabled: false,
     activeSessionId: null,
   );
-  const navItems = <NavItem>[(label: 'Tasks', href: '/tasks', active: true, navGroup: 'system', icon: 'tasks')];
+  const navItems = <NavItem>[(label: 'Runs', href: '/runs', active: true, navGroup: 'work', icon: 'tasks')];
 
   // Rendered in setUp, not at load: the template loader is only initialised by
   // setUpAll above.
-  late String taskList;
   late String taskDetail;
   late String scheduling;
 
   setUp(() {
-    taskList = tasksPageTemplate(sidebarData: sidebar, navItems: navItems, tasks: const []);
     taskDetail = taskDetailPageTemplate(
       sidebarData: sidebar,
       navItems: navItems,
@@ -51,7 +47,7 @@ void main() {
   });
 
   test('each full page emits exactly one pagehead, from the shared fragment', () {
-    for (final entry in {'tasks': taskList, 'task detail': taskDetail, 'scheduling': scheduling}.entries) {
+    for (final entry in {'task detail': taskDetail, 'scheduling': scheduling}.entries) {
       expect(
         '<header class="pagehead">'.allMatches(entry.value).length,
         1,
@@ -68,12 +64,6 @@ void main() {
     }
   });
 
-  test('the task-list page action is a verb+noun with an icon, not a "+" label', () {
-    expect(taskList, contains('data-icon="plus"'));
-    expect(taskList, contains('>New Task<'));
-    expect(taskList, isNot(contains('>+ ')));
-  });
-
   test('scheduling section actions follow the same label contract', () {
     expect(scheduling, contains('>Add Job<'));
     expect(scheduling, contains('>Add Task<'));
@@ -86,8 +76,6 @@ void main() {
       expect(html, contains('empty-state-title t-label'), reason: reason);
       expect(html, contains('>$title<'), reason: reason);
     }
-
-    test('task list', () => expectSharedEmptyState(taskList, 'No tasks yet', reason: 'task list empty'));
 
     test('task detail session and artifacts', () {
       expectSharedEmptyState(taskDetail, 'Session not started', reason: 'no-session empty');

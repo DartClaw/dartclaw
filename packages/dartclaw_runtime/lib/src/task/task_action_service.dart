@@ -96,7 +96,8 @@ final class TaskActionService {
     }
   }
 
-  Future<TaskActionResult> review(String taskId, Map<String, dynamic> input) async {
+  /// Reviews [taskId]; the transition records the round as [resolver]'s feedback row.
+  Future<TaskActionResult> review(String taskId, Map<String, dynamic> input, {required ReviewResolver resolver}) async {
     try {
       final actionTypeError = _validateStringFieldType(input, 'action');
       if (actionTypeError != null) return actionTypeError;
@@ -105,7 +106,7 @@ final class TaskActionService {
 
       final action = input['action'] as String? ?? '';
       final comment = input['comment'] as String?;
-      final result = await reviewService.review(taskId, action, comment: comment, trigger: 'user');
+      final result = await reviewService.review(taskId, action, comment: comment, trigger: 'user', resolver: resolver);
       return switch (result) {
         ReviewSuccess(:final task) => TaskActionSuccess(task),
         ReviewExecutionSurfaceHold(:final paths, :final message) => TaskActionRefused(

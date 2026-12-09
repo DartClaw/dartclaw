@@ -231,14 +231,16 @@ finished or failed messages into that thread. A run started elsewhere can post t
 A task's review card has **Accept** and **Reject** buttons, and a click is accepted only from a sender in
 `governance.admin_senders` (the `users/<id>` form). Anyone else is answered in the click response and the task stays in
 review. Every click, allowed or refused, is written to the audit log (guard `TaskReviewGate`, with the sender and task).
-An empty list makes every member of the space an admin, as for run approvals. A task started from a Chat message by
-the agent's `task_create` tool posts its review card back into that space, so list your reviewers before relying on
-the card in a shared space. The agent's `task_review` tool applies the same rule to a chat turn, so asking the agent to
+An empty list makes every member of the space an admin, as for run approvals, but such a review is recorded as
+`channel`, not `admin`, so it is not read as admin feedback ([Review feedback](tasks.md#review-feedback)). A task
+started from a Chat message by the agent's `task_create` tool posts its review card back into that space, so list your
+reviewers before relying on the card in a shared space. The agent's `task_review` tool applies the same rule to a chat turn, so asking the agent to
 accept a task does not get around the card.
 
 The awaiting-approval card has **Approve** and **Reject** buttons. A click is accepted only from a sender listed in
 `governance.admin_senders` (the sender ID is the `users/<id>` form), and an empty list makes every member of the space an
-admin, so list your approvers before using buttons in a shared space. A refused click is answered in the click response;
+admin (such an approval is recorded as `channel`, not `admin`, so it is not read as admin feedback), so list your
+approvers before using buttons in a shared space. A refused click is answered in the click response;
 whether Google Chat shows that text only to the person who clicked is not yet confirmed, so treat it as visible to the
 space. After a resolution the card is edited to say who resolved it and loses its buttons. See
 [Approving from chat](workflows.md#approving-from-chat).

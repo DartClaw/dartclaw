@@ -9,6 +9,7 @@ const _dcNativeSkillNames = [
   'dartclaw-discover-andthen-plan',
   'dartclaw-validate-workflow',
   'dartclaw-merge-resolve',
+  'dartclaw-propose-improvements',
 ];
 
 void main() {

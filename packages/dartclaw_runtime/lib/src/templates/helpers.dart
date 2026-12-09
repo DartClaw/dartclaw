@@ -14,6 +14,17 @@ String formatUptime(int seconds) {
   return '${m}m';
 }
 
+/// Formats a run's [duration] as `12s`, `3m 10s`, `14m`, `5h 2m` or `3d 4h`, truncated toward zero; a negative
+/// duration reads `0s`.
+String formatRunDuration(Duration duration) {
+  final total = duration.isNegative ? 0 : duration.inSeconds;
+  final (days, hours, minutes, seconds) = (total ~/ 86400, total % 86400 ~/ 3600, total % 3600 ~/ 60, total % 60);
+  if (days > 0) return '${days}d ${hours}h';
+  if (hours > 0) return '${hours}h ${minutes}m';
+  if (minutes > 0) return seconds == 0 ? '${minutes}m' : '${minutes}m ${seconds}s';
+  return '${seconds}s';
+}
+
 /// Formats [bytes] into a human-readable size string.
 String formatBytes(int bytes) {
   if (bytes >= 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
@@ -42,6 +53,13 @@ String titleCase(String s) {
 
 const _shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+/// Formats [dateTime] as `d MMM yyyy` in server-local time; [withYear] false drops the year (`d MMM`).
+String formatDayMonthYear(DateTime dateTime, {bool withYear = true}) {
+  final local = dateTime.toLocal();
+  final date = '${local.day} ${_shortMonths[local.month - 1]}';
+  return withYear ? '$date ${local.year}' : date;
+}
+
 /// The one timestamp format in the product.
 ///
 /// Relative ("just now", "3h ago", "12d ago") through 30 elapsed days, then an
@@ -56,15 +74,16 @@ String formatRelativeTime(DateTime dateTime) {
   final local = dateTime.toLocal();
   final now = DateTime.now();
   final diff = now.difference(local);
-  if (diff.inDays > 30) {
-    final date = '${local.day} ${_shortMonths[local.month - 1]}';
-    return local.year == now.year ? date : '$date ${local.year}';
-  }
+  if (diff.inDays > 30) return formatShortDate(local, now: now);
   if (diff.inDays > 0) return '${diff.inDays}d ago';
   if (diff.inHours > 0) return '${diff.inHours}h ago';
   if (diff.inMinutes > 0) return '${diff.inMinutes}m ago';
   return 'just now';
 }
+
+/// The absolute short date in server-local time: `d MMM` inside [now]'s calendar year, `d MMM yyyy` outside it.
+String formatShortDate(DateTime dateTime, {required DateTime now}) =>
+    formatDayMonthYear(dateTime, withYear: dateTime.toLocal().year != now.toLocal().year);
 
 /// [formatRelativeTime] over an ISO-8601 string, returning `''` for a null or
 /// unparseable input so a template can render the absent treatment instead.
@@ -125,6 +144,13 @@ String formatNumber(int n) {
     buffer.write(s[i]);
   }
   return buffer.toString();
+}
+
+/// Formats a count compactly with one decimal above the units tier: `999`, `1.5K`, `2.4M`.
+String formatCompactCount(int n) {
+  if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+  if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
+  return n.toString();
 }
 
 /// Escapes HTML special characters in [s].

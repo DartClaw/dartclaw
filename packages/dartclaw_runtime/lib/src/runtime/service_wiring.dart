@@ -55,17 +55,19 @@ import '../server.dart'
 import '../server_composition.dart';
 import '../conversation/human_command_catalog.dart';
 import '../conversation/product_conversation_search.dart';
+import '../improvement/improvement_inbox.dart' show ImprovementInbox;
 import '../memory/memory_admin_service.dart';
 import '../mcp/context_research_tool.dart' show sourceLinkerFor;
 import '../mcp/knowledge_write_gate.dart';
 import '../mcp/mcp_server.dart' show McpCallerContext, McpKnowledgeScope;
 import '../restart_service.dart' show consumeRestartPending;
-import '../task/delegated_turn_provenance.dart' show taskOriginProvenance;
+import '../task/delegated_turn_provenance.dart' show originProvenance;
 import '../task/workflow_run_control.dart';
 import '../task/workflow_run_notification_subscriber.dart';
 import 'channel_agent_binding.dart';
 import 'channel_wiring.dart';
 import 'harness_wiring.dart';
+import 'improvement_wiring.dart';
 import 'scheduling_wiring.dart';
 import 'security_wiring.dart';
 import 'storage_wiring.dart';
@@ -798,11 +800,7 @@ class _RuntimeAssembly {
     // Chat, tools and HTTP resolve runs through this one gate and audit writer. A server-less build has none.
     final runControl = channel == null
         ? null
-        : WorkflowRunControl(
-            workflows: workflowService,
-            isAdmin: config.governance.isAdmin,
-            auditLogger: security.auditLogger,
-          );
+        : wireRunControl(config: config, workflows: workflowService, auditLogger: security.auditLogger);
     if (runControl != null) channel!.bindRunApprovals(runControl.handleApproval);
     final lifecycleManager = channel == null ? null : await _wireThreadBinding(ctx, storage, workflowService, channel);
     final runNotifications = channel == null
@@ -860,6 +858,7 @@ class _RuntimeAssembly {
           configWriter,
           harnessFactory,
           skillIntrospector,
+          prCreatorOverride,
         ),
       );
       ctx.bindServer(server);
@@ -1261,6 +1260,7 @@ class _RuntimeAssembly {
         agentExecutionRepository: storage.agentExecutionRepository,
         workflowStepExecutionRepository: storage.workflowStepExecutionRepository,
         executionRepositoryTransactor: storage.executionRepositoryTransactor,
+        reviewFeedback: storage.reviewFeedbackRepository,
       ),
       gitContext: WorkflowGitContext(
         gitPort: WorkflowGitPortProcess(
@@ -1390,7 +1390,7 @@ class _RuntimeAssembly {
     return lifecycleManager;
   }
 
-  /// Delivers push-back feedback as a new turn on the task's own session.
+  /// Delivers push-back feedback as a new turn on the session of the chat the task came from.
   ///
   /// The turn carries the origin channel as its provenance but no sender, because the review seam does not carry
   /// who pushed back: the shared-knowledge write gate then refuses it wherever admin senders are configured,
@@ -1398,8 +1398,8 @@ class _RuntimeAssembly {
   ///
   /// The turn manager is bound after this closure is installed.
   PushBackFeedbackDelivery _pushBackFeedbackDelivery(_WiringContext ctx, StorageWiring storage) {
-    return ({required String taskId, required TaskOrigin origin, required String feedback}) async {
-      final session = await storage.sessions.getOrCreateByKey(origin.sessionKey, type: SessionType.channel);
+    return ({required String taskId, required RunOrigin origin, required String feedback}) async {
+      final session = await storage.sessions.getOrCreateByKey(origin.chat!.sessionKey, type: SessionType.channel);
       final messages = [
         {'role': 'user', 'content': feedback},
       ];
@@ -1409,7 +1409,7 @@ class _RuntimeAssembly {
         source: 'push-back',
         isHumanInput: true,
         promptScope: PromptScope.primary,
-        provenance: taskOriginProvenance(origin, includeSender: false),
+        provenance: originProvenance(origin, includeSender: false),
       );
     };
   }

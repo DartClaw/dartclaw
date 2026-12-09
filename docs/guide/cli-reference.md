@@ -480,6 +480,63 @@ dartclaw tasks review <task-id> --action push_back --comment "Tighten the API er
 dartclaw tasks review <task-id> --action accept --json
 ```
 
+## Feedback
+
+### `feedback list`
+
+```bash
+dartclaw feedback list
+dartclaw feedback list --task <task-id>
+dartclaw feedback list --project acme --resolution push_back --since 7d
+dartclaw feedback list --run <run-id> --resolver-kind admin --json
+```
+
+Lists review feedback rows newest first, as a table (CREATED, RESOLUTION, RESOLVER, SURFACE, TASK, RUN, STEP, PROJECT,
+TEXT) or, with `--json`, the server's list. Filters: `--project`, `--task`, `--run` (a run's gate rows and its child
+tasks' rows), `--step`, `--resolution` (`accept`, `reject`, `push_back`, `approved`, `rejected`, `changes_requested`),
+`--resolver-kind` (`admin`, `channel`, `agent`, `mcp`, `system`, `unknown`), and `--since`/`--until` (inclusive; ISO-8601
+or relative `30m`, `2h`, `7d`). `--limit` defaults to the server's 50 and caps at 500. An unknown `--resolution` or
+`--resolver-kind` is a usage error (exit 64) that lists the allowed values. No match prints `No feedback found.`, or
+`[]` with `--json`. Requires a server on PostgreSQL storage.
+
+## Metrics
+
+### `metrics`
+
+```bash
+dartclaw metrics
+dartclaw metrics --since 7d
+dartclaw metrics --since 2026-11-01T00:00:00Z --until 2026-11-15T00:00:00Z --project acme --kind workflow
+dartclaw metrics --since 14d --workflow implement-story
+dartclaw metrics --json
+```
+
+Prints human interventions, start → accepted (task) or start → completed (workflow run) time, tokens and estimated USD
+for each top-level task, workflow run and scheduled prompt-job fire created in the range, newest first, then a totals
+line. A workflow run's child tasks are summed into its row, never listed. The table has the columns KIND, ID, TITLE,
+PROJECT, STATUS, CREATED, INTERVENTIONS, TIME, IN_TOKENS, OUT_TOKENS, CACHE_R, CACHE_W and USD; `--json` prints the
+server's report from [`GET /api/metrics/runs`](web-ui-and-api.md#run-metrics). Nothing is stored: each figure is
+derived from review feedback rows, task status events, turns, run timestamps, prompt-job run records and the
+providers' session cost estimates when the command runs.
+
+- `--since`/`--until`: inclusive, ISO-8601 or relative `30m`, `2h`, `7d`; the default range is the last 30 days to now.
+- `--project`: tasks bound to the project and workflow runs whose `PROJECT` is it; prompt-job fires have no project, so
+  none are listed.
+- `--kind`: `task`, `workflow` or `prompt_job`. Any other value is a usage error (exit 64) that lists the allowed values.
+- `--workflow <name>`: only workflow runs of that definition, with totals over them alone, matched on the definition
+  name recorded on each run, so runs of a since-deleted definition still count. It implies `--kind workflow`; beside
+  any other `--kind` the server refuses it and the command prints the refusal and exits 5. Use it to compare one
+  workflow over two ranges, such as the two weeks before and after a change.
+
+A metric whose input is missing reads `n/a` for that row alone and is left out of that metric's total; the totals line
+says how many rows each total excluded, and gives the time total as a sum with the mean over the rows it counted.
+Prompt-job fires show tokens only. USD reads `partial` when some of a row's turns reported no estimate and
+`not reported` when none did or when a scheduled fire's session holds more than that fire's one turn, never `$0`.
+`dartclaw metrics --help` prints the definition of each metric; the [tasks guide](tasks.md#run-outcome-metrics)
+explains them. A total that counted no row reads `n/a`, and USD reads `n/a` when no row had tokens. No match prints
+`No runs found.` and a totals line reading `n/a`, exiting 0, or an empty `rows` list with `--json`. Requires a server on
+PostgreSQL storage.
+
 ## Search and Index
 
 ### `search download-model`
@@ -705,6 +762,8 @@ Key flags:
 | `--personalize` | Re-seed first-run personalization without rerunning full setup. Reruns write `USER.md.draft` and `SOUL.md.draft` so curated behavior files are not overwritten; review them in web chat. |
 | `--apply-drafts` | Apply reviewed `USER.md.draft` / `SOUL.md.draft` from onboarding. Prompts before replacing `SOUL.md` in an interactive terminal. |
 | `--non-interactive` (`-n`) | Run without prompts; required inputs must come from flags or existing config. |
+| `--[no-]provision-database` | Create the restricted `dartclaw` PostgreSQL role, database and schema through a one-time administrator connection, store the runtime URL as the named credential `dartclaw-postgres`, and bootstrap the schema. Default: only when no database reference is configured and `DARTCLAW_DATABASE_URL` is unset. The administrator connection is `DARTCLAW_DATABASE_ADMIN_URL` or the local Unix socket as the OS user (`PGHOST`/`PGPORT`/`PGUSER` honoured); it is never stored. See [PostgreSQL § Provision the Database](postgresql.md#provision-the-database). |
+| `--reset-database-password` | Give an existing `dartclaw` role a new password and store it; needed when the role exists but the instance lost its stored connection. Implies `--provision-database`. |
 
 The personalization flow is described in [Getting Started](getting-started.md) and [Customization](customization.md); the workspace files it scaffolds are documented in [Workspace](workspace.md).
 

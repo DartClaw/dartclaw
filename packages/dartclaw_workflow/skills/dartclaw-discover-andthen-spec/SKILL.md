@@ -48,7 +48,7 @@ the step's schema; do not hand-write a tagged block into your prose.
 must be the workspace-relative normalized form of `FEATURE` — regardless of the filename that classified it.
 
 If a previous attempt failed, correct the named failure before returning. Only name a path for a file that
-already exists on disk — write it first, then name it.
+already exists on disk.
 
 Envelope `outputs` for a reused specification:
 

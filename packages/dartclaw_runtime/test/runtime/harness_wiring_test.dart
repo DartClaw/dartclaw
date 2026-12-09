@@ -797,6 +797,61 @@ void main() {
     return observed;
   }
 
+  test('a schema-bound agent with provider-native tools can use them and return its result', () async {
+    config = config.copyWith(
+      agent: const AgentConfig(
+        provider: 'claude',
+        definitions: [
+          AgentDefinition(
+            id: 'researcher',
+            description: 'Research',
+            prompt: 'RESEARCH PERSONA',
+            allowedTools: {'WebSearch'},
+            outputSchema: {
+              'type': 'object',
+              'properties': {
+                'answer': {'type': 'string'},
+              },
+              'required': ['answer'],
+              'additionalProperties': false,
+            },
+          ),
+        ],
+      ),
+    );
+    final guardChains = <GuardChain?>[];
+    await wireStorageAndSecurity();
+    await wireHarnessWithServer(
+      fakeFactory(
+        ['claude'],
+        supportsStructuredOutput: true,
+        onCreate: (_, factoryConfig) => guardChains.add(factoryConfig.guardChain),
+      ),
+    );
+
+    final resultFuture = harnessWiring!.logicalAgentSessions.handleSessionsSpawn({
+      'agent': 'researcher',
+      'message': 'Look this up',
+    });
+    await _pollFor(() => createdHarnesses.length, (length) => length == 2);
+    final agentHarness = createdHarnesses.last;
+    await agentHarness.turnInvoked;
+    final chain = guardChains.last!;
+    Future<bool> blocks(String tool, String raw) async => (await chain.evaluateBeforeToolCall(
+      tool,
+      const {},
+      sessionId: agentHarness.lastSessionId,
+      agentId: 'researcher',
+      rawProviderToolName: raw,
+    )).isBlock;
+
+    expect(await blocks('web_search', 'WebSearch'), isFalse);
+    expect(await blocks('claude:StructuredOutput', 'StructuredOutput'), isFalse);
+    expect(await blocks('web_fetch', 'WebFetch'), isTrue);
+    agentHarness.completeSuccess(const TurnResult(structuredOutput: {'answer': 'found'}));
+    expect((await resultFuture)['isError'], isNull);
+  });
+
   test('a schema-bound logical agent hands its schema to a harness that enforces it', () async {
     expect(await spawnSchemaBoundAgent(supportsStructuredOutput: true), {
       'type': 'object',

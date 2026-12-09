@@ -8,6 +8,9 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         EventBus,
         KvService,
         MessageService,
+        ReviewFeedback,
+        ReviewFeedbackResolution,
+        RunOrigin,
         Task,
         TaskStatus,
         WorkflowApprovalResolvedEvent,
@@ -22,7 +25,6 @@ import 'workflow_definition.dart'
         WorkflowGitWorktreeStrategy,
         WorkflowTaskType;
 import 'workflow_run.dart' show WorkflowExecutionCursor, WorkflowExecutionCursorNodeType, WorkflowRun;
-import 'workflow_run_origin.dart' show WorkflowRunOrigin;
 import 'workflow_run_repository.dart' show WorkflowRunRepository, WorkflowRunChangeSource, WorkflowRunOwnershipLost;
 
 import 'package:logging/logging.dart';
@@ -41,6 +43,7 @@ import 'skill_introspector.dart';
 import 'step_config_resolver.dart';
 import 'workflow_executor.dart';
 import 'workflow_context_persistence.dart';
+import 'workflow_gate_feedback.dart';
 import 'workflow_run_paths.dart';
 import 'workflow_service_deps.dart';
 import 'workflow_view_helpers.dart' show WorkflowRevisionState, workflowRevisionState;
@@ -92,6 +95,7 @@ class WorkflowService {
   final ProviderAuthPreflight? _providerAuthPreflight;
   final WorkflowSkillPreflightConfig _skillPreflightConfig;
   final WorkflowPersistencePorts? _persistencePorts;
+  final WorkflowGateFeedback? _gateFeedback;
   final Map<String, String>? _hostEnvironment;
   final List<String>? _bashStepEnvAllowlist;
   final List<String>? _bashStepExtraStripPatterns;
@@ -199,6 +203,13 @@ class WorkflowService {
        _providerAuthPreflight = options.providerAuthPreflight,
        _skillPreflightConfig = options.skillPreflightConfig,
        _persistencePorts = persistencePorts,
+       _gateFeedback = switch (persistencePorts) {
+         WorkflowPersistencePorts(:final reviewFeedback?, :final executionRepositoryTransactor) => WorkflowGateFeedback(
+           reviewFeedback,
+           executionRepositoryTransactor,
+         ),
+         _ => null,
+       },
        _hostEnvironment = options.hostEnvironment,
        _bashStepEnvAllowlist = options.bashStepEnvAllowlist,
        _bashStepExtraStripPatterns = options.bashStepExtraStripPatterns,
@@ -222,7 +233,7 @@ class WorkflowService {
   Future<WorkflowRun> start(
     WorkflowDefinition definition,
     Map<String, String> variables, {
-    required WorkflowRunOrigin origin,
+    required RunOrigin origin,
     String? projectId,
     bool allowDirtyLocalPath = false,
     bool inline = false,
@@ -694,15 +705,23 @@ class WorkflowService {
     }
 
     final stepId = run.contextJson['_approval.pending.stepId'] as String;
+    final at = DateTime.now();
+    final round = revision.count + 1;
+    final row = _gateRow(
+      run,
+      stepId,
+      ReviewFeedbackResolution.changesRequested,
+      text: text,
+      revision: round,
+      resolver: resolver,
+      at: at,
+    );
     final definition = WorkflowDefinition.fromJson(run.definitionJson);
     _ensureTaskPersistenceAvailable(_persistencePorts, definition);
     await _rehydrateWorkflowWorktreeBinding(run);
     final reviseId = definition.steps.firstWhere((step) => step.id == stepId).revise!;
     final reviseIndex = definition.steps.indexWhere((step) => step.id == reviseId);
 
-    _clearApprovalTimeoutTimer(runId, stepId);
-    final at = DateTime.now();
-    final round = revision.count + 1;
     final consumed = _consumedInteraction(run, stepId, resolver, at, approved: false, changesRequested: true);
     final context = await _loadResumeContext(run, null);
     final reviseKeys = [
@@ -737,9 +756,10 @@ class WorkflowService {
       ),
       updatedAt: _monotonicUpdatedAt(run, at),
     );
-    if (!await _repository.update(running, expectedStatus: run.status, expectedUpdatedAt: run.updatedAt)) {
+    if (!await _commitResolution(run, running, row)) {
       throw StateError('Workflow status changed before request changes: $runId');
     }
+    _clearApprovalTimeoutTimer(runId, stepId);
     await persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
     _cancelFlags.remove(runId);
 
@@ -818,8 +838,8 @@ class WorkflowService {
         approved: approved,
         changesRequested: changesRequested,
         source: resolver?.source,
-        senderId: resolver?.senderId,
-        displayName: resolver?.displayName,
+        senderId: resolver?.identity.id,
+        displayName: resolver?.identity.displayName,
         at: at,
       ),
     );
@@ -1138,6 +1158,7 @@ class WorkflowService {
         agentExecutionRepository: _persistencePorts?.agentExecutionRepository,
         workflowStepExecutionRepository: _persistencePorts?.workflowStepExecutionRepository,
         executionTransactor: _persistencePorts?.executionRepositoryTransactor,
+        gateFeedback: _gateFeedback,
         projectService: _gitContext?.projectService,
         defaultWorkspaceRoot: _gitContext?.defaultWorkspaceRoot,
         bashProcessOwner: _bashProcessOwner,
@@ -1269,13 +1290,21 @@ class WorkflowService {
     String? feedback,
     WorkflowApprovalResolver? resolver,
   }) async {
-    _clearApprovalTimeoutTimer(run.id, stepId);
     final resolvedTime = DateTime.now();
     final resolvedAt = resolvedTime.toIso8601String();
     final consumed = _consumedInteraction(run, stepId, resolver, resolvedTime, approved: approved);
     final stepStatus = approved ? 'accepted' : 'rejected';
     final approvalStatus = approved ? 'approved' : 'rejected';
     final context = await _loadResumeContext(run, null);
+    final row = _gateRow(
+      run,
+      stepId,
+      approved ? ReviewFeedbackResolution.approved : ReviewFeedbackResolution.rejected,
+      text: feedback,
+      revision: workflowGateRevision(context, stepId),
+      resolver: resolver,
+      at: resolvedTime,
+    );
     final executionHold = WorkflowExecutionSurfaceHold.read(run.contextJson);
     // An execution-surface hold reviews Git delivery after the step settled;
     // the step keeps its own status.
@@ -1303,9 +1332,10 @@ class WorkflowService {
       },
     );
     final updatedRun = run.copyWith(contextJson: updatedContext, updatedAt: _monotonicUpdatedAt(run, DateTime.now()));
-    if (!await _repository.update(updatedRun, expectedStatus: run.status, expectedUpdatedAt: run.updatedAt)) {
+    if (!await _commitResolution(run, updatedRun, row)) {
       throw StateError('Workflow status changed before approval resolution: ${run.id}');
     }
+    _clearApprovalTimeoutTimer(run.id, stepId);
     await persistWorkflowContext(dataDir: _dataDir, runId: run.id, context: context);
     _eventBus.fire(
       WorkflowApprovalResolvedEvent(
@@ -1319,31 +1349,51 @@ class WorkflowService {
     return updatedRun;
   }
 
+  /// The feedback row recording [resolver]'s [resolution] of gate [stepId], or `null` where this service keeps no
+  /// feedback store.
+  ///
+  /// Where it keeps one, a resolution without its resolver is refused here, before any write.
+  ReviewFeedback? _gateRow(
+    WorkflowRun run,
+    String stepId,
+    ReviewFeedbackResolution resolution, {
+    String? text,
+    required int? revision,
+    required WorkflowApprovalResolver? resolver,
+    required DateTime at,
+  }) {
+    if (_gateFeedback == null) return null;
+    if (resolver == null) {
+      throw StateError('A gate resolution needs its resolver where gate feedback is recorded: ${run.id}');
+    }
+    return workflowGateFeedback(
+      run,
+      stepId,
+      resolution,
+      text: text,
+      revision: revision,
+      resolver: resolver.identity,
+      at: at,
+    );
+  }
+
+  /// Writes [updated] over [run] if [run] is still current, with [row] in the same transaction when given.
+  Future<bool> _commitResolution(WorkflowRun run, WorkflowRun updated, ReviewFeedback? row) {
+    Future<bool> update() => _repository.update(updated, expectedStatus: run.status, expectedUpdatedAt: run.updatedAt);
+    return row == null ? update() : _gateFeedback!.commit(row, update);
+  }
+
   Future<void> _invokeWorkflowGitCleanup(WorkflowRun run) async {
     final cleanup = _turnAdapter?.cleanupWorkflowGit;
     if (cleanup == null) return;
-    final projectId = _cleanupProjectId(run);
-    if (projectId == null || projectId.isEmpty) return;
+    final projectId = workflowRunProjectId(run);
+    if (projectId == null) return;
     final preserveWorktrees = !workflowCleanupEnabledForRun(run, _log);
     try {
       await cleanup(runId: run.id, projectId: projectId, status: run.status.name, preserveWorktrees: preserveWorktrees);
     } catch (e, st) {
       _log.warning("Workflow '${run.id}' cleanup callback failed", e, st);
     }
-  }
-
-  String? _cleanupProjectId(WorkflowRun run) {
-    final fromRun = run.variablesJson['PROJECT']?.trim();
-    if (fromRun != null && fromRun.isNotEmpty) return fromRun;
-
-    final variables = run.contextJson['variables'];
-    if (variables is Map) {
-      final fromContext = variables['PROJECT'];
-      if (fromContext is String && fromContext.trim().isNotEmpty) {
-        return fromContext.trim();
-      }
-    }
-    return null;
   }
 
   Future<WorkflowContext?> _loadContext(String runId) async {

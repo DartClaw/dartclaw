@@ -245,6 +245,43 @@ void main() {
         expect(errorLine, isNot(contains('\r')));
       });
 
+      test('--json prints a completed improvement run\'s report under contextJson._improvement', () async {
+        const report = {
+          'repeated': false,
+          'raised': [
+            {'proposal_id': 'p1', 'published': 'pull_request', 'url': 'https://github.com/acme/acme/pull/7'},
+          ],
+          'held_back': [
+            {'pattern': 'flaky retries', 'count': 2},
+          ],
+          'duplicates': <Object?>[],
+          'refused': <Object?>[],
+        };
+        final transport = FakeApiTransport(
+          sendResponses: [
+            jsonResponse(200, {
+              'id': 'run-imp',
+              'definitionName': 'propose-improvements',
+              'status': 'completed',
+              'startedAt': '2026-06-01T10:00:00Z',
+              'contextJson': {'_improvement': report},
+            }),
+          ],
+        );
+        final output = <String>[];
+        final command = WorkflowStatusCommand(
+          connection: ApiWorkflowConnection(
+            apiClient: DartclawApiClient(baseUri: Uri.parse('http://localhost:3333'), transport: transport),
+          ),
+          writeLine: output.add,
+          exitFn: fakeExit,
+        );
+        await (CommandRunner<void>('dartclaw', 'test')..addCommand(command)).run(['status', '--json', 'run-imp']);
+
+        final printed = jsonDecode(output.join('\n')) as Map<String, dynamic>;
+        expect((printed['contextJson'] as Map)['_improvement'], report);
+      });
+
       test('awaitingApproval run explains the pause with pending step and resume guidance', () async {
         final transport = FakeApiTransport(
           sendResponses: [

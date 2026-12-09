@@ -1,7 +1,9 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
+import '../runs/run_status_bucket.dart';
 import 'helpers.dart';
 import 'loader.dart';
+import 'runs.dart' show runsHref;
 
 /// Navigation item for sidebar system links.
 typedef NavItem = ({String label, String href, bool active, String navGroup, String? icon});
@@ -9,28 +11,16 @@ typedef NavItem = ({String label, String href, bool active, String navGroup, Str
 /// Session entry for sidebar rendering, carrying type info.
 typedef SidebarSession = ({String id, String title, SessionType type, String provider});
 
-/// Active task summary for the live sidebar sections.
-typedef SidebarActiveTask = ({
-  String id,
-  String title,
-  String status,
-  String? startedAt,
-  String provider,
-  String providerLabel,
-});
-
-/// Active workflow summary for the live sidebar sections.
-typedef SidebarActiveWorkflow = ({String id, String definitionName, String status, int completedSteps, int totalSteps});
-
 /// Partitioned session data for sidebar rendering.
+///
+/// [waitingCount] is the Work group's Waiting on you count; `0` hides it.
 typedef SidebarData = ({
   SidebarSession? main,
   List<SidebarSession> dmChannels,
   List<SidebarSession> groupChannels,
   List<SidebarSession> activeEntries,
   List<SidebarSession> archivedEntries,
-  List<SidebarActiveTask> activeTasks,
-  List<SidebarActiveWorkflow> activeWorkflows,
+  int waitingCount,
   bool showChannels,
   bool tasksEnabled,
   String? activeSessionId,
@@ -43,7 +33,11 @@ typedef SidebarData = ({
 /// - [groupChannels]: group channel sessions
 /// - [activeEntries]: user sessions (pre-sorted by updatedAt desc)
 /// - [archivedEntries]: archived sessions (pre-sorted by updatedAt desc)
-/// - [navItems]: system navigation links
+/// - [navItems]: the registered pages; `work` items render in the Work group, `system` items in the System menu,
+///   any other group under Extensions
+/// - [waitingCount]: the Work group's Waiting on you count
+/// - [waitingActive]: marks Waiting on you, rather than Runs, as the current entry
+/// - [navOnly]: omits the conversation list and its controls, for a rail rendered without the session store
 ///
 /// All session links carry HTMX SPA navigation attributes for partial page swap.
 /// All dynamic values are auto-escaped by Trellis (`tl:text`, `tl:attr`).
@@ -54,12 +48,13 @@ String sidebarTemplate({
   List<SidebarSession> groupChannels = const [],
   List<SidebarSession> activeEntries = const [],
   List<SidebarSession> archivedEntries = const [],
-  List<SidebarActiveTask> activeTasks = const [],
-  List<SidebarActiveWorkflow> activeWorkflows = const [],
+  int waitingCount = 0,
   bool showChannels = true,
   bool tasksEnabled = false,
   String? activeSessionId,
   List<NavItem> navItems = const [],
+  bool waitingActive = false,
+  bool navOnly = false,
   String appName = 'DartClaw',
 }) {
   final resolvedMainSession = sidebarData?.main ?? mainSession;
@@ -67,13 +62,12 @@ String sidebarTemplate({
   final resolvedGroupChannels = sidebarData?.groupChannels ?? groupChannels;
   final resolvedActiveEntries = sidebarData?.activeEntries ?? activeEntries;
   final resolvedArchivedEntries = sidebarData?.archivedEntries ?? archivedEntries;
-  final resolvedActiveTasks = sidebarData?.activeTasks ?? activeTasks;
-  final resolvedActiveWorkflows = sidebarData?.activeWorkflows ?? activeWorkflows;
+  final resolvedWaitingCount = sidebarData?.waitingCount ?? waitingCount;
   final resolvedShowChannels = sidebarData?.showChannels ?? showChannels;
   final resolvedTasksEnabled = sidebarData?.tasksEnabled ?? tasksEnabled;
   final resolvedActiveSessionId = sidebarData?.activeSessionId ?? activeSessionId;
   final systemNavItems = navItems.where((item) => item.navGroup == 'system').toList();
-  final extensionNavItems = navItems.where((item) => item.navGroup != 'system').toList();
+  final extensionNavItems = navItems.where((item) => item.navGroup != 'system' && item.navGroup != 'work').toList();
 
   // A badge repeated on every row carries no discriminating information, so the
   // rail renders provider badges only where the visible rows actually disagree.
@@ -83,7 +77,6 @@ String sidebarTemplate({
     ...resolvedGroupChannels.map((s) => s.provider),
     ...resolvedActiveEntries.map((s) => s.provider),
     ...resolvedArchivedEntries.map((s) => s.provider),
-    ...resolvedActiveTasks.map((t) => t.provider),
   }..removeWhere((provider) => provider.trim().isEmpty);
   final providersAreUniform = visibleProviders.length < 2;
   bool showProvider(String provider) => !providersAreUniform && provider.trim().isNotEmpty;
@@ -137,29 +130,6 @@ String sidebarTemplate({
 
   final archiveContainsActive =
       resolvedActiveSessionId != null && resolvedArchivedEntries.any((e) => e.id == resolvedActiveSessionId);
-  final activeTaskList = resolvedActiveTasks
-      .map(
-        (task) => {
-          'href': '/tasks/${task.id}',
-          'title': task.title.trim().isEmpty ? 'Untitled Task' : task.title.trim(),
-          'isReview': task.status == 'review',
-          'startedAt': task.startedAt,
-          'provider': task.provider,
-          'providerLabel': task.providerLabel,
-          'showProvider': showProvider(task.provider),
-        },
-      )
-      .toList();
-  final activeWorkflowList = resolvedActiveWorkflows
-      .map(
-        (workflow) => {
-          'href': '/workflows/${workflow.id}',
-          'title': workflow.definitionName.trim().isEmpty ? 'Workflow' : workflow.definitionName.trim(),
-          'isPaused': workflow.status == 'paused',
-          'progress': '${workflow.completedSteps}/${workflow.totalSteps}',
-        },
-      )
-      .toList();
   final activeSystemItem = systemNavItems.where((item) => item.active).firstOrNull;
   final systemMenuLabel = activeSystemItem == null ? 'System' : 'System · ${activeSystemItem.label}';
 
@@ -176,8 +146,14 @@ String sidebarTemplate({
           ? ProviderIdentity.displayName(resolvedMainSession.provider)
           : null,
       'mainShowProvider': resolvedMainSession != null && showProvider(resolvedMainSession.provider),
+      'workNavHtml': workNavFragment(
+        navItems: navItems,
+        waitingCount: resolvedWaitingCount,
+        waitingActive: waitingActive,
+      ),
       'tasksEnabledAttr': resolvedTasksEnabled ? 'true' : null,
       'providerBadgeAttr': providersAreUniform ? 'hidden' : null,
+      'navOnly': navOnly,
       'showChannels': resolvedShowChannels,
       'noChannels': resolvedDmChannels.isEmpty && resolvedGroupChannels.isEmpty,
       'noDmChannels': resolvedDmChannels.isEmpty,
@@ -190,47 +166,18 @@ String sidebarTemplate({
       'anyActiveEntriesAttr': activeList.isEmpty ? null : 'hidden',
       // The scope selector heads the conversation list on its own; a "Chats"
       // label earns its place only once another section sits above it.
-      'hasRailSections':
-          resolvedMainSession != null ||
-          resolvedShowChannels ||
-          activeTaskList.isNotEmpty ||
-          activeWorkflowList.isNotEmpty,
+      'hasRailSections': resolvedMainSession != null || resolvedShowChannels,
       'activeEntries': activeList,
       'hasArchivedEntries': resolvedArchivedEntries.isNotEmpty,
       'archivedEntries': archiveList,
       'archivedCount': resolvedArchivedEntries.length,
       'archiveContainsActive': archiveContainsActive,
-      'hasActiveTasks': activeTaskList.isNotEmpty,
-      'activeTasks': activeTaskList,
-      'hasActiveWorkflows': activeWorkflowList.isNotEmpty,
-      'activeWorkflows': activeWorkflowList,
       'hasNav': navItems.isNotEmpty,
       'showSystemNav': systemNavItems.isNotEmpty,
       'showExtensionNav': extensionNavItems.isNotEmpty,
       'systemMenuLabel': systemMenuLabel,
-      'systemNavItems': systemNavItems.map((item) {
-        final labelHtml = item.label == 'Tasks'
-            ? '${escapeHtml(item.label)}<span id="tasks-badge" class="nav-badge" hidden></span>'
-            : item.label == 'Workflows'
-            ? '${escapeHtml(item.label)}<span id="workflows-badge" class="nav-badge" hidden></span>'
-            : escapeHtml(item.label);
-        return {
-          'label': labelHtml,
-          'href': item.href,
-          'active': item.active,
-          'ariaCurrent': item.active ? 'page' : null,
-          'icon': item.icon,
-        };
-      }).toList(),
-      'extensionNavItems': extensionNavItems.map((item) {
-        return {
-          'label': item.label,
-          'href': item.href,
-          'active': item.active,
-          'ariaCurrent': item.active ? 'page' : null,
-          'icon': item.icon,
-        };
-      }).toList(),
+      'systemNavItems': systemNavItems.map(_navEntry).toList(),
+      'extensionNavItems': extensionNavItems.map(_navEntry).toList(),
     },
   );
   // Both must be siblings of <aside class="sidebar">: the rail clips, so a
@@ -255,6 +202,80 @@ String sidebarTemplate({
 ///
 /// Used by system/admin pages (Settings, Health, etc.) that show the
 /// full sidebar with sessions but no active session highlighted.
-String buildSidebar({required SidebarData sidebarData, required List<NavItem> navItems, String appName = 'DartClaw'}) {
-  return sidebarTemplate(sidebarData: sidebarData, navItems: navItems, appName: appName);
+String buildSidebar({
+  required SidebarData sidebarData,
+  required List<NavItem> navItems,
+  bool waitingActive = false,
+  bool navOnly = false,
+  String appName = 'DartClaw',
+}) {
+  return sidebarTemplate(
+    sidebarData: sidebarData,
+    navItems: navItems,
+    waitingActive: waitingActive,
+    navOnly: navOnly,
+    appName: appName,
+  );
+}
+
+/// The rail's Work group, or an empty string when no `work` page is registered.
+///
+/// It holds the `work` pages in registration order, with the derived Waiting on you entry after the Runs and
+/// Workflows entries, shown whenever Runs is. [waitingActive] moves the current marking from Runs to Waiting on you.
+/// [outOfBand] marks the group for an `hx-swap-oob` ride-along on a runs-list fragment, so a filter change moves the
+/// marking without a page load.
+String workNavFragment({
+  required List<NavItem> navItems,
+  required int waitingCount,
+  bool waitingActive = false,
+  bool outOfBand = false,
+}) {
+  final workItems = navItems.where((item) => item.navGroup == 'work').toList();
+  if (workItems.isEmpty) return '';
+  final runsLink = runsHref();
+  final entries = [
+    for (final item in workItems)
+      {..._navEntry(item, active: item.active && !(waitingActive && item.href == runsLink)), 'isWaiting': false},
+  ];
+  if (workItems.any((item) => item.href == runsLink)) {
+    final builtInEnd = workItems.lastIndexWhere((item) => _builtInWorkHrefs.contains(item.href)) + 1;
+    entries.insert(builtInEnd, {
+      ..._navEntry((
+        label: _waitingOnYouLabel,
+        href: runsHref(status: RunStatusBucket.waitingOnYou),
+        active: waitingActive,
+        navGroup: 'work',
+        icon: 'clock',
+      )),
+      'isWaiting': true,
+    });
+  }
+  return templateLoader.trellis.renderFragment(
+    templateLoader.source('sidebar'),
+    fragment: 'workNav',
+    context: {
+      'workNavItems': entries,
+      'waitingCount': '$waitingCount',
+      'waitingCountHidden': waitingCount > 0 ? null : 'hidden',
+      'outOfBand': outOfBand ? 'true' : null,
+    },
+  );
+}
+
+/// The label of the Work group's derived entry for the runs list filtered to waiting.
+const _waitingOnYouLabel = 'Waiting on you';
+
+/// The built-in Work pages, which the derived Waiting on you entry follows; pages registered later come after it.
+const _builtInWorkHrefs = {'/runs', '/workflows'};
+
+/// [active] overrides the item's own marking.
+Map<String, Object?> _navEntry(NavItem item, {bool? active}) {
+  final current = active ?? item.active;
+  return {
+    'label': item.label,
+    'href': item.href,
+    'active': current,
+    'ariaCurrent': current ? 'page' : null,
+    'icon': item.icon,
+  };
 }

@@ -530,7 +530,7 @@ The shell is a **CSS Grid two-column layout**: a 280px sidebar (`--sidebar-w`; t
 
 Two container tiers, applied through modifiers: `.content-inner--wide` (canonical) and its app-local mirror, page-inner--wide, both raise the column to `container-wide`.
 
-**Which surfaces take which tier.** Wide: tasks, task detail, health (dashboard + audit), memory, scheduling, the workflow list and workflow detail. The 900px measure stays for chat, session info, knowledge results, settings forms, and projects. The modifier is **opt-in, never the default** — a surface not on the wide list keeps 900px unless the sweep documents a deviation.
+**Which surfaces take which tier.** Wide: the runs list and run metrics, task detail, health (dashboard + audit), memory, scheduling, the workflow list and workflow detail. The 900px measure stays for chat, session info, knowledge results, settings forms, and projects. The modifier is **opt-in, never the default** — a surface not on the wide list keeps 900px unless the sweep documents a deviation.
 
 `measure` binds running prose only. Top-level code blocks, tables and other non-prose blocks keep the full column width; nested inside a list item or blockquote they are bounded by that prose block's measure.
 
@@ -559,7 +559,7 @@ The consequence for page bodies: a surface template must not carry its own in-pa
 places the app-owned topbar-back control ahead of the `<h1>`, so it is the first thing reached after
 `.menu-toggle` and before the heading — a reader who wants out does not tab
 through the page's actions to find the way. The label is destination-specific
-("Back to Chat", "Back to Tasks"), never a bare "Back": the control is read out
+("Back to Chat", "Back to Runs"), never a bare "Back": the control is read out
 of context by assistive technology, where "Back" alone names no destination. The
 control is optional and belongs only to pages that genuinely sit under another
 page; a top-level page renders none.
@@ -592,6 +592,11 @@ The themes have different room to move. Dark can spend real luminance because th
       <button class="sidebar-close" type="button" aria-label="Close sidebar"></button>
     </div>
     <div class="sidebar-body">
+      <nav id="sidebar-work-nav" class="sidebar-work-nav" aria-label="Work">
+        <div class="sidebar-section-label">Work</div>
+        <a class="sidebar-nav-item" href="/runs" data-icon="tasks">Runs</a>
+        ...
+      </nav>
       <div class="session-list">
         ...
         <section class="sidebar-chat-section" aria-labelledby="sidebar-chats-label">
@@ -651,7 +656,9 @@ re-asserts the current state does not pull focus to a control nobody touched.
 A banner's own dormant or dismissed `inert` state is independent of this and
 survives the drawer closing.
 
-The System destinations are progressive disclosure in both layouts. A fixed footer trigger opens their panel upward over the scrollable chat list, so a large system inventory never displaces chats or makes the footer unreachable. Native `<details>` supplies keyboard activation and expanded state without a second controller. The active destination remains marked inside the panel and is named in the closed trigger (`System · Workflows`) alongside a vertically centered accent notch (a 3×16px pill); the panel marks the active destination with the same notch instead of the full-bleed rows' flush left edge, because a square edge fights the panel rows' rounded corners. The notch is inset from the trigger edges so native rounded window corners cannot clip it. Selecting a destination replaces the sidebar through the normal HTMX out-of-band swap, closing the panel. Extension navigation remains a separate labelled region above the trigger, and the popup anchors above the entire footer so it never covers that region.
+The Work group is the rail's one place for work, in both layouts: a `.sidebar-section-label` "Work" over `.sidebar-nav-item` entries (Runs, Workflows, Waiting on you, then any page registered in the group), always expanded and outside the scrolling `.session-list`, between Search and the project scope, so it never scrolls away. In the drawer it is the first group under Search. Its current entry takes the System panel's accent notch, because a 2px edge under the rail rows' 6px radius paints as a floating segment. Waiting on you carries the rail's one count for work in a `.nav-badge`, hidden at 0; no other entry carries a count, and the entry has no pulsing dot. Every Work and System entry is 44px tall at 768px and below.
+
+The System destinations are progressive disclosure in both layouts. A fixed footer trigger opens their panel upward over the scrollable chat list, so a large system inventory never displaces chats or makes the footer unreachable. Native `<details>` supplies keyboard activation and expanded state without a second controller. The active destination remains marked inside the panel and is named in the closed trigger (`System · Health`) alongside a vertically centered accent notch (a 3×16px pill); the panel marks the active destination with the same notch instead of the full-bleed rows' flush left edge, because a square edge fights the panel rows' rounded corners. The notch is inset from the trigger edges so native rounded window corners cannot clip it. Selecting a destination replaces the sidebar through the normal HTMX out-of-band swap, closing the panel. Extension navigation remains a separate labelled region above the trigger, and the popup anchors above the entire footer so it never covers that region.
 
 ### Controller template attributes
 
@@ -1277,13 +1284,13 @@ Every code-bearing surface takes the theme — an unhighlighted code block is a 
 | `settings` | `settings` | `--icon-settings` | Settings nav |
 | `memory` | `brain` | `--icon-brain` | Memory nav |
 | `scheduling` | `calendar-clock` | `--icon-calendar-clock` | Scheduling nav |
-| `tasks` | `clipboard-list` | `--icon-clipboard-list` | Tasks nav |
+| `tasks` | `clipboard-list` | `--icon-clipboard-list` | Runs nav (Work group) |
 | `projects` | `folder-kanban` | `--icon-folder-kanban` | Projects nav |
 | `folder-git` | `folder-git` | `--icon-folder-git` | Repository projects |
 | `workflows` | `workflow` | `--icon-workflow` | Workflows nav |
 | `database` | `database` | `--icon-database` | Knowledge nav |
 | `search` | `search` | `--icon-search` | Research nav |
-| `clock` | `clock` | `--icon-clock` | Timeline nav |
+| `clock` | `clock` | `--icon-clock` | Waiting on you nav (Work group) |
 | `terminal` | `terminal` | `--icon-terminal` | Workspace/Agent |
 | `new-session` | `square-pen` | `--icon-square-pen` | New Chat sidebar command |
 | — | `message-circle` | `--icon-message-circle` | Active session |
@@ -1380,14 +1387,6 @@ These remain as Unicode characters — text/punctuation, not UI icons:
 ├─ grid-2 ──────────────────────────────────┤
 │ panel-error           │  panel-warning     │  ← Alerts
 └───────────────────────────────────────────┘
-```
-
-### Task list
-
-```
-card card-tint-accent    ← running task (green hover)
-card card-tint-error     ← failed task (red hover)
-card card-tint-warning   ← queued task (amber hover)
 ```
 
 ### Standalone source page

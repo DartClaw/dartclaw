@@ -4,6 +4,8 @@ export 'concurrency/session_lock_manager.dart' show SessionLockManager;
 export 'emergency/emergency_stop_handler.dart' show EmergencyStopHandler, EmergencyStopResult;
 export 'maintenance/session_maintenance_service.dart'
     show SessionMaintenanceService, MaintenanceReport, MaintenanceAction;
+export 'observability/run_metrics.dart' show RunMetricsFilter, RunMetricsKind, RunMetricsReport, runMetricDefinitions;
+export 'observability/run_metrics_query.dart' show RunMetricsQuery;
 export 'observability/usage_tracker.dart' show UsageTracker;
 export 'provider_status_service.dart' show AuthProbe, ProviderStatus, ProviderStatusService;
 export 'restart_service.dart' show RestartService;

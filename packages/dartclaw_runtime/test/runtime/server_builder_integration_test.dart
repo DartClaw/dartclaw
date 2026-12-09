@@ -974,6 +974,7 @@ mcp_servers:
       'dartclaw-discover-andthen-plan',
       'dartclaw-validate-workflow',
       'dartclaw-merge-resolve',
+      'dartclaw-propose-improvements',
     ]) {
       expect(
         File(p.join(tempDir.path, '.agents', 'skills', name, 'SKILL.md')).existsSync(),
@@ -998,6 +999,7 @@ List<String> _unexpectedDataDirSkillEntries(String dataDir) {
     'dartclaw-discover-andthen-plan',
     'dartclaw-validate-workflow',
     'dartclaw-merge-resolve',
+    'dartclaw-propose-improvements',
   };
   final roots = [Directory(p.join(dataDir, '.agents', 'skills')), Directory(p.join(dataDir, '.claude', 'skills'))];
   return [

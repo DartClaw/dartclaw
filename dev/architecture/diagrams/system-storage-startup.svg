@@ -144,7 +144,7 @@
     <text class="name" x="594" y="309">Schema gate</text>
     <text class="sub" x="594" y="327">empty: bootstrap; exact: ok;</text>
     <text class="sub" x="594" y="343">else one transition or refuse</text>
-    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Schema gate</tspan> · prepare creates an empty schema, validates the exact current one, or applies the one admitted 0.27 transition</text><text class="p2" x="36" y="654">Every other shape raises SchemaIncompatibleException without mutating anything; hybrid mode also preflights pgvector first.</text></g>
+    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Schema gate</tspan> · prepare creates an empty schema, validates the exact current one, or applies the one admitted transition from 0.28.x</text><text class="p2" x="36" y="654">Every other shape raises SchemaIncompatibleException without mutating anything; hybrid mode also preflights pgvector first.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n tint k-store" id="p6">
     <rect class="box" x="796" y="286" width="176" height="88" rx="9"/>

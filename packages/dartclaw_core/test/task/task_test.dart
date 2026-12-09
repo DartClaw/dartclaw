@@ -26,6 +26,70 @@ void main() {
     );
   }
 
+  group('origin', () {
+    test('a 0.28.1 chat origin reads as its channel surface with recipient, session key and sender', () {
+      final task = createTask(
+        configJson: const {
+          'origin': {
+            'channelType': 'googlechat',
+            'sessionKey': 'agent:main:group:googlechat:spaces%2FAAA',
+            'recipientId': 'spaces/AAA',
+            'contactId': 'users/42',
+            'senderId': 'users/42',
+            'senderDisplayName': 'Ada',
+          },
+        },
+      );
+
+      expect(
+        task.origin,
+        const RunOrigin(
+          surface: 'googlechat',
+          channelType: 'googlechat',
+          recipientId: 'spaces/AAA',
+          sessionKey: 'agent:main:group:googlechat:spaces%2FAAA',
+          senderId: 'users/42',
+        ),
+      );
+    });
+
+    test('an absent origin, or one of no known shape, reads as unknown', () {
+      for (final configJson in <Map<String, dynamic>>[
+        const {},
+        const {'origin': 'slack'},
+        const {'origin': 7},
+        const {
+          'origin': {'recipientId': 'spaces/AAA'},
+        },
+        const {
+          'origin': {'surface': 'carrier-pigeon'},
+        },
+        const {
+          'origin': {'surface': 'slack', 'recipientId': 7},
+        },
+      ]) {
+        expect(createTask(configJson: configJson).origin, RunOrigin.unknown, reason: '$configJson');
+      }
+    });
+
+    test('a 0.28.1 origin naming no ChannelType keeps that name for provenance to refuse', () {
+      final origin = createTask(
+        configJson: const {
+          'origin': {'channelType': 'bogus', 'sessionKey': 'agent:main:dm:bogus:x', 'recipientId': 'x'},
+        },
+      ).origin;
+
+      expect(origin.surface, 'bogus');
+      expect(origin.channelType, 'bogus');
+      expect(origin.chat, isNotNull);
+    });
+
+    test('an origin with a surface reads through RunOrigin.fromJson', () {
+      const stored = RunOrigin(surface: 'web', sessionKey: 'agent:main:web:s1');
+      expect(createTask(configJson: {'origin': stored.toJson()}).origin, stored);
+    });
+  });
+
   group('Task', () {
     group('copyWith', () {
       test('copies with changed title', () {

@@ -7,7 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show RepoLock;
+import 'package:dartclaw_core/dartclaw_core.dart' show RepoLock, RunOrigin;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         EventBus,
@@ -19,6 +19,8 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         TaskArtifact,
         TaskStatus,
         TaskStatusChangedEvent,
+        WorkflowApprovalInteraction,
+        WorkflowApprovalPost,
         WorkflowApprovalResolvedEvent,
         WorkflowDefinition,
         WorkflowExecutionCursor,
@@ -28,7 +30,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowLoop,
         MergeResolveConfig,
         WorkflowRun,
-        WorkflowRunOrigin,
         WorkflowRunRepository,
         WorkflowRunStatusChangedEvent,
         WorkflowWorktreeBinding,
@@ -148,7 +149,7 @@ void main() {
     final definition = makeDefinition();
     autoCompleteNewTasks();
 
-    final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
     await Future<void>.delayed(Duration.zero); // Let EventBus dispatch async events.
 
     expect(run.status, equals(WorkflowRunStatus.running));
@@ -157,7 +158,7 @@ void main() {
   });
 
   group('start run origin', () {
-    const origin = WorkflowRunOrigin(
+    const origin = RunOrigin(
       surface: 'googlechat',
       channelType: 'googlechat',
       recipientId: 'spaces/AAA',
@@ -195,7 +196,7 @@ void main() {
     final definition = makeDefinition();
     autoCompleteNewTasks();
 
-    final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
 
     final contextFile = File(p.join(tempDir.path, 'workflows', 'runs', run.id, 'context.json'));
     expect(contextFile.existsSync(), isTrue);
@@ -209,7 +210,7 @@ void main() {
       definition,
       {},
       approvals: WorkflowApprovalPolicy.autoOnStall,
-      origin: WorkflowRunOrigin.unknown,
+      origin: RunOrigin.unknown,
     );
 
     expect(run.contextJson['_workflow.approvals'], 'auto-on-stall');
@@ -234,7 +235,7 @@ void main() {
     );
     autoCompleteNewTasks();
 
-    final run = await workflowService.start(definition, {}, inline: true, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, inline: true, origin: RunOrigin.unknown);
 
     final effective = WorkflowDefinition.fromJson(run.definitionJson).gitStrategy!;
     expect(effective.integrationBranch, isFalse);
@@ -256,7 +257,7 @@ void main() {
     );
     autoCompleteNewTasks();
 
-    final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
 
     final effective = WorkflowDefinition.fromJson(run.definitionJson).gitStrategy!;
     expect(effective.integrationBranch, isTrue);
@@ -271,7 +272,7 @@ void main() {
     addTearDown(service.dispose);
     final definition = makeDefinition(steps: []);
 
-    final run = await service.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await service.start(definition, {}, origin: RunOrigin.unknown);
 
     expect(run.contextJson['_workflow.approvals'], 'auto');
   });
@@ -282,9 +283,7 @@ void main() {
     );
     autoCompleteNewTasks();
 
-    final run = await workflowService.start(definition, {
-      'topic': 'Dart programming',
-    }, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {'topic': 'Dart programming'}, origin: RunOrigin.unknown);
     expect(run.variablesJson['topic'], equals('Dart programming'));
   });
 
@@ -299,7 +298,7 @@ void main() {
     );
 
     expect(
-      () => workflowService.start(definition, const {}, origin: WorkflowRunOrigin.unknown),
+      () => workflowService.start(definition, const {}, origin: RunOrigin.unknown),
       throwsA(
         isA<ArgumentError>().having(
           (e) => e.message,
@@ -316,7 +315,7 @@ void main() {
     );
     autoCompleteNewTasks();
 
-    final run = await workflowService.start(definition, const {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, const {}, origin: RunOrigin.unknown);
     expect(run.variablesJson['MODE'], equals('auto'));
   });
 
@@ -328,12 +327,7 @@ void main() {
     );
     autoCompleteNewTasks();
 
-    final run = await workflowService.start(
-      definition,
-      const {},
-      projectId: 'my-app',
-      origin: WorkflowRunOrigin.unknown,
-    );
+    final run = await workflowService.start(definition, const {}, projectId: 'my-app', origin: RunOrigin.unknown);
     expect(run.variablesJson['PROJECT'], equals('my-app'));
   });
 
@@ -343,12 +337,7 @@ void main() {
     );
     autoCompleteNewTasks();
 
-    final run = await workflowService.start(
-      definition,
-      const {},
-      projectId: 'my-app',
-      origin: WorkflowRunOrigin.unknown,
-    );
+    final run = await workflowService.start(definition, const {}, projectId: 'my-app', origin: RunOrigin.unknown);
 
     expect(run.variablesJson['PROJECT'], equals('my-app'));
   });
@@ -401,7 +390,7 @@ void main() {
         WorkflowStep(id: 'gate', name: 'Gate', taskType: WorkflowTaskType.approval, prompts: ['Approve?']),
       ],
     );
-    final run = await workflowService.start(definition, const {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, const {}, origin: RunOrigin.unknown);
 
     expect(run.variablesJson['PROJECT'], equals('_local'));
     expect(run.variablesJson['BRANCH'], equals('develop'));
@@ -427,7 +416,7 @@ void main() {
       workflowService.start(definition, const {
         'PROJECT': 'my-app',
         'BRANCH': 'missing/ref',
-      }, origin: WorkflowRunOrigin.unknown),
+      }, origin: RunOrigin.unknown),
       throwsA(isA<ArgumentError>()),
     );
     expect(await workflowService.list(), isEmpty);
@@ -443,7 +432,7 @@ void main() {
     );
 
     await expectLater(
-      workflowService.start(definition, const {}, origin: WorkflowRunOrigin.unknown),
+      workflowService.start(definition, const {}, origin: RunOrigin.unknown),
       throwsA(isA<StateError>().having((error) => error.message, 'message', contains('WorkflowPersistencePorts'))),
     );
     expect(await workflowService.list(), isEmpty);
@@ -456,7 +445,7 @@ void main() {
     );
 
     expect(
-      () => workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown),
+      () => workflowService.start(definition, {}, origin: RunOrigin.unknown),
       throwsA(isA<ArgumentError>().having((e) => e.message, 'message', contains('topic'))),
     );
   });
@@ -469,7 +458,7 @@ void main() {
       ],
     );
 
-    final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
     final paused = await workflowService.pause(run.id);
 
     expect(paused.status, equals(WorkflowRunStatus.paused));
@@ -480,7 +469,7 @@ void main() {
   test('pause() throws when workflow not running', () async {
     final definition = makeDefinition();
     autoCompleteNewTasks();
-    final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
     await waitForRunStatus(run.id, WorkflowRunStatus.completed);
 
     expect(() => workflowService.pause(run.id), throwsA(isA<StateError>()));
@@ -488,7 +477,7 @@ void main() {
 
   test('resume() transitions paused to running', () async {
     final definition = makeDefinition();
-    final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
     final paused = await workflowService.pause(run.id);
 
     autoCompleteNewTasks();
@@ -621,14 +610,14 @@ void main() {
   test('resume() throws when workflow not paused', () async {
     final definition = makeDefinition();
     autoCompleteNewTasks();
-    final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
 
     expect(() => workflowService.resume(run.id), throwsA(isA<StateError>()));
   });
 
   test('cancel() transitions running to cancelled', () async {
     final definition = makeDefinition();
-    final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
 
     await workflowService.cancel(run.id);
 
@@ -688,7 +677,7 @@ void main() {
 
   test('cancel() transitions paused to cancelled', () async {
     final definition = makeDefinition();
-    final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
     await workflowService.pause(run.id);
 
     await workflowService.cancel(run.id);
@@ -803,8 +792,8 @@ void main() {
     addTearDown(queuedTasks.dispose);
 
     final definition = makeDefinition();
-    final runA = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
-    final runB = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final runA = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
+    final runB = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
     final inactive = await taskService.create(
       id: 'inactive-run-task',
       title: 'inactive run task',
@@ -924,7 +913,7 @@ void main() {
     addTearDown(disposeKv.dispose);
     addTearDown(disposeEventBus.dispose);
 
-    final disposeRun = await disposeWorkflowService.start(makeDefinition(), {}, origin: WorkflowRunOrigin.unknown);
+    final disposeRun = await disposeWorkflowService.start(makeDefinition(), {}, origin: RunOrigin.unknown);
     await Future<void>.delayed(Duration.zero);
 
     await disposeWorkflowService.dispose();
@@ -959,7 +948,7 @@ void main() {
       beforeListByWorkflowRunIds: () async {
         if (!lookupStarted.isCompleted) {
           lookupStarted.complete();
-          await disposeWorkflowService.start(makeDefinition(), {}, origin: WorkflowRunOrigin.unknown);
+          await disposeWorkflowService.start(makeDefinition(), {}, origin: RunOrigin.unknown);
         }
       },
     );
@@ -995,7 +984,7 @@ void main() {
     addTearDown(disposeKv.dispose);
     addTearDown(disposeEventBus.dispose);
 
-    final disposeRun = await disposeWorkflowService.start(makeDefinition(), {}, origin: WorkflowRunOrigin.unknown);
+    final disposeRun = await disposeWorkflowService.start(makeDefinition(), {}, origin: RunOrigin.unknown);
 
     final disposeFuture = disposeWorkflowService.dispose();
     await lookupStarted.future;
@@ -1081,7 +1070,7 @@ void main() {
       addTearDown(taskEventSub.cancel);
       addTearDown(disposeEventBus.dispose);
 
-      final disposeRun = await disposeWorkflowService.start(makeDefinition(), {}, origin: WorkflowRunOrigin.unknown);
+      final disposeRun = await disposeWorkflowService.start(makeDefinition(), {}, origin: RunOrigin.unknown);
       Future<Task?> queuedTaskForRun() async {
         for (var attempt = 0; attempt < 200; attempt += 1) {
           final tasks = await disposeTaskService.listByWorkflowRunIds([disposeRun.id]);
@@ -1168,7 +1157,7 @@ void main() {
     addTearDown(disposeKv.dispose);
     addTearDown(disposeEventBus.dispose);
 
-    final disposeRun = await disposeWorkflowService.start(makeDefinition(), {}, origin: WorkflowRunOrigin.unknown);
+    final disposeRun = await disposeWorkflowService.start(makeDefinition(), {}, origin: RunOrigin.unknown);
     Future<Task?> queuedTaskForRun() async {
       for (var attempt = 0; attempt < 200; attempt += 1) {
         final tasks = await disposeTaskService.listByWorkflowRunIds([disposeRun.id]);
@@ -1197,7 +1186,7 @@ void main() {
   test('cancel() is idempotent on already-terminal run', () async {
     final definition = makeDefinition();
     autoCompleteNewTasks();
-    final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
     await Future<void>.delayed(const Duration(milliseconds: 100));
     // Run may be completed already.
     await workflowService.cancel(run.id);
@@ -1214,8 +1203,8 @@ void main() {
     final definition = makeDefinition();
     autoCompleteNewTasks();
 
-    await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
-    await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    await workflowService.start(definition, {}, origin: RunOrigin.unknown);
+    await workflowService.start(definition, {}, origin: RunOrigin.unknown);
 
     final runs = await workflowService.list();
     expect(runs.length, greaterThanOrEqualTo(2));
@@ -1223,7 +1212,7 @@ void main() {
 
   test('list() filters by status', () async {
     final definition = makeDefinition();
-    final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
     await workflowService.pause(run.id);
 
     final pausedRuns = await workflowService.list(status: WorkflowRunStatus.paused);
@@ -1373,7 +1362,7 @@ void main() {
     eventBus.on<WorkflowRunStatusChangedEvent>().listen(events.add);
 
     final definition = makeDefinition();
-    final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+    final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
     await workflowService.pause(run.id);
     await workflowService.cancel(run.id);
 
@@ -1610,12 +1599,99 @@ void main() {
       ));
     });
 
+    test('an approval deadline that expires during recovery writes no feedback row', () async {
+      workflowService = harness.feedbackService();
+      await insertApprovalPausedRun(
+        runId: 'run-expired-approval',
+        timeoutDeadline: DateTime.now().subtract(const Duration(seconds: 1)),
+      );
+
+      await workflowService.recoverIncompleteRuns();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect((await workflowService.get('run-expired-approval'))?.status, WorkflowRunStatus.cancelled);
+      expect(harness.feedback.appended, isEmpty);
+    });
+
+    group('gate resolutions and the feedback store', () {
+      /// A run held at `gate`, which revises `draft`, as the executor leaves it.
+      Future<WorkflowRun> holdAtRevisableGate(String runId, {DateTime? timeoutDeadline}) => insertRun(
+        id: runId,
+        status: WorkflowRunStatus.awaitingApproval,
+        currentStepIndex: 2,
+        definition: makeDefinition(
+          steps: [
+            const WorkflowStep(id: 'draft', name: 'Draft', prompts: ['Draft it']),
+            const WorkflowStep(
+              id: 'gate',
+              name: 'Gate',
+              taskType: WorkflowTaskType.approval,
+              prompts: ['Approve?'],
+              revise: 'draft',
+            ),
+          ],
+        ),
+        contextJson: {
+          '_approval.pending.stepId': 'gate',
+          '_approval.pending.stepIndex': 1,
+          'gate.approval.status': 'pending',
+          if (timeoutDeadline != null) 'gate.approval.timeout_deadline': timeoutDeadline.toIso8601String(),
+          'data': <String, dynamic>{'gate.approval.revision': 0},
+          'variables': <String, dynamic>{},
+        },
+        writeContextFile: true,
+      );
+
+      test('without a store, approve, reject and request changes need no resolver and resolve as before', () async {
+        autoCompleteNewTasks();
+        for (final id in ['approve', 'reject', 'revise']) {
+          await holdAtRevisableGate(id);
+        }
+
+        final approved = await workflowService.resume('approve');
+        await workflowService.cancel('reject', feedback: 'Wrong scope');
+        final revised = await workflowService.requestChanges('revise', feedback: 'Add a test');
+
+        expect(approved.status, WorkflowRunStatus.running);
+        expect((await workflowService.get('reject'))?.status, WorkflowRunStatus.cancelled);
+        expect(revised.currentStepIndex, 0);
+        expect(harness.feedback.appended, isEmpty);
+      });
+
+      test('with a store, a resolution handed no resolver is refused before any write', () async {
+        workflowService = harness.feedbackService();
+        final resolvedEvents = <WorkflowApprovalResolvedEvent>[];
+        eventBus.on<WorkflowApprovalResolvedEvent>().listen(resolvedEvents.add);
+        await holdAtRevisableGate('run-1', timeoutDeadline: DateTime.now().add(const Duration(milliseconds: 600)));
+        await workflowService.recoverIncompleteRuns();
+        final interaction = (await workflowService.issueApprovalInteraction('run-1', 'gate'))!;
+        await workflowService.bindApprovalPost(
+          'run-1',
+          nonce: interaction.nonce,
+          post: const WorkflowApprovalPost(channelType: 'slack', recipientId: 'C1', messageId: '1700.01'),
+        );
+        final before = (await workflowService.get('run-1'))!.toJson();
+
+        await expectLater(workflowService.resume('run-1'), throwsStateError);
+        await expectLater(workflowService.cancel('run-1', feedback: 'Wrong scope'), throwsStateError);
+        await expectLater(workflowService.requestChanges('run-1', feedback: 'Add a test'), throwsStateError);
+
+        final after = (await workflowService.get('run-1'))!;
+        expect(after.toJson(), before);
+        expect(WorkflowApprovalInteraction.of(after)!.isResolved, isFalse);
+        expect(resolvedEvents, isEmpty);
+        expect(harness.feedback.appended, isEmpty);
+        await harness.waitForRunStatus('run-1', WorkflowRunStatus.cancelled);
+        expect((await workflowService.get('run-1'))?.contextJson['gate.approval.status'], 'timed_out');
+      });
+    });
+
     test('cancel() on non-approval run ignores feedback and does not fire WorkflowApprovalResolvedEvent', () async {
       final resolvedEvents = <WorkflowApprovalResolvedEvent>[];
       eventBus.on<WorkflowApprovalResolvedEvent>().listen(resolvedEvents.add);
 
       final definition = makeDefinition();
-      final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+      final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
       await workflowService.pause(run.id);
 
       await workflowService.cancel(run.id, feedback: 'irrelevant');
@@ -1664,7 +1740,7 @@ void main() {
 
     test('throws StateError when run is not in failed status', () async {
       final definition = makeDefinition();
-      final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+      final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
       await workflowService.pause(run.id);
       expect(() => workflowService.retry(run.id), throwsA(isA<StateError>()));
     });
@@ -1870,7 +1946,7 @@ void main() {
 
     test('retry() on paused run is rejected with StateError', () async {
       final definition = makeDefinition();
-      final run = await workflowService.start(definition, {}, origin: WorkflowRunOrigin.unknown);
+      final run = await workflowService.start(definition, {}, origin: RunOrigin.unknown);
       await workflowService.pause(run.id);
       await expectLater(workflowService.retry(run.id), throwsA(isA<StateError>()));
     });
@@ -2093,7 +2169,7 @@ void main() {
       final definition = makeDefinition(variables: const {'PROJECT': WorkflowVariable(required: false)});
 
       await expectLater(
-        workflowService.start(definition, const {'PROJECT': '_local'}, origin: WorkflowRunOrigin.unknown),
+        workflowService.start(definition, const {'PROJECT': '_local'}, origin: RunOrigin.unknown),
         throwsA(isA<ArgumentError>().having((e) => e.message, 'message', contains('uncommitted changes'))),
       );
       // No run must have been created.
@@ -2186,6 +2262,7 @@ final class _RecordingWorkflowTaskService implements WorkflowTaskService {
     Map<String, dynamic> configJson = const {},
     DateTime? now,
     String trigger = 'system',
+    RunOrigin origin = RunOrigin.unknown,
   }) => _delegate.create(
     id: id,
     title: title,
@@ -2206,6 +2283,7 @@ final class _RecordingWorkflowTaskService implements WorkflowTaskService {
     configJson: configJson,
     now: now,
     trigger: trigger,
+    origin: origin,
   );
 
   @override

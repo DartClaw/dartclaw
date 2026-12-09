@@ -1,8 +1,12 @@
 class Dartclaw < Formula
   desc "Security-conscious AI agent runtime"
   homepage "https://github.com/DartClaw/dartclaw"
-  version "0.28.2"
+  version "0.29.0"
   license "MIT"
+
+  # The server stores its data in PostgreSQL 14+; `dartclaw init` provisions this local install. Recommended rather
+  # than required so `--without-postgresql@18` skips it for an existing, managed or remote server.
+  depends_on "postgresql@18" => :recommended
 
   # Releases carry no Intel Mac archive, so Homebrew refuses an Intel Mac by name.
   on_macos do

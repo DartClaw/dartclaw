@@ -40,6 +40,7 @@ class TasksCreateCommand extends ConnectedCommand {
         if ((argResults!['provider'] as String?)?.trim().isNotEmpty == true)
           'provider': (argResults!['provider'] as String).trim(),
         'autoStart': argResults!['auto-start'] as bool,
+        'surface': 'cli',
       },
     );
     if (argResults!['json'] as bool) {

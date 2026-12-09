@@ -13,6 +13,11 @@ dart run dartclaw_cli:dartclaw serve --port 3333
 
 # Check runtime status
 dart run dartclaw_cli:dartclaw status
+
+# Example configs: dev.yaml by default (no auth, guards off), data in .dartclaw-example/.
+# Needs DARTCLAW_DATABASE_URL at a PostgreSQL 14+ database bootstrapped once by `doctor --fix` (examples/README.md).
+bash examples/run.sh
+bash examples/run.sh production --port 8080
 ```
 
 
@@ -234,7 +239,14 @@ mise run lint
 # Requires the generated asset libraries — see `dart run dev/tools/embed_assets.dart`
 # under ## Build for when it must be run.
 dart analyze
+
+# Duplicate-code scan; inspect worst-first clusters by stable `id` in the JSON report,
+# refactor one semantically valid cluster at a time, test, rescan
+deslop . --output .deslop/deslop-report --no-fail-over
 ```
+
+Never hide owned code or distort code to silence a deslop finding: `exclude` is for unowned code, `report_hide` for
+generated code.
 
 
 ## Testing (Unit, Integration, E2E)
@@ -319,4 +331,4 @@ dart pub global run coverage:format_coverage \
 
 See `VISUAL-VALIDATION-WORKFLOW.md` for project-specific conventions (server setup, auth, chrome-devtools, viewports, screenshot naming).
 
-See `dev/testing/UI-SMOKE-TEST.md` for concrete numbered test cases (TC-01…TC-31).
+See `dev/testing/UI-SMOKE-TEST.md` for concrete numbered test cases (TC-01…TC-34).

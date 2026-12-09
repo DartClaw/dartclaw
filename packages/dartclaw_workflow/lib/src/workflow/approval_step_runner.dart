@@ -2,7 +2,13 @@ import 'dart:async' show Timer;
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart'
-    show EventBus, WorkflowApprovalRequestedEvent, WorkflowApprovalResolvedEvent, WorkflowRunStatusChangedEvent;
+    show
+        EventBus,
+        ReviewFeedbackResolution,
+        WorkflowApprovalRequestedEvent,
+        WorkflowApprovalResolvedEvent,
+        WorkflowRunStatusChangedEvent,
+        systemReviewResolver;
 import 'package:logging/logging.dart';
 
 import 'workflow_definition.dart' show ActionNode, WorkflowStep, WorkflowTaskType;
@@ -12,6 +18,7 @@ import 'workflow_run_repository.dart';
 import 'workflow_approval_interaction.dart' show workflowRevisionContextKey;
 import 'workflow_approval_policy.dart';
 import 'workflow_context.dart';
+import 'workflow_gate_feedback.dart';
 import 'workflow_runner_types.dart';
 import 'workflow_template_engine.dart';
 
@@ -38,6 +45,7 @@ Future<StepOutcome> approvalStepRun(ActionNode node, StepExecutionContext ctx) a
       persistContext: (_, _) async {},
       cancelRun: (_, _) async {},
       approvalTimers: <String, Timer>{},
+      gateFeedback: ctx.gateFeedback,
     ),
   );
   if (!paused) {
@@ -65,12 +73,16 @@ final class ApprovalStepDependencies {
   final Future<void> Function(WorkflowRun run, String reason) cancelRun;
   final Map<String, Timer> approvalTimers;
 
+  /// The writer of a policy approval's `system` row; `null` where no feedback store is kept.
+  final WorkflowGateFeedback? gateFeedback;
+
   const new({
     required this.eventBus,
     required this.repository,
     required this.persistContext,
     required this.cancelRun,
     required this.approvalTimers,
+    this.gateFeedback,
   });
 }
 
@@ -117,7 +129,8 @@ Future<bool> executeApprovalStep({
   final policy = workflowApprovalPolicyFromRun(run);
   if (policy == WorkflowApprovalPolicy.auto) {
     dependencies.eventBus.fire(requested);
-    final resolvedAt = DateTime.now().toIso8601String();
+    final resolvedTime = DateTime.now();
+    final resolvedAt = resolvedTime.toIso8601String();
     final reason = 'approval step auto-accepted by workflow.approvals=${policy.yamlValue}';
     final autoResolvedKey = '$approvalAutoResolvedPrefix${step.id}';
     final autoResolvedValue = approvalAutoResolvedValue(policy: policy, reason: reason, source: 'approval');
@@ -129,24 +142,44 @@ Future<bool> executeApprovalStep({
       "Workflow '${run.id}': auto-resolved approval step '${step.id}' "
       'with approval policy ${policy.yamlValue}: $reason',
     );
-    await dependencies.persistContext(run.id, context);
-    await dependencies.repository.updateOwned(
-      run.copyWith(
-        currentStepIndex: stepIndex + 1,
-        contextJson: {
-          ...privateContextEntries(run.contextJson),
-          ...context.toJson(),
-          '${step.id}.status': 'accepted',
-          '${step.id}.approval.status': 'approved',
-          '${step.id}.approval.message': message,
-          '${step.id}.approval.requested_at': requestedAt,
-          '${step.id}.approval.resolved_at': resolvedAt,
-          '${step.id}.tokenCount': 0,
-          autoResolvedKey: autoResolvedValue,
-        },
-        updatedAt: DateTime.now(),
-      ),
+    final approvedRun = run.copyWith(
+      currentStepIndex: stepIndex + 1,
+      contextJson: {
+        ...privateContextEntries(run.contextJson),
+        ...context.toJson(),
+        '${step.id}.status': 'accepted',
+        '${step.id}.approval.status': 'approved',
+        '${step.id}.approval.message': message,
+        '${step.id}.approval.requested_at': requestedAt,
+        '${step.id}.approval.resolved_at': resolvedAt,
+        '${step.id}.tokenCount': 0,
+        autoResolvedKey: autoResolvedValue,
+      },
+      updatedAt: DateTime.now(),
     );
+    Future<bool> approve() async {
+      await dependencies.repository.updateOwned(approvedRun);
+      return true;
+    }
+
+    // A row that cannot be written throws out of the step, so the executor fails the run with the gate unapproved.
+    final gateFeedback = dependencies.gateFeedback;
+    if (gateFeedback == null) {
+      await approve();
+    } else {
+      await gateFeedback.commit(
+        workflowGateFeedback(
+          run,
+          step.id,
+          ReviewFeedbackResolution.approved,
+          revision: workflowGateRevision(context, step.id),
+          resolver: systemReviewResolver,
+          at: resolvedTime,
+        ),
+        approve,
+      );
+    }
+    await dependencies.persistContext(run.id, context);
     dependencies.eventBus.fire(
       WorkflowApprovalResolvedEvent(
         runId: run.id,

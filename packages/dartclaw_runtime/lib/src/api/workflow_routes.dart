@@ -6,15 +6,16 @@ import 'dart:convert';
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
         EventBus,
+        LoopIterationCompletedEvent,
         MapIterationCompletedEvent,
         MapStepCompletedEvent,
-        LoopIterationCompletedEvent,
         ParallelGroupCompletedEvent,
+        RunOrigin,
         Task,
         TaskStatusChangedEvent,
         WorkflowApprovalRequestedEvent,
-        WorkflowCliTurnProgressEvent,
         WorkflowApprovalResolvedEvent,
+        WorkflowCliTurnProgressEvent,
         WorkflowLifecycleEvent,
         WorkflowRunStatusChangedEvent,
         WorkflowStepCompletedEvent;
@@ -24,7 +25,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowDefinitionResolver,
         WorkflowDefinitionSource,
         WorkflowRun,
-        WorkflowRunOrigin,
         WorkflowService,
         WorkflowSummary,
         WorkflowTaskType,
@@ -154,19 +154,20 @@ Router workflowRoutes(
 
   // POST /api/workflows/runs/<id>/cancel
   router.post('/api/workflows/runs/<id>/cancel', (Request request, String id) async {
-    // Optional body: { "feedback": "..." } for approval rejection feedback.
-    String? feedback;
+    // Optional rejection feedback: `{"feedback": "..."}` from the API and CLI, or the run page's form-encoded
+    // `feedback` field, which its Reject button sends.
+    Object? feedbackField;
     final contentType = request.headers['content-type'] ?? '';
     if (contentType.contains('application/json')) {
       final body = await readJsonObject(request, maxBytes: _maxWorkflowJsonBodyBytes);
       if (body.error != null) return body.error;
-      if (body.value != null) {
-        final feedbackField = body.value!['feedback'];
-        if (feedbackField is String && feedbackField.trim().isNotEmpty) {
-          feedback = feedbackField.trim();
-        }
-      }
+      feedbackField = body.value?['feedback'];
+    } else if (contentType.contains('application/x-www-form-urlencoded')) {
+      final form = await readFormFields(request, maxBytes: _maxWorkflowFormBodyBytes);
+      if (form.error != null) return form.error;
+      feedbackField = form.fields['feedback']?.firstOrNull;
     }
+    final feedback = feedbackField is String && feedbackField.trim().isNotEmpty ? feedbackField.trim() : null;
     return switch (await runControl.cancelFromWeb(id, feedback: feedback)) {
       RunControlResolved() => Response(204),
       RunControlNotFound() => errorResponse(404, 'WORKFLOW_RUN_NOT_FOUND', 'Workflow run not found: $id'),
@@ -249,6 +250,10 @@ Router workflowRoutes(
   return router;
 }
 
+/// Starter a run launched through the web form or the JSON API records, as its task twin records `operator` in
+/// `createdBy`.
+const _operatorStarter = 'operator';
+
 typedef _ParsedWorkflowRunRequest = ({
   WorkflowDefinition? definition,
   Map<String, String> variables,
@@ -256,7 +261,7 @@ typedef _ParsedWorkflowRunRequest = ({
   WorkflowApprovalPolicy? approvals,
   bool allowDirtyLocalPath,
   bool inline,
-  WorkflowRunOrigin? origin,
+  RunOrigin? origin,
   Response? error,
 });
 
@@ -298,7 +303,7 @@ _ParsedWorkflowRunRequest _shapeWorkflowRunRequest(
   required WorkflowApprovalPolicy? approvals,
   required bool allowDirtyLocalPath,
   required bool inline,
-  required WorkflowRunOrigin origin,
+  required RunOrigin origin,
   required bool htmlResponse,
 }) {
   if (projectId != null && definition.variables.containsKey('PROJECT') && !variables.containsKey('PROJECT')) {
@@ -347,8 +352,8 @@ Future<_ParsedWorkflowRunRequest> _parseWorkflowRunJsonRequest(
   final projectField = fields['project'];
   final approvalsResult = _parseApprovalPolicy(fields['approvals']);
   if (approvalsResult.error != null) return _workflowRunRequestError(approvalsResult.error!);
-  final originResult = _parseSurfaceMarker(fields['surface']);
-  if (originResult.error != null) return _workflowRunRequestError(originResult.error!);
+  final marker = parseSurfaceMarker(fields['surface']);
+  if (marker.error != null) return _workflowRunRequestError(marker.error!);
 
   return _shapeWorkflowRunRequest(
     resolved.definition!,
@@ -357,7 +362,7 @@ Future<_ParsedWorkflowRunRequest> _parseWorkflowRunJsonRequest(
     approvals: approvalsResult.policy,
     allowDirtyLocalPath: fields['allowDirtyLocalPath'] == true,
     inline: fields['inline'] == true,
-    origin: originResult.origin!,
+    origin: RunOrigin(surface: marker.surface!, starter: _operatorStarter),
     htmlResponse: false,
   );
 }
@@ -392,22 +397,8 @@ Future<_ParsedWorkflowRunRequest> _parseWorkflowRunFormRequest(
       _ => false,
     },
     inline: false,
-    origin: const WorkflowRunOrigin(surface: 'web'),
+    origin: const RunOrigin(surface: 'web', starter: _operatorStarter),
     htmlResponse: true,
-  );
-}
-
-/// The `surface` marker is descriptive provenance for the connected CLI, never an authentication claim, so only
-/// `cli` is claimable. Recipient, thread, session and sender are not request fields at all.
-({WorkflowRunOrigin? origin, Response? error}) _parseSurfaceMarker(Object? raw) {
-  if (raw == null) return (origin: const WorkflowRunOrigin(surface: 'api'), error: null);
-  if (raw == 'cli') return (origin: const WorkflowRunOrigin(surface: 'cli'), error: null);
-  return (
-    origin: null,
-    error: errorResponse(400, 'INVALID_INPUT', 'Field "surface" must be "cli" when present', {
-      'field': 'surface',
-      'allowedValues': ['cli'],
-    }),
   );
 }
 

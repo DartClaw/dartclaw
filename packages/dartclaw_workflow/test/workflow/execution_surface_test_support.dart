@@ -1,3 +1,5 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolver, ReviewResolverKind;
+
 import 'dart:async';
 import 'dart:io';
 
@@ -37,7 +39,10 @@ WorkflowService executionSurfaceService(WorkflowExecutorHarness h, WorkflowTurnA
 
 Future<void> _resumeReviewedCandidate(WorkflowService service, WorkflowRun held) => service.resume(
   held.id,
-  resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web),
+  resolver: const WorkflowApprovalResolver(
+    source: WorkflowApprovalSource.web,
+    identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
+  ),
   executionSurfaceCandidate: WorkflowExecutionSurfaceHold.read(held.contextJson)!.candidate,
 );
 
@@ -154,7 +159,13 @@ void executionSurfacePromotionTests({required bool foreach}) {
       if (foreach) expect(held.executionCursor?.completedSubStepIdsByIndex[0], contains('implement'));
       final service = executionSurfaceService(h, adapter);
       addTearDown(service.dispose);
-      for (final resolver in [null, const WorkflowApprovalResolver(source: WorkflowApprovalSource.tool)]) {
+      for (final resolver in [
+        null,
+        const WorkflowApprovalResolver(
+          source: WorkflowApprovalSource.tool,
+          identity: ReviewResolver(kind: ReviewResolverKind.agent, surface: 'slack'),
+        ),
+      ]) {
         await expectLater(
           service.resume(run.id, resolver: resolver),
           throwsA(_refusedWith(WorkflowApprovalRefusal.personRequired)),
@@ -195,7 +206,10 @@ void executionSurfacePromotionTests({required bool foreach}) {
         await expectLater(
           service.resume(
             run.id,
-            resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.button),
+            resolver: const WorkflowApprovalResolver(
+              source: WorkflowApprovalSource.button,
+              identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'slack'),
+            ),
             expect: unconsumedButton,
           ),
           throwsA(_refusedWith(WorkflowApprovalRefusal.invalidNonce)),
@@ -223,7 +237,10 @@ void executionSurfacePromotionTests({required bool foreach}) {
         await expectLater(
           service.resume(
             run.id,
-            resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web),
+            resolver: const WorkflowApprovalResolver(
+              source: WorkflowApprovalSource.web,
+              identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
+            ),
             executionSurfaceCandidate: initialCandidate,
           ),
           throwsA(_refusedWith(WorkflowApprovalRefusal.invalidNonce)),
@@ -231,7 +248,10 @@ void executionSurfacePromotionTests({required bool foreach}) {
         await expectLater(
           service.resume(
             run.id,
-            resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.button),
+            resolver: const WorkflowApprovalResolver(
+              source: WorkflowApprovalSource.button,
+              identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'slack'),
+            ),
             expect: staleButton,
           ),
           throwsA(_refusedWith(WorkflowApprovalRefusal.invalidNonce)),
@@ -253,7 +273,10 @@ void executionSurfacePromotionTests({required bool foreach}) {
         expect(tasksCreated, 2);
         await service.resume(
           run.id,
-          resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.button),
+          resolver: const WorkflowApprovalResolver(
+            source: WorkflowApprovalSource.button,
+            identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'slack'),
+          ),
           expect: await _approvalButton(service, held),
         );
         await waitForExecutionSurfaceStatus(h, WorkflowRunStatus.completed);
@@ -342,11 +365,23 @@ void executionSurfacePublishTests() {
           final service = executionSurfaceService(h, adapter);
           addTearDown(service.dispose);
           await expectLater(
-            service.resume(run.id, resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.tool)),
+            service.resume(
+              run.id,
+              resolver: const WorkflowApprovalResolver(
+                source: WorkflowApprovalSource.tool,
+                identity: ReviewResolver(kind: ReviewResolverKind.agent, surface: 'slack'),
+              ),
+            ),
             throwsA(_refusedWith(WorkflowApprovalRefusal.personRequired)),
           );
           await expectLater(
-            service.resume(run.id, resolver: const WorkflowApprovalResolver(source: WorkflowApprovalSource.web)),
+            service.resume(
+              run.id,
+              resolver: const WorkflowApprovalResolver(
+                source: WorkflowApprovalSource.web,
+                identity: ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
+              ),
+            ),
             throwsA(_refusedWith(WorkflowApprovalRefusal.invalidNonce)),
           );
           await _resumeReviewedCandidate(service, held);

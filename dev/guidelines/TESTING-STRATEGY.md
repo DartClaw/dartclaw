@@ -14,6 +14,7 @@ persisted change, delivered message or response frame. A refactor that preserves
 - Give each behavior a named test that runs by itself. Table-drive cases with the same setup and assertions, naming each input or outcome so a failing row is selectable.
 - Use real collaborators and put doubles at the edge. A channel recipient, a retry count promised to a client, and a subprocess exit status are observable. Internal method order and private collection types can change freely.
 - Put the edge-case matrix at the cheapest layer that can distinguish success from failure. Exercise the assembled handler or runtime when wiring adds a risk the lower layer cannot see.
+- Put a test on non-trivial branching logic you add, even when no scenario covers it.
 - For a bug, run the regression against the broken behavior first. When rewriting an existing test, temporarily remove the behavior in isolation and check that the owning assertion fails. A rejected event followed by an accepted event on the same stream distinguishes filtering from a dead subscription.
 - Replace source-string scans for runtime behavior with executable assertions. Keep structural checks where the structure is the contract, such as package dependency direction or a published schema.
 - Preserve malformed inputs, legitimate inputs that must pass, denial cases, compatibility fixtures and boundary cases for guards, codecs, auth, storage, concurrency and workflow execution. Consolidate a duplicate only when the surviving test fails for the same regression.
@@ -288,6 +289,7 @@ Shared fakes for core-and-below boundaries live in `packages/dartclaw_testing/`.
 | `InMemoryTaskRepository` | Task storage without a database | Full CRUD, in-memory |
 | `InMemoryWorkflowStepExecutionRepository` | Workflow-step storage without a database | Full kernel repository contract, in-memory |
 | `RecordingMessageQueue` | Queue routing assertions | Enqueued-message recording, optional forwarding |
+| `RecordingReviewFeedbackRepository` | Review feedback record without a database | Appended rows and listing requests, injected append failure |
 | `TaskOps` | Channel/task test scaffolding | Shared create/transition/update helpers |
 | `TestEventBus` | Event bus with recording | Event capture, subscription verification |
 
@@ -304,7 +306,7 @@ Doubles served from their owning package's `testing.dart` instead of the shared 
 
 **Fake drift audit** (at each milestone): For each fake in `dartclaw_testing`, verify it still faithfully represents the interface it replaces. Look for methods added to the real interface but missing from the fake, or behavioral assumptions in the fake that no longer match reality. Fakes that drift from their real counterparts produce false confidence — tests pass while production breaks.
 
-Related helpers such as `channelOriginJson`, `createTask`, `flushAsync`, `latestRequestId`, `noOpDelay`, `pumpEventLoop`, `putTaskInReview`, `respondToLatestThreadStart`, `shortTaskId`, `startHarness`, and `waitForSentMessage` are also exported from `dartclaw_testing` for reuse.
+Related helpers such as `channelOrigin`, `createTask`, `flushAsync`, `latestRequestId`, `noOpDelay`, `pumpEventLoop`, `putTaskInReview`, `respondToLatestThreadStart`, `shortTaskId`, `startHarness`, and `waitForSentMessage` are also exported from `dartclaw_testing` for reuse.
 
 Single-package helpers live with their consumer: `WorkflowGitFixture` in `packages/dartclaw_workflow/test/workflow/component/workflow_git_test_support.dart`, `InMemoryAgentExecutionRepository` / `InMemoryExecutionRepositoryTransactor` in `packages/dartclaw_runtime/test/helpers/`, and `captureRootLogs` in `apps/dartclaw_cli/test/helpers/log_test_helpers.dart`. `FakeGoogleJwtVerifier` is shared from `dartclaw_testing` because the core-owned port now has consumers in the Google Chat and server packages.
 

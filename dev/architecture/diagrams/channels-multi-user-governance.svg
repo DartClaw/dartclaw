@@ -181,12 +181,12 @@
     <text class="sub" x="668" y="323">every call is audited</text>
     <g class="d"><text class="p1" x="36" y="790"><tspan class="b">task_review · run approvals</tspan> · task_review: accept, reject, push_back; a chat caller must be an admin and a delegated turn is refused</text><text class="p2" x="36" y="810">Run control audits every call (guard RunApprovalGate); Google Chat cards go through adminGatedReviewHandler (guard TaskReviewGate).</text></g>
   </g></a>
-  <a href="../channel-messaging-architecture.md#44-taskorigin"><g class="n tint k-host" id="origin">
+  <a href="../channel-messaging-architecture.md#44-run-origin"><g class="n tint k-host" id="origin">
     <rect class="box" x="656" y="356" width="304" height="72" rx="9"/>
-    <text class="name mono-name" x="668" y="379">TaskOrigin</text>
-    <text class="sub" x="668" y="397">recorded in task.configJson when a</text>
-    <text class="sub" x="668" y="413">task starts from chat</text>
-    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">TaskOrigin</tspan> · task_origin.dart: channelType, sessionKey, recipientId and optional contact and sender fields, under configJson origin</text><text class="p2" x="36" y="810">Lets notification subscribers post where the task came from and later turns carry the requester identity.</text></g>
+    <text class="name mono-name" x="668" y="379">RunOrigin</text>
+    <text class="sub" x="668" y="397">set by the host in task.configJson;</text>
+    <text class="sub" x="668" y="413">a chat start names its channel</text>
+    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">RunOrigin</tspan> · run_origin.dart: a surface plus, for a chat start, channel type, recipient, thread, session key and sender</text><text class="p2" x="36" y="810">Lets notification subscribers post where the task came from and later turns carry the requester identity.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#61-delivery"><g class="n tint k-host" id="notif">
     <rect class="box" x="656" y="452" width="304" height="72" rx="9"/>

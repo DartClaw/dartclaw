@@ -1,408 +1,195 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_core/dartclaw_core.dart' hide TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_runtime/src/api/task_sse_routes.dart';
-import 'package:dartclaw_runtime/src/task/task_service.dart';
-import 'package:dartclaw_testing/dartclaw_testing.dart';
-import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show
-        WorkflowDefinition,
-        WorkflowPersistencePorts,
-        WorkflowRun,
-        WorkflowRunOrigin,
-        WorkflowRunRepository,
-        WorkflowService,
-        WorkflowStep,
-        WorkflowTaskType;
-import 'package:dartclaw_workflow/testing.dart' show InMemoryWorkflowRunRepository;
-import 'package:path/path.dart' as p;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnRunner;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
-WorkflowDefinition _makeDef({String name = 'implement-story', int steps = 3}) {
-  return WorkflowDefinition(
-    name: name,
-    description: 'test',
-    variables: const {},
-    steps: List.generate(steps, (i) => WorkflowStep(id: 'step-$i', name: 'Step $i', prompts: ['do step $i'])),
-  );
-}
+import '../execution_coordinator_test_support.dart';
+import '../runs/waiting_records_test_support.dart';
+import '../turn_runner_test_support.dart';
 
+/// The task stream as an open page sees it: real task and workflow services on in-memory repositories, driven
+/// through the router's handler, with every status change announced on the event bus.
 void main() {
-  late TaskService tasks;
-  late EventBus eventBus;
-  late WorkflowService workflows;
-  late WorkflowRunRepository workflowRepo;
-  late Directory tempDir;
+  late WaitingRecords records;
+  late ExecutionCoordinator executions;
+  late RunnerObserver observer;
 
-  setUp(() async {
-    tempDir = Directory.systemTemp.createTempSync('wf_sse_test_');
-    eventBus = EventBus();
-    final taskRepository = InMemoryTaskRepository();
-    final agentExecutionRepository = InMemoryAgentExecutionRepository();
-    final workflowStepExecutionRepository = InMemoryWorkflowStepExecutionRepository();
-    const executionTransactor = InMemoryExecutionRepositoryTransactor();
-    tasks = TaskService(
-      taskRepository,
-      agentExecutionRepository: agentExecutionRepository,
-      executionTransactor: executionTransactor,
-      eventBus: eventBus,
-    );
-
-    workflowRepo = InMemoryWorkflowRunRepository();
-    final messages = MessageService(baseDir: p.join(tempDir.path, 'sessions'));
-    final kv = KvService(filePath: p.join(tempDir.path, 'kv.json'));
-    workflows = WorkflowService(
-      repository: workflowRepo,
-      taskService: tasks,
-      messageService: messages,
-      persistencePorts: WorkflowPersistencePorts(
-        taskRepository: taskRepository,
-        agentExecutionRepository: agentExecutionRepository,
-        workflowStepExecutionRepository: workflowStepExecutionRepository,
-        executionRepositoryTransactor: executionTransactor,
-      ),
-      eventBus: eventBus,
-      kvService: kv,
-      dataDir: tempDir.path,
-    );
+  setUp(() {
+    records = WaitingRecords();
+    executions = coordinatorForRunners([FakeTurnRunner(), FakeTurnRunner()]);
+    observer = RunnerObserver(executions: executions, eventBus: records.eventBus);
   });
 
   tearDown(() async {
-    await workflows.dispose();
-    await tasks.dispose();
-    await eventBus.dispose();
-    if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    await observer.dispose();
+    await executions.dispose();
+    await records.dispose();
+    await records.eventBus.dispose();
   });
 
-  Map<String, dynamic> decodeFramePayload(String frame) {
-    final dataLine = frame.trim().split('\n').first;
-    expect(dataLine, startsWith('data: '));
-    return jsonDecode(dataLine.substring('data: '.length)) as Map<String, dynamic>;
-  }
-
-  Future<Map<String, dynamic>> nextFrame(StreamIterator<String> iterator) async {
-    final hasFrame = await iterator.moveNext().timeout(const Duration(seconds: 1));
-    expect(hasFrame, isTrue);
-    return decodeFramePayload(iterator.current);
-  }
-
-  Future<Map<String, dynamic>> nextFrameOfType(StreamIterator<String> it, String type) async {
-    for (var i = 0; i < 20; i++) {
-      final payload = await nextFrame(it);
-      if (payload['type'] == type) return payload;
-    }
-    fail('Did not receive frame with type=$type within 20 frames');
-  }
-
-  Future<StreamIterator<String>> connectSse({WorkflowService? wf}) async {
-    final handler = taskSseRoutes(tasks, eventBus, workflows: wf).call;
+  Future<StreamIterator<Map<String, dynamic>>> connect() async {
+    final handler = taskSseRoutes(
+      records.tasks,
+      records.eventBus,
+      observer: observer,
+      workflows: records.workflows,
+    ).call;
     final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/events')));
     expect(response.statusCode, 200);
-    return StreamIterator(response.read().transform(utf8.decoder));
+    final frames = response
+        .read()
+        .transform(utf8.decoder)
+        .map((frame) => jsonDecode(frame.trim().split('\n').first.substring('data: '.length)) as Map<String, dynamic>);
+    final iterator = StreamIterator(frames);
+    addTearDown(iterator.cancel);
+    return iterator;
   }
 
-  group('connected payload', () {
-    test('omits activeWorkflows when WorkflowService is null', () async {
-      final it = await connectSse();
-      addTearDown(it.cancel);
+  /// Every frame up to and including the next one of [type].
+  Future<List<Map<String, dynamic>>> framesThrough(StreamIterator<Map<String, dynamic>> it, String type) async {
+    final frames = <Map<String, dynamic>>[];
+    while (await it.moveNext().timeout(const Duration(seconds: 2))) {
+      frames.add(it.current);
+      if (it.current['type'] == type) return frames;
+    }
+    fail('the stream closed before a $type frame');
+  }
 
-      final payload = await nextFrame(it);
-      expect(payload['type'], 'connected');
-      expect(payload.containsKey('activeWorkflows'), isFalse);
+  test('S06 the count follows a task entering review, a run awaiting approval and its approval', () async {
+    await records.taskIn('first-review', TaskStatus.review);
+    await records.run('run-1', WorkflowRunStatus.running);
+    final it = await connect();
+    final seen = await framesThrough(it, 'connected');
+    expect(seen.last['waitingCount'], 1);
+
+    await records.taskIn('second-review', TaskStatus.review);
+    final afterTask = await framesThrough(it, 'task_status_changed');
+    // The task walks queued → running → review; the review frame is the last of the three.
+    while (afterTask.last['newStatus'] != 'review') {
+      afterTask.addAll(await framesThrough(it, 'task_status_changed'));
+    }
+    seen.addAll(afterTask);
+    expect(afterTask.last['waitingCount'], 2);
+
+    await records.setRunStatus('run-1', WorkflowRunStatus.awaitingApproval);
+    final awaiting = await framesThrough(it, 'workflow_sidebar_update');
+    seen.addAll(awaiting);
+    expect(awaiting.last, {
+      'type': 'workflow_sidebar_update',
+      'runId': 'run-1',
+      'newStatus': 'awaitingApproval',
+      'waitingCount': 3,
     });
 
-    test('includes activeWorkflows when WorkflowService is provided', () async {
-      final it = await connectSse(wf: workflows);
-      addTearDown(it.cancel);
-
-      final payload = await nextFrame(it);
-      expect(payload['type'], 'connected');
-      expect(payload['activeWorkflows'], isA<List<dynamic>>());
+    await records.setRunStatus('run-1', WorkflowRunStatus.running);
+    final approved = await framesThrough(it, 'workflow_sidebar_update');
+    seen.addAll(approved);
+    expect(approved.last, {
+      'type': 'workflow_sidebar_update',
+      'runId': 'run-1',
+      'newStatus': 'running',
+      'waitingCount': 2,
     });
 
-    test('activeWorkflows is empty when no runs are active', () async {
-      final it = await connectSse(wf: workflows);
-      addTearDown(it.cancel);
-
-      final payload = await nextFrame(it);
-      expect(payload['activeWorkflows'] as List, isEmpty);
-    });
-
-    test('activeWorkflows contains running workflow with step counts', () async {
-      final def = _makeDef(steps: 4);
-      await workflows.start(def, const {}, origin: WorkflowRunOrigin.unknown);
-      final runs = await workflows.list();
-      expect(runs, isNotEmpty);
-
-      final it = await connectSse(wf: workflows);
-      addTearDown(it.cancel);
-
-      final payload = await nextFrame(it);
-      final activeWorkflows = payload['activeWorkflows'] as List;
-      expect(activeWorkflows, hasLength(1));
-
-      final wf = activeWorkflows.first as Map<String, dynamic>;
-      expect(wf['definitionName'], 'implement-story');
-      expect(wf['status'], 'running');
-      expect(wf['totalSteps'], 4);
-      expect(wf['completedSteps'], isA<int>());
-    });
-
-    test('activeWorkflows counts taskless steps from persisted context data', () async {
-      final now = DateTime.parse('2026-03-24T10:00:00Z');
-      final definition = WorkflowDefinition(
-        name: 'release-ui-smoke',
-        description: 'Taskless workflow state projection.',
-        steps: const [
-          WorkflowStep(id: 'prepare', name: 'Prepare', taskType: WorkflowTaskType.bash, prompts: ['prepare']),
-          WorkflowStep(id: 'approve', name: 'Approve', taskType: WorkflowTaskType.approval, prompts: ['Approve?']),
-          WorkflowStep(id: 'finish', name: 'Finish', taskType: WorkflowTaskType.bash, prompts: ['finish']),
-        ],
-      );
-      await workflowRepo.insert(
-        WorkflowRun(
-          id: 'run-taskless',
-          definitionName: definition.name,
-          status: WorkflowRunStatus.running,
-          startedAt: now,
-          updatedAt: now,
-          currentStepIndex: 3,
-          definitionJson: definition.toJson(),
-          contextJson: const {
-            'data': {'prepare.status': 'success', 'approve.approval.status': 'approved', 'finish.status': 'success'},
-          },
-        ),
-      );
-
-      final handler = taskSseRoutes(tasks, eventBus, workflows: workflows).call;
-      final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/sidebar-state')));
-      final payload = jsonDecode(await response.readAsString()) as Map<String, dynamic>;
-      final activeWorkflow = (payload['activeWorkflows'] as List<dynamic>).single as Map<String, dynamic>;
-
-      expect(activeWorkflow['completedSteps'], 3);
-      expect(activeWorkflow['totalSteps'], 3);
-    });
-
-    test('sidebar-state endpoint includes activeWorkflows when workflows are configured', () async {
-      final def = _makeDef(steps: 4);
-      await workflows.start(def, const {}, origin: WorkflowRunOrigin.unknown);
-
-      final handler = taskSseRoutes(tasks, eventBus, workflows: workflows).call;
-      final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/sidebar-state')));
-      final payload = jsonDecode(await response.readAsString()) as Map<String, dynamic>;
-
-      expect(response.statusCode, 200);
-      expect(payload['activeWorkflows'], isA<List<dynamic>>());
-      final activeWorkflows = payload['activeWorkflows'] as List<dynamic>;
-      expect(activeWorkflows, hasLength(1));
-      final wf = activeWorkflows.first as Map<String, dynamic>;
-      expect(wf['definitionName'], 'implement-story');
-      expect(wf['status'], 'running');
-    });
+    const frameKeys = {
+      'connected': ['type', 'waitingCount', 'runners'],
+      'task_status_changed': ['type', 'taskId', 'oldStatus', 'newStatus', 'trigger', 'timestamp', 'waitingCount'],
+      'workflow_sidebar_update': ['type', 'runId', 'newStatus', 'waitingCount'],
+    };
+    for (final frame in seen) {
+      expect(frame.keys, unorderedEquals(frameKeys[frame['type']]!), reason: '${frame['type']}');
+    }
   });
 
-  group('TaskStatusChangedEvent', () {
-    test('includes activeWorkflows when WorkflowService is provided', () async {
-      final def = _makeDef(steps: 3);
-      final run = await workflows.start(def, const {}, origin: WorkflowRunOrigin.unknown);
+  test('the count follows a task interrupted and requeued, and a run paused and resumed', () async {
+    await records.run('run-1', WorkflowRunStatus.running);
+    final it = await connect();
+    expect((await framesThrough(it, 'connected')).last['waitingCount'], 0);
 
-      await tasks.create(
-        id: 'task-1',
-        title: 'Workflow task',
-        description: 'desc',
-        configJson: const {'needsWorktree': false},
-        autoStart: true,
-        workflowRunId: run.id,
+    await records.taskIn('cut-off', TaskStatus.interrupted);
+    final interrupted = await framesThrough(it, 'task_status_changed');
+    while (interrupted.last['newStatus'] != 'interrupted') {
+      interrupted.addAll(await framesThrough(it, 'task_status_changed'));
+    }
+    expect(interrupted.last['waitingCount'], 1);
+
+    await records.workflows.pause('run-1');
+    expect((await framesThrough(it, 'workflow_sidebar_update')).last, {
+      'type': 'workflow_sidebar_update',
+      'runId': 'run-1',
+      'newStatus': 'paused',
+      'waitingCount': 2,
+    });
+
+    await records.tasks.transition('cut-off', TaskStatus.queued);
+    expect((await framesThrough(it, 'task_status_changed')).last, containsPair('waitingCount', 1));
+
+    await records.setRunStatus('run-1', WorkflowRunStatus.running);
+    expect((await framesThrough(it, 'workflow_sidebar_update')).last, containsPair('waitingCount', 0));
+  });
+
+  test('a step completion and a runner capacity change send no frame', () async {
+    final it = await connect();
+    await framesThrough(it, 'connected');
+    final capacityChanged = observer.capacityChanges.first;
+
+    records.eventBus.fire(
+      WorkflowStepCompletedEvent(
+        runId: 'run-1',
+        stepId: 'step-0',
+        stepName: 'Step 0',
         stepIndex: 0,
-      );
-      await tasks.transition('task-1', TaskStatus.running);
+        totalSteps: 3,
+        taskId: 'task-001',
+        success: true,
+        tokenCount: 100,
+        timestamp: DateTime.now(),
+      ),
+    );
+    final lease = await executions.acquire(
+      ExecutionRequest(
+        surface: ExecutionSurface.task,
+        providerId: 'claude',
+        policy: const ExecutionPolicy.host(),
+        sessionId: 'session-capacity',
+        admission: ExecutionAdmission.wait,
+      ),
+    );
+    await capacityChanged;
+    await lease!.release();
+    // A marker frame after both: anything the two produced would arrive before it.
+    await records.taskIn('marker', TaskStatus.running);
 
-      final it = await connectSse(wf: workflows);
-      addTearDown(it.cancel);
-      await nextFrame(it); // connected
-
-      await tasks.transition('task-1', TaskStatus.review);
-      eventBus.fire(
-        TaskStatusChangedEvent(
-          taskId: 'task-1',
-          oldStatus: TaskStatus.running,
-          newStatus: TaskStatus.review,
-          trigger: 'system',
-          timestamp: DateTime.now(),
-        ),
-      );
-
-      final payload = await nextFrameOfType(it, 'task_status_changed');
-      expect(payload['activeWorkflows'], isA<List<dynamic>>());
-      final activeWorkflows = payload['activeWorkflows'] as List<dynamic>;
-      expect(activeWorkflows, isNotEmpty);
-      final wf = activeWorkflows.first as Map<String, dynamic>;
-      expect(wf['id'], run.id);
-      expect(wf['definitionName'], 'implement-story');
-    });
+    final frames = await framesThrough(it, 'task_status_changed');
+    // Runner leases announce runner state; that and the marker are all the stream may carry here.
+    expect(frames.map((frame) => frame['type']), everyElement(isIn(['runner_state', 'task_status_changed'])));
   });
 
-  group('WorkflowRunStatusChangedEvent', () {
-    test('triggers workflow_sidebar_update event', () async {
-      await workflows.start(_makeDef(), const {}, origin: WorkflowRunOrigin.unknown);
-      final run = (await workflows.list()).first;
+  test('without a workflow service a run status change sends no frame, and the count still covers tasks', () async {
+    await records.taskIn('in-review', TaskStatus.review);
+    final handler = taskSseRoutes(records.tasks, records.eventBus).call;
+    final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/events')));
+    final it = StreamIterator(
+      response
+          .read()
+          .transform(utf8.decoder)
+          .map(
+            (frame) => jsonDecode(frame.trim().split('\n').first.substring('data: '.length)) as Map<String, dynamic>,
+          ),
+    );
+    addTearDown(it.cancel);
+    final connected = await framesThrough(it, 'connected');
+    expect(connected.last['waitingCount'], 1);
 
-      final it = await connectSse(wf: workflows);
-      addTearDown(it.cancel);
-      await nextFrame(it); // consume connected
+    await records.run('run-1', WorkflowRunStatus.running);
+    await records.setRunStatus('run-1', WorkflowRunStatus.awaitingApproval);
+    await records.taskIn('marker', TaskStatus.running);
 
-      // Fire a workflow status change event directly.
-      eventBus.fire(
-        WorkflowRunStatusChangedEvent(
-          runId: run.id,
-          definitionName: run.definitionName,
-          oldStatus: WorkflowRunStatus.running,
-          newStatus: WorkflowRunStatus.paused,
-          timestamp: DateTime.now(),
-        ),
-      );
-
-      final payload = await nextFrameOfType(it, 'workflow_sidebar_update');
-      expect(payload['activeWorkflows'], isA<List<dynamic>>());
-      expect(payload['notification'], isFalse);
-    });
-
-    test('notification: true when transitioning to completed', () async {
-      await workflows.start(_makeDef(), const {}, origin: WorkflowRunOrigin.unknown);
-      final run = (await workflows.list()).first;
-
-      final it = await connectSse(wf: workflows);
-      addTearDown(it.cancel);
-      await nextFrame(it); // consume connected
-
-      eventBus.fire(
-        WorkflowRunStatusChangedEvent(
-          runId: run.id,
-          definitionName: run.definitionName,
-          oldStatus: WorkflowRunStatus.running,
-          newStatus: WorkflowRunStatus.completed,
-          timestamp: DateTime.now(),
-        ),
-      );
-
-      final payload = await nextFrameOfType(it, 'workflow_sidebar_update');
-      expect(payload['notification'], isTrue);
-    });
-
-    test('notification: true when transitioning to failed', () async {
-      await workflows.start(_makeDef(), const {}, origin: WorkflowRunOrigin.unknown);
-      final run = (await workflows.list()).first;
-
-      final it = await connectSse(wf: workflows);
-      addTearDown(it.cancel);
-      await nextFrame(it); // consume connected
-
-      eventBus.fire(
-        WorkflowRunStatusChangedEvent(
-          runId: run.id,
-          definitionName: run.definitionName,
-          oldStatus: WorkflowRunStatus.running,
-          newStatus: WorkflowRunStatus.failed,
-          timestamp: DateTime.now(),
-        ),
-      );
-
-      final payload = await nextFrameOfType(it, 'workflow_sidebar_update');
-      expect(payload['notification'], isTrue);
-    });
-
-    test('notification: false for non-terminal transitions', () async {
-      await workflows.start(_makeDef(), const {}, origin: WorkflowRunOrigin.unknown);
-      final run = (await workflows.list()).first;
-
-      final it = await connectSse(wf: workflows);
-      addTearDown(it.cancel);
-      await nextFrame(it); // consume connected
-
-      eventBus.fire(
-        WorkflowRunStatusChangedEvent(
-          runId: run.id,
-          definitionName: run.definitionName,
-          oldStatus: WorkflowRunStatus.running,
-          newStatus: WorkflowRunStatus.paused,
-          timestamp: DateTime.now(),
-        ),
-      );
-
-      final payload = await nextFrameOfType(it, 'workflow_sidebar_update');
-      expect(payload['notification'], isFalse);
-    });
-  });
-
-  group('WorkflowStepCompletedEvent', () {
-    test('triggers workflow_sidebar_update event', () async {
-      await workflows.start(_makeDef(), const {}, origin: WorkflowRunOrigin.unknown);
-      final run = (await workflows.list()).first;
-
-      final it = await connectSse(wf: workflows);
-      addTearDown(it.cancel);
-      await nextFrame(it); // consume connected
-
-      eventBus.fire(
-        WorkflowStepCompletedEvent(
-          runId: run.id,
-          stepId: 'step-0',
-          stepName: 'Step 0',
-          stepIndex: 0,
-          totalSteps: 3,
-          taskId: 'task-001',
-          success: true,
-          tokenCount: 100,
-          timestamp: DateTime.now(),
-        ),
-      );
-
-      final payload = await nextFrameOfType(it, 'workflow_sidebar_update');
-      expect(payload['activeWorkflows'], isA<List<dynamic>>());
-      expect(payload['notification'], isFalse);
-    });
-  });
-
-  group('null WorkflowService graceful degradation', () {
-    test('workflow events fire without errors when WorkflowService is null', () async {
-      // Connect without workflow service.
-      final it = await connectSse();
-      addTearDown(it.cancel);
-      await nextFrame(it); // consume connected
-
-      // Fire a workflow event — should not cause any output or error.
-      eventBus.fire(
-        WorkflowRunStatusChangedEvent(
-          runId: 'run-001',
-          definitionName: 'test',
-          oldStatus: WorkflowRunStatus.running,
-          newStatus: WorkflowRunStatus.completed,
-          timestamp: DateTime.now(),
-        ),
-      );
-
-      // Verify no workflow_sidebar_update appears — fire a task event to confirm
-      // the SSE stream is still alive and producing output.
-      await tasks.create(
-        id: 'task-health',
-        title: 'Health',
-        description: 'desc',
-        configJson: const {'needsWorktree': false},
-        autoStart: true,
-      );
-      await tasks.transition('task-health', TaskStatus.running);
-
-      final payload = await nextFrameOfType(it, 'task_status_changed');
-      expect(payload['taskId'], 'task-health');
-
-      // create(autoStart: true) and transition() each emit a task event. Drain
-      // both projections before teardown closes the task backend.
-      final remainingPayload = await nextFrameOfType(it, 'task_status_changed');
-      expect(remainingPayload['taskId'], 'task-health');
-    });
+    final frames = await framesThrough(it, 'task_status_changed');
+    expect(frames.map((frame) => frame['type']), everyElement(isNot('workflow_sidebar_update')));
   });
 }

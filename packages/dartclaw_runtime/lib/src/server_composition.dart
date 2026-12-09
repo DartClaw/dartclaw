@@ -136,6 +136,8 @@ DartclawServer composeServer({
     configWriter: core.configWriter,
     workflowService: webDeps.workflowService,
     projectService: taskDeps.projectService,
+    promptJobRuns: taskDeps.promptJobRuns,
+    improvementInbox: taskDeps.improvementInbox,
     config: core.config,
     visibility: visibility,
   );

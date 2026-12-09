@@ -233,6 +233,7 @@ void main() {
         'threadId': null,
         'sessionKey': null,
         'senderId': null,
+        'starter': 'operator',
       });
     });
 
@@ -241,14 +242,14 @@ void main() {
         'definition': 'implement-story',
         'variables': {'FEATURE': 'x'},
       });
-      expect(workflows.lastOrigin?.surface, 'api');
+      expect(workflows.lastOrigin, const RunOrigin(surface: 'api', starter: 'operator'));
 
       await postJson({
         'definition': 'implement-story',
         'variables': {'FEATURE': 'x'},
         'surface': 'cli',
       });
-      expect(workflows.lastOrigin?.surface, 'cli');
+      expect(workflows.lastOrigin, const RunOrigin(surface: 'cli', starter: 'operator'));
       expect(workflows.startCalls, 2);
     });
 

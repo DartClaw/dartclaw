@@ -9,11 +9,14 @@ import 'dart:math';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import '../../../dartclaw_core/test/storage/postgres_live_support.dart';
 
 void main() {
   test('postgres runtime composition owns one prepared backend', () async {
@@ -78,6 +81,52 @@ void main() {
       await admin.execute('DROP SCHEMA IF EXISTS "$namespace" CASCADE');
       await admin.close();
       if (dataDir.existsSync()) dataDir.deleteSync(recursive: true);
+    }
+  });
+
+  test('PostgreSQL storage hands the scheduler a prompt-job run record on its backend; standalone has none', () async {
+    await withPostgresBackend((backend, _) async {
+      final dataDir = Directory.systemTemp.createTempSync('postgres_prompt_job_runs_');
+      final wiring = StorageWiring(
+        config: DartclawConfig(server: ServerConfig(dataDir: dataDir.path)),
+        eventBus: EventBus(),
+        personalMemoryEnabled: false,
+        serving: true,
+        taskBackendFactory: (_) async => backend,
+        exitFn: (code) => throw StateError('unexpected exit($code)'),
+      );
+      try {
+        await wiring.wire();
+        final runs = wiring.promptJobRuns;
+        expect(runs, isNotNull);
+        await runs!.insert(
+          PromptJobRun(
+            id: 'wired',
+            jobId: 'daily-summary',
+            startedAt: DateTime.utc(2026, 11, 26),
+            status: PromptJobRunStatus.running,
+          ),
+        );
+        expect((await PromptJobRunRepository(backend).getById('wired'))?.jobId, 'daily-summary');
+      } finally {
+        await wiring.dispose();
+        dataDir.deleteSync(recursive: true);
+      }
+    });
+
+    final standaloneDir = Directory.systemTemp.createTempSync('standalone_prompt_job_runs_');
+    final standalone = StorageWiring(
+      config: DartclawConfig(server: ServerConfig(dataDir: standaloneDir.path)),
+      eventBus: EventBus(),
+      personalMemoryEnabled: false,
+      exitFn: (code) => throw StateError('unexpected exit($code)'),
+    );
+    try {
+      await standalone.wire();
+      expect(standalone.promptJobRuns, isNull);
+    } finally {
+      await standalone.dispose();
+      standaloneDir.deleteSync(recursive: true);
     }
   });
 

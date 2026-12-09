@@ -4,7 +4,7 @@ How DartClaw creates, schedules, executes, reviews, and observes tasks: the task
 
 Execution allocation (`ExecutionCoordinator`) and the turn lifecycle (`TurnManager`/`TurnRunner`) belong to [Control Protocol](control-protocol.md); this document covers only how tasks use them. Workflow-owned tasks are summarized where they share the task path; the workflow engine is in [Workflow Architecture](workflow-architecture.md). For *using* tasks (creating them, review flow, budgets, scheduling examples) read [`docs/guide/tasks.md`](../../docs/guide/tasks.md).
 
-**Current through**: 0.28.2
+**Current through**: 0.29.0
 
 ---
 
@@ -238,6 +238,8 @@ Credentials are referenced, never copied: a project stores `credentialsRef`, and
 
 `PrCreator.create` calls the GitHub REST API directly (no `gh` CLI): `POST /repos/{owner}/{repo}/pulls` (title from the task, body from description, acceptance criteria and any notes, base `project.defaultBranch`, `draft` from `project.pr`), then `POST …/issues/{n}/labels` for `project.pr.labels`. It returns `PrCreated`, or `PrCreationFailed` for an incompatible credential, non-GitHub remote, missing token, or API error. A label failure after the PR exists still reports `PrCreationFailed` and names the PR URL.
 
+`PrCreator.readPullRequestState` reads one PR for the improvement inbox: it parses `https://github.com/{owner}/{repo}/pull/{n}` and sends `GET /repos/{owner}/{repo}/pulls/{n}` with the headers `create` sends and the project's token, checked by the same rule. 200 with `merged: true` reads `PullRequestStateRead('merged')`, with `state: closed` `closed`, with `state: open` `open`; 404, or a URL that is no github.com pull request URL, reads `not_found`, the latter with no request. A missing or unusable credential (no request), 401, 403, any other status, a malformed body, a connection error or the read timeout (5 seconds, a constructor parameter, applied to the connection and each response step) read `PullRequestStateUnavailable`, so the caller keeps the last known state.
+
 ---
 
 ## 6. Review
@@ -254,20 +256,32 @@ Credentials are referenced, never copied: a project stores `credentialsRef`, and
 
 Review actions on one task are serialized by a per-task async lock (`_reviewLocks`). `ReviewResult` distinguishes a success, an execution-surface hold, a merge conflict, an action failure, and an invalid or missing task or request.
 
+**Review feedback.** Every review hands `TaskService.transition` one `ReviewFeedback` row, built by `taskReviewFeedback`: the action's resolution (`accept`, `reject`, `push_back`), the trimmed comment or empty text, `taskProjectId`, the task's workflow run id, the resolver and the transition time. `resolver` is required on `TaskReviewService.review`, `reviewForChannel` and `TaskActionService.review`, and every surface's `ReviewResolver` is built in `task/review_resolvers.dart`, the one home of the admin-sender rule, except `system`, which is `dartclaw_core`'s `systemReviewResolver` so gates record the same value:
+
+| Path | Kind | Surface | Id |
+|---|---|---|---|
+| Web UI | `admin` | `web` | none |
+| HTTP API; CLI (`dartclaw tasks review` sends `"surface": "cli"`) | `admin` | `api`; `cli` | none |
+| Channel card (`channelReviewResolver`) | `admin` when the sender is listed in a non-empty `governance.admin_senders`, else `channel` | the channel type | sender id |
+| `task_review` tool (`toolReviewResolver`) | `agent` when the call runs in a turn (an admin's own chat turn included, because the agent writes the text), `mcp` when it does not | the turn's channel type, else `mcp` | the turn's sender id, else the caller's `authorityId` |
+| `tasks.completion_action: accept`; the executor's automatic accept (6.4) | `system` | `system` | none |
+
+The HTTP route refuses any other `surface` value with 400 `INVALID_INPUT` before reviewing (`parseSurfaceMarker`, shared with task creation and workflow starts). A card click that names no channel type or sender is refused. `_persistTransition` always opens the execution transaction for a row and appends it through `ReviewFeedbackRepository.append` after the conditional `tasks` update and any agent-execution write, so a lost status race appends nothing and a failed append commits nothing: the task stays in `review` with its previous config, no `statusChanged` event is written, and the action returns `ReviewActionFailed` (HTTP 500 `INTERNAL_ERROR`, tool `action_failed`, a card error). An execution-surface hold or a refused chat caller returns before the transition and writes no row. A `TaskService` with no feedback store, as in standalone runs, commits the transition and records nothing. Rows are read through `GET /api/feedback`, `dartclaw feedback list` and the `feedback_list` MCP tool, and the `admin` rows of one project also through `improvement_signals` ([workflow-architecture.md § 14.3](workflow-architecture.md#143-mcp-tools)); the table is in [Data Model § 3.4](data-model.md#34-tables).
+
 ### 6.2 Accept flow
 
 [![Accepting a reviewed task](diagrams/tasks-accept-flow.svg)](diagrams/tasks-accept-flow.svg)
 
 Before delivery or any commit sweep, `TaskReviewService` checks automatic accepts for non-workflow-owned task worktrees. The triggers are `auto_accept` and `agent_tool` (from `task_review`). An [execution-surface change](../../docs/guide/tasks.md#review-workflow), including an added or changed symlink, returns `ReviewExecutionSurfaceHold` and keeps the task in `review`. The task's detail and API read the paths from `configJson._executionSurfaceHold.paths`. A person's accept (`user` or `channel`) clears the hold and proceeds to delivery. Host commit sweeps in agent worktrees run with Git hooks disabled.
 
-Which path runs is decided by `taskTargetsExternalProject(task)`: `taskProjectId` is non-null and not `_local`. A merge conflict returns `ReviewMergeConflict` (HTTP 409 `MERGE_CONFLICT`); no diff, a push or PR failure, missing merge or push infrastructure, or a concurrent modification returns `ReviewActionFailed` (HTTP 500 `INTERNAL_ERROR`). Both leave the task in `review`. The local path cleans the worktree after the transition, the external path before it.
+Which path runs is decided by `taskTargetsExternalProject(task)`: `taskProjectId` is non-null and not `_local`. A merge conflict returns `ReviewMergeConflict` (HTTP 409 `MERGE_CONFLICT`); no diff, a push or PR failure, missing merge or push infrastructure, a failed transition, or a concurrent modification returns `ReviewActionFailed` (HTTP 500 `INTERNAL_ERROR`). Both leave the task in `review`. Both paths clean the worktree only after the transition commits, because Git side effects cannot roll back with it: a retried accept merges again (an already-merged squash commits nothing and counts as success) or pushes the same branch again and keeps the pull request URL the earlier attempt stored instead of requesting another.
 
 ### 6.3 Push-back
 
 1. Reject an empty comment.
 2. Transition `review → running` with `pushBackComment` set in `configJson`. `pushBackCount` is incremented only on `review → queued`, so push-back leaves it unchanged.
-3. Record a `pushBack` event.
-4. Best-effort `PushBackFeedbackDelivery`: when the task carries a `TaskOrigin`, the feedback is started as a human-input turn on the origin channel's session (wired in `service_wiring.dart`); failures are logged only. Tasks without an origin get no delivery.
+3. Record a `pushBack` event (the feedback row already committed with step 2).
+4. Best-effort `PushBackFeedbackDelivery`: when the task's origin is a chat origin (`Task.origin.chat`), the feedback is started as a human-input turn on the origin channel's session with that channel's provenance and no sender (wired in `service_wiring.dart`); failures are logged only. Any other task (web, API, CLI, MCP, cron, unknown) gets no delivery.
 
 The worktree is kept. `TaskExecutor` dispatches `queued` tasks only and nothing in it picks up a task that is already `running`, so a pushed-back task is not re-run by the executor on its own, and nothing returns it to `review` after the delivered turn. `pushBackComment` is consumed by the prompt composer only when the task is next dispatched. Keeping 0.12's `review → running` (D19) with a completion path, or reverting to `review → queued`, is TD-149.
 
@@ -281,7 +295,7 @@ The worktree is kept. `TaskExecutor` dispatches `queued` tasks only and nothing 
 | `worktree-only` | `review` if `needsWorktree`, else `accepted` |
 | `mandatory`, absent, or unknown | `review` |
 
-`reviewMode: auto-accept` settles the task status without Git delivery. For tasks arriving in `review`, `tasks.completion_action: accept` attempts automatic delivery through `TaskReviewService`. Workflow-owned Git tasks deliver through workflow promotion or publish.
+`reviewMode: auto-accept` settles the task status without Git delivery. A post-completion `accepted` commits a `system` `accept` row in the same transition, so every workflow child task (always `auto-accept`) records one row per run carrying its run id; a row that cannot be written fails the transition and the executor's failure handling takes the task, with the error in its summary. For tasks arriving in `review`, `tasks.completion_action: accept` attempts automatic delivery through `TaskReviewService`. Workflow-owned Git tasks deliver through workflow promotion or publish.
 
 ---
 
@@ -326,7 +340,7 @@ Events are recorded when the turn completes, not while it streams, so a long sin
 
 ### 7.5 SSE
 
-`GET /api/tasks/events` (`api/task_sse_routes.dart`) is the task stream. Message types: `connected` (initial review count, active tasks and workflows, runner snapshot, projects), `task_status_changed`, `task_progress`, `task_event`, `runner_state`, `execution_capacity`, `project_status`, `turn_wait_state`, `workflow_sidebar_update`. Transport details are in [Observability & Operations](observability-operations-architecture.md).
+`GET /api/tasks/events` (`api/task_sse_routes.dart`) is the task stream. Message types: `connected` (initial `waitingCount`, runner snapshot, projects), `task_status_changed` (with `waitingCount`), `task_progress`, `task_event`, `runner_state`, `project_status`, `turn_wait_state`, `workflow_sidebar_update` (a run status change: `runId`, `newStatus`, `waitingCount`). `waitingCount` is `RunsListQuery.waitingCount()`, the rail's Work group count. Transport details are in [Observability & Operations](observability-operations-architecture.md).
 
 ### 7.6 RunnerObserver
 
@@ -340,7 +354,7 @@ Events are recorded when the turn completes, not while it streams, so a long sin
 
 `TaskExecutor._persistTrace` is the only producer. Ordinary tasks invoke it `unawaited` after their events are recorded; workflow-owned tasks await it through `WorkflowOneShotRunner`'s per-turn callback, retaining work and finalizer tool results before the next turn. A failed write logs a warning. Interactive turns have no trace, although the model allows a null `taskId`. `model` is the task's override, not the resolved model.
 
-`TurnTraceService` (`storage/turn_trace_service.dart`) stores to the `turns` table, with the tool-call list in a JSON envelope (`records`, `count`, `failedCount`, `truncated`; legacy bare arrays still decode). `query` filters on `taskId`, `sessionId`, `runnerId`, `model`, `provider`, `since`, `until`, orders newest first, and clamps `limit` to 500. `GET /api/traces` and `GET /api/traces/<id>` (`api/trace_routes.dart`) expose it; the summary (token, duration, tool-call totals, trace count) covers the full filtered set, not the page.
+`TurnTraceService` (`storage/turn_trace_service.dart`) stores to the `turns` table, with the tool-call list in a JSON envelope (`records`, `count`, `failedCount`, `truncated`; legacy bare arrays still decode). `query` filters on `taskId`, `sessionId`, `runnerId`, `model`, `provider`, `since`, `until`, orders newest first, and clamps `limit` to 500. `GET /api/traces` and `GET /api/traces/<id>` (`api/trace_routes.dart`) expose it; the summary (token, duration, tool-call totals, trace count) covers the full filtered set, not the page. `taskSessionTokens` sums the four token counts per task, session and provider for a set of tasks in one grouped read, which the run metrics ([Observability](observability-operations-architecture.md#run-outcome-metrics)) use.
 
 ---
 

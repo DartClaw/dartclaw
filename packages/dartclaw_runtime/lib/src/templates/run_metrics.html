@@ -1,0 +1,127 @@
+<div tl:fragment="runMetrics" class="shell" hx-history-elt>
+  <div tl:utext="${sidebar}">sidebar</div>
+  <div class="shell-main">
+  <tl:block tl:utext="${topbar}"></tl:block>
+  <main id="main-content" tabindex="-1" class="content-area print-in" data-controller="dc-tasks">
+    <tl:block tl:utext="${contentHtml}">run metrics content</tl:block>
+    <div id="new-task-dialog-host"></div>
+  </main>
+  </div>
+</div>
+
+<div tl:fragment="runMetricsContent" class="content-inner content-inner--wide run-metrics-page" id="run-metrics-content">
+  <tl:block tl:utext="${headHtml}">page head</tl:block>
+
+  <form class="list-toolbar run-metrics-filters" method="get" action="/runs/metrics" aria-label="Filters"
+        hx-get="/runs/metrics" hx-target="#run-metrics-content" hx-swap="outerHTML" hx-push-url="true"
+        hx-status:400:inherited="swap:outerHTML">
+    <div class="chip-row run-metrics-range" role="group" aria-label="Time range">
+      <button tl:each="chip : ${rangeChips}" type="submit" name="range" class="chip"
+              tl:attr="value=${chip.value},aria-pressed=${chip.pressed ? 'true' : 'false'}"
+              tl:text="${chip.label}">Last 30 days</button>
+    </div>
+    <div tl:if="${custom}" class="run-metrics-dates">
+      <label class="run-metrics-date">
+        <span class="t-caption">From</span>
+        <input class="form-input" type="date" name="from"
+               tl:attr="value=${custom.from},aria-invalid=${custom.fromInvalid}">
+      </label>
+      <label class="run-metrics-date">
+        <span class="t-caption">To</span>
+        <input class="form-input" type="date" name="to"
+               tl:attr="value=${custom.to},aria-invalid=${custom.toInvalid}">
+      </label>
+      <button class="btn btn-secondary" type="submit" name="range" value="custom">Apply</button>
+    </div>
+    <select class="form-select" name="project" aria-label="Project"
+            hx-get="/runs/metrics" hx-trigger="change" hx-include="closest form"
+            hx-target="#run-metrics-content" hx-swap="outerHTML" hx-push-url="true"
+            tl:attr="hx-vals=${rangeVals}">
+      <option tl:each="option : ${projectOptions}" tl:attr="value=${option.value},selected=${option.selected}"
+              tl:text="${option.label}">cookbook</option>
+    </select>
+    <select class="form-select" name="kind" aria-label="Kind"
+            hx-get="/runs/metrics" hx-trigger="change" hx-include="closest form"
+            hx-target="#run-metrics-content" hx-swap="outerHTML" hx-push-url="true"
+            tl:attr="hx-vals=${rangeVals}">
+      <option tl:each="option : ${kindOptions}" tl:attr="value=${option.value},selected=${option.selected}"
+              tl:text="${option.label}">All kinds</option>
+    </select>
+    <span class="run-metrics-count t-caption" aria-live="polite" tl:text="${countLabel}">16 runs · 21 Oct – 20 Nov 2026</span>
+  </form>
+
+  <div tl:if="${refusal}" class="banner banner-warning" role="alert">
+    <span class="card-badge badge-error">400</span>
+    <span tl:text="${refusal}">From must not be after To.</span>
+  </div>
+
+  <tl:block tl:if="${emptyStateHtml}" tl:utext="${emptyStateHtml}">empty state</tl:block>
+
+  <tl:block tl:if="${results}">
+    <section class="metrics-grid metrics-grid-3" aria-label="Totals">
+      <div tl:each="card : ${results.cards}" class="card card-metric run-metrics-card">
+        <span class="metric-label" tl:text="${card.label}">Human interventions</span>
+        <span class="metric-value" tl:text="${card.value}">23</span>
+        <span tl:if="${card.perRun}" class="run-metrics-per-run" tl:text="${card.perRun}">1.6 per run</span>
+        <span tl:each="line : ${card.lines}" class="run-metrics-line" tl:text="${line}">Estimated USD: $12.40</span>
+        <div class="run-metrics-defs">
+          <p tl:each="definition : ${card.definitions}" class="run-metrics-def t-caption"><tl:block tl:if="${definition.label}"><span class="run-metrics-def-label" tl:text="${definition.label} + ':'">Estimated USD:</span> </tl:block><span tl:text="${definition.text}">Definition.</span></p>
+        </div>
+        <span tl:if="${card.excluded}" class="run-metrics-excluded t-caption" tl:text="${card.excluded}">2 excluded: 2 scheduled</span>
+      </div>
+    </section>
+
+    <div class="table-wrap">
+      <table class="data-table runs-table run-metrics-table">
+        <thead>
+          <tr>
+            <th scope="col">Run</th>
+            <th scope="col">Project</th>
+            <th scope="col" class="num">Interventions</th>
+            <th scope="col" class="num">Start &rarr; accepted</th>
+            <th scope="col" class="num">Tokens (in / out / cache)</th>
+            <th scope="col" class="num">Est. USD</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr tl:each="row : ${results.rows}">
+            <td data-label="Run">
+              <div class="runs-cell">
+                <div class="chip-row runs-kind"><span class="chip" tl:text="${row.kindLabel}">Task</span></div>
+                <a class="runs-title" tl:attr="href=${row.href}" tl:text="${row.title}">Run title</a>
+                <span class="runs-sub t-caption" tl:attr="title=${row.startedIso}" tl:text="${row.started}">Started 19 Nov 2026</span>
+              </div>
+            </td>
+            <td data-label="Project" tl:classappend="${row.projectAbsent} ? 'value-absent' : ''" tl:text="${row.project}">cookbook</td>
+            <td data-label="Interventions" class="num" tl:classappend="${row.interventionsAbsent} ? 'value-absent' : ''" tl:text="${row.interventions}">3</td>
+            <td data-label="Start → accepted" class="num" tl:classappend="${row.timeAbsent} ? 'value-absent' : ''" tl:text="${row.time}">9m</td>
+            <td data-label="Tokens (in / out / cache)" class="num" tl:classappend="${row.tokensAbsent} ? 'value-absent' : ''" tl:text="${row.tokens}">140.0K / 22.0K / 61.0K</td>
+            <td data-label="Est. USD" class="num" tl:classappend="${row.usdAbsent} ? 'value-absent' : ''" tl:text="${row.usd}">$0.61</td>
+          </tr>
+        </tbody>
+        <tfoot>
+          <tr>
+            <td data-label="Run" tl:text="${results.totals.runs}">Totals · 16 runs</td>
+            <td data-label="Project"></td>
+            <td data-label="Interventions" class="num" tl:text="${results.totals.interventions}">23 (2 excluded)</td>
+            <td data-label="Start → accepted" class="num" tl:text="${results.totals.time}">9h 12m (4 excluded)</td>
+            <td data-label="Tokens (in / out / cache)" class="num" tl:text="${results.totals.tokens}">3.1M / 0.5M / 1.2M (1 excluded)</td>
+            <td data-label="Est. USD" class="num" tl:text="${results.totals.usd}">$12.40 partial</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+
+    <nav tl:if="${results.pager}" class="pager" aria-label="Metrics pagination">
+      <a tl:if="${results.pager.previousHref}" class="btn btn-ghost" tl:attr="href=${results.pager.previousHref},hx-get=${results.pager.previousHref}"
+         hx-target="#run-metrics-content" hx-swap="outerHTML" hx-push-url="true">Previous</a>
+      <button tl:unless="${results.pager.previousHref}" class="btn btn-ghost" type="button" disabled>Previous</button>
+      <span class="pager-label t-caption" tl:text="${results.pager.label}">Page 1 of 3</span>
+      <a tl:if="${results.pager.nextHref}" class="btn btn-ghost" tl:attr="href=${results.pager.nextHref},hx-get=${results.pager.nextHref}"
+         hx-target="#run-metrics-content" hx-swap="outerHTML" hx-push-url="true">Next</a>
+      <button tl:unless="${results.pager.nextHref}" class="btn btn-ghost" type="button" disabled>Next</button>
+    </nav>
+
+    <p class="run-metrics-footnote t-caption">Rows are top-level runs. A workflow run's child tasks are summed into their run, not listed.</p>
+  </tl:block>
+</div>

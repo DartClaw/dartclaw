@@ -52,18 +52,7 @@ void main() {
       tasks,
       'task-1',
       title: 'Fix login',
-      configJson: {
-        'origin': TaskOrigin(
-          channelType: ChannelType.whatsapp.name,
-          sessionKey: SessionKey.dmPerChannelContact(
-            channelType: ChannelType.whatsapp.name,
-            peerId: 'sender@s.whatsapp.net',
-          ),
-          recipientId: 'sender@s.whatsapp.net',
-          contactId: 'sender@s.whatsapp.net',
-          sourceMessageId: 'msg-1',
-        ).toJson(),
-      },
+      origin: channelOrigin(channelType: ChannelType.whatsapp, recipientId: 'sender@s.whatsapp.net'),
       worktreeJson: const {
         'path': '/tmp/worktree',
         'branch': 'dartclaw/task-task-1',
@@ -77,7 +66,12 @@ void main() {
     final statusSub = eventBus.on<TaskStatusChangedEvent>().listen(statusEvents.add);
     addTearDown(statusSub.cancel);
 
-    final result = await reviewService.channelReviewHandler(trigger: 'channel')(task.id, 'accept');
+    final result = await reviewService.channelReviewHandler(adminSenders: const [])(
+      task.id,
+      'accept',
+      channelType: 'whatsapp',
+      senderId: 'sender@s.whatsapp.net',
+    );
     await flushAsync(3);
 
     expect(result, const TypeMatcher<ChannelReviewSuccess>());

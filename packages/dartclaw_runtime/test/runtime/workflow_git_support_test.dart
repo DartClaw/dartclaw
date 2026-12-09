@@ -170,6 +170,41 @@ void main() {
     expect((log.stdout as String).trim(), 'initial');
   });
 
+  for (final (name, linkPath, linkTarget, writePath) in [
+    ('directory', '.agents/skills/shared', 'outside', '.agents/skills/shared/SKILL.md'),
+    ('leaf', '.agents/skills/own/SKILL.md', 'outside/SKILL.md', '.agents/skills/own/SKILL.md'),
+  ]) {
+    test('commitWorkflowFileOnBranch refuses a path through a committed $name symlink and writes nothing', () async {
+      final outside = Directory(p.join(tempDir.path, 'outside'))..createSync();
+      final outsideFile = File(p.join(outside.path, 'SKILL.md'));
+      if (name == 'leaf') outsideFile.writeAsStringSync('host skill\n');
+      final repo = await initGitRepo(prefix: 'workflow_file_commit_symlink_');
+      addTearDown(() => repo.deleteSync(recursive: true));
+      Link(p.join(repo.path, linkPath))
+        ..parent.createSync(recursive: true)
+        ..createSync(p.join(tempDir.path, linkTarget));
+      expect((await _git(repo.path, ['add', '--', linkPath])).exitCode, 0);
+      expect((await _git(repo.path, ['commit', '-m', 'link', '--no-gpg-sign'])).exitCode, 0);
+
+      await expectLater(
+        commitWorkflowFileOnBranch(
+          projectDir: repo.path,
+          branch: 'dartclaw/improve/p1',
+          baseRef: 'main',
+          path: writePath,
+          content: 'proposed\n',
+          commitMessage: 'proposal',
+        ),
+        throwsA(isA<StateError>().having((e) => e.message, 'message', contains(writePath))),
+      );
+      if (name == 'leaf') {
+        expect(outsideFile.readAsStringSync(), 'host skill\n');
+      } else {
+        expect(outsideFile.existsSync(), isFalse);
+      }
+    });
+  }
+
   for (final onIntegration in [false, true]) {
     test('execution-surface promotion approves the reviewed tree (onIntegration=$onIntegration)', () async {
       final repo = await initGitRepo();

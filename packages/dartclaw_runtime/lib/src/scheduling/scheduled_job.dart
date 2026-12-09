@@ -242,7 +242,11 @@ class ScheduledJob {
     final deliveryMode = DeliveryMode.values.asNameMap()[deliveryStr] ?? DeliveryMode.none;
 
     final webhookUrl = config['webhook_url'] as String?;
-    final retry = config['retry'] as Map<String, dynamic>?;
+    final retry = switch (config['retry']) {
+      null => const <Object?, Object?>{},
+      final Map<Object?, Object?> map => map,
+      _ => throw FormatException('Job "$id" invalid "retry": must be a map'),
+    };
 
     final model = config['model'] as String?;
     final effort = config['effort'] as String?;
@@ -279,8 +283,8 @@ class ScheduledJob {
       onceAt: onceAt,
       deliveryMode: deliveryMode,
       webhookUrl: webhookUrl,
-      retryAttempts: retry?['attempts'] as int? ?? 0,
-      retryDelaySeconds: retry?['delay_seconds'] as int? ?? 60,
+      retryAttempts: _retryInt(id, retry, 'attempts') ?? 0,
+      retryDelaySeconds: _retryInt(id, retry, 'delay_seconds') ?? 60,
       jobType: jobType,
       model: model,
       effort: effort,
@@ -289,6 +293,12 @@ class ScheduledJob {
       isConfigDeclared: true,
     );
   }
+
+  static int? _retryInt(String id, Map<Object?, Object?> retry, String key) => switch (retry[key]) {
+    null => null,
+    final int value => value,
+    _ => throw FormatException('Job "$id" invalid "retry.$key": must be an integer'),
+  };
 
   /// Parses the `type: shell` half of [config], refusing every shape error.
   ///

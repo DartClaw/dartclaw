@@ -1,5 +1,5 @@
 {
-  "$id": "https://raw.githubusercontent.com/DartClaw/dartclaw/v0.28.2/schemas/dartclaw.schema.json",
+  "$id": "https://raw.githubusercontent.com/DartClaw/dartclaw/v0.29.0/schemas/dartclaw.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -1628,7 +1628,7 @@
       "additionalProperties": false,
       "properties": {
         "admin_senders": {
-          "description": "Sender IDs exempt from per-sender rate limits and queue caps (not the token budget); may write shared knowledge, resolve workflow run approvals and accept or reject tasks from a Google Chat review card. An empty list makes every sender an admin, so in a group channel every member. (restart required)",
+          "description": "Sender IDs exempt from per-sender rate limits and queue caps (not the token budget); may write shared knowledge, resolve workflow run approvals and accept or reject tasks from a Google Chat review card. An empty list makes every sender an admin, so in a group channel every member, but records their review feedback as channel, not admin. (restart required)",
           "items": {
             "type": "string"
           },

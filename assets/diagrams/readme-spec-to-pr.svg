@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 344" width="1000" height="344" role="img" aria-labelledby="title desc">
+  <title id="title">The implement-prd workflow, from PRD to pull request</title>
+  <desc id="desc">Six stages: plan one spec per story, an opt-in approval gate where you approve, reject or request changes, implement each story in its own git worktree, review, remediate findings for at most three rounds, and ship one pull request on GitHub-backed projects.</desc>
+  <style>
+
+    svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
+      --host:#40a02b; --host-d:#1f5c2a; --host-l:#2d7a1f; --ext:#e07c4f; --ext-d:#a8481c; --ext-l:#b5531f; --store:#179299; --store-d:#0f5f63; --store-l:#0e7377;
+      --sec:#d20f39; --sec-d:#9b0c2c; --sec-l:#b80d33; --chan:#8839ef; --chan-d:#5d23a8; --chan-l:#7027d4; --neu:#7c7f93; --neu-d:#4c4f69; --neu-l:#5c5f77; }
+    @media (prefers-color-scheme: dark) {
+      svg { --bg:#181825; --card:#1e1e2e; --ink:#cdd6f4; --ink2:#bac2de; --ink3:#9399b2; --rule:#45475a; --edge:#7f849c; --hi:#89b4fa; --on:#f5f7ff; --panel:#11111b; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
+        --host:#a6e3a1; --host-d:#2f6b3a; --host-l:#a6e3a1; --ext:#fab387; --ext-d:#8f4a24; --ext-l:#fab387; --store:#94e2d5; --store-d:#1f6460; --store-l:#94e2d5;
+        --sec:#f38ba8; --sec-d:#8a2c45; --sec-l:#f38ba8; --chan:#cba6f7; --chan-d:#5e3f94; --chan-l:#cba6f7; --neu:#9399b2; --neu-d:#45475a; --neu-l:#bac2de; }
+    }
+    text { fill: var(--ink); font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 12px; }
+    .mono, .kick, .badge text { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+    .bg { fill: var(--bg); }
+    .title { font-size: 21px; font-weight: 700; }
+    .lede { fill: var(--ink3); font-size: 13px; }
+    .kick { font-size: 10.5px; font-weight: 600; letter-spacing: .1em; fill: var(--kl, var(--ink3)); }
+    .k-host { --k:var(--host); --kd:var(--host-d); --kl:var(--host-l); }
+    .k-ext { --k:var(--ext); --kd:var(--ext-d); --kl:var(--ext-l); }
+    .k-store { --k:var(--store); --kd:var(--store-d); --kl:var(--store-l); }
+    .k-sec { --k:var(--sec); --kd:var(--sec-d); --kl:var(--sec-l); }
+    .k-chan { --k:var(--chan); --kd:var(--chan-d); --kl:var(--chan-l); }
+    .k-neu { --k:var(--neu); --kd:var(--neu-d); --kl:var(--neu-l); }
+    .band { fill: color-mix(in srgb, var(--k) 6%, var(--bg)); stroke: color-mix(in srgb, var(--k) 50%, var(--bg)); stroke-width: 1.4; stroke-dasharray: 7 5; }
+    .box { stroke-width: 1.5; }
+    .tint .box { fill: color-mix(in srgb, var(--k) 13%, var(--card)); stroke: var(--k); }
+    .line .box { fill: var(--card); stroke: var(--k); }
+    .ghost .box { fill: none; stroke: var(--k); stroke-dasharray: 5 4; }
+    .solid .box { fill: var(--kd); stroke: var(--kd); }
+    .name { font-size: 14.5px; font-weight: 700; }
+    .sub { font-size: 11.5px; fill: var(--ink2); }
+    .mono { font-size: 11.5px; fill: var(--ink2); }
+    .solid text { fill: var(--on); }
+    .solid .sub, .solid .mono { fill: var(--on); fill-opacity: .82; }
+    .badge rect { fill: none; stroke: var(--kl); stroke-width: 1.2; }
+    .badge text { font-size: 9.5px; font-weight: 700; letter-spacing: .06em; fill: var(--kl); text-anchor: middle; }
+    .solid .badge rect { stroke: var(--on); stroke-opacity: .7; }
+    .solid .badge text { fill: var(--on); }
+    .e path { fill: none; stroke: var(--ec, var(--edge)); stroke-width: var(--ew, 1.6px); marker-end: var(--em, url(#ah)); }
+    .e.main path { stroke: var(--ec, var(--host)); stroke-width: var(--ew, 2.4px); marker-end: var(--em, url(#ah-main)); }
+    .e.bad path { stroke: var(--ec, var(--sec)); marker-end: var(--em, url(#ah-bad)); }
+    .e.dash path { stroke-dasharray: 6 4; }
+    .el { font-size: 11px; fill: var(--ink2); paint-order: stroke; stroke: var(--halo, var(--bg)); stroke-width: 4px; stroke-linejoin: round; }
+    .in-host .el { --halo: color-mix(in srgb, var(--host) 6%, var(--bg)); }
+    .ah { fill: var(--edge); } .ah-main { fill: var(--host); } .ah-bad { fill: var(--sec); } .ah-hi { fill: var(--hi); }
+    .lg { font-size: 11px; fill: var(--ink2); }
+    .chip rect { fill: color-mix(in srgb, var(--k) 10%, var(--card)); stroke: var(--k); stroke-width: 1; }
+    .chip text { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 10px; font-weight: 600; fill: var(--kl); }
+    .step circle { fill: var(--kd); } .step text { fill: var(--on); font-size: 11px; font-weight: 700; text-anchor: middle; }
+    /* Interaction, effective only when the SVG is opened directly. */
+    .n { cursor: pointer; }
+    .n:hover .box, a:focus-visible .box { stroke: var(--hi); stroke-width: 2.8; }
+    .name2 { font-size: 13.5px; font-weight: 700; }
+    .bg { rx: 14px; }
+  </style>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path class="ah-main" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah-bad" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-hi" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ah-hi" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+
+  <rect class="bg" width="1000" height="344"/>
+  <text class="kick" x="24" y="32">PIPELINE · implement-prd</text>
+  <text class="title" x="24" y="58">From a PRD to a pull request, with you at the gate</text>
+  <text class="lede" x="24" y="80">A built-in workflow. Every agent step is a task with its own session and token count; review findings loop back for up to three rounds.</text>
+
+  <g class="edges">
+    <g class="e main"><path d="M166,186 H184"/></g>
+    <g class="e main"><path d="M328,186 H346"/></g>
+    <g class="e main"><path d="M490,186 H508"/></g>
+    <g class="e main"><path d="M652,186 H670"/></g>
+    <g class="e main"><path d="M814,186 H832"/></g>
+    <g class="e dash"><path d="M257,244 V270 H95 V246"/><text class="el" x="176" y="287" text-anchor="middle">request changes</text></g>
+    <g class="e dash"><path d="M743,244 V270 H581 V246"/><text class="el" x="662" y="287" text-anchor="middle">while blocking findings remain</text></g>
+  </g>
+
+  <a href="../../docs/guide/workflows.md"><g class="n tint k-host" id="plan"><title>Plan Stories and Specs</title>
+    <rect class="box" x="24" y="130" width="142" height="114" rx="9"/>
+    <text class="name" x="38" y="160">Plan</text>
+    <text class="sub" x="38" y="182">one spec per story</text>
+    <text class="sub" x="38" y="199">from the PRD, or an</text>
+    <text class="sub" x="38" y="216">existing plan</text>
+    <g class="step k-host"><circle cx="40" cy="130" r="11" stroke="var(--bg)" stroke-width="3"/><text x="40" y="134">1</text></g>
+  </g></a>
+  <a href="../../docs/guide/workflows.md"><g class="n solid k-chan" id="approve"><title>Approve Plan: an approval step, enabled with PLAN_REVIEW=true</title>
+    <rect class="box" x="186" y="130" width="142" height="114" rx="9"/>
+    <text class="name" x="200" y="160">Approve</text>
+    <text class="sub" x="200" y="182">you approve, reject</text>
+    <text class="sub" x="200" y="199">or ask for changes</text>
+    <text class="sub" x="200" y="216">(opt-in)</text>
+    <g class="step k-chan"><circle cx="202" cy="130" r="11" stroke="var(--bg)" stroke-width="3"/><text x="202" y="134">2</text></g>
+    <g class="badge"><rect x="278" y="146" width="38" height="16" rx="8"/><text x="297" y="158">YOU</text></g>
+  </g></a>
+  <a href="../../docs/guide/workflows.md"><g class="n tint k-host" id="implement"><title>Per-Story Pipeline: implement each story</title>
+    <rect class="box" x="348" y="130" width="142" height="114" rx="9"/>
+    <text class="name" x="362" y="160">Implement</text>
+    <text class="sub" x="362" y="182">each story in its</text>
+    <text class="sub" x="362" y="199">own git worktree,</text>
+    <text class="sub" x="362" y="216">two in parallel</text>
+    <g class="step k-host"><circle cx="364" cy="130" r="11" stroke="var(--bg)" stroke-width="3"/><text x="364" y="134">3</text></g>
+  </g></a>
+  <a href="../../docs/guide/workflows.md"><g class="n tint k-host" id="review"><title>Review each story, then the full implementation</title>
+    <rect class="box" x="510" y="130" width="142" height="114" rx="9"/>
+    <text class="name" x="524" y="160">Review</text>
+    <text class="sub" x="524" y="182">every story, then</text>
+    <text class="sub" x="524" y="199">the whole change</text>
+    <g class="step k-host"><circle cx="526" cy="130" r="11" stroke="var(--bg)" stroke-width="3"/><text x="526" y="134">4</text></g>
+  </g></a>
+  <a href="../../docs/guide/workflows.md"><g class="n tint k-host" id="remediate"><title>Remediation Loop: at most three iterations</title>
+    <rect class="box" x="672" y="130" width="142" height="114" rx="9"/>
+    <text class="name" x="686" y="160">Remediate</text>
+    <text class="sub" x="686" y="182">fix the findings</text>
+    <text class="sub" x="686" y="199">and re-review,</text>
+    <text class="sub" x="686" y="216">at most 3 rounds</text>
+    <g class="step k-host"><circle cx="688" cy="130" r="11" stroke="var(--bg)" stroke-width="3"/><text x="688" y="134">5</text></g>
+  </g></a>
+  <a href="../../docs/guide/workflows.md"><g class="n solid k-host" id="ship"><title>Ship: opens the pull request</title>
+    <rect class="box" x="834" y="130" width="142" height="114" rx="9"/>
+    <text class="name" x="848" y="160">Ship</text>
+    <text class="sub" x="848" y="182">one reviewed pull</text>
+    <text class="sub" x="848" y="199">request on GitHub</text>
+    <text class="sub" x="848" y="216">projects</text>
+    <g class="step k-host"><circle cx="850" cy="130" r="11" stroke="var(--bg)" stroke-width="3"/><text x="850" y="134">6</text></g>
+  </g></a>
+  <g class="tint k-host"><rect class="box" x="24" y="312" width="16" height="11" rx="3"/></g><text class="lg" x="47" y="322">agent step</text>
+  <g class="solid k-chan"><rect class="box" x="136" y="312" width="16" height="11" rx="3"/></g><text class="lg" x="159" y="322">your decision</text>
+  <g class="solid k-host"><rect class="box" x="260" y="312" width="16" height="11" rx="3"/></g><text class="lg" x="283" y="322">outcome</text>
+  <g class="e main"><path d="M362,318 H398"/></g><text class="lg" x="406" y="322">next step</text>
+  <g class="e dash"><path d="M486,318 H522"/></g><text class="lg" x="530" y="322">loops back</text>
+</svg>

@@ -55,7 +55,7 @@ export 'src/workflow/workflow_definition.dart'
         WorkflowVariable;
 export 'src/workflow/workflow_run.dart'
     show WorkflowExecutionCursor, WorkflowExecutionCursorNodeType, WorkflowRun, WorkflowWorktreeBinding;
-export 'src/workflow/workflow_run_origin.dart' show WorkflowRunOrigin;
+export 'src/workflow/workflow_gate_feedback.dart' show workflowRunProjectId;
 export 'src/workflow/workflow_asset_source_resolver.dart' show WorkflowAssetSourceResolver;
 export 'src/workflow/workflow_materializer.dart' show WorkflowMaterializer;
 export 'src/workflow/workflow_run_repository.dart' show WorkflowRunRepository, WorkflowRunChangeSource;
@@ -89,6 +89,7 @@ export 'src/workflow/schema_presets.dart'
         diffSummaryPreset,
         findingsCountPreset,
         gatingFindingsCountPreset,
+        improvementProposalsPreset,
         narrativeTextPreset,
         nonNegativeIntegerPreset,
         outputResolverFor,
@@ -98,6 +99,7 @@ export 'src/workflow/schema_presets.dart'
         validationSummaryPreset,
         verdictPreset;
 export 'src/workflow/schema_validator.dart' show SchemaValidator;
+export 'src/workflow/path_safety_policy.dart' show validateArgumentSafePath;
 export 'src/skills/cli_skill_introspector.dart'
     show CliSkillIntrospector, SkillProbeEnvironmentBuilder, SkillProbeRunner;
 export 'src/skills/provider_probe_environment.dart' show ProviderProbeEnvironment;
@@ -156,6 +158,12 @@ export 'src/workflow/workflow_output_contract.dart'
         parseStepOutcomePayload,
         stepOutcomeRegExp;
 export 'src/workflow/follow_up_draft.dart' show WorkflowFollowUp, WorkflowFollowUpLabel, workflowFollowUp;
+export 'src/workflow/improvement_proposals.dart'
+    show
+        WorkflowRecordImprovementProposals,
+        definitionRecordsImprovementProposals,
+        workflowImprovementContextKey,
+        workflowImprovementReport;
 export 'src/workflow/workflow_registry.dart' show WorkflowExclusion, WorkflowRegistry, WorkflowSource;
 export 'src/workflow/bash_process_owner.dart' show BashProcessOwner;
 export 'src/workflow/workflow_failure.dart'

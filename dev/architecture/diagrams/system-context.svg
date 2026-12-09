@@ -201,7 +201,7 @@
     <rect class="box" x="790" y="392" width="180" height="64" rx="9"/>
     <text class="name" x="802" y="415">Git remotes</text>
     <text class="sub" x="802" y="433">GitHub and others</text>
-    <g class="d"><text class="p1" x="36" y="742"><tspan class="b">Git remotes</tspan> · remotes of external projects: the git CLI clones, fetches and pushes, the GitHub REST API opens pull requests</text><text class="p2" x="36" y="762">Used only for external projects; git credentials are host-held (Security Architecture).</text></g>
+    <g class="d"><text class="p1" x="36" y="742"><tspan class="b">Git remotes</tspan> · remotes of external projects: the git CLI clones, fetches and pushes, the GitHub REST API opens pull requests and reads PR state</text><text class="p2" x="36" y="762">Used only for external projects; git credentials are host-held (Security Architecture).</text></g>
   </g></a>
   <a href="../system-architecture.md#mcp-server"><g class="n line k-chan" id="web">
     <rect class="box" x="790" y="482" width="180" height="64" rx="9"/>

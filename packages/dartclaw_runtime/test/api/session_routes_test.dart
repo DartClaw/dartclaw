@@ -8,8 +8,7 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnManager;
 import 'package:dartclaw_runtime/src/api/session_message_routes.dart' show resolveConversationReference;
 import 'package:dartclaw_runtime/src/auth/request_auth_context.dart' show dartclawAuthIsAdminContextKey;
 import 'package:dartclaw_runtime/src/conversation/conversation_service.dart' show ConversationService;
-import 'package:dartclaw_runtime/src/templates/sidebar.dart'
-    show NavItem, SidebarActiveTask, SidebarActiveWorkflow, SidebarData, SidebarSession;
+import 'package:dartclaw_runtime/src/templates/sidebar.dart' show NavItem, SidebarData, SidebarSession;
 import 'package:dartclaw_runtime/src/turn_manager.dart' as server_turns show TurnManager;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide FakeTurnManager, TurnManager;
 import 'package:path/path.dart' as p;
@@ -446,8 +445,7 @@ void main() {
         groupChannels: <SidebarSession>[],
         activeEntries: <SidebarSession>[],
         archivedEntries: <SidebarSession>[],
-        activeTasks: <SidebarActiveTask>[],
-        activeWorkflows: <SidebarActiveWorkflow>[],
+        waitingCount: 0,
         showChannels: true,
         tasksEnabled: false,
         activeSessionId: null,
@@ -489,8 +487,7 @@ void main() {
           groupChannels: <SidebarSession>[],
           activeEntries: <SidebarSession>[],
           archivedEntries: <SidebarSession>[],
-          activeTasks: <SidebarActiveTask>[],
-          activeWorkflows: <SidebarActiveWorkflow>[],
+          waitingCount: 0,
           showChannels: true,
           tasksEnabled: false,
           activeSessionId: null,

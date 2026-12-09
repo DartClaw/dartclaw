@@ -4,6 +4,8 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:test/test.dart';
 
+import 'first_running_times_case.dart';
+
 void main() {
   late Directory directory;
   late FileExecutionStore store;
@@ -195,6 +197,10 @@ void main() {
     expect(result.summary.traceCount, 1);
     expect(result.summary.totalInputTokens, 11);
     expect(result.summary.totalDurationMs, 2000);
+  });
+
+  test('firstRunningTimes maps each asked task to its earliest move to running', () async {
+    await expectFirstRunningTimes(TaskEventService.file(store));
   });
 
   test('invalid existing checkpoint is refused without replacement', () async {

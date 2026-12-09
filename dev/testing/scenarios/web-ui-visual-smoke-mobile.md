@@ -22,15 +22,17 @@ This sub-scenario checks the first authenticated render and the mobile sidebar o
 3. Identify the hamburger or primary navigation toggle in the topbar
 4. Click the hamburger or navigation toggle to open the mobile sidebar
 5. Run `agent-browser snapshot -i` again to capture the open sidebar overlay state
-6. Click the close control (`×`) or the backdrop to dismiss the sidebar overlay
-7. Run `agent-browser snapshot -i` a third time to capture the restored content state
+6. Open the `System` disclosure inside the drawer, run `agent-browser snapshot -i`, then close it
+7. Click the close control (`×`) or the backdrop to dismiss the sidebar overlay
+8. Run `agent-browser snapshot -i` a final time to capture the restored content state
 
 ### Expected
 
 - The app loads without showing the login form
 - At mobile width, the sidebar is hidden until the hamburger or navigation toggle is opened
 - Opening the mobile navigation reveals a full-height overlay or drawer rather than shifting the entire page layout
-- The sidebar overlay includes the `SYSTEM` navigation links for `Health`, `Settings`, `Memory`, `Scheduling`, and `Tasks`
+- The sidebar overlay includes the `Work` group with `Runs`, `Workflows`, `Waiting on you` and `Improvements`, each at least 44px tall and none marked active on the chat page
+- The `System` disclosure in the overlay lists `Health`, `Settings`, `Memory`, `Knowledge`, `Scheduling` and `Projects`, with no `Tasks` or `Workflows` entry
 - Closing the overlay removes the backdrop and returns the main content to a readable state
 - No major overlap, clipped controls, or unreadable text is visible in either the closed or open mobile state
 
@@ -53,7 +55,7 @@ This sub-scenario targets a page with cards, tables, and known overflow-risk UI 
 - A heartbeat/status card is visible near the top of the page
 - The jobs table or its empty-state row is visible inside a bounded container rather than overflowing the page width
 - The mobile layout communicates horizontal overflow clearly; a visible fade, crop affordance, or equivalent cue is present at the right edge when table content extends off-screen
-- The `Scheduling` entry is visible in the `SYSTEM` navigation and is marked active when the sidebar is open
+- The `Scheduling` entry is visible in the `System` menu and is marked active when the sidebar is open
 - The page remains readable on mobile without controls colliding or running off-screen
 
 
@@ -75,7 +77,7 @@ This sub-scenario checks a denser system page with tabbed content and mixed cont
 - The memory dashboard renders an overview area plus at least one deeper content section for memory files, pruning, or search/index status
 - Switching to another memory file tab updates the visible content without navigating away from `/memory`
 - If present, the `Raw` / `Rendered` control updates the preview state without breaking layout
-- The `Memory` entry is present in the `SYSTEM` navigation and can be identified as the active page
+- The `Memory` entry is present in the `System` menu and can be identified as the active page
 - The mobile layout remains usable, with tabs and controls still reachable and text not truncated beyond recognition
 
 
@@ -100,7 +102,7 @@ This sub-scenario checks mobile channel layout with WhatsApp, Signal and Google 
 - The `/settings/channels/whatsapp` detail page renders the channel configuration view in a single-column mobile layout without controls colliding or text being clipped beyond recognition
 - The `/whatsapp/pairing` page renders a pairing surface (QR area, connect control, or equivalent unpaired UI) rather than a 404 or unstyled error
 - No channel page surfaces an unhandled error or raw stack trace
-- The `Settings` entry is present in the `SYSTEM` navigation overlay and can be identified as active on the channel pages
+- The `Settings` entry is present in the overlay's `System` menu and can be identified as active on the channel pages
 
 
 ## S5: Verify The Styled 404 Experience
@@ -144,3 +146,67 @@ session resets; the seeded `main` session can be rotated to a read-only archive 
 - The composer input does not trigger iOS zoom-on-focus (input font size is not below the mobile-safe threshold)
 - The send/stop control remains reachable and is not overlapped by the palettes or clipped at the screen edge
 - No error banner or raw stack trace appears while opening or dismissing the palettes
+
+
+## S7: Verify The Runs List Restack And Work Navigation On Mobile
+
+This sub-scenario checks that the runs list restacks its table into labelled rows at mobile width, and that the drawer marks the right Work entry.
+
+### Steps
+
+1. Navigate to `http://localhost:3338/runs`
+2. Run `agent-browser snapshot -i` to capture the runs list at mobile width
+3. Open the drawer, run `agent-browser snapshot -i` to capture the Work group on the runs list, then close it
+4. Navigate to `http://localhost:3338/runs?background=1` and run `agent-browser snapshot -i`
+5. Navigate to `http://localhost:3338/runs?status=waiting`, run `agent-browser snapshot -i`, then open the drawer and run `agent-browser snapshot -i` again
+6. Navigate to `http://localhost:3338/runs?status=failed` and run `agent-browser snapshot -i`
+7. Navigate to `http://localhost:3338/runs?status=running` and run `agent-browser snapshot -i`
+8. Navigate to `http://localhost:3338/health-dashboard`, open the drawer and its `System` disclosure, and run `agent-browser snapshot -i`
+
+### Expected
+
+- Each run restacks into a block whose cells carry their column label (Status, Run, Origin, Started by, Started, Duration), with the origin chips readable and no horizontal page scroll
+- The status chips, background toggle and run count wrap above the rows rather than running off the right edge, and every chip and toggle is at least 44px tall
+- The background view adds the `daily-summary` and `test-job` Scheduled run rows, each with its `background` chip
+- The drawer marks `Runs` on `/runs` and `Waiting on you` on `/runs?status=waiting`, whose badge equals the waiting rows listed; on the health dashboard no Work entry is marked and `Health` is active in the open System menu
+- `Failed` lists only failed rows; `Running` shows `Nothing is running.` with a `Clear filter` action
+
+
+## S8: Verify The Run Metrics Page On Mobile
+
+This sub-scenario checks the Metrics tab's filters, totals cards and per-run table at mobile width.
+
+### Steps
+
+1. Navigate to `http://localhost:3338/runs/metrics`
+2. Run `agent-browser snapshot -i` to capture the default range
+3. Click `Custom`, set From to 7 days ago and To to today, click `Apply`, and run `agent-browser snapshot -i`
+4. Navigate to `http://localhost:3338/runs/metrics?range=custom&from=2020-01-01&to=2020-01-31` and run `agent-browser snapshot -i`
+
+### Expected
+
+- The tab bar marks `Metrics`; range chips, date inputs, selects and the count line wrap within the viewport, with every control at least 44px tall
+- The three totals cards stack with their definitions readable, and the per-run table restacks into labelled rows; USD cells read `not reported` and `Draft task review` reads `n/a (no turns)`
+- The 2020 range shows the `No runs in this range` empty state with its `Last 90 days` action
+- No horizontal page scroll in any state
+
+
+## S9: Verify The Improvement Inbox On Mobile
+
+This sub-scenario checks the inbox cards and their in-card modes at mobile width, leaving the open draft unresolved.
+
+### Steps
+
+1. Navigate to `http://localhost:3338/improvements`
+2. Run `agent-browser snapshot -i` to capture the Needs review tab
+3. On the open issue draft, click `Mark as filed`, run `agent-browser snapshot -i`, then click `Cancel`
+4. On the same card, click `Dismiss`, run `agent-browser snapshot -i`, then click `Cancel`
+5. Navigate to `http://localhost:3338/improvements?tab=resolved` and run `agent-browser snapshot -i`
+
+### Expected
+
+- The `GitHub can't be reached` banner, the approval-rate strip (`50%`, `1 approved ÷ 2 resolved`) and the tabs `Needs review (2)` and `Resolved (2)` fit the viewport
+- The open issue draft's facts (target, project, raised, evidence) stack without clipping, and its `Mark as filed` and `Dismiss` buttons are at least 44px tall
+- The filed form's URL input and buttons, and the dismiss confirmation, stay within the card; each Cancel restores the plain card
+- Resolved shows the `Approved` pull request with `PR #42 merged <date>` and the `Rejected` patch draft with `Patch draft dismissed <date>`
+- No horizontal page scroll in any state

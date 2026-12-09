@@ -31,7 +31,7 @@ export 'package:dartclaw_core/dartclaw_core.dart'
         TurnStatus,
         WorkerState;
 
-export 'src/channel_test_helpers.dart' show TaskOps, channelOriginJson, createTask, putTaskInReview, shortTaskId;
+export 'src/channel_test_helpers.dart' show TaskOps, channelOrigin, createTask, putTaskInReview, shortTaskId;
 export 'src/callback_embedding_provider.dart' show CallbackEmbeddingProvider;
 export 'src/codex_harness_test_helpers.dart'
     show
@@ -61,6 +61,7 @@ export 'src/flush_async.dart' show flushAsync;
 export 'src/in_memory_session_service.dart' show InMemorySessionService;
 export 'src/in_memory_task_repository.dart' show InMemoryTaskRepository;
 export 'src/in_memory_task_event_service.dart' show InMemoryTaskEventService;
+export 'src/in_memory_prompt_job_run_repository.dart' show InMemoryPromptJobRunRepository;
 export 'src/in_memory_turn_trace_service.dart' show InMemoryTurnTraceService;
 export 'src/in_memory_full_text_index.dart' show InMemoryFullTextIndex;
 export 'src/in_memory_goal_repository.dart' show InMemoryGoalRepository;
@@ -72,6 +73,7 @@ export 'src/in_memory_workflow_step_execution_repository.dart' show InMemoryWork
 export 'src/prepared_task_backend.dart' show openPreparedTaskBackend;
 export 'src/null_io_sink.dart' show NullIoSink;
 export 'src/recording_message_queue.dart' show RecordingMessageQueue;
+export 'src/recording_review_feedback_repository.dart' show RecordingReviewFeedbackRepository;
 export 'src/test_event_bus.dart' show TestEventBus;
 export 'src/vector_database_test_backends.dart'
     show

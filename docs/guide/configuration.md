@@ -7,9 +7,10 @@ DartClaw is configured via `dartclaw.yaml`, behavior files, environment variable
 Use `dartclaw init` to create an instance. It runs preflight checks, generates `dartclaw.yaml`, scaffolds the workspace, and seeds `ONBOARDING.md`.
 
 PostgreSQL 14+ is required for server operation. Standalone workflows use local files and need no database settings.
-Server `init` records one URL or named-credential reference and
-remains usable while the service is unavailable; after administrator provisioning, `dartclaw doctor --fix` may
-bootstrap only an empty application schema. See [PostgreSQL](postgresql.md).
+Server `init` provisions the database through a one-time administrator connection when none is configured, and
+records it as `database.credential: dartclaw-postgres`; otherwise it records one URL or named-credential reference and
+remains usable while the service is unavailable, and after manual provisioning `dartclaw doctor --fix` may bootstrap
+only an empty application schema. See [PostgreSQL](postgresql.md#provision-the-database).
 
 ### Quick track (default)
 
@@ -415,7 +416,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `github.webhook_path` | string |  | HTTP path the webhook endpoint is mounted at. (restart required) |
 | `github.webhook_secret` | null or string |  | HMAC-SHA256 key deliveries are signed with. Required once the handler is on; an unsigned delivery is refused. (restart required) |
 | **governance** |  |  |  |
-| `governance.admin_senders` | array or null |  | Sender IDs exempt from per-sender rate limits and queue caps (not the token budget); may write shared knowledge, resolve workflow run approvals and accept or reject tasks from a Google Chat review card. An empty list makes every sender an admin, so in a group channel every member. (restart required) |
+| `governance.admin_senders` | array or null |  | Sender IDs exempt from per-sender rate limits and queue caps (not the token budget); may write shared knowledge, resolve workflow run approvals and accept or reject tasks from a Google Chat review card. An empty list makes every sender an admin, so in a group channel every member, but records their review feedback as channel, not admin. (restart required) |
 | `governance.budget.action` | string | one of "block", "warn" | What happens once the allowance is spent: refuse new turns, or only warn. (restart required) |
 | `governance.budget.daily_tokens` | integer | minimum 0 | Token allowance per day across the instance. 0 means unlimited. (restart required) |
 | `governance.budget.timezone` | string |  | Zone whose midnight resets the allowance. Accepts UTC, UTC±N, and DST-aware IANA names. (restart required) |

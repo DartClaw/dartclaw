@@ -76,8 +76,9 @@ Do not assume `3333` unless the scenario frontmatter explicitly says `3333`. The
 - If the command **fails** (non-zero exit, connection refused, or non-2xx response), start the profile yourself in the background:
 
 ```bash
-bash dev/testing/profiles/{profile}/run.sh > /tmp/test-scenario-{profile}.log 2>&1 &
-echo $! > /tmp/test-scenario-{profile}.pid
+mkdir -p .agent_temp
+bash dev/testing/profiles/{profile}/run.sh > .agent_temp/test-scenario-{profile}.log 2>&1 &
+echo $! > .agent_temp/test-scenario-{profile}.pid
 ```
 
 After starting it, poll the health endpoint until it becomes ready or times out:
@@ -104,10 +105,10 @@ Start attempt:
   bash dev/testing/profiles/{profile}/run.sh
 
 Log file:
-  /tmp/test-scenario-{profile}.log
+  .agent_temp/test-scenario-{profile}.log
 
 PID file:
-  /tmp/test-scenario-{profile}.pid
+  .agent_temp/test-scenario-{profile}.pid
 ```
 
 ---

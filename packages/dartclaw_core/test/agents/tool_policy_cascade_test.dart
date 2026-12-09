@@ -318,6 +318,32 @@ void main() {
       expect(cascade.isAllowed('search', 'web_fetch', rawProviderToolName: 'WebFetch'), isFalse);
     });
 
+    test('a closed allowlist admits Claude structured output without listing it, unless denied', () {
+      final cascade = ToolPolicyCascade(
+        agentAllow: {
+          'email-triage': {'file_read'},
+        },
+      );
+      final denied = ToolPolicyCascade(
+        agentDeny: {
+          'email-triage': {'claude:StructuredOutput'},
+        },
+        agentAllow: {
+          'email-triage': {'file_read'},
+        },
+      );
+
+      expect(
+        cascade.isAllowed('email-triage', 'claude:StructuredOutput', rawProviderToolName: 'StructuredOutput'),
+        isTrue,
+      );
+      expect(cascade.isAllowed('email-triage', 'claude:StructuredOutput'), isFalse);
+      expect(
+        denied.isAllowed('email-triage', 'claude:StructuredOutput', rawProviderToolName: 'StructuredOutput'),
+        isFalse,
+      );
+    });
+
     test('explicit denies still block Claude discovery', () {
       final globallyDenied = ToolPolicyCascade(
         globalDeny: {'ToolSearch'},

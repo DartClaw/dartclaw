@@ -10,7 +10,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowGitWorktr
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart'
-    show HarnessFactory, PostgresBackend, Task, WorkflowStepCompletedEvent;
+    show HarnessFactory, PostgresBackend, RunOrigin, Task, WorkflowStepCompletedEvent;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         MergeResolveConfig,
@@ -23,13 +23,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowVariable;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime, LogService;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show
-        EventBus,
-        MergeResolveAttemptArtifact,
-        TaskStatusChangedEvent,
-        WorkflowContext,
-        WorkflowRunStatusChangedEvent,
-        WorkflowRunOrigin;
+    show EventBus, MergeResolveAttemptArtifact, TaskStatusChangedEvent, WorkflowContext, WorkflowRunStatusChangedEvent;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -250,7 +244,7 @@ Future<_RunEvidence> _runAndAssertOnce({required int attempt}) async {
       definition,
       const {'PROJECT': _projectId, 'BRANCH': 'main'},
       projectId: _projectId,
-      origin: WorkflowRunOrigin.unknown,
+      origin: RunOrigin.unknown,
     );
     runId = run.id;
     final completionFuture = _awaitWorkflowCompletion(runtime.eventBus, run.id);

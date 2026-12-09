@@ -3,6 +3,9 @@ import 'package:dartclaw_core/dartclaw_core.dart'
     show
         ArtifactKind,
         EventBus,
+        ReviewFeedback,
+        ReviewFeedbackRepository,
+        RunOrigin,
         Task,
         TaskArtifact,
         TaskRepository,
@@ -36,22 +39,32 @@ class TaskService implements WorkflowTaskService {
   final ExecutionRepositoryTransactor? _executionTransactor;
   final EventBus? _eventBus;
   final TaskEventRecorder? _eventRecorder;
+  final ReviewFeedbackRepository? _reviewFeedback;
 
+  /// A [reviewFeedback] store needs [executionTransactor], because each row commits in its transition's transaction.
+  /// Without one, as in the standalone file store, transitions handed a feedback row record nothing.
   new(
     this._repo, {
     AgentExecutionRepository? agentExecutionRepository,
     ExecutionRepositoryTransactor? executionTransactor,
     EventBus? eventBus,
     TaskEventRecorder? eventRecorder,
+    ReviewFeedbackRepository? reviewFeedback,
   }) : _agentExecutionRepository = agentExecutionRepository,
        _executionTransactor = executionTransactor,
        _eventBus = eventBus,
-       _eventRecorder = eventRecorder;
+       _eventRecorder = eventRecorder,
+       _reviewFeedback = reviewFeedback {
+    if (reviewFeedback != null && executionTransactor == null) {
+      throw ArgumentError('A review feedback store needs an execution transactor', 'reviewFeedback');
+    }
+  }
 
   /// Creates a new task.
   ///
   /// When [autoStart] is true the task is queued immediately and a
-  /// [TaskStatusChangedEvent] is fired for the draft→queued transition.
+  /// [TaskStatusChangedEvent] is fired for the draft→queued transition. The
+  /// stored origin is [origin] alone, whatever `configJson` carries.
   @override
   Future<Task> create({
     required String id,
@@ -74,6 +87,7 @@ class TaskService implements WorkflowTaskService {
     Map<String, dynamic> configJson = const {},
     DateTime? now,
     String trigger = 'system',
+    RunOrigin origin = RunOrigin.unknown,
   }) async {
     if (configJson.containsKey(TaskConfigView.securityProfileKey)) {
       throw ArgumentError.value(
@@ -100,7 +114,10 @@ class TaskService implements WorkflowTaskService {
     final persistedModel = _trimmedOrNull(model) ?? _trimmedOrNull(configJson['model'] as String?);
     final persistedSessionId = _trimmedOrNull(sessionId);
     final normalizedMaxTokens = maxTokens != null && maxTokens > 0 ? maxTokens : null;
-    final sanitizedConfig = Map<String, dynamic>.from(configJson)..remove('model');
+    final sanitizedConfig = Map<String, dynamic>.from(configJson)
+      ..remove('model')
+      ..remove('origin');
+    if (origin.surface != RunOrigin.unknown.surface) sanitizedConfig['origin'] = origin.toJson();
     if (normalizedSecurityProfile != null) {
       sanitizedConfig[TaskConfigView.securityProfileKey] = normalizedSecurityProfile;
     }
@@ -193,6 +210,9 @@ class TaskService implements WorkflowTaskService {
   /// Fires [TaskStatusChangedEvent] (and [TaskReviewReadyEvent] when entering
   /// review) after a successful repository write.
   ///
+  /// A [feedback] row commits in the same transaction as the status change, so neither commits without the other;
+  /// it is dropped when the service has no feedback store.
+  ///
   /// Throws [VersionConflictException] when the row was modified concurrently
   /// (version mismatch). Throws [StateError] when the status changed
   /// concurrently. Throws [ArgumentError] when the task does not exist.
@@ -203,6 +223,7 @@ class TaskService implements WorkflowTaskService {
     DateTime? now,
     Map<String, dynamic>? configJson,
     String trigger = 'system',
+    ReviewFeedback? feedback,
   }) async {
     final task = await _requireTask(taskId);
     final oldStatus = task.status;
@@ -222,6 +243,7 @@ class TaskService implements WorkflowTaskService {
       nextExecution: nextExecution,
       trigger: trigger,
       timestamp: timestamp,
+      feedback: feedback,
     );
     if (!updated) {
       final current = await _repo.getById(taskId);
@@ -447,14 +469,14 @@ class TaskService implements WorkflowTaskService {
     required AgentExecution? nextExecution,
     required String trigger,
     required DateTime timestamp,
+    required ReviewFeedback? feedback,
   }) async {
     final execution = original.agentExecution;
     final repository = _agentExecutionRepository;
-    if (execution == null || repository == null || nextExecution == null) {
-      return _repo.updateIfStatus(transitioned, expectedStatus: original.status);
-    }
-
-    if (nextExecution == execution) {
+    final executionChanged =
+        execution != null && repository != null && nextExecution != null && nextExecution != execution;
+    final feedbackStore = feedback == null ? null : _reviewFeedback;
+    if (!executionChanged && feedbackStore == null) {
       return _repo.updateIfStatus(transitioned, expectedStatus: original.status);
     }
 
@@ -466,7 +488,10 @@ class TaskService implements WorkflowTaskService {
           if (!updated) {
             throw const _TaskTransitionConflict();
           }
-          await _persistAgentExecution(repository, nextExecution, trigger: trigger, timestamp: timestamp);
+          if (executionChanged) {
+            await _persistAgentExecution(repository, nextExecution, trigger: trigger, timestamp: timestamp);
+          }
+          await feedbackStore?.append(feedback!);
         });
         return true;
       } on _TaskTransitionConflict {
@@ -478,7 +503,7 @@ class TaskService implements WorkflowTaskService {
     if (!updated) {
       return false;
     }
-    await _persistAgentExecution(repository, nextExecution, trigger: trigger, timestamp: timestamp);
+    await _persistAgentExecution(repository!, nextExecution!, trigger: trigger, timestamp: timestamp);
     return true;
   }
 

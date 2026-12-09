@@ -39,25 +39,23 @@ Download latest from `https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.j
 
 ## HTMX hx-sse
 
-- **Version**: 4.0.0
+- **Version**: 4.0.2
 - **License**: BSD-2-Clause
-- **Source**: https://cdn.jsdelivr.net/npm/htmx.org@4.0.0/dist/ext/hx-sse.min.js
-- **Upstream SRI**: `sha384-VZD0TLKqhJ26ayBUgQg3ud6DsOLMJvtcz0ANpNc9WSbgIuQTnlXI2IfsF5jhBjT6`
-- **Patched SRI**: `sha384-Bh4KeEkjZ1WLWrp84wbo+L4GaWH9fTrqFtgoORzTh+dyb8NcyEms2n6nAbzbOhkb`
+- **Source**: https://cdn.jsdelivr.net/npm/htmx.org@4.0.2/dist/ext/hx-sse.min.js
+- **SRI**: `sha384-5zdqOOgEI+w1bvDhFjUeS1VYpPKkc1DFc4+WnvUe849JkM4u0s7JSeGpLon7/sRU`
 
 ### Files
 
 | File | Description |
 |------|-------------|
-| `sse.js` | HTMX 4 hx-sse extension (fetch stream + named DOM events), patched to handle `reader.cancel()` before aborting the fetch |
+| `sse.js` | HTMX 4 hx-sse extension (fetch stream + named DOM events), upstream bytes unmodified |
 
 ### Upgrading
 
-Download the matching core release from `https://cdn.jsdelivr.net/npm/htmx.org@{version}/dist/ext/hx-sse.min.js`.
-Verify its unmodified bytes against the upstream SRI, then replace the cleanup sequence
-`abortController.abort(), reader.cancel()` with a handled `reader.cancel()` before `abortController.abort()`. This local
-correction prevents Chrome from reporting the expected named-close teardown as an unhandled `AbortError`. Verify the
-result against the patched SRI.
+Download the release matching the core from `https://cdn.jsdelivr.net/npm/htmx.org@{version}/dist/ext/hx-sse.min.js`,
+vendor it as `sse.js`, and verify it with the SRI command under htmx below. Up to 4.0.0 this file carried a local patch
+(a handled `reader.cancel()` before `abortController.abort()`); 4.0.2 cancels first upstream, and the named-close
+assertion in `test/integration/htmx4_browser_test.dart` passes on the unmodified file, so re-patch only if it fails.
 
 ## Stimulus
 
@@ -77,10 +75,10 @@ Download from `https://unpkg.com/@hotwired/stimulus@3.2.1/dist/stimulus.umd.js` 
 
 ## htmx
 
-- **Version**: 4.0.0
+- **Version**: 4.0.2
 - **License**: BSD-2-Clause
 - **Source**: https://github.com/bigskysoftware/htmx
-- **SRI**: `sha384-BvJpBiO8Kh31EqtJe5DRIeWrHWnCGkwytKs9NKFi86Hhw96dEqdEMzZDeK9iEGTc`
+- **SRI**: `sha384-6NzMyCdh08UZ4b4M17SJJKQLdDijx4z2IqqKLKD0Q/PzCFQLpFuk3konY0WgqbTy`
 
 ### Files
 
@@ -97,7 +95,7 @@ so verify a replacement against the published SRI hash instead:
 
 ```bash
 shasum -b -a 384 htmx.min.js | cut -d' ' -f1 | xxd -r -p | base64
-# 4.0.0 -> BvJpBiO8Kh31EqtJe5DRIeWrHWnCGkwytKs9NKFi86Hhw96dEqdEMzZDeK9iEGTc
+# 4.0.2 -> 6NzMyCdh08UZ4b4M17SJJKQLdDijx4z2IqqKLKD0Q/PzCFQLpFuk3konY0WgqbTy
 ```
 
 ## marked

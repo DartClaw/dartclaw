@@ -76,6 +76,27 @@ final class WorkflowServiceTestHarness {
 
   late WorkflowPersistencePorts _persistencePorts;
 
+  /// The feedback record a [feedbackService] appends gate rows to.
+  final feedback = RecordingReviewFeedbackRepository();
+
+  /// A service that records gate rows in [feedback], as hosted mode wires one, inside a transactor that restores the
+  /// runs a failed transaction wrote, as a database rollback does.
+  WorkflowService feedbackService() => WorkflowService(
+    repository: repository,
+    taskService: taskService,
+    messageService: messageService,
+    persistencePorts: WorkflowPersistencePorts(
+      taskRepository: _persistencePorts.taskRepository,
+      agentExecutionRepository: _persistencePorts.agentExecutionRepository,
+      workflowStepExecutionRepository: workflowStepExecutionRepository,
+      executionRepositoryTransactor: RunRestoringTransactor(repository),
+      reviewFeedback: feedback,
+    ),
+    eventBus: eventBus,
+    kvService: kvService,
+    dataDir: tempDir.path,
+  );
+
   /// A service over the same stores, as a restarted process would build.
   WorkflowService newService() => WorkflowService(
     repository: repository,
@@ -251,5 +272,25 @@ final class QueuedTaskGate {
   Future<void> dispose() async {
     await _subscription.cancel();
     await _created.close();
+  }
+}
+
+/// A transactor that puts back every run of [runs] when its action throws, as a database rollback does.
+final class RunRestoringTransactor implements ExecutionRepositoryTransactor {
+  new(this.runs);
+
+  final WorkflowRunRepository runs;
+
+  @override
+  Future<T> transaction<T>(FutureOr<T> Function() action) async {
+    final before = await runs.list();
+    try {
+      return await action();
+    } catch (_) {
+      for (final run in before) {
+        await runs.update(run);
+      }
+      rethrow;
+    }
   }
 }

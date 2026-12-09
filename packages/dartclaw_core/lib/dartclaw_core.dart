@@ -27,6 +27,8 @@ export 'src/storage/postgres_backend_factory.dart' show postgresBackendFactory;
 export 'src/storage/postgres_backend.dart' show PostgresBackend, PostgresInterlock, PostgresStorageMessages;
 export 'src/storage/postgres_connection_posture.dart' show PostgresConnectionPosture, evaluatePostgresConnectionPosture;
 export 'src/storage/postgres_schema_gate.dart' show PostgresSchemaGate;
+export 'src/storage/postgres_provisioner.dart'
+    show PostgresAdminConnection, PostgresProvisioner, PostgresProvisioning, postgresAdminUrlEnvVar;
 export 'src/storage/postgres_dispatch_policy.dart'
     show PostgresDispatchAttempt, PostgresDispatchPolicy, PostgresServerFailure;
 export 'src/storage/schema_identity.dart' show SchemaColumn, SchemaIdentity, SchemaIndex, SchemaTable;
@@ -41,8 +43,26 @@ export 'src/storage/file_workflow_step_execution_repository.dart' show FileWorkf
 export 'src/storage/turn_state_store.dart' show TurnStateStore, openTurnStateStore;
 export 'src/storage/webhook_delivery_store.dart'
     show WebhookDeliveryReservation, WebhookDeliveryStore, openWebhookDeliveryStore;
+export 'src/storage/review_feedback_repository.dart' show ReviewFeedbackFilter, ReviewFeedbackRepository;
+export 'src/storage/prompt_job_run.dart' show PromptJobRun, PromptJobRunFilter, PromptJobRunStatus;
+export 'src/storage/prompt_job_run_repository.dart' show PromptJobRunRepository;
+export 'src/improvement/improvement_proposal.dart'
+    show
+        CitedRun,
+        CitedRunKind,
+        HeldBackPattern,
+        ImprovementProposal,
+        ImprovementProposalKind,
+        ImprovementProposalState,
+        ImprovementSignal,
+        ImprovementSignalKind,
+        ProposalTarget,
+        ProposalTargetKind,
+        SignalSupply,
+        normalizePattern;
+export 'src/storage/improvement_proposal_repository.dart' show ImprovementProposalRepository;
 export 'src/storage/task_event_service.dart' show TaskEventService;
-export 'src/storage/turn_trace_service.dart' show TurnTraceService, TraceQueryResult;
+export 'src/storage/turn_trace_service.dart' show TaskSessionTokens, TurnTraceService, TraceQueryResult;
 export 'src/storage/session_service.dart' show SessionService, SessionServiceObserver, ConversationRevisionMismatch;
 export 'src/storage/uuid_validation.dart' show isValidUuid;
 export 'src/storage/message_service.dart' show MessageService, MessageServiceObserver, MessageIdentityConflict;
@@ -130,7 +150,6 @@ export 'src/channel/channel_review.dart'
         ChannelReviewMergeConflict,
         ChannelReviewError,
         ChannelReviewHandler;
-export 'src/channel/task_origin.dart' show TaskOrigin;
 export 'src/channel/text_chunking.dart' show TextChunkSlice, chunkNativeChatMarkup, chunkText, chunkTextSlices;
 export 'src/channel/standard_markdown_converter.dart' show convertStandardMarkdownToNativeChatMarkup;
 export 'src/channel/typing_lease_tracker.dart' show TypingLeaseTracker, TypingTransport;
@@ -324,6 +343,9 @@ export 'src/agents/tool_policy_cascade.dart' show ToolPolicyCascade, ToolPolicyG
 // Tasks
 export 'src/task/goal.dart' show Goal;
 export 'src/task/goal_repository.dart' show GoalRepository;
+export 'src/task/review_feedback.dart'
+    show ReviewFeedback, ReviewFeedbackResolution, ReviewResolver, ReviewResolverKind, systemReviewResolver;
+export 'src/task/run_origin.dart' show RunOrigin;
 export 'src/task/task.dart' show Task, TaskLegacyRefusal;
 export 'src/task/task_artifact.dart' show ArtifactKind, TaskArtifact;
 export 'src/task/task_event.dart' show TaskEvent, TaskEventKind;

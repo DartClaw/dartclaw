@@ -79,6 +79,66 @@ void main() {
   }
 
   group('POST /api/tasks', () {
+    test('records api with no marker, cli with the cli marker, and creator operator', () async {
+      final api1 = await api.expectJsonObject(
+        'POST',
+        '/api/tasks',
+        json: {'title': 'From a client', 'description': 'No marker'},
+        status: 201,
+      );
+      final cli = await api.expectJsonObject(
+        'POST',
+        '/api/tasks',
+        json: {'title': 'From the CLI', 'description': 'Marked', 'surface': 'cli'},
+        status: 201,
+      );
+
+      for (final (body, surface) in [(api1, 'api'), (cli, 'cli')]) {
+        final task = (await tasks.get(body['id'] as String))!;
+        expect(task.origin, RunOrigin(surface: surface));
+        expect(task.createdBy, 'operator');
+      }
+    });
+
+    test('refuses any other surface marker and creates no task', () async {
+      final response = await handler(
+        jsonRequest('POST', '/api/tasks', {'title': 'Forged', 'description': 'Claims Slack', 'surface': 'slack'}),
+      );
+
+      expect(response.statusCode, 400);
+      final error = decodeObject(await response.readAsString())['error'] as Map<String, dynamic>;
+      expect(error['code'], 'INVALID_INPUT');
+      expect(error['details'], {
+        'field': 'surface',
+        'allowedValues': ['cli'],
+      });
+      expect(await tasks.list(), isEmpty);
+    });
+
+    test('ignores an origin the client puts in configJson', () async {
+      final body = await api.expectJsonObject(
+        'POST',
+        '/api/tasks',
+        json: {
+          'title': 'Forged origin',
+          'description': 'Claims a Slack channel',
+          'configJson': {
+            'origin': {
+              'surface': 'slack',
+              'channelType': 'slack',
+              'recipientId': 'C0FORGE',
+              'sessionKey': 'agent:main:group:slack:C0FORGE',
+            },
+          },
+        },
+        status: 201,
+      );
+
+      final task = (await tasks.get(body['id'] as String))!;
+      expect(task.origin, const RunOrigin(surface: 'api'));
+      expect(task.origin.chat, isNull);
+    });
+
     test('creates task in draft', () async {
       final body = await api.expectJsonObject(
         'POST',
@@ -1178,6 +1238,71 @@ void main() {
 
       expect(response.statusCode, 409);
       expect(await errorCode(response), 'INVALID_STATE');
+    });
+  });
+
+  group('POST /api/tasks/<id>/review records the resolver its surface marker names', () {
+    late FeedbackRecordingTaskService recording;
+    late Handler recordingHandler;
+
+    setUp(() async {
+      recording = FeedbackRecordingTaskService(InMemoryTaskRepository());
+      recordingHandler = taskRoutes(recording, dataDir: tempDir.path).call;
+      for (final id in ['task-api', 'task-cli', 'task-web']) {
+        await recording.create(id: id, title: 'Task $id', description: 'Description for $id', autoStart: true);
+        await recording.transition(id, TaskStatus.running);
+        await recording.transition(id, TaskStatus.review);
+      }
+    });
+
+    tearDown(() => recording.dispose());
+
+    test('an unmarked review is admin on api, and a cli-marked one admin on cli with its comment', () async {
+      final accepted = await recordingHandler(jsonRequest('POST', '/api/tasks/task-api/review', {'action': 'accept'}));
+      final pushed = await recordingHandler(
+        jsonRequest('POST', '/api/tasks/task-cli/review', {
+          'action': 'push_back',
+          'comment': 'Add a test',
+          'surface': 'cli',
+        }),
+      );
+
+      expect((accepted.statusCode, pushed.statusCode), (200, 200));
+      expect(
+        recording.handed.map(
+          (row) => (row!.taskId, row.resolution, row.resolver.kind, row.resolver.surface, row.resolver.id, row.text),
+        ),
+        [
+          ('task-api', ReviewFeedbackResolution.accept, ReviewResolverKind.admin, 'api', null, ''),
+          ('task-cli', ReviewFeedbackResolution.pushBack, ReviewResolverKind.admin, 'cli', null, 'Add a test'),
+        ],
+      );
+    });
+
+    test('any other surface marker answers 400 naming surface before the review runs', () async {
+      final response = await recordingHandler(
+        jsonRequest('POST', '/api/tasks/task-web/review', {'action': 'accept', 'surface': 'web'}),
+      );
+
+      expect(response.statusCode, 400);
+      final error = decodeObject(await response.readAsString())['error'] as Map<String, dynamic>;
+      expect(error['code'], 'INVALID_INPUT');
+      expect(error['details'], {
+        'field': 'surface',
+        'allowedValues': ['cli'],
+      });
+      expect(recording.handed, isEmpty);
+      expect((await recording.get('task-web'))!.status, TaskStatus.review);
+    });
+
+    test('a review whose row cannot be written answers 500 and leaves the task in review', () async {
+      recording.failures = 1;
+
+      final response = await recordingHandler(jsonRequest('POST', '/api/tasks/task-api/review', {'action': 'accept'}));
+
+      expect(response.statusCode, 500);
+      expect(await errorCode(response), 'INTERNAL_ERROR');
+      expect((await recording.get('task-api'))!.status, TaskStatus.review);
     });
   });
 

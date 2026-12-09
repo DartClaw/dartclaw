@@ -2,7 +2,7 @@
 
 How a running DartClaw reports on itself: alerts, health, audit log, usage accounting, structured logs, SSE streams, context and compaction tracking, scheduled operations, and the observable side of governance. Enforcement of rate limits, budgets, loop detection and emergency controls is owned by [Security Architecture](security-architecture.md); this document covers only what those controls emit. Event-bus mechanics are in [Session & State Architecture](session-state-architecture.md), task events and turn traces in [Task & Execution Architecture](task-execution-architecture.md), and stores in [Data Model & Persistence](data-model.md).
 
-**Current through**: 0.28.2
+**Current through**: 0.29.0
 
 ---
 
@@ -165,7 +165,7 @@ Cumulative per-session usage lives in KV `session_cost:<sessionId>`, written by 
 - **Fresh input.** Counts mean fresh input only (excluding cache reads). Claude reports it directly; Codex input is normalized at the protocol boundary (`input_tokens - cache_read_tokens`). `effective_tokens` (`computeEffectiveTokens`, `dartclaw_core`) weights cache writes 1.25x and cache reads 0.1x.
 - **Claude** usage covers the main conversation only. `TurnRunner._normalizeTurnUsage` diffs the CLI's cumulative per-model `modelUsage` snapshot (stored as `claude_native_snapshot`) against the previous one to credit subagent and delegated-model tokens once per turn. When the snapshot is missing or not comparable (new native session, shrinking counter, accounting that was interrupted), it falls back to the main-session tokens and marks usage incomplete. Cost comes from the provider's cumulative `total_cost_usd` when comparable.
 - **Codex** reports on `thread/tokenUsage/updated`, not `turn/completed`. `total` is cumulative per thread and `last` is only the latest model request, so `CodexProtocolAdapter` keeps the latest `total` per `threadId` and credits a settled turn with every thread's growth since the previous settled turn. A subagent runs on its own thread whose counter starts at zero; `CodexHarness` lets usage notifications from any thread through its turn-correlation filter while still dropping a child's `turn/*` frames (they would settle the parent). Codex has no price table, so `estimated_cost_usd` stays null (`supportsCostReporting` is false).
-- **Cost visibility.** Readers (`readSessionUsage`) expose `estimated_cost_usd` only when `cost_reported_turn_count == turn_count`. Older entries that stored `cached_input_tokens` still read as cache-read tokens.
+- **Cost visibility.** Readers (`readSessionUsage`) expose `estimated_cost_usd` only when `cost_reported_turn_count == turn_count`; the run metrics read the turn counts and the reported sum to mark a partial estimate. Older entries that stored `cached_input_tokens` still read as cache-read tokens.
 - **Interrupted accounting.** `pending_accounting_turn_id` is written before the provider call; a turn that finds a leftover marker marks usage incomplete rather than guessing.
 - **Boot cleanup.** Legacy `session_cost:*` entries with the old workflow-only schema are dropped once at startup (`service_wiring_workflow.dart`).
 
@@ -173,13 +173,36 @@ Cumulative per-session usage lives in KV `session_cost:<sessionId>`, written by 
 
 Budget layering (daily `governance.budget.daily_tokens`, per-task `tasks.budget.default_max_tokens`) and its enforcement are in [Security Architecture](security-architecture.md) § Runtime Governance and [Task & Execution Architecture](task-execution-architecture.md).
 
+### Run outcome metrics
+
+`RunMetricsQuery` (`observability/run_metrics_query.dart`) builds the report `GET /api/metrics/runs` serves and
+`dartclaw metrics` prints: per top-level task, workflow run and prompt-job fire created in a range, human
+interventions, start → accepted / completed time, tokens and estimated USD, with totals. Nothing is stored and the
+module writes nothing; each report reads each source once:
+
+| Metric | Source |
+|---|---|
+| Interventions | `ReviewFeedbackRepository.list` from the range's start, paged by 500: resolver `admin`, `channel` or `unknown` with a corrective resolution; a run counts its gate rows and its child tasks' rows, each row once |
+| Task time | `TaskEventService.firstRunningTimes` (the one task-start read, also the runs list's Duration) to `completedAt`, accepted tasks only; never `tasks.started_at`, which a push-back overwrites |
+| Run time | `workflow_runs.started_at` to `completed_at`, completed runs only |
+| Tokens | `TurnTraceService.taskSessionTokens`: one grouped read of `turns` per task, session and provider over the rows' tasks and the runs' child tasks; a fire's `prompt_job_runs` totals. Never `workflow_runs.total_tokens`, the step token breakdown or `usage.jsonl` |
+| USD | the `session_cost:<sessionId>` KV entry of each distinct `turns.session_id` (a fire: its record's session), joined in Dart because KV is a file: a session reports when every turn reported cost, is partial when some did |
+
+Tasks and runs are listed whole and filtered in Dart, because `tasks.created_at` and `workflow_runs.started_at` are
+local text without an offset; every stored time is parsed to an instant, so a range means the same whatever the
+server's zone, and output is UTC. Prompt-job fires are filtered in SQL on their UTC text. The pure derivation,
+`deriveRunMetrics` in `run_metrics.dart`, holds every rule, and `runMetricDefinitions` there is the one home of each
+metric's definition, which `dartclaw metrics --help` prints. The route is mounted only where review feedback is
+stored (PostgreSQL); a 1,000-run range answers in well under the 500 ms page budget on local PostgreSQL
+(`run_metrics_postgres_live_test.dart`).
+
 ### Turn traces and retrieval diagnostics
 
 Each turn also produces a `TurnTrace` persisted by `TurnTraceService` (PostgreSQL `turns` table, or the file execution store for standalone runs) and served by `GET /api/traces` and `GET /api/traces/<id>` (limit capped at 500). The summary is summed in Dart over the filtered rows, so no engine-specific SQL is involved; the contract suite runs it on PostgreSQL. Schema, the bounded `tool_calls` envelope and memory-search `sourceLocators` are in [Data Model & Persistence](data-model.md); the model and query surface in [Task & Execution Architecture](task-execution-architecture.md) § 8 (Turn Traces).
 
 `POST /api/search/inspect` (`dartclaw search inspect`) returns result identity plus ranking evidence for the `memory` or `conversation` corpus: per candidate the one-based keyword and vector ranks, the weighted-RRF contributions (keyword 0.25, vector 0.75) and their fused sum, plus the corpus's unembedded count and any fallback or stale-vector degradations. Snippets are capped at 240 Unicode scalars. If diagnostics are unavailable (no evidence, unknown unembedded count, memory index not current) it answers `503 SEARCH_INSPECTION_UNAVAILABLE` with no hits. Responses carry no raw query, document body, vector, credential or provider error text. Code: `api/search_inspection_routes.dart`, `packages/dartclaw_search/lib/src/hybrid_search.dart`.
 
-Sources: `packages/dartclaw_runtime/lib/src/observability/usage_tracker.dart`, `turn_runner_execution.dart`, `packages/dartclaw_kernel/lib/src/usage_config.dart`.
+Sources: `packages/dartclaw_runtime/lib/src/observability/usage_tracker.dart`, `observability/run_metrics.dart`, `observability/run_metrics_query.dart`, `turn_runner_execution.dart`, `packages/dartclaw_kernel/lib/src/usage_config.dart`.
 
 ---
 
@@ -213,27 +236,26 @@ All live UI updates use Server-Sent Events, not WebSocket: it works through reve
 
 | Endpoint | Scope |
 |----------|-------|
-| `GET /api/tasks/events` | Tasks, runners, capacity, projects, workflow sidebar |
+| `GET /api/tasks/events` | Tasks, runners, projects, run status, the Work group's waiting count |
 | `GET /api/events` | Global `SseBroadcast` (system signals) |
 | `GET /api/sessions/<id>/stream?turn=<turnId>` | One turn's chat stream |
 | `GET /api/workflows/runs/<id>/events` | One workflow run (wire format in [Workflow Architecture](workflow-architecture.md)) |
 | `GET /api/agent-executions/events` | `agent_execution_status_changed` |
-| `GET /api/tasks/sidebar-state` | JSON snapshot of the same sidebar state |
+| `GET /api/tasks/sidebar-state` | JSON snapshot of the waiting count (`{"waitingCount": n}`) |
 
 ### Task stream (`GET /api/tasks/events`)
 
-The first frame is `connected` with the review count, active tasks, runners plus capacity, projects and active workflows; clients then apply deltas. Frames carry a `type` field.
+The first frame is `connected` with `waitingCount`, runners plus capacity, and projects; clients then apply deltas. Frames carry a `type` field. `waitingCount` is `RunsListQuery.waitingCount()` (tasks in review or interrupted, workflow child tasks included, plus runs awaiting approval or paused), the rail's Work group count.
 
 | `type` | Trigger |
 |--------|---------|
-| `task_status_changed` | `TaskStatusChangedEvent` (also re-sends review count, active tasks, active workflows) |
+| `task_status_changed` | `TaskStatusChangedEvent` (also carries `waitingCount`) |
 | `runner_state` | `RunnerStateChangedEvent` (`runnerId`, `state`, `currentTaskId`) |
-| `execution_capacity` | `RunnerObserver.capacityChanges` |
 | `project_status` | `ProjectStatusChangedEvent` |
 | `task_progress` | `TaskProgressTracker` |
-| `task_event` | `TaskEventCreatedEvent`, with compact icon/text for the dashboard |
+| `task_event` | `TaskEventCreatedEvent`, with compact icon/text fields |
 | `turn_wait_state` | `TurnWaitStateChangedEvent` (waiting or stuck, reason, can-cancel) |
-| `workflow_sidebar_update` | `WorkflowRunStatusChangedEvent`, `WorkflowStepCompletedEvent` |
+| `workflow_sidebar_update` | `WorkflowRunStatusChangedEvent` (`runId`, `newStatus`, `waitingCount`); the name predates the Work group, and the runs list refreshes on it |
 
 `task_progress` snapshots are throttled to one per second per task. `TaskProgressTracker` internals are in [Task & Execution Architecture](task-execution-architecture.md) § 7 (Task Events and Live Progress).
 
@@ -307,6 +329,7 @@ Writes use the workspace corpus authority's atomic transaction protocol (`change
 
 - **Execution.** A prompt job runs as a turn (`source: cron`, `agentName: cron:<jobId>`) in a `SessionKey.cronSession` session on a provider worker lease. Cron, system and on-demand turns never use the primary-interactive lane. Callback jobs (`onExecute`) run directly. Shell jobs are a third kind.
 - **Failure.** `retryAttempts` + 1 attempts with `retryDelaySeconds` between; after the last, `ScheduledJobFailedEvent` fires (alert `job_failure`). A fire that overlaps a still-running previous fire is skipped.
+- **Run record.** Under PostgreSQL storage every prompt-job fire that has a prompt to run (static, resolved or composed), scheduled or on demand, leaves one `prompt_job_runs` row through `PromptJobRunRepository`, its only writer. `ScheduleService` inserts it `running` when the first attempt has its prompt and finishes it once when the attempts end: `completed` or `failed`, end time, the last attempt's cron session and error, and token totals summed over every attempt's turn outcome (a turn that throws before an outcome adds none). A cancelled turn ends its fire as success, so it reads `completed`. A heartbeat fire with no checklist, a paused or overlapping skip, and callback, shell and task jobs write none. A write that throws is logged as a warning naming the job and the fire runs, delivers and alerts as without it. At serve start, before the scheduler is built, `SchedulingWiring.wire` marks every record still `running` as `failed` with no end time and the error "The server stopped before the fire finished."; this is safe because the serving interlock gives one server the database. Standalone runs compose no scheduler and keep no record. The record sits beside the per-turn `usage.jsonl` `cron:<jobId>` lines (§5), which are unchanged. Schema: [Data Model & Persistence](data-model.md) § 3.4.
 - **Delivery** (`DeliveryService`): `announce` (SSE `announce` event plus a message to active DM channel sessions), `webhook`, or `none`.
 - **Live change.** `replaceConfigJobs` applies the complete set of config-declared jobs to the running scheduler (new armed, changed re-armed keeping pause state, removed unloaded); built-in jobs are never replaced, and a config entry reusing a built-in ID is refused. Pause, resume and run-now do not change timers.
 - **Composed prompts.** A job may supply `composePrompt` and get back a release that runs once the turn has an outcome. `memory-curation` uses it to register the snapshot's entry IDs as the run's apply scope, so `MemoryApplyService.apply` refuses a change set naming entries the run was not shown.

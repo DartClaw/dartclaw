@@ -28,7 +28,10 @@ final class TaskCreationService {
   final TaskService tasks;
   final ProjectService? projects;
 
-  Future<TaskCreationResult> create(Map<String, dynamic> body) async {
+  /// Validates [body] and creates its task, started at [origin].
+  ///
+  /// The origin is the caller's alone: one in the body's `configJson` is never read.
+  Future<TaskCreationResult> create(Map<String, dynamic> body, {required RunOrigin origin}) async {
     for (final field in const ['title', 'description']) {
       final refusal = _validateStringField(body, field);
       if (refusal != null) return refusal;
@@ -124,6 +127,7 @@ final class TaskCreationService {
       projectId: projectId,
       configJson: configJson,
       trigger: 'user',
+      origin: origin,
     );
     return TaskCreated(task);
   }

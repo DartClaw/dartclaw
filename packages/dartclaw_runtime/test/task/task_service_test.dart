@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/src/task/task_service.dart';
@@ -16,6 +18,38 @@ void main() {
   });
 
   group('create', () {
+    test('stores the origin it is given, and only that origin', () async {
+      const slack = RunOrigin(
+        surface: 'slack',
+        channelType: 'slack',
+        recipientId: 'C0ENG',
+        threadId: 'T1',
+        sessionKey: 'agent:main:group:slack:C0ENG',
+        senderId: 'U07',
+      );
+      await service.create(id: 'slack', title: 'Slack', description: 'From Slack', origin: slack);
+      expect((await service.get('slack'))!.origin, slack);
+
+      await service.create(
+        id: 'forged',
+        title: 'Forged',
+        description: 'A caller-supplied origin',
+        configJson: const {
+          'origin': {
+            'surface': 'slack',
+            'channelType': 'slack',
+            'recipientId': 'C0FORGE',
+            'sessionKey': 'agent:main:group:slack:C0FORGE',
+          },
+        },
+      );
+      expect((await service.get('forged'))!.configJson.containsKey('origin'), isFalse);
+      expect((await service.get('forged'))!.origin, RunOrigin.unknown);
+
+      await service.create(id: 'plain', title: 'Plain', description: 'No origin');
+      expect((await service.get('plain'))!.configJson.containsKey('origin'), isFalse);
+    });
+
     test('creates task in draft status', () async {
       final task = await service.create(
         id: 'task-1',
@@ -168,6 +202,33 @@ void main() {
   });
 
   group('transition', () {
+    test('without a feedback store, a transition handed a row commits as before and records nothing', () async {
+      final transactor = _CountingTransactor();
+      final standalone = TaskService(repo, executionTransactor: transactor);
+      await repo.insert(_task(status: TaskStatus.review));
+
+      final updated = await standalone.transition(
+        'task-1',
+        TaskStatus.accepted,
+        trigger: 'user',
+        feedback: ReviewFeedback(
+          id: 'feedback-1',
+          taskId: 'task-1',
+          resolution: ReviewFeedbackResolution.accept,
+          resolver: const ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web'),
+          createdAt: DateTime.parse('2026-03-10T10:15:00Z'),
+        ),
+      );
+
+      expect(updated.status, TaskStatus.accepted);
+      expect((await repo.getById('task-1'))!.status, TaskStatus.accepted);
+      expect(transactor.transactions, 0);
+    });
+
+    test('a feedback store without an execution transactor is refused', () {
+      expect(() => TaskService(repo, reviewFeedback: ReviewFeedbackRepository(_UnusedBackend())), throwsArgumentError);
+    });
+
     test('transitions draft to queued', () async {
       await repo.insert(_task());
 
@@ -538,4 +599,19 @@ Task _task({
     startedAt: startedAt,
     completedAt: completedAt,
   );
+}
+
+final class _CountingTransactor implements ExecutionRepositoryTransactor {
+  int transactions = 0;
+
+  @override
+  Future<T> transaction<T>(FutureOr<T> Function() action) async {
+    transactions++;
+    return action();
+  }
+}
+
+final class _UnusedBackend implements DatabaseBackend {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }

@@ -120,6 +120,14 @@ class ServerTaskDeps {
   final String? mergeStrategy;
   final String? baseRef;
   final TurnTraceService? traceService;
+  final ReviewFeedbackRepository? reviewFeedbackRepository;
+  final PromptJobRunRepository? promptJobRuns;
+
+  /// The run metrics report; set only where review feedback is stored.
+  final RunMetricsQuery? runMetrics;
+
+  /// The improvement inbox; set only where proposals are stored.
+  final ImprovementInbox? improvementInbox;
   final TaskEventService? taskEventService;
   final TaskEventRecorder? taskEventRecorder;
   final TaskProgressTracker? progressTracker;
@@ -141,6 +149,10 @@ class ServerTaskDeps {
     this.mergeStrategy,
     this.baseRef,
     this.traceService,
+    this.reviewFeedbackRepository,
+    this.promptJobRuns,
+    this.runMetrics,
+    this.improvementInbox,
     TaskEventService? taskEventService,
     TaskEventRecorder? taskEventRecorder,
     TaskProgressTracker? progressTracker,
@@ -274,6 +286,8 @@ void registerServerSystemPages(
   required ConfigWriter? configWriter,
   required WorkflowService? workflowService,
   required ProjectService? projectService,
+  required PromptJobRunRepository? promptJobRuns,
+  required ImprovementInbox? improvementInbox,
   required DartclawConfig? config,
   required SidebarFeatureVisibility visibility,
 }) {
@@ -315,8 +329,12 @@ void registerServerSystemPages(
     showMemory: visibility.showMemory,
     showScheduling: visibility.showScheduling,
     showTasks: visibility.showTasks,
+    hasTaskService: server._tasks.taskService != null,
     showWorkflows: workflowService != null,
     projectService: projectService,
+    promptJobRuns: promptJobRuns,
+    runMetrics: server._tasks.runMetrics,
+    improvementInbox: improvementInbox,
   );
 }
 

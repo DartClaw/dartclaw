@@ -18,10 +18,11 @@ typedef ClassifierProcessFactory = Future<Process> Function(
 
 /// [ContentClassifier] that spawns `claude --print` for each classification.
 ///
-/// Default classifier — works with OAuth or API-key auth (whatever the binary
-/// is configured with). No `ANTHROPIC_API_KEY` required; when the parent
-/// environment carries one it is re-overlaid onto the sanitized child
-/// environment, because sanitization strips `*_API_KEY` by default.
+/// Default classifier. It authenticates with the binary's own login, or with
+/// `ANTHROPIC_API_KEY` when the parent environment carries one: that key is
+/// re-overlaid onto the sanitized child environment, because sanitization
+/// strips `*_API_KEY` by default. Every other credential is stripped, so a
+/// token stored with `dartclaw auth claude` does not reach the classifier.
 class ClaudeBinaryClassifier implements ContentClassifier {
   static final _log = Logger('ClaudeBinaryClassifier');
 
@@ -80,6 +81,9 @@ class ClaudeBinaryClassifier implements ContentClassifier {
       env: environmentPolicy(baseEnvironment ?? Platform.environment),
       baseEnvironment: baseEnvironment,
     );
+    // The prompt is an argument; an open stdin makes the CLI wait 3 s for
+    // piped input and print a warning that masks the real failure.
+    process.stdin.close().ignore();
 
     final stdout = await process.stdout.transform(utf8.decoder).join().timeout(timeout);
 
@@ -90,7 +94,14 @@ class ClaudeBinaryClassifier implements ContentClassifier {
           .join()
           .timeout(const Duration(seconds: 2))
           .catchError((_) => '');
-      throw ProcessException(claudeExecutable, [], 'claude --print exited with code $exitCode: $stderr', exitCode);
+      // The CLI reports auth and API failures on stdout, so stdout leads.
+      final detail = [stdout, stderr].map((text) => text.trim()).where((text) => text.isNotEmpty).join(' | ');
+      throw ProcessException(
+        claudeExecutable,
+        [],
+        'claude --print exited with code $exitCode: ${detail.replaceAll(RegExp(r'\s+'), ' ')}',
+        exitCode,
+      );
     }
 
     final classification = stdout.trim().toLowerCase();

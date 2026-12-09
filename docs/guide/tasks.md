@@ -31,7 +31,7 @@ gets the task's full `maxRetries` budget again and shows no leftover failure tex
 
 ### Web UI
 
-Open `/tasks` and use **New Task**. The form supports:
+Open **Runs** in the rail's **Work** group and use **New task**; the **New Task** dialog holds the task form alone (start a workflow from the **Workflows** page). `/tasks` redirects to the runs list. The form supports:
 
 - title
 - description
@@ -127,7 +127,7 @@ Tasks acquire per-provider worker leases from the execution coordinator, separat
 - `providers.<id>.pool_size` is a hard concurrent lease limit shared with other background execution
 - the primary lane is never acquired by the task executor
 - tasks default to the neutral `workspace` container profile unless an operator declares another profile
-- `/tasks` shows execution state through lease-derived worker metrics
+- `GET /api/runners` and `dartclaw runners` report execution state through lease-derived worker metrics
 
 ### Container Profile Routing
 
@@ -189,9 +189,42 @@ When execution finishes, the task enters `review` with artifacts attached:
 - **Reject**: closes the task without re-queueing it and removes its worktree
 - **Push Back**: requires a comment, moves the task to `running`, and keeps its worktree
 
+The task page's review bar has one **Comment** field beside the three buttons. Push Back requires it; Accept and Reject
+store it as the review's comment when you fill it in, so a reject can say why.
+
 Push-back does not re-run the task: the executor only dispatches `queued` tasks. When the task was created from a channel
 conversation, the feedback is started as a new turn in that conversation's session; a task created from the web UI or
 API gets no delivery. The comment is added to the task's prompt if it is dispatched again.
+
+### Review feedback
+
+Every accept, reject and push-back is kept as its own review feedback row: the resolution, the comment (empty when
+none was given), who resolved it, the task's project and run, and the time. Who resolved it is a resolver kind, the
+surface it arrived on, and an id where the surface has one:
+
+| Where the review came from | Kind | Surface | Id |
+|---|---|---|---|
+| Web UI | `admin` | `web` | none |
+| HTTP API, or `dartclaw tasks review` | `admin` | `api`, or `cli` | none |
+| Google Chat card button | `admin` if you list the sender in `governance.admin_senders`, otherwise `channel` | `googlechat` | the sender |
+| The agent's `task_review` tool during a turn, your own chat turns included | `agent` | the turn's channel, or `mcp` for web chat | the sender, or the MCP caller |
+| `task_review` from an MCP client running no turn | `mcp` | `mcp` | the MCP caller |
+| `tasks.completion_action: accept`, `reviewMode: auto-accept` (every workflow child task), `worktree-only` without a worktree | `system` | `system` | none |
+
+With an empty `governance.admin_senders` every sender can still press the card buttons, but none of them is recorded as
+`admin`. A `task_review` call is `agent` even in your own chat, because the agent wrote the feedback. An `agent` row
+counts as no human intervention in the [run metrics](#run-outcome-metrics), and the improvement workflow does not read
+it. Rows are never
+changed or deleted, deleting the task keeps them, and earlier rounds stay after a later push-back overwrites the comment
+the agent sees. The row is written in the same database step as the status change, so if it cannot be written the
+review does not happen: the task page shows an error, the API answers 500, the tool answers `action_failed`, the card
+reports an error, and the task stays in `review`; an automatic accept fails the task instead, with the error in its
+summary. A held or refused attempt records nothing. Retrying an accept is safe: a merge that already landed is not
+applied twice, and a project task keeps the pull request its first attempt opened. List the rows with
+[`dartclaw feedback list`](cli-reference.md#feedback-list), [`GET /api/feedback`](web-ui-and-api.md#review-feedback)
+or the `feedback_list` tool. Standalone workflow runs keep no feedback. On upgrade from 0.28.x, `serve` records each
+earlier push-back once, with resolver kind `unknown`. The [improvement workflow](workflows.md#improvement-proposals)
+reads the `admin` rows of a project and proposes a change for a correction that recurs across runs.
 
 `tasks.completion_action: accept` automatically accepts a task that reaches `review`, except when its worktree
 changes an execution surface. The check includes committed branch changes, tracked edits and untracked files,
@@ -224,7 +257,7 @@ their start time, optionally narrowed by `artifactExtensions`. If the final merg
 
 ## Agent Tool Surface
 
-The agent manages tasks through six MCP tools rather than through chat commands. Each is a strict-schema call: an
+The agent manages tasks through seven MCP tools rather than through chat commands. Each is a strict-schema call: an
 argument the schema does not name is rejected before the tool runs.
 
 | Tool | Accepts | Returns |
@@ -235,9 +268,12 @@ argument the schema does not name is rejected before the tool runs.
 | `task_review` | `task_id`, `action` (`accept`, `reject`, `push_back`), `feedback` (required for `push_back` only) | the task's full ID, title and new status |
 | `task_bind` | `task_id`, `channel_type` (a registered channel that threads: `googlechat`, `slack`), `thread_id` | the binding's session key |
 | `task_unbind` | `task_id` | how many bindings were removed |
+| `feedback_list` | optional `project_id`, `task_id`, `run_id`, `step_id`, `resolution`, `resolver_kind`, `since` and `until` (ISO-8601 date-times), `limit` (max 200, default 50) | review feedback rows, newest first, in the `GET /api/feedback` row shape, plus whether the listing was truncated |
 
 Both listings emit full task IDs, so an ordinal reference in the conversation ("accept the second one") resolves
 against `review_list`'s order rather than against an ID prefix. `task_review` acts on the full ID only.
+`feedback_list` takes the filters of `dartclaw feedback list` except relative times, and returns every resolver kind;
+without a feedback store (standalone runs) it answers `feedback_not_enabled`.
 
 What these tools cannot do:
 
@@ -249,7 +285,8 @@ What these tools cannot do:
 - **`task_create` called during a channel message records that message as the task's origin.** The origin holds the
   channel, conversation and sender, so the task posts its status and review requests back to that conversation and the
   task's own turns act as that sender (a non-admin's task cannot change shared knowledge; see
-  [Governance](governance.md#admin-senders)). A task created from web chat or without a turn records no origin.
+  [Governance](governance.md#admin-senders)). A task created from web chat records `web` with its session, from a
+  scheduled turn `cron`, and from a client running no turn `mcp`; none of these posts to a channel or acts as a sender.
 - **`task_review`, `task_bind` and `task_unbind` called during a channel message need an admin sender.** The sender is
   the host's record of that message, as for the card buttons and the `/bind` and `/unbind` commands; a refusal is
   audited. A task or workflow step never reviews or binds, even one an admin started. Web chat, scheduled turns and the
@@ -277,7 +314,7 @@ Every call is guard-evaluated and audited at the MCP dispatch seam; a blocked ca
 side effect. Guard coverage differs per provider — Codex interception remains approval-routed, so a Codex deployment's
 coverage depends on its configured approval mode (see [Security](security.md)).
 
-The six are also canonical tool names, so an agent or workflow-step allowlist must name them explicitly; allowing
+The seven are also canonical tool names, so an agent or workflow-step allowlist must name them explicitly; allowing
 `mcp_call` alone does not grant them.
 
 ## Automation and Scheduling
@@ -331,8 +368,36 @@ See [Scheduling](scheduling.md) for the broader scheduler model.
 ## Goals and Observability
 
 - Tasks can be grouped under goals for planning and reporting
-- `/tasks` shows review counts and lease-derived worker utilization
+- the runs list (`/runs`) lists tasks with what waits on you first, and the rail's **Waiting on you** entry counts the tasks in review or interrupted and runs awaiting approval or paused; `GET /api/runners` and `dartclaw runners` report lease-derived worker utilization
 - task detail pages expose recent session messages plus artifacts for operator review
+
+### Run outcome metrics
+
+`dartclaw metrics` ([CLI reference](cli-reference.md#metrics)), `GET /api/metrics/runs`
+([API](web-ui-and-api.md#run-metrics)) and the runs list's **Metrics** tab (`/runs/metrics`,
+[Web UI](web-ui-and-api.md#features)) show, for each top-level task, workflow run and scheduled prompt-job fire created
+in a time range (the last 30 days by default), four figures derived when you ask, with nothing stored:
+
+| Metric | Definition |
+|---|---|
+| Human interventions | Push-backs, rejections and change requests by a person on the task, or on a workflow run's child tasks and gates; accepts, approvals and agent, MCP or automatic resolutions do not count. |
+| Start → accepted | A task from its first move to running until accepted; a workflow run from start to completed. |
+| Tokens | Input (cache reads excluded), output, cache-read and cache-write tokens of every turn, counted the same way for every provider. |
+| Estimated USD | The provider's own estimate; partial when some turns reported none, "not reported" when none did or when a scheduled fire's session holds more than that fire's one turn. |
+
+Interventions are [review feedback](#review-feedback) rows whose resolver is `admin`, `channel` or `unknown` (backfilled)
+and whose resolution is `push_back`, `reject`, `rejected` or `changes_requested`. A task's time starts at its first move
+to running, so a push-back round does not reset it, and only an accepted task has one; a workflow run has one only once
+completed. A workflow run's child tasks are summed into the run's row, so they are never rows of their own and never
+counted twice. Prompt-job fires show tokens only, and none while still running. Codex reports no cost, so its turns
+make a row's USD `partial` or `not reported`, never `$0`. A scheduled job's fire reads `not reported` unless its session
+holds only that fire's one turn, because a session's cost covers every turn on it and no fire's share is recorded. A
+configured job keeps one session across its fires, so this holds from its second fire on, from its first when that
+fire was retried, and from its first after an upgrade from 0.28, whose session already holds earlier turns.
+
+A metric whose input is missing (no turns for tokens, no acceptance or completion for time) reads n/a for that row
+alone and is left out of that metric's total, which reports how many rows it excluded. Totals are sums; time also shows
+the mean over the rows it counted. The metrics need PostgreSQL storage, where review feedback is kept.
 
 ## Configuration Summary
 

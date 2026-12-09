@@ -434,8 +434,7 @@ Call `AgentHarness.requireStructuredOutputSupport(this, outputSchema);` as the f
 a `lib/`, **apps included**: scanning `packages/` alone missed a duplicate that had landed in the CLI.
 
 **Why**: Two declarations of one name are two answers with no arbiter, and they drift. This is the
-second-implementation defect class in [ADR-054](../adrs/054-model-first-delegation-and-one-authority-per-concern.md)
-and in `dev/guidelines/DEVELOPMENT-ARCHITECTURE-GUIDELINES.md` § Review Defect Classes.
+second-implementation defect class in [ADR-054](../adrs/054-model-first-delegation-and-one-authority-per-concern.md).
 
 A `typedef X = other.X;` re-alias is a re-export under the owner's own name, not a second declaration. The scan skips
 it by rule, so it needs no allowlist entry and cannot be used to claim a legitimacy it does not need.

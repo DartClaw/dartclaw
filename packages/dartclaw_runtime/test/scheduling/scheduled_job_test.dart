@@ -202,7 +202,38 @@ void main() {
       );
 
       expect(composed.jobs.map((job) => job.id), ['digest']);
-      expect(warnings.single, allOf(startsWith('Invalid scheduled job config:'), contains('not a cron')));
+      expect(warnings.single, allOf(startsWith('Invalid scheduled job config "broken":'), contains('not a cron')));
+    });
+
+    test('a retry block written in dartclaw.yaml loads with its values', () {
+      final config = DartclawConfig.load(
+        configPath: 'dartclaw.yaml',
+        fileReader: (path) => path == 'dartclaw.yaml'
+            ? '''
+scheduling:
+  jobs:
+    - id: school-feed
+      type: shell
+      schedule: "0 */2 * * *"
+      command: ["/usr/local/bin/feed"]
+      output: feed.json
+      retry: { attempts: 2, delay_seconds: 120 }
+'''
+            : null,
+        env: const {'HOME': '/home/user'},
+      );
+
+      final composed = composeConfigJobs(
+        config.scheduling,
+        taskService: taskService(),
+        credentials: const CredentialsConfig(),
+        dataDir: '.dartclaw',
+      );
+
+      final job = composed.jobs.single;
+      expect(job.id, 'school-feed');
+      expect(job.retryAttempts, 2);
+      expect(job.retryDelaySeconds, 120);
     });
 
     test('a one-time entry whose instant has passed is reported missed, not loaded', () {
@@ -308,6 +339,13 @@ void main() {
       );
 
       refuses(shellEntry({'command': <String>[]}), 'command');
+      refuses(shellEntry({'retry': 2}), 'retry');
+      refuses(
+        shellEntry({
+          'retry': {'attempts': 'two'},
+        }),
+        'retry.attempts',
+      );
       refuses(shellEntry()..remove('command'), 'command');
       refuses(
         shellEntry({

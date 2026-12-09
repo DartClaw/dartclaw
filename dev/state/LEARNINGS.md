@@ -87,6 +87,7 @@
 
 - **`tl:if="${x > 0}"` fails smoke render when var is null.** Smoke render passes null for all variables. Pre-compute booleans in context builders.
 - **Use `tl:attr="data-foo=${val}"` for data attributes.** Raw `data-foo="${val}"` skips Trellis escaping → attribute injection.
+- **A new `tl:if` key hides its block wherever the key is absent.** That includes hand-built test contexts and a `--source-dir` server, which reloads `.html` before its Dart restarts. Gate an exception with `tl:unless` on an opt-in flag (the sidebar's `navOnly`).
 
 ## Config / YAML
 
@@ -180,7 +181,7 @@
 - **Promotion-conflict retries need the iteration cursor preserved on failure.** Clearing `executionCursor` after a blocked promotion makes downstream items permanently undispatchable.
 - **Every task-completion listener shares the same async-listener / SQLite-teardown race.** Each needs the synchronous-listener pattern: filter `failed + retry-in-progress` and `queued|running` re-emissions, then fire-and-forget `_taskService.get` for terminal events. Fixing one dispatcher and not its siblings leaves the others ticking.
 - **A `mapOver` step without per-item steps is no longer executable.** `foreach` is the only iteration controller since 0.25; tests must use `type: foreach` + `foreachSteps: [...]`.
-- **Schema validator strictness is signaling, not enforcement.** `additionalProperties: false`, `enum`, `minimum`, `maximum` are warnings under the soft-validate contract.
+- **Schema validator strictness is signaling at extraction, enforcement at a finalizer envelope.** `additionalProperties: false`, `enum`, `minimum`, `maximum` only warn when extraction validates a declared output, but `WorkflowOneShotRunner` validates a finalizer step's envelope strictly: a mismatch records `malformed_envelope` and fails the step, without a re-ask. A host check behind a finalizer output's shape is dead code.
 - **`workflow_definition_parser._parseGitStrategy` is the real wiring gate for `gitStrategy:` extensions.** A new typed sub-block without parser threading is silently dropped from YAML-sourced workflows while validator unit tests stay green.
 - **Workflow validators that compare provider roles need runtime role defaults.** Alias equality (`@executor` vs a concrete provider) is only meaningful after resolving through `WorkflowRoleDefaults`; CLI validation and server wiring must use the same defaults.
 - **Use task-level `maxRetries` for harness crashes, not `onFailure: retry` for story steps.** `onFailure: retry` also retries explicit failed `<step-outcome>` results, re-entering a worktree that holds the prior semantic failure's partial diff.
@@ -202,6 +203,7 @@
 - **A reachability category must count inbound links, not the page's own.** Wiki `orphan` read each page's outbound links, so a leaf-only corpus flagged every page.
 - **A markdown link regex must split `#fragment`/`?query` off the path.** `](page.md#section)` never matched `\]\(([^)]+\.md)\)`: target never link-checked, page counted linkless.
 - **Fingerprint the corpus replacement at the current revision, bump only on commit.** `MEMORY.md` carries its revision in its bytes, so a post-bump identity guard never fires.
+- **A standalone composition handed a backend takes the PostgreSQL storage branch.** `StorageWiring` opens the file store only for `_standaloneMode` with no `taskBackendFactory`, so a hosted-only store (review feedback) keys on `_standaloneMode`, or the CLI lifecycle suites that inject a backend get hosted behaviour.
 
 ## Container / Deployment
 
@@ -238,6 +240,7 @@
 - **A verification gate can be structurally incapable of a verdict.** The Claude raw-Bearer wire check sent no `anthropic-version`, so upstream answered `400` before judging the credential; assert the *shape of the request it sends*, not just its verdict classification.
 - **Restoring a directory another process recreated nests it.** Moving `~/.codex` aside let the vendor CLI recreate the path; `mv` then moved the real home *inside* the new one. Stage to a fresh path and verify the target is absent before restoring.
 - **`regenerate_fitness_baseline.dart` ratifies all accumulated drift, not just yours.** For a rename, hand-edit the path keys.
+- **A green gate does not prove a removal is complete.** `htmx4_browser_test.dart` is tagged `integration` and hand-run, `fitness_baseline.json` keys outlive their function silently, and `README.md`/`assets/screenshots/` sit outside the usual `docs/guide` grep; sweep all three when deleting a view or function.
 - **A green live run can be resting on host state.** The host `~/.codex`, an untracked fixture overlay, and the enclosing repo's git config all leak in silently; seed the profile credential store and reset the fixture before trusting a green.
 - **A helper writing git config into a directory it did not create must use `git -C <dir>` and check for `.git` there first.** Git otherwise walks up and writes into the enclosing checkout's `.git/config`. Guard: `_requireFixtureRepoRoot` in `workflow_e2e_integration_test.dart`.
 - **Host evidence does not prove another OS.** The release check's Lima `linux` gate proves native Linux on the same committed candidate; the Windows release matrix remains a separate proof. 0.25.0 shipped a tag that failed on Windows after passing host checks.
@@ -246,9 +249,12 @@
 - **`build_windows_test.ps1` drives the validation helpers against `.bat` stubs, never the real binary.** The FTS5 probe now seeds no corpus at all: `rebuild-index` on an empty workspace is the whole proof, and the canonical dialect stays `dartclaw_core`'s alone.
 - **`arch_check`'s package count reads the filesystem on purpose – a red count on a developer host is real.** `git mv` and deletion leave a directory behind when it still holds ignored build output; delete the skeletons (ADR-056).
 - **A fitness gate's own remediation string can be asserted by that gate.** `memory_architecture_test.dart` pins its remediation wording; grep a gate for its own message before editing its advisory text.
+- **`DartclawRuntime.shutdown` closes the backend `taskBackendFactory` handed it.** A live test that restarts serve on one database opens a fresh `PostgresBackend` on the same namespace per composition and reads through a backend it never hands over (`prompt_job_run_postgres_live_test.dart`).
 - **PostgreSQL-only unit fixtures need stateful domain repositories.** A no-op `DatabaseBackend` can accept writes while returning no rows, making runtime and standalone workflow tests hang after the internal work already completed.
 - **A `workflow_dispatch` dry run of `Release Binaries` proves nothing about publication.** `publish`, `homebrew` and `scoop` are gated on `github.ref_type == 'tag'`; render the formulas and manifests locally against fixture checksum files (`render_homebrew_formula.dart`, `render_scoop_manifest.dart --artifact <name>`).
 - **A live fixture must stage the shipped `dartclaw-*` skills itself.** A spawned Claude Code falls back to `~/.claude/skills` when the fixture has none; use `SkillProvisioner` + `WorkspaceSkillLinker` in setup.
+- **A `test -z "$(git grep …)"` proof over a new file passes vacuously until the file is tracked.** `git grep` skips untracked files, so a FIS absence check on a story's new source reads green before the commit; `git add -N` the new files first.
+- **`mise check` and `mise check-full` never run the shell fitness checks.** `dev/tools/fitness/run_all.sh` (framework coupling, private config, and the rest) runs only in the CI-equivalent list and the release `fitness` gate, so 0.29's `andthen` literal in engine source stayed green through 14 stories; run it after touching workflow engine source or config keys.
 - **Precompile Dart-script test doubles that a test spawns.** `dart fake.dart` recompiles per spawn and overruns a 10-second handshake timeout on CI; `dart compile kernel` once in `setUpAll` and spawn the `.dill`.
 
 ## Specs / Documentation
@@ -259,6 +265,7 @@
 - **A checklist item naming a recorder in another story has no owner.** Verify the artifact exists before relying on it; absence is a gate defect.
 - **Cross-story deferral can land a seam nowhere.** Chained "story X owns it" deferrals shipped a type whose only `throw` was a fake – grep the producer before done.
 - **rg-verify spec deletion lists.** "Zero usage"/"only consumer is X" claims need `rg` proof against shipped assets (workflow YAMLs, templates).
+- **`git grep` skips untracked files, so an emptiness Verify passes vacuously on a story's new files.** `test -z "$(git grep -n 'insertProposal(' …)"` stayed green while the new caller was uncommitted; add `--untracked` or run it after staging.
 - **A doc-task `Verify` must fail on the pre-change tree.** `rg -q` clauses matched a bare word or spanned two paths – dry-run each `cmd:` Verify for non-zero exit; one path per clause.
 - **`schemas/dartclaw.schema.json` is nested; a dotted key path never appears in it.** Match the leaf under its parent block or rely on `--check`.
 

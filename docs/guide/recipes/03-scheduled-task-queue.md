@@ -145,8 +145,7 @@ Each job runs in its own isolated session. Jobs do not share session state direc
 ## Task System (0.8+)
 
 DartClaw also has a dedicated **task system** for structured, reviewable work. While scheduled cron jobs are
-fire-and-forget prompts, tasks have a full lifecycle (draft → queued → running → review → accepted/rejected), a task
-dashboard at `/tasks`, and diff-based review when `configJson.needsWorktree: true` gives the task a worktree.
+fire-and-forget prompts, tasks have a full lifecycle (draft → queued → running → review → accepted/rejected), the runs list at `/runs`, and diff-based review when `configJson.needsWorktree: true` gives the task a worktree.
 
 You can create tasks on a schedule with a `scheduling.jobs` entry of `type: task`:
 

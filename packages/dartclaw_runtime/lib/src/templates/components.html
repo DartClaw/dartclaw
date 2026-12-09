@@ -32,11 +32,6 @@
   <span tl:if="${dot}" class="status-dot" tl:classappend="'status-dot--' + ${dot}" aria-hidden="true"></span>
   <span tl:text="${text}">status</span></span>
 
-<span tl:fragment="statusPill" class="status-pill"
-      tl:classappend="'status-pill--' + ${variant}">
-  <span tl:if="${dot}" class="status-dot" tl:classappend="'status-dot--' + ${dot}" aria-hidden="true"></span>
-  <span tl:text="${text}">status</span></span>
-
 <div tl:fragment="metricCard" class="card card-metric"
      tl:classappend="'card-metric--' + ${color}">
   <div class="metric-value t-metric" tl:classappend="${valueAbsent} ? 'value-absent' : ''"

@@ -6,8 +6,9 @@ full-text search and needs neither pgvector nor an embedding provider. Hybrid se
 both prerequisites.
 
 PostgreSQL is operated separately from DartClaw. A native service is the default setup on macOS, Linux, and Windows;
-a managed service or a container remains an operator choice. DartClaw does not bundle, install, supervise, or upgrade
-the database server.
+a managed service or a container remains an operator choice. The Homebrew formula installs `postgresql@18` as a
+recommended dependency and `dartclaw init` may start it once; DartClaw does not bundle, supervise, or upgrade the
+database server.
 
 ## Install a Native Service
 
@@ -20,13 +21,18 @@ SHOW server_version;
 
 ### macOS with Homebrew
 
+The `dartclaw` formula installs `postgresql@18` as a recommended dependency, and `dartclaw init` offers to start it
+with `brew services start postgresql@18` when no local server answers. To install or start it yourself:
+
 ```bash
-brew install postgresql@14
-brew services start postgresql@14
-"$(brew --prefix postgresql@14)/bin/pg_isready"
+brew install postgresql@18
+brew services start postgresql@18
+"$(brew --prefix postgresql@18)/bin/pg_isready"
 ```
 
-Homebrew runs the service as the signed-in user. Add the formula's `bin` directory to `PATH` if `psql` is not found.
+Homebrew runs the service as the signed-in user, and launchd keeps it running across restarts; DartClaw never stops
+or supervises it. The versioned formulae are keg-only: add `$(brew --prefix postgresql@18)/bin` to `PATH` if `psql`
+is not found. Pass `--without-postgresql@18` to `brew install` when DartClaw will use another server.
 
 ### Debian or Ubuntu
 
@@ -55,10 +61,64 @@ Start-Service (Get-Service 'postgresql*' | Select-Object -First 1).Name
 Run SQL through the installed **SQL Shell (psql)**. The installer-created Windows service owns the server lifecycle;
 DartClaw does not need a container engine.
 
-## Provision as an Administrator
+## Provision the Database
 
-Installation and administrative provisioning are separate from runtime use. Connect as a PostgreSQL administrator
-and create one restricted login plus its database:
+Provisioning is separate from runtime use: an administrator creates one restricted login, a database it owns and the
+`dartclaw` schema, and DartClaw connects as that login from then on. `dartclaw init` does this for you when it can
+reach the server as an administrator; otherwise run the statements under
+[Provision Manually](#provision-manually-as-an-administrator).
+
+### With `dartclaw init`
+
+On a server installation with no `database.url` or `database.credential` configured and `DARTCLAW_DATABASE_URL`
+unset, `dartclaw init` provisions the database before it writes any file:
+
+1. It opens one administrator connection: `DARTCLAW_DATABASE_ADMIN_URL` when set, otherwise the local server's Unix
+   socket as your OS user, which is the access a Homebrew install gives you (`psql postgres` works). `PGHOST` (a
+   socket directory), `PGPORT` and `PGUSER` override the socket defaults (`/tmp` or `/var/run/postgresql`, port 5432)
+   as they do for `psql`. The administrator URL is held under the same [TLS rules](#connection-security) as the
+   runtime URL.
+2. It refuses a server older than PostgreSQL 14, then creates the same objects as the manual statements below: a
+   `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION` login role `dartclaw` with a generated 32-character password,
+   the `dartclaw` database it owns, the `dartclaw` schema it owns, and `REVOKE CREATE ON SCHEMA public FROM PUBLIC`.
+   The password is sent as a SCRAM-SHA-256 verifier computed by DartClaw, so the plaintext never reaches the server
+   or its log.
+3. It stores the runtime URL as the named credential `dartclaw-postgres` (`<data_dir>/credentials/named/`, owner-only)
+   and writes `database.credential: dartclaw-postgres`. For a socket administrator connection the runtime URL is
+   `127.0.0.1:<port>` with `sslmode=disable`; for an administrator URL it keeps that URL's host, port and `sslmode`.
+4. Its verification step bootstraps the empty application schema through the runtime role, so no `doctor --fix`
+   step follows.
+
+The administrator connection is closed when provisioning ends and is never written to the config, the credential
+store or a log. Interactively, `init` asks before provisioning. When no local socket answers and a Homebrew `postgresql@<major>`
+(14 or newer) is installed, it offers to start the newest one with `brew services start` and waits up to 30 seconds
+for `pg_isready`; it starts the server once and hands it to the OS service manager. Otherwise it asks for an
+administrator URL through a masked prompt, and an empty answer keeps the manual path. Non-interactively, a failure
+stops `init` before anything is written, naming the `brew services start` command when a stopped Homebrew server is
+installed; `init` never starts a service without asking.
+
+```bash
+# Scripted install against a server reached over TCP; the variable is read once and not stored.
+DARTCLAW_DATABASE_ADMIN_URL='postgresql://postgres:<admin-password>@127.0.0.1:5432/postgres?sslmode=disable' \
+  dartclaw init --non-interactive --provider claude --auth-claude oauth --model-claude sonnet
+```
+
+Rerunning is safe. Existing objects are detected and kept, a `dartclaw` role with a stored connection is reused with
+its password unchanged, and objects created by a run that then fails are dropped again. `init` refuses, naming the
+object, when the role exists with elevated attributes or the database or schema belongs to another role. When the
+role exists but the instance has lost its stored connection, for example after deleting `~/.dartclaw`, `init`
+refuses rather than resetting the password silently; rerun with `--reset-database-password` to give the role a new
+password and store it.
+
+`--no-provision-database` skips provisioning and writes `database.url: ${DARTCLAW_DATABASE_URL}` as before;
+`--provision-database` provisions even when a database reference is already configured. On Debian or Ubuntu the
+`postgres` superuser authenticates by peer only, and an EDB install on Windows uses a password: pass that
+administrator as `DARTCLAW_DATABASE_ADMIN_URL`, or provision manually. A managed service whose administrator
+cannot create roles or databases fails with SQLSTATE `42501`; provision it manually.
+
+### Provision Manually as an Administrator
+
+Connect as a PostgreSQL administrator and create one restricted login plus its database:
 
 ```sql
 CREATE ROLE dartclaw
@@ -97,7 +157,8 @@ non-superuser runtime role that owns its application namespace, and optional pgv
 
 ## Configure the Connection
 
-Supply exactly one connection reference. An environment-substituted URL is the usual choice:
+`dartclaw init` writes the reference itself when it provisions. After manual provisioning, supply exactly one
+connection reference. An environment-substituted URL is the usual choice:
 
 ```yaml
 database:
@@ -160,11 +221,11 @@ records.
 
 ## Initialize and Check Readiness
 
-Run `dartclaw init` to record the connection reference as part of initial setup. It remains usable before the database
-is configured and reports missing, unreachable, authentication, TLS-posture, version, permission, and schema failures
-separately.
+Run `dartclaw init` to provision the database or record the connection reference as part of initial setup. It reports
+missing, unreachable, authentication, TLS-posture, version, permission, and schema failures separately. When it
+provisioned the database in that run, it also bootstraps the empty schema.
 
-After the administrator has created the role, database, and namespace, bootstrap an empty current schema:
+After manual provisioning, bootstrap an empty current schema:
 
 ```bash
 dartclaw doctor
@@ -174,7 +235,7 @@ dartclaw doctor
 
 `doctor --fix` uses the same `PostgresSchemaGate` as the runtime and may create DartClaw's objects only when the
 application namespace is empty. It never creates a server, database, role, or extension, never resets a populated
-schema, and never needs the administrator credential. A compatible current schema is left unchanged; a partial,
+schema, and never needs the administrator credential; only `init`'s provisioning step uses one. A compatible current schema is left unchanged; a partial,
 foreign, or incompatible schema refuses.
 
 Help, version, init, configuration validation, and other database-independent commands remain available when
@@ -230,71 +291,45 @@ the relative archive layout keeps managed agent homes under that directory even 
 sessions can still carry the old absolute workspace binding; create a new conversation for work in a relocated managed
 home. Verify both the database and canonical-file restore before serving traffic.
 
-## Move a 0.26.2 SQLite Installation
+## Upgrade from a SQLite Installation
 
-The transition utility supports the authoritative SQLite shape shipped by v0.26.2. That shape is unchanged from
-v0.26.1, which supplied the pinned manifest at commit `ef24b3302e936c4ff6183158da8462b866dbd7d2`; snapshots
-from either release are accepted. This is an offline, one-shot import into an empty current PostgreSQL schema, not
-synchronization, merge, upsert, overwrite, or reverse migration.
+DartClaw 0.26.x and earlier kept their records in SQLite. Moving to PostgreSQL is a fresh start: tasks, turns,
+workflow runs, knowledge-graph facts and the other database records do not move, while the canonical files do.
 
-1. Stop the v0.26.2 DartClaw process and keep it stopped. The same procedure applies to v0.26.1.
-2. From the old installation's effective `data_dir`, back up **`dartclaw.db`** with SQLite's backup command. This
-   produces one consistent snapshot including committed WAL data; copying only the main file can lose it. Keep the
-   snapshot outside the instance directory and verify the result is `ok`:
-
-   ```bash
-   sqlite3 "/path/to/old/data_dir/dartclaw.db" ".backup 'dartclaw-v0.26.2.db'"
-   sqlite3 dartclaw-v0.26.2.db 'PRAGMA integrity_check;'
-   ```
-
-   The old `search.db` and `vectors.db` are derived indexes, not inputs to this importer. It refuses a snapshot with
-   `-wal`, `-shm`, or journal sidecars.
-3. Back up `sessions/`, `workspace/`, configuration, projects, credentials, any retained `agents/` homes, and logs you
-   need separately. The database importer never copies or changes canonical files.
-4. Use the 0.27 source checkout matching the new binary for `dev/tools/migrate_sqlite_to_postgres.py` and its adjacent
-   pinned manifest; release binary archives do not contain the utility. Install/provision PostgreSQL, add exactly one
-   `database.url` or `database.credential` to the existing config, and remove any `database.backend: sqlite` setting.
-   Keep the same effective `data_dir` and config path for `doctor`, rebuild, and serve. Run `dartclaw doctor --fix`
-   with the new binary. Do not start the server against the target; it must have the current schema and no application
-   rows.
-5. Export libpq settings for that **same database, role, and schema**. The importer inherits `PGHOST`, `PGPORT`,
-   `PGDATABASE`, `PGUSER`, `PGOPTIONS`, and the normal service/passfile/TLS/password mechanisms. It accepts no target
-   URL argument.
-   Confirm the libpq target with `psql -XAtqc 'SELECT current_database(), current_user, current_schema()'` before
-   importing. The importer does not read DartClaw's `database.url` or named credential.
-6. From the 0.27 source checkout, run the importer and keep its table-count receipt:
+1. Stop the old DartClaw process and keep it stopped.
+2. Back up `sessions/`, `workspace/`, configuration, projects, credentials, any retained `agents/` homes, and logs you
+   need. Keep the old binary and `dartclaw.db` with them until the new deployment is accepted.
+3. To keep the knowledge-graph facts for reference, export them while the old store is still in place. Nothing imports
+   this file back:
 
    ```bash
-   python3 dev/tools/migrate_sqlite_to_postgres.py /path/to/dartclaw-v0.26.2.db
+   sqlite3 -header -csv "/path/to/old/data_dir/dartclaw.db" 'SELECT * FROM kg_facts;' > kg_facts.csv
    ```
 
-7. For configured named agents, 0.27 creates new managed homes under `agents/<id>/workspace`; it does not copy the
+4. Install and provision PostgreSQL, add exactly one `database.url` or `database.credential` to the existing config,
+   and remove any `database.backend: sqlite` setting. Keep the same effective `data_dir` and config path, then run
+   `dartclaw doctor --fix` with the new binary to bootstrap the empty schema.
+5. For configured named agents, DartClaw creates new managed homes under `agents/<id>/workspace`; it does not copy the
    owner's files or memory into them. If selected content should move, run `dartclaw init --launch skip` against the
    updated config to prepare marked homes, review any config edits, then copy only the selected files while stopped.
    Do not copy an `identity.json` marker. See [Workspace](workspace.md#owner-and-named-agent-workspaces).
-8. Run `dartclaw doctor`, then `dartclaw rebuild-index`. The importer intentionally excludes derived lexical and
-   vector tables; those rebuild from the preserved canonical files, including any deliberately copied agent memory.
-9. Start DartClaw, run an operator smoke check, and take a new PostgreSQL-plus-files backup before retiring the old
-   installation. Retained conversations with an obsolete workspace binding remain readable but need a new conversation
-   for further work in a managed home.
+6. Run `dartclaw doctor`, then `dartclaw rebuild-index`, which rebuilds the lexical and vector indexes from the
+   preserved canonical files.
+7. Start DartClaw, run a smoke check, and take a new PostgreSQL-plus-files backup before retiring the old
+   installation. Retained conversations with an obsolete workspace binding remain readable but need a new
+   conversation for further work in a managed home.
 
-The importer verifies the exact source manifest, target compatibility and emptiness, row values and counts,
-constraints, relationships, and the next knowledge-fact identity inside one transaction. Failure rolls back the
-target and leaves the supplied snapshot and canonical files unchanged. Unsupported, ambiguous, populated, repeated,
-or concurrently active targets refuse. Success prints `Migration completed.`, one `<table>: <n> rows` line for each
-of the ten authoritative tables, and a reminder to rebuild from the separately backed-up canonical files. Refusals
-use `Migration refused [<safe-class>]` and do not print credentials or record content.
-
-Retain the old binary, configuration, SQLite snapshot, and canonical-file backup until the new deployment is
-accepted. Rolling back to them is safe only before any new PostgreSQL writes are accepted. After new writes, there is
-no supported reverse conversion or lossless rollback. Choosing a fresh start is explicit: bootstrap an empty target,
-skip the importer, and accept that the old relational records do not move.
+Rolling back to the old binary, configuration and `dartclaw.db` is safe only before PostgreSQL accepts new writes;
+there is no reverse conversion.
 
 ## Failure Reference
 
 | Failure | Response |
 |---|---|
-| Connection reference is missing | Add exactly one `database.url` or `database.credential`; database-independent commands remain available |
+| Connection reference is missing | Rerun `dartclaw init --provision-database`, or add exactly one `database.url` or `database.credential`; database-independent commands remain available |
+| `init` finds no local PostgreSQL socket | Start the server, set `PGHOST`/`PGPORT`, or set `DARTCLAW_DATABASE_ADMIN_URL` |
+| `init` reports role `dartclaw` already exists without a stored connection | Rerun with `--reset-database-password`, or store the existing URL with `dartclaw secrets set dartclaw-postgres --type api-key` |
+| `init` reports SQLSTATE `42501` | The administrator may not create roles or databases; use a superuser connection or provision manually |
 | PostgreSQL is unreachable | Restore the native service, network, DNS, or credentials, then rerun `dartclaw doctor` |
 | Runtime role is a superuser | Re-provision a restricted login; the warning does not grant permission to use an administrator credential at runtime |
 | Runtime role lacks schema permissions | Make it owner of its application schema; do not grant superuser, role-creation, database-creation, or extension-creation rights |

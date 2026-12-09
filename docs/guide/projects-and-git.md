@@ -112,7 +112,7 @@ Content-Type: application/json
 ```
 
 In the web UI, the **Projects** page (`/projects`, opened from **System**) adds, edits, fetches and removes projects;
-the task form on `/tasks` has a project selector.
+the **New Task** form on the runs list (`/runs`) has a project selector.
 
 ### Project Lifecycle
 

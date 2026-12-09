@@ -58,25 +58,25 @@ void main() {
     );
 
     final created = (await tasks.list()).single;
-    final origin = TaskOrigin.fromConfigJson(created.configJson);
 
     expect(created.title, 'analyze competitor pricing');
     expect(created.description, 'analyze competitor pricing');
     expect(created.status, TaskStatus.queued);
-    expect(origin, isNotNull);
-    expect(origin!.channelType, ChannelType.googlechat.name);
-    expect(origin.recipientId, 'spaces/AAAA');
-    expect(origin.contactId, 'users/123');
-    expect(origin.sourceMessageId, 'spaces/AAAA/messages/BBBB');
     expect(
-      origin.sessionKey,
-      channelManager.deriveSessionKey(
-        ChannelMessage(
-          channelType: ChannelType.googlechat,
-          senderJid: 'users/123',
-          text: '',
-          metadata: const {'spaceName': 'spaces/AAAA'},
+      created.origin,
+      RunOrigin(
+        surface: ChannelType.googlechat.name,
+        channelType: ChannelType.googlechat.name,
+        recipientId: 'spaces/AAAA',
+        sessionKey: channelManager.deriveSessionKey(
+          ChannelMessage(
+            channelType: ChannelType.googlechat,
+            senderJid: 'users/123',
+            text: '',
+            metadata: const {'spaceName': 'spaces/AAAA'},
+          ),
         ),
+        senderId: 'users/123',
       ),
     );
     expect(events, hasLength(1));

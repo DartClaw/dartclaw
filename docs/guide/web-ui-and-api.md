@@ -12,8 +12,12 @@ The interface has three main areas:
 ┌──────────────┬──────────────────────────────┐
 │ ❯ DartClaw   │ Title · context · provider   │
 │ Search  ⌘K ✎ │        state  🔍 🔔 ⋯        │
-│ Agent       ⚙├──────────────────────────────┤
-│ n waiting    │                              │
+│ Work         ├──────────────────────────────┤
+│  Runs        │                              │
+│  Workflows   │                              │
+│  Waiting   3 │                              │
+│ Agent       ⚙│                              │
+│ n chats wait │                              │
 │ ┌──────────┐ │  Chat Area                   │
 │ │ Chats    ⏱│ │  (messages + streaming)      │
 │ │ Title    ●│ │                              │
@@ -31,13 +35,24 @@ brings it back.
 
 ### Features
 
+**Work**
+- **Work group**: Below the search row, always expanded and never scrolled away, the rail's **Work** group holds **Runs**, **Workflows**, **Waiting on you** and, where the improvement workflow's proposals are stored, **Improvements**. An entry shows only where its feature is available: Runs and Waiting on you while tasks are shown or the workflow service exists, Workflows while the workflow service exists, and Improvements beside the workflow service on PostgreSQL storage. `/tasks` now opens the runs list; the **Workflows** page (`/workflows`) keeps the definitions and their launch forms, and the **New Task** dialog creates tasks only. Task and workflow run detail pages mark Runs and offer **Back to Runs**.
+- **Runs** (`/runs`): Tasks, workflow runs and scheduled prompt-job runs share one list. Each row shows its kind, title, status, origin badge (Slack, Google Chat, WhatsApp, Signal, Web, Schedule, MCP, CLI, API, GitHub, or Unknown for a record stored before origins), who started it, its start time and its duration, and opens its existing detail page: the task page, the run page or, for a scheduled run, Scheduling. Rows waiting on you sort first, the rest newest first, 25 to a page. The chips filter to **Running**, **Waiting on you**, **Failed** or **Completed**: queued tasks and pending runs list under **Running**, interrupted tasks and paused runs under **Waiting on you**, and a waiting row's status names how it waits (Review, Awaiting approval, Interrupted, Paused). Work in any other status (draft, rejected, cancelled) lists only under **All**. **Show background runs**, off by default, adds workflow child tasks and scheduled runs; a row waiting on you shows either way. A task's duration runs from its first move to running until it finished, reading "so far" until then. The list refreshes itself when a task or workflow run changes status, and offers **New task** where tasks are shown and **Run workflow** where workflows are.
+- **Metrics tab** (`/runs/metrics`): The Runs page carries a **List | Metrics** tab bar wherever the metrics are available (PostgreSQL storage, where review feedback is kept); both tabs keep the same **New task** and **Run workflow** actions, and the rail marks Runs on both
+- **Metrics filters**: Range chips (**Last 7 days**, **Last 30 days**, the default, **Last 90 days** and **Custom**), a project select and a kind select (tasks, workflow runs, scheduled runs). A custom range takes whole server-local days, both inclusive, and applies with **Apply**; an unparsable date, or a From after To, is refused with a warning naming the field. Each change updates the URL, so a filtered view can be bookmarked
+- **Metrics cards**: Human interventions, Start → accepted and Tokens each show the range's total, the per-run figure, the metric's definition and how many runs it left out and why; the Tokens card adds the in / out / cache split and the estimated USD
+- **Metrics table**: One row per top-level task, workflow run and scheduled run, newest first, 25 to a page, with a totals row over the whole range. A workflow run's child tasks are summed into its row. A missing input reads n/a with its reason (for example `n/a (in review)` or `n/a (no turns)`), and a row or total whose provider reported no cost reads "not reported", never `$0.00`
+- **Same figures in a terminal**: `dartclaw metrics` ([CLI reference](cli-reference.md#metrics)) and `GET /api/metrics/runs` return the same rows and totals; [Run outcome metrics](tasks.md#run-outcome-metrics) defines each metric
+- **Waiting on you**: Opens the runs list filtered to waiting and counts the tasks in review or interrupted (workflow child tasks included) plus the workflow runs awaiting approval or paused. The count is hidden at 0 and stays current while the page is open. It is not the conversations' **N chats waiting on you** row, which counts chats blocked on you.
+- **Improvements**: `/improvements` (PostgreSQL storage only, where proposals are kept) is the inbox for the proposals the [improvement workflow](workflows.md#improvement-proposals) raises, under **Needs review** and **Resolved** tabs, each newest first. A card shows the proposal's problem, fix, target (a project file or an AndThen skill), project, the run that raised it, and an evidence chip that opens the cited runs, each linked to its detail page or read as "deleted run". Opening either tab reads each open pull request proposal's state from GitHub with its project's `github-token` (one 5-second read per load, run concurrently): merged moves it to Resolved as approved, closed without merge as rejected, and a missing PR reads "PR not found" with a Dismiss button. When GitHub cannot be reached the page still renders, with a banner and the last refresh time, which stay after an action until the next load. A PR proposal has no approve control, because the merge or close on GitHub is the decision. An issue draft is resolved with **Mark as filed** (optionally with the issue's `https://` URL) and a patch draft with **Mark as applied**, either of which approves it; **Dismiss** rejects either after a confirmation in the row. A proposal whose run is still publishing it reads "Publishing…" and offers no action. One whose publishing ended without a pull request or draft reads "Not published", with the error its run reported, and can only be dismissed. The strip at the top reads the approval rate, approved ÷ resolved with both counts, and a dash while nothing is resolved.
+
 **Session Management**
 - **Create**: Click global **New chat** beside the rail's search row (in the topbar at narrow widths), or use `/new`, to open a general chat in the owner workspace. An untouched general draft is reused only for general creation. **New chat** under a named project creates or reuses a draft for that exact ready project. An untouched draft in another context is never reused. Blank destinations are labelled **Untitled draft**.
 - **Switch**: Agent stays pinned. General conversations appear under **Chats**; conversations explicitly associated with registered projects appear under **Projects**. Click a row to load its messages. Its title, time, state and any attention or failure reason remain visible; project association appears only for project chats. Hovering or focusing the row swaps the time for **Settle** and **Archive**.
 - **Triage**: The inbox keeps creation order stable while showing unread, running, waiting, done, failed and local-draft state. Settle completed and fully read conversations to move them into the paged Settled tail; Restore returns them to their original place. New work restores a settled conversation automatically.
 - **Filter, scope and group**: **View options** offers *Show* (All · Unread · Waiting on you · Running · Failed · Drafts on this device) and grouping where relevant. Project scopes and filters appear only when an explicit project is registered. These are per-device view state: they never change stored order or the conversation's next context.
 - **Bulk settle**: **Select conversations** in the same menu reveals a checkbox on every row and a bulk bar with the selection count, a clear action and **Settle**. Each member settles against the revision the row was rendered with, so the result reports per-conversation acceptance. Escape leaves select mode.
-- **Waiting count**: A **n waiting on you** row appears above the list only while something is blocked on you, and jumps to the next such conversation.
+- **Waiting count**: A **N chats waiting on you** row ("1 chat waiting on you" at one) appears above the list only while a conversation is blocked on you, and jumps to the next such conversation.
 - **Settle and archive**: Settling is reversible inbox organization; the conversation stays writable and searchable. Archiving is a read-only historical lifecycle used by reset and maintenance, remains searchable under the archived filter, and appears in the separate Archived subsection.
 - **Attention**: The topbar bell pages durable completion, failure and input-request events, grouped into **Blocked on you** and **Finished**. A row links back to the exact transcript record; hovering or focusing it reveals approve, reject and dismiss, and the approval actions appear only while the underlying request remains pending. Opening the panel marks the newest unread item per conversation as read.
 - **Rename**: For non-workspace conversations, edit the title in the topbar, then press Enter or move focus away to save. The main workspace conversation keeps the fixed **Agent** identity and general context. Beside the title, a context crumb names a project only for a project chat, followed by provider and model; a badge reports its state.
@@ -702,6 +717,64 @@ GET /api/traces/:id
 
 Returns a single persisted turn trace, including token totals, duration, bounded `toolCalls` detail, exact `toolCallCount` and `failedToolCallCount`, and `toolCallsTruncated`. When truncated, detail contains the first 63 records plus the latest.
 
+### Review feedback
+
+```
+GET /api/feedback
+```
+
+Returns `{"feedback": [...]}`, the review feedback rows newest first (creation time, then id). Each row has `id`,
+`taskId`, `runId`, `projectId`, `stepId`, `revision`, `resolution`, `text` (empty when no comment was given),
+`resolver` (`kind`, `id`, `displayName`), `surface` and `createdAt` (UTC ISO-8601). Filters: `projectId`, `taskId`,
+`runId` (gate rows and child-task rows of that run), `stepId`, `resolution` (`accept`, `reject`, `push_back`,
+`approved`, `rejected`, `changes_requested`), `resolverKind` (`admin`, `channel`, `agent`, `mcp`, `system`, `unknown`),
+and `since`/`until` (ISO-8601, inclusive). `limit` defaults to 50 and caps at 500; `offset` pages. An unknown value,
+an unparsable time, or a negative or non-integer `limit`/`offset` answers `400 INVALID_PARAM` with the field in
+`details.field`. The route exists only on PostgreSQL storage. The CLI owner for this endpoint is
+`dartclaw feedback list`.
+
+### Run metrics
+
+```
+GET /api/metrics/runs
+```
+
+Returns the run metrics report: human interventions, start → accepted (task) or start → completed (workflow run) time,
+tokens and estimated USD for each top-level task, workflow run and prompt-job fire created in the range, newest first,
+with totals ([Tasks](tasks.md#run-outcome-metrics) defines each metric). Filters: `since` and `until` (ISO-8601,
+inclusive; the last 30 days to now by default), `projectId` (tasks bound to it and runs whose `PROJECT` is it; no
+prompt-job fire), `kind` (`task`, `workflow`, `prompt_job`) and `workflow` (workflow runs whose recorded definition
+name it is, a deleted definition's included; implies `kind=workflow`). An unknown `kind`, a `workflow` beside a `kind`
+other than `workflow` (`details.field` is `workflow`), an unparsable time, or a `since` after `until` answers
+`400 INVALID_PARAM` with the field in `details.field`. Every matching row is returned, unpaged.
+
+```json
+{
+  "since": "2026-10-27T10:00:00.000Z",
+  "until": "2026-11-26T10:00:00.000Z",
+  "rows": [
+    {
+      "kind": "workflow", "id": "run-1", "title": "implement-story", "projectId": "acme", "status": "completed",
+      "createdAt": "2026-11-25T11:00:00.000Z", "interventions": 1, "durationMs": 1800000,
+      "tokens": {"input": 4000, "output": 600, "cacheRead": 1000, "cacheWrite": 0},
+      "usd": {"state": "partial", "estimate": 0.4}
+    }
+  ],
+  "totals": {
+    "runs": 1,
+    "interventions": {"sum": 1, "counted": 1, "excluded": 0},
+    "duration": {"sumMs": 1800000, "meanMs": 1800000, "counted": 1, "excluded": 0},
+    "tokens": {"input": 4000, "output": 600, "cacheRead": 1000, "cacheWrite": 0, "counted": 1, "excluded": 0},
+    "usd": {"state": "partial", "estimate": 0.4, "notReported": 0}
+  }
+}
+```
+
+`title` is the task title, the run's definition name or the prompt job's id. Times are UTC. A metric that is n/a for a
+row is `null` and left out of its total, whose `excluded` counts it; `usd` is `null` exactly when `tokens` is.
+`usd.state` is `reported`, `partial` or `not_reported`, the last with a `null` estimate. The route exists only on
+PostgreSQL storage. The CLI owner for this endpoint is `dartclaw metrics`.
+
 ### Workflows
 
 #### Start workflow
@@ -754,7 +827,7 @@ Content-Type: application/json
 {"feedback": "Not ready yet"}
 ```
 
-Cancels a running or paused workflow. Approval rejections can include optional feedback. Successful cancellation returns `204 No Content`. Like resume, it is audited as a `web` resolution and not limited to `governance.admin_senders`.
+Cancels a running or paused workflow. Approval rejections can include optional feedback, as JSON or as a form-encoded `feedback` field (what the run page's Reject sends); blank feedback counts as none. Successful cancellation returns `204 No Content`. Like resume, it is audited as a `web` resolution and not limited to `governance.admin_senders`.
 
 #### Request changes at an approval gate
 
@@ -786,6 +859,20 @@ POST /api/tasks
 ```
 
 Client-supplied `configJson` keys starting with `_` are rejected with `400 INVALID_INPUT`. Workflow-internal `_` keys remain server-owned and are still allowed when the server sets them internally.
+
+A task's origin is set by the server and cannot be supplied: an `origin` key in `configJson` is dropped. A task created here records surface `api`, or `cli` when the body carries `"surface": "cli"`, which `dartclaw tasks create` sends; any other `surface` value is `400 INVALID_INPUT` naming field `surface`, and no task is created. The task's origin uses the run origin shape below without `starter`, since its creator is `createdBy`.
+
+#### Review a task
+
+```
+POST /api/tasks/:id/review
+```
+
+Takes `action` (`accept`, `reject`, `push_back`) and `comment` (required for `push_back`). The review is recorded as
+resolver `admin` on surface `api`, or `cli` when the body carries `"surface": "cli"`, which `dartclaw tasks review`
+sends; any other `surface` value is `400 INVALID_INPUT` naming field `surface`, and the task is not reviewed. A review
+whose feedback row cannot be written answers `500 INTERNAL_ERROR` and leaves the task in `review`
+([Tasks](tasks.md#review-feedback)).
 
 ### Channel Access Management
 
@@ -916,7 +1003,7 @@ Global SSE stream for system-level events (e.g., `server_restart`). Separate fro
 GET /api/tasks/events
 ```
 
-Task/dashboard clients receive JSON Server-Sent Events. Existing event types include `connected`, `task_status_changed`, `runner_state`, `project_status`, `task_progress`, `task_event`, and `workflow_sidebar_update`. Turn wait-state updates are delivered on the same stream as `turn_wait_state`, using the same authoritative `wait_reason` and `can_cancel` semantics as `GET /api/sessions/:id/turn-status`:
+Task/dashboard clients receive JSON Server-Sent Events. Existing event types include `connected`, `task_status_changed`, `runner_state`, `project_status`, `task_progress`, `task_event`, and `workflow_sidebar_update` (a run status change, with `runId` and `newStatus`). The `connected`, `task_status_changed` and `workflow_sidebar_update` frames carry `waitingCount`, the rail's Waiting on you count; `GET /api/tasks/sidebar-state` returns the same count as `{"waitingCount": n}`. Turn wait-state updates are delivered on the same stream as `turn_wait_state`, using the same authoritative `wait_reason` and `can_cancel` semantics as `GET /api/sessions/:id/turn-status`:
 
 `runner_state` reflects coordinator lease events and currently observed runners. Worker IDs are runtime identities, not
 static pool slots; configured/effective/active/queued/cached/quarantined counts come from the same lease snapshot.
@@ -1003,6 +1090,11 @@ is an ordinary `WARNING`, so a `logging.level` above that suppresses it along wi
 | `POST /settings` | Save one settings section (form-encoded, admin-only); answers with that section re-rendered |
 | `GET /settings/channels/:type` | Channel detail page (DM/group access, allowlist management, pairing) |
 | `GET /scheduling` | Scheduling status, heartbeat, job management |
+| `GET /runs` | The runs list: tasks, workflow runs and scheduled runs, waiting-on-you rows first; accepts the filter chips and **Show background runs** as query parameters |
+| `GET /runs/metrics` | The runs list's Metrics tab: per-run interventions, time and tokens over a range (PostgreSQL storage only) |
+| `GET /improvements` | The improvement inbox: proposals under **Needs review** and **Resolved** (PostgreSQL storage only) |
+| `GET /tasks` | Redirects to `/runs` |
+| `GET /workflows` | Workflow definitions and their launch forms |
 | `GET /memory` | Owner Memory dashboard with selected private corpus inspection and revision-checked edit/removal, plus default-agent lifecycle controls |
 | `GET /memory/content` | Memory dashboard content fragment (HTMX polling) |
 | `POST /memory/edit`, `POST /memory/remove` | Owner form actions for selected canonical entries |
@@ -1011,7 +1103,9 @@ is an ordinary `WARNING`, so a `logging.level` above that suppresses it along wi
 | `GET /knowledge/source?t=<token>` | One cited wiki page or knowledge graph fact, read-only and without navigation. Needs no session: the signed token is the credential, and every refusal is the same 404 as the wiki view's. A missing or invalid token counts as a failed authentication from that address (the same limit as the API's), and past it the route answers `429` |
 | `GET /static/*` | Static assets (CSS, JS, vendored libraries) |
 
-The inbox API uses `conversation_revision` on every mutation so two viewers cannot silently overwrite one another.
+The inbox API uses `conversation_revision` on every mutation so two viewers cannot silently overwrite one another:
+a stale revision answers `409 STALE_CONVERSATION_REVISION`, while a read marker that already covers the request answers
+`200` with `"accepted": false` and code `ALREADY_READ`.
 `GET /api/inbox` returns stable active or settled pages and complete counts; `POST /api/inbox/settle`,
 `POST /api/inbox/:id/restore`, and `POST /api/inbox/:id/read` update membership and foreground read boundaries.
 `GET /api/attention` returns durable attention events; its `/read`, `/dismiss`, and `/action` endpoints keep feed
@@ -1060,11 +1154,12 @@ Every run records its **run origin** once, at start, and never changes it. Run r
   "recipientId": "spaces/AAA",
   "threadId": "spaces/AAA/threads/BBB",
   "sessionKey": "agent:main:group:googlechat:spaces%2FAAA",
-  "senderId": "users/12345"
+  "senderId": "users/12345",
+  "starter": "agent"
 }
 ```
 
-`surface` is `web` (the run form), `api`, `cli`, `github`, `cron`, a channel type name (`googlechat`, `whatsapp`, `signal`, `web` for a web-chat turn) for a run an agent started from that turn, or `unknown` for a run that was retained from before origin existed. The channel fields are filled only for a chat-channel turn and are `null` otherwise. The request body accepts a `surface` field with the single value `cli`, which the connected CLI sends; any other value is `400 INVALID_INPUT` and no run is created. No request field can set the recipient, thread, session key or sender.
+`surface` is `web` (the run form), `api`, `cli`, `github`, `cron`, a channel type name (`googlechat`, `whatsapp`, `signal`, `web` for a web-chat turn) for a run an agent started from that turn, `mcp` for a run started by an MCP client running no turn, or `unknown` for a run that was retained from before origin existed. The channel fields are filled only for a chat-channel turn and are `null` otherwise. `starter` names who started the run: `operator` for the run form, this API and the CLI, `github` for the webhook, and `agent` for the `workflow_run` tool. A run started before 0.29 has no `starter` key. The request body accepts a `surface` field with the single value `cli`, which the connected CLI sends; any other value is `400 INVALID_INPUT` and no run is created. No request field can set the recipient, thread, session key or sender.
 
 ## Orchestration and Content MCP Tools
 

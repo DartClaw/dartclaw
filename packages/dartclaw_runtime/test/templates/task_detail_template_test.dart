@@ -17,8 +17,7 @@ void main() {
     groupChannels: <SidebarSession>[],
     activeEntries: <SidebarSession>[],
     archivedEntries: <SidebarSession>[],
-    activeTasks: <SidebarActiveTask>[],
-    activeWorkflows: <SidebarActiveWorkflow>[],
+    waitingCount: 0,
     showChannels: true,
     tasksEnabled: false,
     activeSessionId: null,
@@ -77,7 +76,7 @@ void main() {
     expect(html, isNot(contains('Research task')));
   });
 
-  test('task action forms carry the active list query', () {
+  test('task action forms post to the task alone, carrying no list query', () {
     final html = taskDetailPageTemplate(
       sidebarData: emptySidebar,
       navItems: navItems,
@@ -89,11 +88,10 @@ void main() {
         'createdAt': '2026-03-10T10:00:00Z',
       },
       artifacts: const [],
-      actionQuery: 'status=review&include=workflow',
     );
 
-    expect(html, contains('action="/tasks/task-1/review?status=review&amp;include=workflow"'));
-    expect(html, contains('hx-post="/tasks/task-1/review?status=review&amp;include=workflow"'));
+    expect(html, contains('action="/tasks/task-1/review"'));
+    expect(html, contains('hx-post="/tasks/task-1/review"'));
   });
 
   test('renders session turn status with tasks controller mount', () {
@@ -319,7 +317,7 @@ void main() {
     expect(html, contains('>Data<'));
   });
 
-  test('uses native details for the initially collapsed push-back comment', () {
+  test('the review bar has one labelled comment field read by Accept, Reject and Push Back', () {
     final html = taskDetailPageTemplate(
       sidebarData: emptySidebar,
       navItems: navItems,
@@ -333,10 +331,14 @@ void main() {
       artifacts: const [],
     );
 
-    expect(html, contains('<details class="pushback-comment">'));
-    expect(html, contains('<summary class="btn btn-pushback">Push Back</summary>'));
-    expect(html, isNot(contains('pushback-comment" style=')));
-    expect(html, contains('name="action" value="push_back"'));
+    expect(html, contains('<label class="form-label t-caption tracking-caps" for="review-comment">Comment</label>'));
+    expect(html, contains('<textarea id="review-comment" name="comment" class="form-textarea"'));
+    expect(html, contains('Required to push back; optional with Accept or Reject.'));
+    final form = RegExp(r'<form class="task-review-form"[\s\S]*?</form>').firstMatch(html)!.group(0)!;
+    expect(form, isNot(contains('<details')), reason: 'the field is on screen without opening a disclosure');
+    for (final action in ['accept', 'reject', 'push_back']) {
+      expect(html, contains('type="submit" name="action" value="$action"'));
+    }
     expect(html, isNot(contains('data-action="push_back"')));
   });
 

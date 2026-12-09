@@ -334,7 +334,7 @@ void main() {
   });
 
   group('AlertRouter — task-failure non-channel filter', () {
-    test('task with no TaskOrigin (lookup returns task with empty configJson) → alert delivered', () async {
+    test('task with no origin (lookup returns task with empty configJson) → alert delivered', () async {
       final fakeTask = Task(
         id: 'task-1',
         title: 'test task',
@@ -361,7 +361,7 @@ void main() {
       expect(adapter.delivered, hasLength(2));
     });
 
-    test('task with dm-scoped TaskOrigin → alert suppressed', () async {
+    test('task with dm-scoped chat origin → alert suppressed', () async {
       final fakeTask = Task(
         id: 'task-dm',
         title: 'dm task',

@@ -57,11 +57,7 @@ globalThis.clearInterval = () => {};
 let processedContent = null;
 globalThis.htmx = { process(content) { processedContent = content; } };
 
-let source = await readFile(new URL(process.argv[1]), 'utf8');
-source = source.replace(
-  "import { updateRunningTasksSection, updateRunningWorkflowsSection } from './sidebar_sections.js';",
-  'const updateRunningTasksSection = (items) => items; const updateRunningWorkflowsSection = () => {};',
-);
+const source = await readFile(new URL(process.argv[1]), 'utf8');
 await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 window.dartclaw.tasksControllerApi.onLoad();
 await refresh();

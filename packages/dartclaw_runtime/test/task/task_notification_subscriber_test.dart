@@ -8,6 +8,7 @@ import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRu
 import 'package:test/test.dart';
 
 void main() {
+  late InMemoryTaskRepository repo;
   late TaskService tasks;
   late EventBus eventBus;
   late FakeChannel channel;
@@ -16,7 +17,8 @@ void main() {
   late TaskNotificationSubscriber subscriber;
 
   setUp(() async {
-    tasks = TaskService(InMemoryTaskRepository());
+    repo = InMemoryTaskRepository();
+    tasks = TaskService(repo);
     eventBus = EventBus();
     queue = RecordingMessageQueue();
     channel = FakeChannel(ownedJids: {'sender@s.whatsapp.net'});
@@ -93,7 +95,7 @@ void main() {
       title: 'Linked',
       description: 'Linked',
       autoStart: true,
-      configJson: {'origin': channelOriginJson()},
+      origin: channelOrigin(),
     );
     await tasks.transition(task.id, TaskStatus.running);
     final review = await tasks.transition(task.id, TaskStatus.review);
@@ -128,7 +130,7 @@ void main() {
         title: 'Task',
         description: 'Task',
         autoStart: true,
-        configJson: {'origin': channelOriginJson()},
+        origin: channelOrigin(),
       );
       await tasks.transition(task.id, TaskStatus.running);
       final review = await tasks.transition(task.id, TaskStatus.review);
@@ -157,7 +159,8 @@ void main() {
       title: 'Task',
       description: 'Task',
       autoStart: true,
-      configJson: {'needsWorktree': true, 'origin': channelOriginJson()},
+      configJson: {'needsWorktree': true},
+      origin: channelOrigin(),
     );
     await tasks.updateFields(
       task.id,
@@ -247,17 +250,43 @@ void main() {
   });
 
   test('ignores unknown channel types in task origin', () async {
+    // A stored row, because the task service writes only origins it is given.
+    await repo.insert(
+      Task(
+        id: 'task-1',
+        title: 'Task',
+        description: 'Description',
+        status: TaskStatus.running,
+        configJson: const {
+          'origin': {'channelType': 'bogus', 'sessionKey': 'agent:main:dm:contact:alice', 'recipientId': 'alice'},
+        },
+        createdAt: DateTime.parse('2026-03-13T10:00:00Z'),
+      ),
+    );
+
+    eventBus.fire(
+      TaskStatusChangedEvent(
+        taskId: 'task-1',
+        oldStatus: TaskStatus.queued,
+        newStatus: TaskStatus.running,
+        trigger: 'system',
+        timestamp: DateTime.now(),
+      ),
+    );
+    await flushAsync();
+
+    expect(channel.sentMessages, isEmpty);
+  });
+
+  test('an mcp-origin task posts nothing', () async {
     final task = await tasks.create(
-      id: 'task-1',
+      id: 'task-mcp',
       title: 'Task',
-      description: 'Description',
+      description: 'Task',
       autoStart: true,
-      configJson: const {
-        'origin': {'channelType': 'bogus', 'sessionKey': 'agent:main:dm:contact:alice', 'recipientId': 'alice'},
-      },
+      origin: const RunOrigin(surface: 'mcp'),
     );
     final running = await tasks.transition(task.id, TaskStatus.running);
-
     eventBus.fire(
       TaskStatusChangedEvent(
         taskId: task.id,
@@ -272,13 +301,49 @@ void main() {
     expect(channel.sentMessages, isEmpty);
   });
 
+  test('a task stored by 0.28.1 with a chat origin still posts to its recipient', () async {
+    await repo.insert(
+      Task(
+        id: 'task-legacy',
+        title: 'Legacy',
+        description: 'Legacy',
+        status: TaskStatus.running,
+        configJson: const {
+          'origin': {
+            'channelType': 'whatsapp',
+            'sessionKey': 'agent:main:dm:whatsapp:sender%40s.whatsapp.net',
+            'recipientId': 'sender@s.whatsapp.net',
+            'contactId': 'sender@s.whatsapp.net',
+            'senderId': 'sender@s.whatsapp.net',
+            'senderDisplayName': 'Ada',
+          },
+        },
+        createdAt: DateTime.parse('2026-03-13T10:00:00Z'),
+      ),
+    );
+    eventBus.fire(
+      TaskStatusChangedEvent(
+        taskId: 'task-legacy',
+        oldStatus: TaskStatus.queued,
+        newStatus: TaskStatus.running,
+        trigger: 'system',
+        timestamp: DateTime.now(),
+      ),
+    );
+    await flushAsync();
+
+    expect(channel.sentMessages.single.$1, 'sender@s.whatsapp.net');
+    expect(channel.sentMessages.single.$2.text, "Task 'Legacy' is now running.");
+  });
+
   test('formats failure notifications with error summaries when present', () async {
     final task = await tasks.create(
       id: 'task-1',
       title: 'Task',
       description: 'Description',
       autoStart: true,
-      configJson: {'origin': channelOriginJson(), 'errorSummary': 'token budget exceeded'},
+      configJson: {'errorSummary': 'token budget exceeded'},
+      origin: channelOrigin(),
     );
     final running = await tasks.transition(task.id, TaskStatus.running);
     await tasks.transition(task.id, TaskStatus.failed);
@@ -299,11 +364,5 @@ void main() {
 }
 
 Future<Task> _createChannelTask(TaskService tasks, {bool autoStart = true}) {
-  return tasks.create(
-    id: 'task-1',
-    title: 'Task',
-    description: 'Task',
-    autoStart: autoStart,
-    configJson: {'origin': channelOriginJson()},
-  );
+  return tasks.create(id: 'task-1', title: 'Task', description: 'Task', autoStart: autoStart, origin: channelOrigin());
 }

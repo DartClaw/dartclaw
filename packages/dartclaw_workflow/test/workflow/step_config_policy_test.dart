@@ -275,6 +275,34 @@ void main() {
       );
     });
 
+    test('an improvement_proposals output binds a read-only step to the workflow project', () {
+      const definition = WorkflowDefinition(name: 'wf', description: 'test', project: 'proj', steps: []);
+      const proposer = WorkflowStep(
+        id: 'propose',
+        name: 'Propose',
+        taskType: WorkflowTaskType.agent,
+        outputs: {'proposals': OutputConfig(schema: 'improvement_proposals')},
+      );
+      const resolved = ResolvedStepConfig(allowedTools: ['file_read', 'improvement_signals']);
+
+      expect(shouldBindWorkflowProject(definition, proposer, resolved), isTrue);
+      expect(stepIsReadOnly(proposer, resolved), isTrue);
+      expect(
+        shouldBindWorkflowProject(
+          definition,
+          const WorkflowStep(
+            id: 'summarize',
+            name: 'Summarize',
+            taskType: WorkflowTaskType.agent,
+            outputs: {'summary': OutputConfig(schema: 'narrative_text')},
+          ),
+          resolved,
+        ),
+        isFalse,
+        reason: 'a read-only step without the preset still does not bind',
+      );
+    });
+
     test('stepIsReadOnly opts out when allowedTools includes file_write', () {
       expect(
         stepIsReadOnly(

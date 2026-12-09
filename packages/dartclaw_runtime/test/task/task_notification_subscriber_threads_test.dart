@@ -67,13 +67,7 @@ void main() {
       title: 'Fix login',
       description: 'Fix the login flow',
       autoStart: true,
-      configJson: {
-        'origin': TaskOrigin(
-          channelType: type.name,
-          sessionKey: SessionKey.dmPerChannelContact(channelType: type.name, peerId: recipientId),
-          recipientId: recipientId,
-        ).toJson(),
-      },
+      origin: channelOrigin(channelType: type, recipientId: recipientId),
       now: DateTime.parse('2026-03-13T10:00:00Z'),
     );
   }

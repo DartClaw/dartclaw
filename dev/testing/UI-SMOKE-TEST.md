@@ -8,7 +8,7 @@ which browser tool drives each check (§ Tools) and for the screenshot/reporting
 deeper visual/UX validation lives in feature-specific test plans. Channel pairing flows are out of
 scope (separate channel-E2E test suite).
 
-**Last refreshed for**: DartClaw 0.28.1
+**Last refreshed for**: DartClaw 0.29
 
 ---
 
@@ -26,7 +26,7 @@ bash dev/testing/profiles/plain/run.sh
 | Token | `devtoken0` (`dev/testing/profiles/plain/data/gateway_token`) |
 | Auto-auth URL | `http://localhost:3335/?token=devtoken0` |
 | Pre-seeded | 1 pinned main session (Agent), 2 scheduled jobs (`daily-summary`, `test-job`), 1 scheduled task (`smoke-test-scheduled-task`), workspace behavior files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `USER.md`), guards on |
-| Not seeded | tasks, workflow runs, projects — empty-state versions of those pages are testable; deeper TCs note when seeding is required |
+| Not seeded | tasks, workflow runs, scheduled runs, improvement proposals, projects — the empty runs list, metrics range and improvement inbox are testable (TC-20, TC-33, TC-34); deeper TCs note when seeding is required |
 | Channels | all disabled |
 
 ### Generic dev server (no profile)
@@ -44,7 +44,8 @@ represent (e.g., truly empty initial state — see TC-04 note).
 
 - **Viewports**: desktop 1280px and mobile 375px unless a TC says otherwise.
 - **Console errors**: any `error`-level message during a TC fails it, except the expected
-  main-document 404 entry in TC-12. Subresource, script, API, and all other errors still fail.
+  main-document 404 entry in TC-12 and main-document 400 entry in TC-33 step 3. Subresource, script, API, and all
+  other errors still fail.
 - **Provider badges**: every session/task/channel/workflow surface in the sidebar may render a
   `provider-badge-{claude|codex}` chip after the title — that's expected, not a layout glitch.
 
@@ -92,21 +93,22 @@ represent (e.g., truly empty initial state — see TC-04 note).
 1. Authenticate; observe the sidebar at desktop 1280px
 
 **Pass — sections appear in this order, with sections silently omitted when empty:**
-1. **Pinned** (`Pinned` label) — single `Agent` entry linking to the main session
-2. **Channels** (only if any channel is enabled) — `DMs` and/or `Groups` subsections
-3. **Running** (only if at least one task is active) — task rows with live elapsed badge
-4. **Workflows** (only if a workflow run is live) — run rows with `N/M` step progress
-5. **Chats** — general chat rows or "No chats yet" placeholder when empty; a `New chat` icon button is in the rail controls above the sections
+1. **Rail controls** — `Search` and a `New chat` icon button
+2. **Work** (`Work` label, whenever Runs or Workflows is registered) — `Runs`, `Workflows`, `Waiting on you`,
+   `Improvements`; see TC-32
+3. **Pinned** (`Pinned` label) — single `Agent` entry linking to the main session
+4. **Channels** (only if any channel is enabled) — `DMs` and/or `Groups` subsections
+5. **Chats** — general chat rows or "No chats yet" placeholder when empty
 6. **Archived** (collapsible within Chats — only if any archived chats exist)
 7. **Projects** (only if a registered project or a conversation bound to one exists) — project entries and their conversations, after Chats
 8. **System** disclosure (always — fixed at the rail bottom; see TC-17 for full enumeration)
 
-**Fail:** sections render in wrong order; rail new-chat control lacks the `New chat` accessible name;
-`Pinned` section missing when a main session exists; project controls appear without registered projects;
-System disclosure absent or permanently expanded
+**Fail:** sections render in wrong order; Work group missing or below the chats; rail new-chat control lacks the
+`New chat` accessible name; `Pinned` section missing when a main session exists; project controls appear without
+registered projects; System disclosure absent or permanently expanded
 
 **Note:** The sidebar's exact content depends on configuration — Channels needs an enabled channel;
-Pinned needs a main session. The plain profile shows: Pinned + Chats + System.
+Pinned needs a main session. The plain profile shows: rail controls + Work + Pinned + Chats + System.
 
 ---
 
@@ -300,7 +302,8 @@ selection; unavailable approvals stay actionable; recovery duplicates work; cont
 
 **Pass:**
 - Sidebar hidden behind hamburger; opens as full-height overlay with semi-transparent backdrop
-- All sidebar sections (per TC-04) render in the overlay
+- All sidebar sections (per TC-04) render in the overlay, the Work group included, and each Work entry is at least
+  44px tall
 - Visible × in the drawer closes the overlay; backdrop click closes the overlay
 - No layout shift in underlying content while overlay is open
 
@@ -353,21 +356,21 @@ selection; unavailable approvals stay actionable; recovery duplicates work; cont
 4. Include a chat → dashboard → chat round trip and watch the browser's right edge during each entry transition
 
 **Pass — full SYSTEM nav (registration order, conditional items in italic):**
-Health → Settings → *Memory* → Knowledge → *Scheduling* → *Tasks* → *Projects* → *Workflows*
+Health → Settings → *Memory* → Knowledge → *Scheduling* → *Projects*
+
+Runs, Workflows, Waiting on you and Improvements are the rail's **Work** group (TC-32), between Search and the project
+scope, not System items. Neither Tasks nor Workflows appears in the System menu.
 
 Timeline is nested under Knowledge: Knowledge → `/knowledge`, then its Timeline tab → `/knowledge/timeline`.
 It does not render as a separate SYSTEM nav item.
 
 Conditional items appear when:
 - Memory — an operational feature is configured: an enabled WhatsApp, Signal or Google Chat channel, Google Chat
-  Pub/Sub, or any Tasks trigger below
+  Pub/Sub, container isolation, or a scheduled task
 - Scheduling — heartbeat, a job, or a scheduled task is configured
-- Tasks — container isolation is enabled, a scheduled task is configured, or a WhatsApp, Signal or Google Chat channel
-  is enabled (Slack does not count)
 - Projects — `projectService` is configured (any number of projects)
-- Workflows — `workflowService` is configured
 
-Plain profile typically shows all 8. The closed trigger reads `System` on chat pages and `System · <active page>` on a
+Plain profile typically shows all 6. The closed trigger reads `System` on chat pages and `System · <active page>` on a
 System page. The popup opens above the footer and does not cover Extensions when that region exists.
 
 The browser root stays exactly viewport-sized throughout the transition: no transient root scrollbar or horizontal
@@ -414,20 +417,32 @@ content to the session's `<data-dir>/sessions/<id>/messages.ndjson` (messages ar
 
 ---
 
-## Tasks & Memory
+## Runs, Tasks & Memory
 
-### TC-20: Tasks List Page
+### TC-20: Runs List
 **Steps:**
 1. Navigate to `/tasks`
+2. On the runs list it lands on, observe the page before any task exists
+3. Click **New task** in the page header, then **Cancel**
+4. Repeat steps 1–2 at 375px
 
 **Pass:**
-- Status filter visible; no task-category filter or badge is present
-- "New Task" button opens the create-task dialog
-- Existing tasks grouped by status with clickable titles (or empty-state card "No tasks yet" when none)
-- Execution Capacity / providers section renders without console errors
-- SYSTEM nav: **Tasks (active)**
+- `/tasks` lands on `/runs`, with **Runs** marked in the rail's Work group; the topbar reads `Runs`
+- Page header carries **New task** and **Run workflow** (links to `/workflows`); a **List** | **Metrics** tab bar sits
+  below it with **List** current
+- Empty state: `No runs yet` with `Tasks, workflow runs and scheduled runs show up here.` and a **New task** action;
+  no status chips, background toggle or table render while no run exists
+- The **New Task** dialog holds the single-task form with Cancel and Create Task, and no Workflow tab; Cancel closes
+  it
+- Mobile: header actions and tabs wrap without horizontal overflow
+- No console errors
 
-**Fail:** Filters or dialog missing; broken task links; console errors
+**Fail:** `/tasks` renders a page of its own; an empty table or filter bar instead of the empty state; tab bar
+missing; dialog missing or tabbed; console errors
+
+**Note:** Run this case before TC-21, which creates the first task. A scheduled job fired by the running server
+(the seeded jobs run at 09:00) adds a background run; the list then shows the toolbar with `0 runs` and the
+`Only background runs so far.` row instead of the empty state, which also passes.
 
 ---
 
@@ -501,7 +516,7 @@ immediately after success (not on the next 30s poll)
 2. Observe the banner; click Dismiss; reload
 
 **Pass:**
-- Yellow banner (`Pending changes require restart:`) lists changed fields with **Restart Now** + **Dismiss** buttons
+- Warning-tone banner (`Pending changes require restart:`) lists changed fields with **Restart Now** + **Dismiss** buttons
 - Dismiss hides banner for the current page session only
 - Banner reappears after reload while restart is still pending
 
@@ -516,11 +531,10 @@ immediately after success (not on the next 30s poll)
 1. Navigate to `/workflows`
 
 **Pass:**
-- Status filter tabs at top of the run list
-- Run list: rows with progress bar and step counter, OR empty state "No workflow runs found" when none
+- No run list, status tabs or workflow filter: runs are on the runs list (`/runs`)
 - Workflow definition browser: per-card **Run** disclosure opening a launch form with variable inputs and a **Launch**
   button (validation shown inline when a required variable is empty)
-- SYSTEM nav: **Workflows (active)**
+- Work group: **Workflows (active)**
 
 **Fail:** Definition browser missing; launch form has no validation; nav not active
 
@@ -550,7 +564,8 @@ immediately after success (not on the next 30s poll)
 **Pass:**
 - Pause banner reads "Approval request: Step "<name>" needs a decision…"; the expanded approval step shows "Waiting
   for approval" with the approval message
-- Approve and Reject buttons render; Reject prompts a confirm via `hx-confirm`
+- Approve and Reject buttons render beside a feedback field; Reject prompts a confirm via `hx-confirm` and stores
+  the field's text, when given, as the gate row's reason (`dartclaw feedback list --run <id>`)
 - After Approve, run resumes; after Reject, run cancels — both update without a full reload
 
 **Fail:** Approval message missing; buttons absent; reject lacks confirm; manual reload required
@@ -562,9 +577,9 @@ immediately after success (not on the next 30s poll)
 1. Navigate to `/projects`
 
 **Pass:**
-- Projects list always includes the implicit local project (`Local` badge, status badge, no URL); registered projects
-  add rows showing display name, URL, status badge. The "No projects registered" empty state cannot appear under
-  `serve`, because the local project is always listed
+- The implicit local project (`Local` badge, status badge, no URL) is listed only when `serve` runs from a working
+  directory outside its data directory; `plain` runs from its data directory, so with no registered project it shows
+  the styled "No projects registered" empty state. Registered projects add rows showing display name, URL, status badge
 - **Add Project** opens the add-project dialog
 - **Fetch** on every row; **Edit** and **Remove** on runtime-registered projects
 - SYSTEM nav: **Projects (active)**
@@ -597,6 +612,86 @@ immediately after success (not on the next 30s poll)
 **Known defect:** the page renders the WhatsApp/Signal `Pairing / Registration` link whenever it is shown, but
 `/whatsapp` and `/signal` are mounted only when that channel is enabled, so in the plain profile the link reaches the
 styled 404. Record it; it does not fail this case.
+
+---
+
+## Work
+
+### TC-32: Work Navigation
+**Steps:**
+1. From a chat page, observe the rail's Work group at 1280px
+2. Click each Work entry in turn: **Runs**, **Workflows**, **Waiting on you**, **Improvements**
+3. On `/runs`, click the **Waiting on you** status chip, then **All**
+4. At 375px, open the drawer and repeat step 2 for **Runs**
+
+**Pass:**
+- `Work` label above four entries in this order: **Runs** → `/runs`, **Workflows** → `/workflows`, **Waiting on you** →
+  `/runs?status=waiting`, **Improvements** → `/improvements`
+- On a chat page no Work entry is marked; on each Work page exactly one entry is marked active with
+  `aria-current="page"`. **Waiting on you** is marked on `/runs?status=waiting`, **Runs** on `/runs` and
+  `/runs/metrics`
+- Step 3 moves the marking between **Runs** and **Waiting on you** without a full page load
+- The Waiting on you count badge is hidden while nothing waits (plain before TC-21); otherwise it equals the Waiting on
+  you chip count on `/runs`
+- Each navigation swaps `#main-content` in place; the System disclosure stays closed and contains none of these entries
+- Mobile: every Work entry is at least 44px tall in the drawer
+- No console errors
+
+**Fail:** an entry missing, out of order or linking elsewhere; two entries marked at once; a badge reading `0`;
+Work entries inside the System menu; full page reload on navigation
+
+---
+
+### TC-33: Run Metrics
+**Steps:**
+1. On `/runs`, click the **Metrics** tab
+2. Load `/runs/metrics?range=custom&from=2020-01-01&to=2020-01-31`
+3. Load `/runs/metrics?range=custom&from=2020-01-31&to=2020-01-01`
+4. Click **Last 30 days**; if the range holds a run (TC-21's task), read the totals cards
+5. Repeat steps 1–2 at 375px
+
+**Pass:**
+- Lands on `/runs/metrics`; topbar reads `Runs`, the tab bar marks **Metrics** current, and the rail marks **Runs**
+- Filter bar: range chips `Last 7 days`, `Last 30 days` (pressed by default), `Last 90 days`, `Custom`; `All projects`
+  and `All kinds` selects; a count line reading `<n> runs · <span>`
+- Step 2: the `Custom` chip is pressed, From/To date inputs and **Apply** show, the count line reads `0 runs · …`, and
+  the empty state reads `No runs in this range` with `Widen the range or clear the project and kind filters.` and a
+  **Last 90 days** action that loads that preset
+- Step 3: status `400` with a warning banner carrying a `400` badge and `From must not be after To.`; the filters
+  stay usable
+- Step 4, when a run is in range: three totals cards, `Human interventions`, `Start → accepted` and `Tokens`, each
+  with its definition text under the value, above the per-run table; the Tokens card's `Estimated USD:` line reads
+  `n/a` while no run in range has turns, and `not reported` when runs have turns but no session cost. With no run in range the step-2 empty state shows and the
+  definitions are not judged
+- Mobile: chips, selects and date inputs wrap without horizontal overflow
+- No console errors other than step 3's main-document 400
+
+**Fail:** no tab bar or Metrics not current; empty range renders an empty table or zero cards instead of the empty
+state; a reversed range returns `200` or a 500; definitions missing from a card when rows exist; console errors
+
+---
+
+### TC-34: Improvement Inbox
+**Steps:**
+1. Click **Improvements** in the rail's Work group
+2. Click the **Resolved** tab
+3. Click **Run the improvement workflow**
+4. Repeat step 1 at 375px
+
+**Pass:**
+- Lands on `/improvements`; topbar reads `Improvements` and the rail marks **Improvements**
+- Approval-rate strip reads `–`, `Approval rate` and `No resolved proposals yet`, with an empty meter
+- Tabs read `Needs review (0)` and `Resolved (0)`, with Needs review current
+- Empty state on both tabs: `No proposals yet` with `The improvement workflow raises a proposal when the same
+  correction shows up in 3 separate runs.` and a **Run the improvement workflow** action
+- Step 2 swaps the tab in place and updates the URL to `?tab=resolved`
+- Step 3 loads `/workflows` with **Workflows** marked in the Work group
+- No GitHub warning banner and no PR refresh note; mobile shows strip, tabs and empty state without horizontal
+  overflow
+- No console errors
+
+**Fail:** page missing or unstyled; tab counts wrong; empty state missing its action or the action leads elsewhere
+than `/workflows`; console errors
 
 ---
 
@@ -638,7 +733,7 @@ binary's embedded fallback with the network cut, not against a dev server.
 4. Start the browser with every non-`localhost` origin unreachable, e.g. Chromium with
    `--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE localhost"`. Block uniformly rather than per-domain, so a future
    CDN host nobody predicted is blocked too.
-5. Load `/`, navigate to `/tasks` through an `hx-get` interaction, and open the seeded chat session.
+5. Load `/`, navigate to `/runs` through an `hx-get` interaction, and open the seeded chat session.
 6. For each weight 400, 500 and 600, evaluate `document.fonts.load('<weight> 16px "JetBrains Mono"', 'DartClaw 0123')`
    and the same call with latin-ext text `'Pchnąć w tę łódź jeża'`. Each must resolve to a **non-empty** array whose
    matching `FontFace` entries report `status === 'loaded'`, `family === 'JetBrains Mono'` and the requested weight.

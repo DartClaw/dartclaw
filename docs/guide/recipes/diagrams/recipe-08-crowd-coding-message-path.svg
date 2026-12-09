@@ -117,7 +117,7 @@
     <text class="name" x="62" y="127">participants and facilitators</text>
     <text class="sub" x="62" y="145">a trusted group in one Google Chat Space</text>
     <text class="sub" x="62" y="161">facilitators are the senders in governance.admin_senders</text>
-    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">participants and facilitators</tspan> · participants write in ordinary language; facilitators are the senders listed in governance.admin_senders</text><text class="p2" x="36" y="882">An empty admin_senders list makes every sender an administrator, so list your facilitators.</text></g>
+    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">participants and facilitators</tspan> · participants write in ordinary language; facilitators are the senders listed in governance.admin_senders</text><text class="p2" x="36" y="882">An empty admin_senders list makes every sender an administrator, recorded as channel, not admin, so list your facilitators.</text></g>
   </g></a>
   <a href="../08-crowd-coding.md#configuration-scenarios"><g class="n tint k-host" id="webhook">
     <rect class="box" x="24" y="202" width="420" height="84" rx="9"/>

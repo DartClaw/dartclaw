@@ -2,13 +2,13 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowService;
 
-import '../sidebar_live_state.dart';
 import '../conversation/inbox_service.dart';
+import '../runs/runs_list_query.dart';
 import '../task/task_service.dart';
 import '../templates/sidebar.dart';
 import 'session_usage.dart';
 
-typedef _SidebarDataCallback = Future<SidebarData> Function({String? activeSessionId});
+typedef _SidebarDataCallback = Future<SidebarData> Function({String? activeSessionId, int? waitingCount});
 
 /// Builds sidebar view data from the request-scoped services.
 class SidebarDataBuilder {
@@ -32,7 +32,7 @@ class SidebarDataBuilder {
       taskService = null,
       workflowService = null,
       inbox = null,
-      _callback = (({String? activeSessionId}) async {
+      _callback = (({String? activeSessionId, int? waitingCount}) async {
         final data = await loadSidebarData();
         return (
           main: data.main,
@@ -40,8 +40,7 @@ class SidebarDataBuilder {
           groupChannels: data.groupChannels,
           activeEntries: data.activeEntries,
           archivedEntries: data.archivedEntries,
-          activeTasks: data.activeTasks,
-          activeWorkflows: data.activeWorkflows,
+          waitingCount: waitingCount ?? data.waitingCount,
           showChannels: data.showChannels,
           tasksEnabled: data.tasksEnabled,
           activeSessionId: activeSessionId,
@@ -58,10 +57,12 @@ class SidebarDataBuilder {
   final ConversationInboxService? inbox;
   final _SidebarDataCallback? _callback;
 
-  Future<SidebarData> build({String? activeSessionId}) async {
+  /// The sidebar data; a page that has already counted what waits on the operator passes it as [waitingCount], so the
+  /// count is not read twice.
+  Future<SidebarData> build({String? activeSessionId, int? waitingCount}) async {
     final callback = _callback;
     if (callback != null) {
-      return callback(activeSessionId: activeSessionId);
+      return callback(activeSessionId: activeSessionId, waitingCount: waitingCount);
     }
 
     final sessionService = sessions!;
@@ -98,21 +99,13 @@ class SidebarDataBuilder {
       }
     }
 
-    final List<SidebarActiveTask> activeTasks = tasksEnabled && taskService != null
-        ? await buildActiveSidebarTasks(taskService!)
-        : const [];
-    final List<SidebarActiveWorkflow> activeWorkflows = tasksEnabled && taskService != null && workflowService != null
-        ? await buildActiveSidebarWorkflows(workflowService!, taskService!)
-        : const [];
-
     return (
       main: main,
       dmChannels: dmChannels,
       groupChannels: groupChannels,
       activeEntries: activeEntries,
       archivedEntries: archivedEntries,
-      activeTasks: activeTasks,
-      activeWorkflows: activeWorkflows,
+      waitingCount: waitingCount ?? await RunsListQuery(tasks: taskService, workflows: workflowService).waitingCount(),
       showChannels: showChannels,
       tasksEnabled: tasksEnabled,
       activeSessionId: activeSessionId,

@@ -120,11 +120,41 @@ DartclawServer _composeRuntimeServer(
   config_tools.ConfigWriter configWriter,
   HarnessFactory harnessFactory,
   SkillIntrospector? skillIntrospector,
+  PrCreator? prCreatorOverride,
 ) {
   final commandCatalog = HumanCommandCatalog(
     harnessFactory: harnessFactory,
     nativeSkills: _nativeSkillResolver(dataDir: ctx.dataDir, introspector: skillIntrospector),
   );
+
+  // Interventions are review feedback rows, which only hosted storage keeps.
+  final reviewFeedback = storage.reviewFeedbackRepository;
+  final promptJobRuns = storage.promptJobRuns;
+  final runMetrics = reviewFeedback == null || promptJobRuns == null
+      ? null
+      : RunMetricsQuery(
+          tasks: storage.taskRepository,
+          runs: storage.workflowRunRepository,
+          promptJobRuns: promptJobRuns,
+          taskEvents: storage.taskEventService,
+          turns: storage.traceService,
+          feedback: reviewFeedback,
+          kv: storage.kvService,
+        );
+
+  // Proposals live on the hosted task backend only, so a file-store composition has no inbox.
+  final proposals = ImprovementWiring.of(storage).proposals;
+  final improvementInbox = proposals == null
+      ? null
+      : ImprovementInbox(
+          proposals: proposals,
+          // The client workflow publish opens PRs with, so an injected one (a test's loopback GitHub) serves both.
+          pullRequests: prCreatorOverride ?? task.prCreator,
+          projects: project.projectService,
+          tasks: storage.taskService,
+          workflows: workflowService,
+        );
+
   return composeServer(
     core: ServerCoreDeps(
       sessions: storage.sessions,
@@ -178,6 +208,10 @@ DartclawServer _composeRuntimeServer(
       mergeStrategy: config.tasks.worktreeMergeStrategy,
       baseRef: config.tasks.worktreeBaseRef,
       traceService: storage.traceService,
+      reviewFeedbackRepository: storage.reviewFeedbackRepository,
+      promptJobRuns: storage.promptJobRuns,
+      runMetrics: runMetrics,
+      improvementInbox: improvementInbox,
       taskEventService: storage.taskEventService,
       executionDrainer: task.drainExecutions,
       eventBus: ctx.eventBus,

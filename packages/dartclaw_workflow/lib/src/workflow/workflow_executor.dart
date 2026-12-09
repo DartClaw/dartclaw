@@ -22,6 +22,7 @@ import 'dependency_graph.dart';
 import 'execution_envelope_schema.dart';
 import 'follow_up_draft.dart';
 import 'gate_evaluator.dart';
+import 'improvement_proposals.dart';
 import 'map_context.dart';
 import 'map_step_context.dart';
 import 'missing_artifact_failure.dart';
@@ -1027,6 +1028,15 @@ class WorkflowExecutor {
         run = refreshed;
       }
     }
+    Map<String, Object?>? improvement;
+    if (definitionRecordsImprovementProposals(definition)) {
+      final (:report, :failure) = await _recordImprovementProposals(run, definition, context);
+      if (failure != null) {
+        await _failRun(run, failure);
+        return;
+      }
+      improvement = report;
+    }
     final followUp = await _createFollowUpDraft(run, definition, context);
     final completed = run.copyWith(
       status: WorkflowRunStatus.completed,
@@ -1036,12 +1046,41 @@ class WorkflowExecutor {
       contextJson: {
         ...run.contextJson,
         if (followUp != null) workflowFollowUpContextKey: {'taskId': followUp.taskId, 'count': followUp.count},
+        workflowImprovementContextKey: ?improvement,
       },
     );
     await _repository.updateOwned(completed);
     _fireRunStatusChangedEvent(run: run, newStatus: WorkflowRunStatus.completed);
     await _cleanupWorkflowGit(completed, preserveWorktrees: !workflowCleanupEnabledForRun(completed, _log));
     _log.info("Workflow '${run.definitionName}' (${run.id}) completed successfully");
+  }
+
+  /// Hands the run's proposals to the host before the completing write, so the report lands in that same update.
+  ///
+  /// The `running` re-check keeps a concurrently cancelled run from publishing anything. The host stores and
+  /// publishes before answering, so an intake failure fails the run and stores no report; a proposal whose
+  /// publishing fails is reported in it.
+  Future<({Map<String, Object?>? report, String? failure})> _recordImprovementProposals(
+    WorkflowRun run,
+    WorkflowDefinition definition,
+    WorkflowContext context,
+  ) async {
+    if ((await _repository.getById(run.id))?.status != WorkflowRunStatus.running) {
+      throw WorkflowRunOwnershipLost(run.id);
+    }
+    final record = _turnAdapter?.recordImprovementProposals;
+    if (record == null) {
+      return (
+        report: null,
+        failure: 'Improvement proposals need the hosted PostgreSQL runtime; this runtime has no proposal store',
+      );
+    }
+    try {
+      return (report: await record(run, collectImprovementProposals(definition, context)), failure: null);
+    } catch (error, st) {
+      _log.warning("Workflow '${run.definitionName}' (${run.id}): improvement intake failed", error, st);
+      return (report: null, failure: 'Improvement intake failed: $error');
+    }
   }
 
   /// Runs before the completing write so the follow-up entry lands in that same update and the completed status

@@ -68,9 +68,17 @@ void main() {
         ],
       ),
       providers: ProvidersConfig(
-        entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 1)},
+        entries: {
+          'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 1),
+          'codex': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 1),
+        },
       ),
-      credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')}),
+      credentials: const CredentialsConfig(
+        entries: {
+          'anthropic': CredentialEntry(apiKey: 'anthropic-key'),
+          'openai': CredentialEntry(apiKey: 'openai-key'),
+        },
+      ),
       gateway: const GatewayConfig(authMode: 'token', token: _gatewayToken),
       security: const SecurityConfig(contentGuardFailOpen: true),
     );
@@ -84,11 +92,13 @@ void main() {
       eventBus: eventBus,
       exitFn: unexpectedExit,
     );
-    final factory = HarnessFactory()
-      ..register('claude', (factoryConfig) {
+    final factory = HarnessFactory();
+    for (final provider in const ['claude', 'codex']) {
+      factory.register(provider, (factoryConfig) {
         configs.add(factoryConfig);
         return FakeAgentHarness(promptStrategy: PromptStrategy.append);
       });
+    }
     harnessWiring = await wireTestHarness(
       config: config,
       dataDir: tempDir.path,
@@ -188,5 +198,74 @@ void main() {
       rawProviderToolName: 'mcp__dartclaw__kg_add',
     );
     expect(verdict.isBlock, isTrue);
+  });
+
+  group('a step worker\'s declared tools narrow its DartClaw tools on every provider', () {
+    late Handler stepRoute;
+
+    setUp(() {
+      final handler = McpProtocolHandler()
+        ..registerTool(_NamedTool('context_research'))
+        ..registerTool(_NamedTool('improvement_signals'))
+        ..registerTool(_NamedTool('feedback_list'));
+      stepRoute = mcpRoute(handler, gatewayToken: _gatewayToken, harnessBearers: harnessWiring!.mcpBearers);
+    });
+
+    Future<Map<String, dynamic>> stepRpc(String bearer, String method, [Map<String, Object?>? params]) async {
+      final response = await stepRoute(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/mcp'),
+          body: jsonEncode({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': ?params}),
+          headers: {'authorization': 'Bearer $bearer', 'content-type': 'application/json'},
+        ),
+      );
+      expect(response.statusCode, 200);
+      return jsonDecode(await response.readAsString()) as Map<String, dynamic>;
+    }
+
+    Future<List<String>> stepListed(String bearer) async {
+      final result = (await stepRpc(bearer, 'tools/list'))['result'] as Map<String, dynamic>;
+      return [for (final tool in result['tools'] as List) (tool as Map<String, dynamic>)['name'] as String]..sort();
+    }
+
+    Future<String> bearerOfStepWorker(String providerId, {List<String>? allowedTools}) async {
+      final lease = await harnessWiring!.executions.acquire(
+        ExecutionRequest(
+          surface: ExecutionSurface.workflow,
+          providerId: providerId,
+          policy: const ExecutionPolicy.host(),
+          sessionId: 'session-step-$providerId-${allowedTools?.length}',
+          allowedTools: allowedTools,
+        ),
+      );
+      addTearDown(() async => lease?.release());
+      return configs.last.harnessConfig.mcpGatewayToken!;
+    }
+
+    for (final provider in const ['claude', 'codex']) {
+      test('a $provider step allowed file_read and improvement_signals is listed improvement_signals only, and its '
+          'feedback_list call is refused without running', () async {
+        final bearer = await bearerOfStepWorker(provider, allowedTools: const ['file_read', 'improvement_signals']);
+
+        expect(await stepListed(bearer), ['improvement_signals']);
+        final call = await stepRpc(bearer, 'tools/call', {'name': 'feedback_list', 'arguments': <String, Object?>{}});
+        expect(call['error'], containsPair('code', -32601));
+        expect(jsonEncode(call), isNot(contains('ran feedback_list')));
+        final allowed = await stepRpc(bearer, 'tools/call', {
+          'name': 'improvement_signals',
+          'arguments': <String, Object?>{},
+        });
+        expect(jsonEncode(allowed['result']), contains('ran improvement_signals'));
+      });
+    }
+
+    test('a step worker with no declared list keeps the full listing', () async {
+      expect(await stepListed(await bearerOfStepWorker('codex')), [
+        'context_research',
+        'feedback_list',
+        'improvement_signals',
+      ]);
+    });
   });
 }

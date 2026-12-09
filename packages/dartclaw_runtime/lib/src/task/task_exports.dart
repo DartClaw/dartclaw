@@ -28,11 +28,21 @@ export 'merge_executor.dart'
         TargetShaMismatch,
         UncleanIndex,
         UntrackedOverlap;
-export 'pr_creator.dart' show PrCreator, PrCreationResult, PrCreated, PrCreationFailed;
+export 'pr_creator.dart'
+    show
+        PrCreator,
+        PrCreationResult,
+        PrCreated,
+        PrCreationFailed,
+        PullRequestStateResult,
+        PullRequestStateRead,
+        PullRequestStateUnavailable;
 export 'remote_push_service.dart'
     show RemotePushService, PushResult, PushSuccess, PushAuthFailure, PushRejected, PushError;
 export 'git_credential_env.dart' show GitCredentialPlan, resolveGitCredentialPlan;
 export 'task_event_recorder.dart' show TaskEventRecorder;
+export 'review_resolvers.dart'
+    show apiReviewResolver, channelReviewResolver, systemReviewResolver, toolReviewResolver, webReviewResolver;
 export 'task_action_service.dart' show TaskActionService, TaskActionResult, TaskActionSuccess, TaskActionRefused;
 export 'task_executor.dart' show TaskExecutor;
 export 'task_executor_limits.dart' show TaskExecutorLimits;

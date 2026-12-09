@@ -49,6 +49,23 @@ void main() {
     }
   });
 
+  test('review feedback, prompt-job run and improvement records outlive what they name: no foreign key', () {
+    for (final table in [
+      'review_feedback',
+      'prompt_job_runs',
+      'improvement_proposals',
+      'improvement_held_patterns',
+      'improvement_signal_reads',
+    ]) {
+      final create = SchemaIdentity.tasks.bootstrapStatements.where(
+        (statement) => statement.startsWith('CREATE TABLE $table '),
+      );
+      expect(create, hasLength(1), reason: table);
+      expect(create.single.toUpperCase(), isNot(contains('REFERENCES')), reason: table);
+      expect(create.single.toUpperCase(), isNot(contains('FOREIGN KEY')), reason: table);
+    }
+  });
+
   test('derived search and vector identities keep principal boundaries explicit', () {
     for (final table in [...SchemaIdentity.search.tables, ...SchemaIdentity.vectors.tables]) {
       expect(table.columns.map((column) => column.name), contains('user_id'), reason: table.name);

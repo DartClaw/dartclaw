@@ -8,9 +8,11 @@ import '../audit/audit_log_reader.dart';
 import '../api/channel_access_service.dart';
 import '../api/guard_editor_service.dart';
 import '../health/health_service.dart';
+import '../improvement/improvement_inbox.dart';
 import '../memory/memory_status_service.dart';
 import '../memory/memory_admin_service.dart';
 import '../memory/memory_prune_service.dart';
+import '../observability/run_metrics_query.dart';
 import '../provider_status_service.dart';
 import '../runtime_config.dart';
 import '../scheduling/pending_schedule_change.dart';
@@ -18,16 +20,25 @@ import '../scheduling/schedule_service.dart';
 import 'page_registry.dart';
 import 'settings/settings_surface.dart';
 import 'pages/health_page.dart';
+import 'pages/improvements_page.dart';
 import 'pages/knowledge_hub_page.dart';
 import 'pages/kg_timeline_page.dart';
 import 'pages/memory_page.dart';
 import 'pages/projects_page.dart';
+import 'pages/run_metrics_page.dart';
+import 'pages/runs_page.dart';
 import 'pages/scheduling_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/tasks_page.dart';
 import 'pages/workflows_page.dart';
 
 /// Registers the built-in system [DashboardPage]s with [registry].
+///
+/// [hasTaskService] registers the task pages (New Task dialog, task detail, the `/tasks` redirect) whatever
+/// [showTasks] says; [showTasks] keys the runs page's New task action, and with [showWorkflows] decides whether the
+/// runs page is registered. Runs registers before Workflows, which sets their order in the Work group; Improvements
+/// follows them wherever [improvementInbox] exists beside the workflow service. [runMetrics] adds the runs page's
+/// Metrics tab wherever the runs page is registered.
 void registerSystemDashboardPages(
   PageRegistry registry, {
   HealthService? healthService,
@@ -59,8 +70,12 @@ void registerSystemDashboardPages(
   bool showMemory = true,
   bool showScheduling = true,
   bool showTasks = true,
+  bool hasTaskService = false,
   bool showWorkflows = false,
   ProjectService? projectService,
+  PromptJobRunRepository? promptJobRuns,
+  RunMetricsQuery? runMetrics,
+  ImprovementInbox? improvementInbox,
 }) {
   if (showHealth) {
     registry.register(
@@ -132,13 +147,18 @@ void registerSystemDashboardPages(
       ),
     );
   }
-  if (showTasks) {
+  if (hasTaskService) {
     registry.register(TasksPage());
   }
   if (projectService != null) {
     registry.register(ProjectsPage());
   }
+  if (showTasks || showWorkflows) {
+    registry.register(RunsPage(promptJobRuns: promptJobRuns, showTasks: showTasks, metricsTab: runMetrics != null));
+    if (runMetrics != null) registry.register(RunMetricsPage(query: runMetrics, showTasks: showTasks));
+  }
   if (showWorkflows) {
     registry.register(WorkflowsPage());
+    if (improvementInbox != null) registry.register(ImprovementsPage(improvementInbox));
   }
 }

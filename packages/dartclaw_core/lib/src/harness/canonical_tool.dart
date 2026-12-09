@@ -57,6 +57,9 @@ enum CanonicalTool {
   /// Listing of the tasks awaiting review.
   reviewList('review_list'),
 
+  /// Listing of the review feedback record.
+  feedbackList('feedback_list'),
+
   /// Bind a channel thread to a task's session.
   taskBind('task_bind'),
 
@@ -92,6 +95,9 @@ enum CanonicalTool {
 
   /// Write or merge a wiki page.
   wikiWrite('wiki_write'),
+
+  /// The improvement workflow's read of one project's trusted signals.
+  improvementSignals('improvement_signals'),
 
   /// MCP tool calls routed through an MCP server.
   mcpCall('mcp_call');

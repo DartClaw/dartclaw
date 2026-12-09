@@ -2,7 +2,7 @@
 
 How messages from WhatsApp, Signal, Google Chat and Slack are normalized, access-gated, routed to agent turns and answered through channel adapters, including thread binding, task and workflow-run notifications, run approvals from chat, and the governance around shared channels. Session keys and scoping belong to [session-state-architecture.md](session-state-architecture.md), turn execution to [control-protocol.md](control-protocol.md), guards, audit and emergency enforcement to [security-architecture.md](security-architecture.md), the task lifecycle to [task-execution-architecture.md](task-execution-architecture.md), and config keys to [configuration-architecture.md](configuration-architecture.md).
 
-**Current through**: 0.28.2
+**Current through**: 0.29.0
 
 ---
 
@@ -120,16 +120,18 @@ No host grammar turns chat text into tasks or reviews. The surfaces are:
 | Surface | Channels | Notes |
 |---------|----------|-------|
 | `/new <description>` slash command | Google Chat | creates and auto-starts a task (`trigger: slash_command`), no admin check beyond the access gate |
-| `task_create` MCP tool | any channel turn | the model decides; the turn's `TurnProvenance` is recorded as the task origin |
+| `task_create` MCP tool | any channel turn | the model decides; the calling turn's `TurnProvenance` is recorded as the task's run origin (§4.4) |
 | `task_review` MCP tool (`accept`, `reject`, `push_back`) | any channel turn | model-invoked; a chat caller must be an admin sender and is audited, a delegated turn is refused |
 | Accept / Reject card buttons | Google Chat (`task_accept`, `task_reject` in `CARD_CLICKED`) | `ChannelReviewHandler` wrapped by `adminGatedReviewHandler`, audited as guard `TaskReviewGate` (`task/channel_review_gate.dart`) |
 | `task_bind`, `task_unbind` tools; `/bind`, `/unbind` | threaded channels | admin-gated twins (§5.4) |
 
 The review-ready notification tells the reader to open the web UI "or tell me here to accept or reject it"; the latter reaches the agent as an ordinary turn.
 
-### 4.4 TaskOrigin
+### 4.4 Run origin
 
-`TaskOrigin` (`task_origin.dart`: required `channelType`, `sessionKey`, `recipientId`; optional `contactId`, `sourceMessageId`, `senderDisplayName`, `senderId`, `senderAvatarUrl`) is stored under `task.configJson['origin']` when a task is created from a channel (`/new` or `task_create`). It tells notification subscribers where to post and lets a task's later turns carry the requester's identity (`TurnProvenance` via `task/delegated_turn_provenance.dart`). Budget and loop-detection notices find their channel through the same origin, falling back to the session key (`SessionKey.channelRoute`) and posting into the thread when the key names one.
+Every task records one **run origin** (`RunOrigin`, `dartclaw_core/lib/src/task/run_origin.dart`, the type workflow runs record too) under `task.configJson['origin']`, set by the host when the task is created and never by a client: `TaskService.create(origin:)` drops an `origin` key a caller puts in `configJson`. `Task.origin` is its one reader. A chat start (`/new`, or `task_create` from a channel turn) records the channel surface with channel type, recipient, thread, session key and sender. The web form records `web`, `POST /api/tasks` `api` (or `cli` on the CLI's `surface` marker), a scheduled task `cron`, `task_create` from a web-chat turn `web` with its session key, and `task_create` with no calling turn `mcp`. A record from before 0.29 reads as `unknown`, and a 0.28.1 chat origin (no `surface` key) is read in place as its channel.
+
+Only a **chat origin** (`RunOrigin.chat`: channel type, recipient and session key all set) is acted on: it tells notification subscribers where to post and lets a task's later turns carry the requester's identity (`TurnProvenance` via `task/delegated_turn_provenance.dart`). Budget and loop-detection notices find their channel through the same origin, falling back to the session key (`SessionKey.channelRoute`) and posting into the thread when the key names one. Any other origin is treated as no origin.
 
 ---
 
@@ -186,7 +188,7 @@ Besides the notification subscribers, three explicit writers create or remove bi
 
 `TaskNotificationSubscriber` and `WorkflowRunNotificationSubscriber` (`dartclaw_runtime/lib/src/task/`) build a `ChannelNotification` and deliver it through `ChannelNotificationDelivery`, which imports no channel package and branches on no `ChannelType`. It offers a plain send, a new-thread send and an existing-thread send. A new-thread send that returns no thread identity falls back to one plain send and one warning per subject (task or run). A failed send into an existing thread is dropped with one warning per subject, never repeated as plain text. A delivery never throws into its caller. Every post that lands is logged at INFO with the event-to-post delay.
 
-**Task notifications.** A task with a `TaskOrigin` posts on `queued -> running`, `running -> review`, `review -> accepted`, `review -> rejected` and `running -> failed`. A channel with the capability renders natively even with the binding flag off (Google Chat keeps its cards). With the flag on, the first notification opens the `task-<id>` thread and writes the task binding; later ones post into the bound thread. A channel without the capability gets plain `sendMessage`.
+**Task notifications.** A task with a chat origin (§4.4) posts on `queued -> running`, `running -> review`, `review -> accepted`, `review -> rejected` and `running -> failed`. A channel with the capability renders natively even with the binding flag off (Google Chat keeps its cards). With the flag on, the first notification opens the `task-<id>` thread and writes the task binding; later ones post into the bound thread. A channel without the capability gets plain `sendMessage`.
 
 **Run notifications.** `WorkflowRunNotificationSubscriber` listens to `WorkflowLifecycleEvent`s:
 

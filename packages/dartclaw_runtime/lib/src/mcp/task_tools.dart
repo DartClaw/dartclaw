@@ -4,8 +4,10 @@ import 'package:uuid/uuid.dart';
 
 import '../governance/refusal_audit.dart';
 import '../task/channel_review_gate.dart';
+import '../task/review_resolvers.dart';
 import '../task/task_review_service.dart';
 import '../task/task_service.dart';
+import 'mcp_caller_origin.dart';
 import 'mcp_server.dart' show ContextualMcpTool, McpCallerContext;
 import 'tool_schema.dart';
 
@@ -24,8 +26,8 @@ const _taskListingMaxLimit = 200;
 
 /// MCP tool that creates a task through the existing task service.
 ///
-/// A task created during a chat-channel turn records that turn's origin, so the work it later runs carries the
-/// requester's identity (`delegatedTurnProvenance`) rather than none.
+/// A task records the calling turn's origin ([mcpCallerOrigin]): one created during a chat-channel turn runs its
+/// work with the requester's identity (`delegatedTurnProvenance`) rather than none.
 class TaskCreateTool extends ContextualMcpTool {
   new({required TaskService tasks}) : _tasks = tasks;
 
@@ -62,10 +64,9 @@ class TaskCreateTool extends ContextualMcpTool {
     final invalid = validateToolArguments(inputSchema, args);
     if (invalid != null) return invalid;
 
-    final channelType = turn?.channelType;
-    final recipientId = turn?.recipientId;
-    final sessionKey = turn?.sessionKey;
-    if (channelType != null && (recipientId == null || sessionKey == null)) {
+    final origin = mcpCallerOrigin(turn);
+    final channelType = origin.channelType;
+    if (channelType != null && origin.chat == null) {
       return toolError('invalid_request', 'The calling $channelType turn carries no recipient or session to record');
     }
 
@@ -78,16 +79,7 @@ class TaskCreateTool extends ContextualMcpTool {
       projectId: args['project_id'] as String?,
       createdBy: taskToolPrincipal,
       trigger: _taskToolTrigger,
-      configJson: channelType == null
-          ? const {}
-          : {
-              'origin': TaskOrigin(
-                channelType: channelType,
-                sessionKey: sessionKey!,
-                recipientId: recipientId!,
-                senderId: turn!.senderId,
-              ).toJson(),
-            },
+      origin: origin,
     );
     return toolJson({'task_id': task.id, 'title': task.title, 'status': task.status.name});
   }
@@ -139,9 +131,9 @@ class TaskReviewTool extends ContextualMcpTool {
 
   @override
   Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) =>
-      _review(args, context.turn);
+      _review(args, context.turn, authorityId: context.authorityId);
 
-  Future<ToolResult> _review(Map<String, dynamic> args, TurnProvenance? turn) async {
+  Future<ToolResult> _review(Map<String, dynamic> args, TurnProvenance? turn, {required String authorityId}) async {
     final invalid = validateToolArguments(inputSchema, args);
     if (invalid != null) return invalid;
 
@@ -177,7 +169,13 @@ class TaskReviewTool extends ContextualMcpTool {
     );
     if (refusal != null) return refusal;
 
-    final result = await _reviews.review(taskId, action, comment: feedback, trigger: _taskToolTrigger);
+    final result = await _reviews.review(
+      taskId,
+      action,
+      comment: feedback,
+      trigger: _taskToolTrigger,
+      resolver: toolReviewResolver(turn: turn, authorityId: authorityId),
+    );
     return switch (result) {
       // push_back's feedback delivery is a best-effort callback the review
       // service does not report on, so the response claims only the transition.

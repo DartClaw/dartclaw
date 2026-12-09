@@ -149,6 +149,8 @@ Compound expressions split on `||` into OR groups and on `&&` inside each group.
 | `task_review` | Accepting, rejecting or pushing back a task in review |
 | `task_list` | Listing tasks |
 | `review_list` | Listing the tasks awaiting review |
+| `feedback_list` | Listing review feedback rows |
+| `improvement_signals` | Reading the calling run's project's owner feedback and recorded failures, for improvement proposals |
 | `task_bind` | Binding a named channel thread to a task session |
 | `task_unbind` | Removing a task's thread bindings |
 | `mcp_call` | Other tools routed through an MCP server |
@@ -159,14 +161,14 @@ For Claude, a nonempty allowlist also admits the exact native `Skill` and `ToolS
 trusted skill and discover a tool schema. Ordinary tool callbacks remain subject to the declared allowlist. An empty
 allowlist admits neither helper.
 
-Provider enforcement differs: Claude maps categories to permission patterns; Codex treats the allowlist as advisory plus sandbox/approval policy. A non-read-only Codex step that declares `allowedTools` emits a workflow-load warning because Codex CLI has no native per-tool allowlist.
+Provider enforcement differs: Claude maps categories to permission patterns; for its native tools Codex relies on its sandbox/approval policy, since Codex CLI has no native per-tool allowlist, and a non-read-only Codex step that declares `allowedTools` emits a workflow-load warning. DartClaw's own MCP tools are enforced at `/mcp` on every provider: a host worker leased with a declared `allowedTools` (a step's, or a task's own tool policy) is neither listed nor allowed to run a DartClaw tool whose category is not in the list (an unmapped tool counts as `mcp_call`).
 
 Claude has no safe permission rule for every MCP server. `mcp_call` therefore preserves server-scoped MCP rules already
 declared in `providers.claude.permissions.allow` or its structured `settings` block, such as `mcp__github` or
 `mcp__github__*`; it never broadens the policy to the rejected `mcp__*` rule. User, project, and managed Claude settings
 still participate according to Claude's settings precedence.
 
-DartClaw's own fetch, configured search, memory, and task MCP tools are recognized by exact server/tool identity and evaluate as `web_fetch`, `web_search`, `memory_apply`, `memory_observe`, `memory_search`, `memory_read`, `task_create`, `task_review`, `task_list`, `review_list`, `task_bind`, or `task_unbind`. A step allowlist containing only `mcp_call` therefore does not admit them; list the required semantic categories explicitly.
+DartClaw's own fetch, configured search, memory, and task MCP tools are recognized by exact server/tool identity and evaluate as `web_fetch`, `web_search`, `memory_apply`, `memory_observe`, `memory_search`, `memory_read`, `task_create`, `task_review`, `task_list`, `review_list`, `feedback_list`, `improvement_signals`, `task_bind`, or `task_unbind`. A step allowlist containing only `mcp_call` therefore does not admit them; list the required semantic categories explicitly.
 
 One Claude-specific gotcha: under the non-interactive permission mode workflow steps run with, Claude's `Edit` and `NotebookEdit` tools are hard-denied unless the step grants `file_edit` — `file_write` alone permits creating files but not in-place edits of existing ones.
 
@@ -373,6 +375,7 @@ Use these by name in `schema:` or as string shorthand under `outputs:`. Defined 
 | `gating_findings_count` | Scalar integer `>= 0` | Count of findings at or above gating severity |
 | `findings_count` | Scalar integer `>= 0` | Total issue count |
 | `review_report_path` | Path string | Review report artifact path: the step's own path when it exists inside the workspace, otherwise captured from the step's artifacts directory |
+| `improvement_proposals` | `{proposals[]}`, each `{pattern, problem, fix, target: {kind, value}, cited_run_ids[], content?}`; `kind` is `project_file` or `andthen_skill`, and `content` (the full new file) is required for `project_file` | Host-consumed: binds its step read-only to the workflow project, and the completed run hands it to the [improvement intake](workflows.md#improvement-proposals). A preset rather than an inline schema because the host parses it, like `verdict` |
 
 Framework-specific output shapes are not engine presets. Built-in workflows declare them inline with generic fields such as `schema: narrative_text`, `description: ...`, `format: path`, and `pathPattern: ...`; determinable `format` and filesystem resolver values are inferred.
 

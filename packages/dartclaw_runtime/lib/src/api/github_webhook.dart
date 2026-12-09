@@ -3,8 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
-import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowDefinitionSource, WorkflowRun, WorkflowRunOrigin, WorkflowService;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowDefinitionSource, WorkflowRun, WorkflowService;
 import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart';
 
@@ -160,7 +159,7 @@ class GitHubWebhookHandler {
         definition,
         variables,
         projectId: projectId,
-        origin: const WorkflowRunOrigin(surface: 'github'),
+        origin: const RunOrigin(surface: 'github', starter: 'github'),
       );
     } catch (_) {
       if (reservation != null && reservation != WebhookDeliveryReservation.duplicate) {

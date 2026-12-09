@@ -29,9 +29,9 @@ if [ -n "${DARTCLAW_PLAIN_DATA_DIR:-}" ]; then
   fi
   trap profile_postgres_stop EXIT
 else
-  # The data dir is the server's cwd, and the runtime names its implicit local
-  # project after it — so the unique part goes on the parent and the dir itself
-  # keeps a readable fixed name.
+  # The data dir is the server's cwd, so the runtime falls back to its workspace
+  # and lists no implicit local project. The unique part goes on the parent so
+  # the dir itself keeps a readable fixed name.
   DATA_PARENT="$(mktemp -d "${TMPDIR:-/tmp}/dartclaw-plain-XXXXXX")"
   trap 'profile_postgres_stop; rm -rf "${DATA_PARENT}"' EXIT
   DATA_DIR="${DATA_PARENT}/dartclaw-plain"

@@ -66,16 +66,20 @@ String sessionInfoTemplate({
     'tokenMetricCardsHtml': [
       metricCardTemplate(
         color: 'info',
-        value: inputTokens != null ? _formatNumber(inputTokens) : null,
+        value: inputTokens != null ? formatCompactCount(inputTokens) : null,
         label: inputLabel,
         labelTooltip: inputTooltip,
       ),
       metricCardTemplate(
         color: 'info',
-        value: outputTokens != null ? _formatNumber(outputTokens) : null,
+        value: outputTokens != null ? formatCompactCount(outputTokens) : null,
         label: 'Output',
       ),
-      metricCardTemplate(color: 'accent', value: totalTokens > 0 ? _formatNumber(totalTokens) : null, label: 'Total'),
+      metricCardTemplate(
+        color: 'accent',
+        value: totalTokens > 0 ? formatCompactCount(totalTokens) : null,
+        label: 'Total',
+      ),
     ].join('\n'),
     'provider': normalizedProvider,
     'providerLabel': ProviderIdentity.displayName(normalizedProvider),
@@ -84,9 +88,9 @@ String sessionInfoTemplate({
     'estimatedCostDisplay': estimatedCostDisplay,
     'cachedInputTokens': cachedInputTokens,
     'hasCachedTokens': hasCachedTokens,
-    'cachedTokensDisplay': hasCachedTokens ? _formatNumber(cachedInputTokens!) : null,
+    'cachedTokensDisplay': hasCachedTokens ? formatCompactCount(cachedInputTokens!) : null,
     'hasEffectiveTokens': hasEffectiveTokens,
-    'effectiveTokensDisplay': hasEffectiveTokens ? _formatNumber(effectiveTokens!) : null,
+    'effectiveTokensDisplay': hasEffectiveTokens ? formatCompactCount(effectiveTokens!) : null,
     'effectiveTokensTooltip':
         'Billing-weighted token count. Fresh input counts at 1x, cache writes at 1.25x, cache reads at 0.1x.',
     'costUnavailableTooltip':
@@ -154,9 +158,3 @@ Map<String, dynamic> sessionTurnStatusMountView(Map<String, dynamic>? status, {r
 }
 
 bool isActiveTurnStatusState(String state) => const {'running', 'waiting', 'stuck', 'cancelling'}.contains(state);
-
-String _formatNumber(int n) {
-  if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
-  if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
-  return n.toString();
-}

@@ -171,6 +171,19 @@ void main() {
       );
     });
 
+    test('a search credential held only in the named store is a valid reference', () async {
+      writeConfig('search:\n  providers:\n    brave:\n      enabled: true\n      credential: brave-search\n');
+      NamedCredentialStore.open(
+        credentialsDir: p.join(dataDir, 'credentials'),
+        environment: environment,
+      ).write('brave-search', const CredentialEntry(apiKey: 'STORED-BRAVE-KEY'));
+
+      final report = await diagnose();
+
+      expect(report.rows.where((r) => r.id == 'config.valid').map((r) => r.summary), ['Config values are valid.']);
+      expect(row(report, 'secrets.unresolvable').status, DiagnosticStatus.pass);
+    });
+
     test('S05 configured binaries retain versions and missing binaries skip credentials', () async {
       writeConfig();
       config.writeAsStringSync('  codex:\n    executable: missing-codex\n', mode: FileMode.append);

@@ -9,19 +9,26 @@ import 'package:path/path.dart' as p;
 import 'project_wiring.dart';
 import 'storage_wiring.dart';
 
-/// Builds the auto-accept callback used by [TaskExecutor].
+/// Builds the auto-accept callback used by [TaskExecutor]: it accepts through [reviewTask] as
+/// [systemReviewResolver].
 ///
 /// Review holds remain in review; failures are reported as errors.
 Future<void> Function(String taskId)? buildAutoAcceptCallback({
   required String completionAction,
-  required Future<ReviewResult> Function(String taskId) reviewTask,
+  required Future<ReviewResult> Function(
+    String taskId,
+    String action, {
+    required String trigger,
+    required ReviewResolver resolver,
+  })
+  reviewTask,
 }) {
   if (completionAction != 'accept') {
     return null;
   }
 
   return (taskId) async {
-    final result = await reviewTask(taskId);
+    final result = await reviewTask(taskId, 'accept', trigger: 'auto_accept', resolver: systemReviewResolver);
     switch (result) {
       case ReviewSuccess():
         return;
@@ -173,7 +180,7 @@ class TaskWiring {
     _prCreator = PrCreator(credentials: config.credentials);
 
     _taskReviewService = _buildTaskReviewService();
-    _reviewHandler = _taskReviewService.channelReviewHandler(trigger: 'channel');
+    _reviewHandler = _taskReviewService.channelReviewHandler(adminSenders: config.governance.adminSenders);
   }
 
   Future<void> _materializeWorkflowSkillsForWorktree(String worktreePath) async {
@@ -242,7 +249,8 @@ class TaskWiring {
       ),
       onAutoAccept: buildAutoAcceptCallback(
         completionAction: config.tasks.completionAction,
-        reviewTask: (taskId) => _taskReviewService.review(taskId, 'accept', trigger: 'auto_accept'),
+        reviewTask: (taskId, action, {required trigger, required resolver}) =>
+            _taskReviewService.review(taskId, action, trigger: trigger, resolver: resolver),
       ),
       workspaceRoot: config.workspaceDir,
       currentDirectory: _runtimeCwd,
@@ -261,7 +269,7 @@ class TaskWiring {
   /// before MCP registration reads [taskReviewService].
   void setPushBackFeedbackDelivery(PushBackFeedbackDelivery? delivery) {
     _taskReviewService = _buildTaskReviewService(pushBackFeedbackDelivery: delivery);
-    _reviewHandler = _taskReviewService.channelReviewHandler(trigger: 'channel');
+    _reviewHandler = _taskReviewService.channelReviewHandler(adminSenders: config.governance.adminSenders);
     _log.fine('TaskReviewService updated with push-back feedback delivery');
   }
 

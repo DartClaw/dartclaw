@@ -4,7 +4,7 @@ DartClaw workflows are multi-step agent pipelines defined in YAML. Each step run
 
 Every workflow step runs as an `AgentExecution`, DartClaw's shared runtime record for provider, model, session, workspace, and token-budget state. The task and workflow surfaces look the same to operators.
 
-This guide walks through a progressive refinement process – from a single rough step to a production-ready pipeline. The built-in workflows (`implement-story`, `implement-prd`, and `code-review`) are worked examples of the fully matured end state.
+This guide walks through a progressive refinement process – from a single rough step to a production-ready pipeline. The built-in workflows (`implement-story`, `implement-prd`, `code-review`, and `propose-improvements`) are worked examples of the fully matured end state.
 
 ## Schema-Aware Editing
 
@@ -115,8 +115,8 @@ The executor resolves project binding in this order:
 
 In practice:
 
-- Project-discovery and project-mutating steps inherit the workflow project automatically.
-- Review, planning, and other project-agnostic steps stay unbound unless the workflow declares a project at the top level.
+- Project-discovery and project-mutating steps inherit the workflow project automatically: an agent step with no `allowedTools`, a step whose `allowedTools` include `file_write` or `file_edit`, a map step, and a step declaring a `format: path` output.
+- A read-only step (`allowedTools` with neither write tool) stays unbound, even when the workflow declares a project, unless it declares a `format: path` output or an `improvement_proposals` output. A bound read-only step reads the checkout, and a change it makes there fails the step as a read-only violation.
 - Per-step `project:` is rejected at parse time; workflow-level `project:` is the only declaration. The same applies to per-step `review:`, which was removed – model human checkpoints with dedicated review or `approval` steps and gate expressions instead.
 
 ### Step 4: Add Structure
@@ -940,8 +940,8 @@ A run started anywhere else (the web form, the API, the CLI, a schedule) posts t
 The awaiting-approval post of a run on Google Chat or Slack carries **Approve** and **Reject** buttons. Approve resumes
 the run; Reject cancels it, with no feedback (use the run page or API to cancel with feedback). A gate that names a `revise` step (see [Request changes](#request-changes)) adds a third button, **Request changes**: on Slack it opens a modal and on Google Chat a dialog with a feedback field, and only an admin sender gets the form. Only a sender listed
 under `governance.admin_senders` can resolve an approval; anyone else is told so (as an ephemeral reply on Slack, in the click response on Google Chat) and the buttons stay. An
-empty `admin_senders` list makes every sender an admin, which in a group channel means every member can approve or
-reject runs, so list the approvers before you rely on buttons in a shared space. See
+empty `admin_senders` list lets every sender resolve an approval (recorded as `channel`, not `admin`), which in a group
+channel means every member can approve or reject runs, so list the approvers before you rely on buttons in a shared space. See
 [Governance](governance.md#admin-senders). Each button works once: after a resolution, from any surface, the post is
 edited to say who resolved it and when ("Approved by Ana at 14:05 UTC"), and a run that ends with the approval
 unresolved (an approval timeout) edits it to "No longer pending". WhatsApp and Signal posts have no buttons.
@@ -955,11 +955,22 @@ Every resolution from a button, a tool or the web is written to the audit log (g
 
 ### Request changes
 
-Where a gate names a `revise` step, a reviewer who finds the plan weak can ask for changes instead of rejecting the run: the run goes back to that step with the feedback, runs the steps after it, and pauses at the same gate again, up to the gate's `maxRevisions` (default 3). Every step completed before the `revise` step is kept. The run page shows a feedback field beside Approve and Reject; Slack opens a modal and Google Chat a dialog from the post's **Request changes** button; WhatsApp and Signal use the `workflow_request_changes` tool; `POST /api/workflows/runs/<id>/request-changes` takes `{"feedback": "..."}`. At the limit the post and the page say so and offer only Approve and Reject. To review the built-in plan before any story starts, run `implement-prd` with `PLAN_REVIEW=true` (see [`approval` Steps](workflows-reference.md#approval-steps) for the YAML).
+Where a gate names a `revise` step, a reviewer who finds the plan weak can ask for changes instead of rejecting the run: the run goes back to that step with the feedback, runs the steps after it, and pauses at the same gate again, up to the gate's `maxRevisions` (default 3). Every step completed before the `revise` step is kept. The run page shows one feedback field beside Approve and Reject: Request changes requires it, and Reject records it as the optional reason; Slack opens a modal and Google Chat a dialog from the post's **Request changes** button; WhatsApp and Signal use the `workflow_request_changes` tool; `POST /api/workflows/runs/<id>/request-changes` takes `{"feedback": "..."}`. At the limit the post and the page say so and offer only Approve and Reject. To review the built-in plan before any story starts, run `implement-prd` with `PLAN_REVIEW=true` (see [`approval` Steps](workflows-reference.md#approval-steps) for the YAML).
+
+Every round of a gate is kept. Each approve, reject and request for changes is stored as one
+[review feedback](tasks.md#review-feedback) row with who resolved it, the run, the step, the gate's revision round and
+the trimmed feedback, whether it came from the run page, the API, the CLI, a chat button or an agent tool. A
+resolution from the run page, the HTTP API or the connected CLI records resolver `admin` with surface `web`. A Slack or
+Google Chat button records its channel and sender, as `admin` when a non-empty `governance.admin_senders` lists the
+sender and as `channel` otherwise. `workflow_resume`, `workflow_cancel` and `workflow_request_changes` record an
+`agent` row with the chat turn's channel and sender, and a `workflow.approvals` policy approval (`auto`) records
+`system`. An approval timeout and a standalone (`--standalone`) run keep none. `<step>.approval.feedback` holds only the
+latest round, so read every round with `dartclaw feedback list --run <id>`. The row is written with the gate's update:
+if it cannot be written, the resolution does not take effect and the gate stays pending with its timeout.
 
 ### Web launch forms
 
-The web UI's `/workflows` page renders a launch form for each loaded definition. Forms collect the workflow's declared variables (text inputs for free-form fields, project pickers for variables that resolve to a known project) and submit via HTMX.
+The web UI's **Workflows** page (`/workflows`, in the rail's **Work** group) lists the loaded definitions and renders a launch form for each; runs themselves are listed on the runs list (`/runs`). Forms collect the workflow's declared variables (text inputs for free-form fields, project pickers for variables that resolve to a known project) and submit via HTMX.
 
 Two server endpoints back the form:
 
@@ -1072,9 +1083,65 @@ Role usage:
 - `@reviewer`: `review-code`, `re-review`
 - `@executor`: `remediate`
 
+### `propose-improvements` – Improvement Proposals
+
+A propose-only workflow that turns a project's recurring review corrections and failures into one reviewable change per pattern. It is a serve workflow: it needs the hosted PostgreSQL store, so `--standalone` refuses it. See [Improvement Proposals](#improvement-proposals).
+
+Notable patterns:
+- **Propose-only by construction**: its one agent step, `propose`, runs `dartclaw-propose-improvements` with `allowedTools: [file_read, improvement_signals]` and `gitStrategy.publish.enabled: false`. The host, not the step, writes every branch, pull request and draft.
+- **Read-only project binding**: the `improvement_proposals` output binds the step read-only to `PROJECT`'s checkout (`worktree: inline`), so the model reads the files it proposes to rewrite.
+
+Role usage:
+- `@planner`: `propose`
+
+### Improvement Proposals
+
+The improvement workflow reads two kinds of signal for one project. The first is
+[review feedback](tasks.md#review-feedback) of resolver kind `admin`: reviews and gate rounds from the web UI, the CLI,
+the HTTP API, and channel senders listed in a non-empty `governance.admin_senders`. The second is host-recorded
+failures (failed runs and steps, task errors, task retries), each by its kind, run, step and time, never its
+error text. It never reads chat feedback from other senders or an `agent` row, so what an agent wrote through its own tools
+never feeds a proposal. A pattern becomes a proposal only when at least 3 distinct runs cite it, and each proposal
+becomes one of three outcomes: a pull request, an issue draft or a patch draft. You resolve them in the improvement
+inbox ([Resolving improvement proposals](#resolving-improvement-proposals)). To see whether a merged change helped,
+compare interventions and tokens before and after the merge with `dartclaw metrics` over two ranges:
+
+```bash
+dartclaw metrics --project acme --since 2026-10-01T00:00:00Z --until 2026-11-01T00:00:00Z
+dartclaw metrics --project acme --since 2026-11-01T00:00:00Z
+```
+
+Start one run per project by hand, optionally over a time range; nothing in DartClaw starts it for you:
+
+```bash
+dartclaw workflow run propose-improvements --var PROJECT=acme
+dartclaw workflow run propose-improvements --var PROJECT=acme --var SINCE=2026-11-01T00:00:00Z --var UNTIL=2026-11-20T00:00:00Z
+```
+
+The web launch form, `POST /api/workflows/run` and the `workflow_run` MCP tool start it the same way.
+
+- **Inputs**: `PROJECT` (required), and `SINCE` / `UNTIL` (optional ISO-8601). With no `SINCE`, the window starts after the project's last completed improvement run (its watermark); with no `UNTIL`, it ends now.
+- **Signals**: the step reads them only through the `improvement_signals` tool: `admin` review feedback and host-recorded failures (failed runs and steps, task errors, task retries) for the project. It is never granted `feedback_list`, and a step's `allowedTools` bound DartClaw's own MCP tools on every provider.
+- **Evidence bar**: the host decides, not the model. A proposal stands only on at least 3 distinct runs, all among the signals the run was supplied. A pattern with fewer is held back and gains runs across later runs; an open proposal for the same pattern and target blocks a duplicate; a rejected pattern needs 3 runs newer than the rejection.
+- **Targets**: a project file is `workflows/<name>.yaml` (directly in `workflows/`) or a file under `.claude/skills/<skill>/` or `.agents/skills/<skill>/` other than a `dartclaw-*` skill; any other path is refused as `path_not_allowed` before the intake. An AndThen skill is `andthen:<name>`. Only config-declared projects load their `workflows/*.yaml`, and only at startup, so a merged workflow change takes effect after a restart.
+
+When the run completes, each accepted proposal is published once:
+
+| Target | Outcome |
+| --- | --- |
+| Project file, `github-pr` project with a usable `github-token` | One pull request from branch `dartclaw/improve/<proposal id>` into the default branch, with one commit changing only the target file. Its body states the problem, the fix and each cited run, linked to `/workflows/<id>` or `/tasks/<id>` (under `server.baseUrl` when set). |
+| AndThen skill | An issue draft: title line, problem, fix, skill and cited runs. Nothing leaves the machine; file it yourself. |
+| Project file the host cannot publish | A patch draft: title line, problem, fix, cited runs, the reason, and a unified diff that `git apply` applies to the base ref. |
+
+A patch draft's reason is `held_path` (the target is an execution-surface path such as `.claude/`, held before pushing), `no_pr_strategy` (no project record, a strategy other than `github-pr`, no github.com remote, or the zero-server lane), `credential_unusable` (the project's GitHub credential is missing or incompatible) or `publish_failed` (the push or the pull request failed). No proposal fails the run, the project checkout keeps its HEAD, branch and working tree, and no `dartclaw/improve/*` branch is left in it.
+
+The run report is stored with the run under `contextJson._improvement`, read through `GET /api/workflows/runs/<id>` or `dartclaw workflow status <id> --json`. It lists `raised` proposals (target, cited runs, and the PR URL or draft kind and reason, or `published: null` with the error in `detail` when publishing failed, which does not fail the run), `held_back` patterns with their run count, `duplicates` naming the open proposal and the new citing runs, and `refused` patterns with their reason (`path_not_allowed`, `invalid`, `not_supplied`, `not_distinct`, `no_signals_supplied`). A completion resumed after a crash publishes only what is still unpublished and sets `repeated`. A failed run stores no proposal and moves no watermark.
+
+A second start on a project whose improvement run is still `pending`, `running`, `paused` or `awaitingApproval` is refused, naming that run: HTTP 409 `WORKFLOW_PRECONDITION_FAILED`, an inline form error, `precondition_failed` from `workflow_run`, and a non-zero CLI exit. A bad window, a runtime with no PostgreSQL store, or a remote-backed project that cannot be fetched (a GitHub remote whose credential is missing or unusable, for example; as for any workflow start on that project) is refused the same way, with its reason as the message, before a run exists.
+
 ### Choosing Defaults
 
-The three shipped built-ins all use the same four workflow roles:
+The four shipped built-ins draw on these four workflow roles (`propose-improvements` uses `@planner` only):
 
 | Role | Typical work |
 | --- | --- |
@@ -1097,13 +1164,14 @@ correctness for speed, which is a test-fixture trade rather than a production on
 
 ### Built-In Skill Library
 
-DartClaw ships four DC-native skills and resolves all other workflow steps through canonical AndThen references:
+DartClaw ships five DC-native skills and resolves all other workflow steps through canonical AndThen references:
 
 **DC-native (shipped with DartClaw)**:
 - `dartclaw-discover-andthen-spec` – existing FIS path guard for `implement-story`
 - `dartclaw-discover-andthen-plan` – AndThen PRD/plan/story-spec discovery for `implement-prd`
 - `dartclaw-validate-workflow` – workflow YAML validation helper
 - `dartclaw-merge-resolve` – agent-assisted workflow promotion conflict resolution
+- `dartclaw-propose-improvements` – recurring-pattern proposals for `propose-improvements`
 
 **AndThen provider skills**:
 
@@ -1114,6 +1182,28 @@ DartClaw ships four DC-native skills and resolves all other workflow steps throu
 - `andthen:triage` – failure investigation
 
 Install AndThen for the provider you run – the built-in workflows reference only core `andthen` plugin skills. DartClaw uses the exact authored name when visible, with a `<plugin>-<name>` fallback for legacy Codex skill installations. User-scope plugins are supported on host execution; see [AndThen Skills](andthen-skills.md#user-scope-plugins) for settings inheritance and isolation.
+
+### Resolving improvement proposals
+
+The improvement workflow's proposals wait in **Improvements** (`/improvements`, the last entry of the Work group) on a
+server whose task store is PostgreSQL. Each one closes one of three ways:
+
+- **Pull request**: merge it on GitHub to approve the proposal, or close it without merging to reject it. The inbox reads
+  each open PR's state from GitHub whenever either tab opens, with the project's `github-token`; there is no approve
+  button in DartClaw. A PR GitHub no longer finds reads "PR not found", and **Dismiss** clears it as rejected.
+- **Issue draft** (a change to an AndThen skill): open **View draft**, copy it, file it in the AndThen repository
+  yourself, then press **Mark as filed**, optionally with the issue URL. DartClaw holds no AndThen credential and files
+  nothing.
+- **Patch draft** (a project with no GitHub PR strategy): apply the diff under **View patch** yourself, then press
+  **Mark as applied**.
+
+A proposal its run is still publishing reads "Publishing…" and offers no action until the run ends. One whose
+publishing ended without a pull request or draft reads "Not published", with the error from its run report when the run
+stored one, and offers only **Dismiss**.
+
+**Dismiss** rejects a draft or an unpublished proposal after a confirmation in its row. A rejected pattern is proposed again only once 3 runs newer than the
+rejection cite it. The strip at the top of the inbox reads the approval rate, approved ÷ resolved with both counts;
+open proposals never count.
 
 ## Reference
 

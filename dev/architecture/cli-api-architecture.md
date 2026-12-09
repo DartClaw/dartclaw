@@ -7,7 +7,7 @@ execution, the shared API client, the server route families, and the workflow tr
 [observability-operations-architecture.md](observability-operations-architecture.md); package topology and the
 composition root in [system-architecture.md](system-architecture.md).
 
-**Current through**: 0.28.2
+**Current through**: 0.29.0
 
 ---
 
@@ -51,7 +51,7 @@ Command families (`apps/dartclaw_cli/lib/src/commands/`):
 
 | Kind | Commands |
 |---|---|
-| Server-backed (`ConnectedCommand`) | `tasks`, `projects`, `sessions` (list, show, messages, delete, archive), `runners`, `traces`, `jobs`, `config get\|set\|show`, `search inspect`, `status`, `stop`, `workflow runs` |
+| Server-backed (`ConnectedCommand`) | `tasks`, `projects`, `sessions` (list, show, messages, delete, archive), `runners`, `traces`, `feedback list`, `metrics`, `jobs`, `config get\|set\|show`, `search inspect`, `status`, `stop`, `workflow runs` |
 | Mixed (connected default, `--standalone` opt-in) | `workflow run\|status\|pause\|resume\|cancel\|retry\|show` |
 | Local only | `serve`, `service`, `init`/`setup`, `doctor`, `token`, `auth`, `secrets`, `google-auth`, `rebuild-index`, `sessions cleanup`, `search download-model`, `config schema`, `workflow list\|validate\|cleanup-skills` |
 
@@ -133,6 +133,8 @@ Route files live in `packages/dartclaw_runtime/lib/src/api/`. `authMiddleware` g
 | Projects | `/api/projects*` | `project_routes.dart` | `projects` |
 | Runners, providers | `/api/runners*`, `/api/providers` | `runner_routes.dart`, `provider_routes.dart` | `runners` |
 | Traces | `/api/traces*` | `trace_routes.dart` | `traces` |
+| Review feedback | `GET /api/feedback` (mounted only with PostgreSQL storage) | `review_feedback_routes.dart` | `feedback list` |
+| Run metrics | `GET /api/metrics/runs` (mounted only with PostgreSQL storage) | `run_metrics_routes.dart` | `metrics` |
 | Memory | `/api/memory/*` | `memory_routes.dart` | none |
 | Search inspection | `POST /api/search/inspect` | `search_inspection_routes.dart` | `search inspect` |
 | Emergency stop | `/api/emergency-stop` | `emergency_stop_routes.dart` | `stop` |
@@ -188,7 +190,8 @@ and keeps waiting for the terminal state; a second exits immediately with 1.
 `pause`, `resume`, `cancel` and `retry` POST to `/api/workflows/runs/<id>/<verb>` in connected mode. `workflow runs` is
 connected-only. With `--standalone` they drive the in-process engine under the same `/health` guard and `--force`
 rule; they never silently fall back to local state. Standalone `workflow run` calls `WorkflowService.start(...)` with
-`WorkflowRunOrigin(surface: 'cli')` on the headless runtime.
+`RunOrigin(surface: 'cli', starter: 'operator')` on the headless runtime. `dartclaw tasks create` sends the `surface: cli`
+marker, so its task records origin `cli`.
 
 ## 7. Workflow Trigger Surfaces
 
@@ -215,8 +218,8 @@ apps/dartclaw_cli/lib/src/commands/
   connected_command_support.dart      ConnectedCommand, client/URI/token resolution, exit codes
   server_reachability.dart            /health probe for the standalone writer guard
   workflow/                           workflow commands, ApiWorkflowConnection, standalone harness, progress rendering
-  {tasks,projects,sessions,runners,traces,jobs,config,secrets,auth,service,init}/
-  search_command.dart, search_inspect_command.dart
+  {tasks,projects,sessions,runners,traces,feedback,jobs,config,secrets,auth,service,init}/
+  search_command.dart, search_inspect_command.dart, metrics_command.dart
 packages/dartclaw_client/lib/src/dartclaw_api_client.dart
 packages/dartclaw_runtime/lib/src/api/                      route files (section 5)
 packages/dartclaw_runtime/lib/src/runtime/service_wiring.dart   stageHeadless / HeadlessRuntimeStaging

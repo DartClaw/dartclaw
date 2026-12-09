@@ -59,6 +59,10 @@ const _orchestrationMcpTools = {
 /// container posture.
 const _knowledgeMcpTools = {'context_research'};
 
+/// The feedback reads: the review feedback listing and the improvement run's signals. Mapped like the task listings,
+/// so a containerized lane reaches the same records.
+const _feedbackMcpTools = {'feedback_list', 'improvement_signals'};
+
 /// Own-MCP tools that are deliberately unreachable over the container bridge.
 const _unbridgedOwnMcpTools = {
   'kg_add',
@@ -466,6 +470,7 @@ void main() {
       ..._taskMcpTools,
       ..._orchestrationMcpTools,
       ..._knowledgeMcpTools,
+      ..._feedbackMcpTools,
     });
     expect(
       grant.allowedMcpTools,
@@ -500,6 +505,7 @@ void main() {
       ..._taskMcpTools,
       ..._orchestrationMcpTools,
       ..._knowledgeMcpTools,
+      ..._feedbackMcpTools,
     }, reason: 'a native-spelled global deny of WebSearch must remove the canonical web_search grant');
   });
 
@@ -541,6 +547,7 @@ void main() {
       ..._taskMcpTools,
       ..._orchestrationMcpTools,
       ..._knowledgeMcpTools,
+      ..._feedbackMcpTools,
     });
     expect(
       recordedConfigs.first.harnessConfig.disallowedTools,
@@ -750,6 +757,7 @@ void main() {
         ..._orchestrationMcpTools,
         ..._memoryMcpTools,
         ..._knowledgeMcpTools,
+        ..._feedbackMcpTools,
         ..._unbridgedOwnMcpTools,
         'web_fetch',
       }) {
@@ -769,6 +777,7 @@ void main() {
         ..._taskMcpTools,
         ..._orchestrationMcpTools,
         ..._knowledgeMcpTools,
+        ..._feedbackMcpTools,
         ..._unbridgedOwnMcpTools,
       }) {
         await surface.handle(
@@ -813,6 +822,7 @@ void main() {
         ..._taskMcpTools,
         ..._orchestrationMcpTools,
         ..._knowledgeMcpTools,
+        ..._feedbackMcpTools,
       });
       expect(
         grant.allowedMcpTools,
@@ -825,6 +835,7 @@ void main() {
         ..._taskMcpTools,
         ..._orchestrationMcpTools,
         ..._knowledgeMcpTools,
+        ..._feedbackMcpTools,
       }, reason: 'the dispatch-time re-check must serve exactly what it granted');
     });
 
@@ -848,6 +859,7 @@ void main() {
         ..._taskMcpTools,
         ..._orchestrationMcpTools,
         ..._knowledgeMcpTools,
+        ..._feedbackMcpTools,
       });
       expect(grant.allowedMcpTools, isNot(anyOf(contains('sessions_spawn'), contains('sessions_send'))));
       expect(grant.allowedMcpTools.intersection(_unbridgedOwnMcpTools), isEmpty);
@@ -888,7 +900,12 @@ void main() {
 
       for (final MapEntry(key: lane, value: granted) in lanes.entries) {
         expect(
-          granted.intersection({..._taskMcpTools, ..._orchestrationMcpTools, ..._knowledgeMcpTools}),
+          granted.intersection({
+            ..._taskMcpTools,
+            ..._orchestrationMcpTools,
+            ..._knowledgeMcpTools,
+            ..._feedbackMcpTools,
+          }),
           isEmpty,
           reason: '$lane is capability-free today and must stay so — mcp_call grants no mapped tool',
         );
@@ -919,6 +936,7 @@ void main() {
         ..._taskMcpTools,
         ..._orchestrationMcpTools,
         ..._knowledgeMcpTools,
+        ..._feedbackMcpTools,
       }, reason: 'the servable map holds exactly the mapped tools, and nothing else becomes bridgeable');
     });
 

@@ -741,6 +741,24 @@ void main() {
       expect(git.recordedArguments.where((args) => args.isNotEmpty && args.first == 'fetch'), isEmpty);
     });
 
+    test('a strict fetch of a GitHub project with no usable credential refuses as a start precondition', () async {
+      final git = RecordingGitRunner();
+      final svc = makeService(gitRunner: git.runForRecord);
+      await svc.initialize();
+
+      await expectLater(
+        svc.ensureFresh(makeReadyProject().copyWith(remoteUrl: 'git@github.com:u/repo.git'), strict: true),
+        throwsA(
+          isA<WorkflowStartPreconditionException>().having(
+            (error) => error.message,
+            'message',
+            'GitHub projects require a GitHub token credential reference.',
+          ),
+        ),
+      );
+      expect(git.recordedArguments.where((args) => args.isNotEmpty && args.first == 'fetch'), isEmpty);
+    });
+
     test('does not throw on fetch failure — best-effort', () async {
       final svc = makeService(
         gitRunner: (args, {environment, workingDirectory}) async {

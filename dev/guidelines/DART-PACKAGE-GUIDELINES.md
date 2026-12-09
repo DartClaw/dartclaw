@@ -1,380 +1,127 @@
-# Dart Package Creation & Publishing Guidelines
+<!-- Everything above § DartClaw mirrors `guidelines/dart-packages.md` in the maintainer's home repo; put DartClaw-only rules under § DartClaw. -->
+# Dart Package Guidelines
 
-Best practices for creating, structuring, and publishing Dart packages (libraries and apps).
-
-**Sources**: [Create Packages](https://dart.dev/tools/pub/create-packages), [Package Layout](https://dart.dev/tools/pub/package-layout), [Writing Package Pages](https://dart.dev/tools/pub/writing-package-pages), [Publishing](https://dart.dev/tools/pub/publishing), [pub.dev Scoring](https://pub.dev/help/scoring), [Versioning](https://dart.dev/tools/pub/versioning), [Dependencies](https://dart.dev/tools/pub/dependencies)
-
-
-## Package Structure
-
-### Required Layout
-
-```
-my_package/
-├── pubspec.yaml          # Package metadata (required)
-├── lib/
-│   ├── my_package.dart   # Main library file — exports public API
-│   └── src/              # Private implementation (never import from outside)
-│       ├── feature_a.dart
-│       └── feature_b.dart
-├── test/                 # Tests
-├── example/              # Example code (required for pub.dev score)
-├── LICENSE               # Required for publishing (recommend BSD-3-Clause)
-├── README.md             # Required for publishing
-├── CHANGELOG.md          # Recommended — shown on pub.dev
-└── analysis_options.yaml # Linter/analyzer config
-```
-
-### Optional Directories
-
-- `bin/` — Executable scripts (put on PATH via `dart pub global activate`)
-- `tool/` — Build scripts, code generators, dev utilities
-- `benchmark/` — Performance benchmarks
-- `doc/` — Additional documentation
-- `integration_test/` — Integration tests
-
-### File Rules
-
-- Code in `lib/src/` is **private** — never import `package:x/src/...` from outside
-- Main library exports public API explicitly using `export ... show`
-- One class per file unless classes are tightly coupled
-- Use relative imports within `lib/`; use `package:` imports from outside `lib/`
-- `pubspec.lock` — commit for apps, **exclude for libraries** (`.gitignore`)
+Structuring, versioning, and publishing Dart packages, checked against dart.dev and pub.dev on 2026-11-25. Code style: `DART-EFFECTIVE-GUIDELINES.md`.
+Sources: [package layout](https://dart.dev/tools/pub/package-layout), [workspaces](https://dart.dev/tools/pub/workspaces), [dependencies](https://dart.dev/tools/pub/dependencies), [publishing](https://dart.dev/tools/pub/publishing), [scoring](https://pub.dev/help/scoring).
 
 
-## Public API Design
+## Layout
 
-### Export Strategy (Main Library File)
+- `pubspec.yaml`, `lib/<package>.dart` (the public API), `lib/src/` (implementation), `test/`, `example/`, `LICENSE`, `README.md`, `CHANGELOG.md`, `analysis_options.yaml`. Optional: `bin/` (executables), `tool/`, `benchmark/`, `doc/`, `integration_test/`.
+- Nothing outside the package imports `package:<pkg>/src/…` (`implementation_imports` flags it).
+- The main library exports with `show` lists, so a new symbol in `src/` never becomes API by accident. Use conditional exports or imports for platform-specific code.
+- Commit `pubspec.lock` for an application, never for a library package.
 
-```dart
-// lib/my_package.dart
-export 'src/feature_a.dart' show FeatureA, FeatureAConfig;
-export 'src/feature_b.dart' show FeatureB;
-export 'src/exceptions.dart' show MyPackageException;
-```
+### Pub Workspaces
 
-- Use `show` to expose exact symbols — prevents accidental API leaks
-- Groups related exports — gives users a clear overview of public API
-- Use conditional exports for platform-specific code
+- The root `pubspec.yaml` lists members under `workspace:`, and each member declares `resolution: workspace`. The workspace resolves once into one root `pubspec.lock` and `.dart_tool/`; run `dart pub get` at the root.
+- Each member keeps its own `environment: sdk:`, so its own language version: raise them together. `dart migrate` bumps only the root (Dart 3.14).
 
-### API Surface Principles
 
-- Minimize public API surface — expose only what users need
-- Use `final` classes by default — only allow subclassing when designed for it
-- Use `sealed` for exhaustive type hierarchies
-- Avoid exposing implementation details (internal types, helper utilities)
-- Prefix internal-but-exported helpers with docs stating they're internal
+## Public API
+
+- Export only what users need; keep internal types and helpers unexported.
+- `final class` unless the class is designed for subclassing; `sealed` for a closed hierarchy users switch over.
 
 
 ## pubspec.yaml
 
-### Required Fields
-
 ```yaml
-name: my_package                      # lowercase, underscores, valid Dart identifier
-version: 1.0.0                        # semver
-description: >-                       # concise, searchable description
-  Brief description of the package.
+name: my_package          # [a-z0-9_], a valid identifier; check pub.dev for availability
+version: 1.0.0
+description: >-           # 60–180 characters
+  One sentence on what it does.
 environment:
-  sdk: ^3.13.0                        # minimum Dart SDK version (use current stable)
-```
-
-> This constraint sets the package's **language version**, gating language features and formatter
-> behavior — not just SDK resolution. See `DART-EFFECTIVE-GUIDELINES.md` § Modern Dart Language
-> Features for what each version unlocks. It also raises the floor for consumers: bump because you
-> need a feature, not reflexively.
-
-### Recommended Fields
-
-```yaml
-homepage: https://example.com/my_package
+  sdk: ^3.13.0
 repository: https://github.com/user/my_package
 issue_tracker: https://github.com/user/my_package/issues
-topics:                                # for pub.dev discoverability
-  - templating
-  - html
-platforms:                             # override auto-detection if needed
-  web:
-  linux:
-  macos:
-  windows:
-funding:
-  - https://github.com/sponsors/user
+topics: [templating, html]  # up to 5
 ```
 
-### Package Naming
-
-- All lowercase: `[a-z0-9_]`
-- Underscores separate words: `just_like_this`
-- Valid Dart identifier (no leading digits, no reserved words)
-- Should be clear, terse, unique — check pub.dev for availability
+`environment: sdk:` sets the package's **language version**, which gates language features and formatter style, and it is the floor every consumer must meet. Raise it for a feature you need, not by reflex. `homepage`, `funding`, `platforms:` (only to override detection), and `screenshots:` are optional.
 
 
 ## Dependencies
 
 ### Version Constraints
 
-- Use caret syntax: `^1.4.0` (means `>=1.4.0 <2.0.0`)
-- Range syntax for complex needs: `>=1.4.0 <2.0.0`
-- **Never** use `any` — always constrain versions
-- Only list direct dependencies; pub resolves transitive ones
-
-### Dependency Categories
-
-```yaml
-dependencies:           # Runtime dependencies — shipped with package
-  http: ^1.0.0
-
-dev_dependencies:       # Development only — tests, linting, code gen
-  test: ^1.25.0
-  lints: ^6.0.0
-```
-
-### Rules for Published Packages
-
-- Depend only on pub.dev hosted packages and SDK packages
-- **Never** use `path:`, `git:`, or custom hosted deps in published packages
-- Keep dependency count minimal — each dep is a maintenance liability
-- Avoid very new/unstable packages as dependencies
+- Caret constraints (`^1.4.0` means `>=1.4.0 <2.0.0`; `^0.4.2` means `>=0.4.2 <0.5.0`). Never `any`, never an open upper bound.
+- List only direct dependencies, each in `dependencies:` (shipped) or `dev_dependencies:` (tests, lints, codegen).
+- A published package depends only on hosted pub.dev and SDK packages: no `path:` or `git:`.
+- Every dependency is a liability: prefer the SDK, and avoid young or single-maintainer packages unless nothing else fits.
 
 
-## Semantic Versioning
+## Versioning
 
-### Version Format: `MAJOR.MINOR.PATCH`
-
-| Change | Bump | Example |
-|--------|------|---------|
-| Breaking API changes | **MAJOR** | `1.0.0` → `2.0.0` |
-| New backward-compatible features | **MINOR** | `1.0.0` → `1.1.0` |
-| Backward-compatible bug fixes | **PATCH** | `1.0.0` → `1.0.1` |
-
-### Pre-1.0.0 Conventions
-
-- `0.x.y` signals unstable API — breaking changes may happen at minor bumps
-- Move to `1.0.0` when API is stable and ready for production use
-
-### Pre-release Versions
-
-- Format: `1.0.0-dev.1`, `1.0.0-alpha.1`, `1.0.0-beta.1`, `1.0.0-rc.1`
-- Precedence: `1.0.0-alpha.1` < `1.0.0-beta.1` < `1.0.0-rc.1` < `1.0.0`
-
-### Publishing Immutability
-
-- Published versions **cannot be changed or unpublished** (except rare cases)
-- Always create a new version for any changes
-- Use "discontinued" marking instead of unpublishing
-
-
-## Workspace-Wide Versioning Policy (DartClaw-specific)
-
-DartClaw uses **lockstep versioning across the workspace**: every published package
-under `packages/*` plus `apps/dartclaw_cli` shares the same `version:` value, matching
-the milestone identifier (`dartclawVersion` in `packages/dartclaw_runtime/lib/src/version.dart`).
-
-**Rules**
-
-- When tagging a milestone, bump **every** publishable package and the CLI app to the
-  new version in a single commit. Don't bump packages piecemeal as breaking changes
-  land — that produces version drift between packages, which is misleading on pub.dev
-  ("Is this from 0.10 or 0.16?") and breaks the `dev/tools/check_versions.sh` invariant.
-- The runtime `dartclawVersion` constant and every package `pubspec.yaml`'s `version:`
-  field move together — they are not independent axes.
-- `dev/tools/check_versions.sh` enforces this and **must pass** before tagging. CI runs
-  it as part of release-binaries.yml prerequisites. If you have a genuine reason to
-  diverge a single package's version, that's a policy change and needs an ADR — don't
-  silently leave drift in.
-- The bump itself follows standard semver from this section: a milestone with breaking
-  changes is a MAJOR-direction bump, additive changes a MINOR bump, fix-only releases
-  a PATCH bump. The lockstep applies to *which* packages bump, not to *how much*.
-
-**Why lockstep over independent semver:** at DartClaw's current maturity (pre-1.0,
-co-evolving packages, tight integration), independent semver would force every
-consumer to think about cross-package compatibility matrices on every upgrade. Lockstep
-reduces that to a single version axis. Once the API surface and consumer base settle,
-this can be revisited via ADR — until then, keep it uniform.
-
-
-## README Best Practices
-
-### Structure for Maximum Impact
-
-1. **Short description** (1-2 sentences) at the very top
-2. **Badges** — build status, pub.dev version, coverage
-3. **Visual content** — screenshots, GIFs for UI packages (near top)
-4. **Key features** — bulleted list
-5. **Getting started** — installation, basic setup
-6. **Usage examples** — practical code snippets
-7. **API overview** — link to generated docs
-8. **Limitations** — known constraints, unsupported platforms
-9. **Contributing** — link to contribution guide
-10. **License** — brief mention with link
-
-### Key Tips
-
-- Users spend seconds deciding — optimize for quick scanning
-- Use lists and headers liberally
-- Include keywords/related terms for discoverability
-- Show code examples with proper Dart syntax highlighting
-- Mention constraints early (platform limitations, min SDK)
+- Semver. Below 1.0.0 the minor version is the breaking one (`0.4.x` → `0.5.0`), which is how caret constraints read it. Go to 1.0.0 when the API is stable.
+- Pre-releases sort `1.0.0-dev.1` < `-alpha.1` < `-beta.1` < `-rc.1` < `1.0.0`.
+- A published version is permanent. pub.dev can retract one within 7 days of publishing, and mark a package discontinued; fixes ship as a new version.
 
 
 ## Doc-Comment Directives (Dart 3.13+)
 
-Two dartdoc directives for `///` comments on published APIs. Content rules: `DART-EFFECTIVE-GUIDELINES.md` § Proportionality & Anti-Rot.
-
 ```dart
-/// <callout-box type="note">Not thread-safe — one parser per isolate.</callout-box>
+/// <callout-box type="note">Not thread-safe – one parser per isolate.</callout-box>
 ///
 /// {@example example/parse.dart}
 ```
 
-- `<callout-box type="…">` — styled by pub.dev; renders unstyled in local `dart doc`
-- `{@example <path>}` — one positional path, optional `lang=`. Prefer a compiling file in `example/` over a fenced block: it can't rot silently
-- `region=` (`// #region` markers) is rejected by the dartdoc bundled with 3.13 (9.0.6) — verify before use
+- `<callout-box type="…">` is styled by pub.dev (dartdoc 9.0.7+) and renders plain in older local `dart doc`.
+- `{@example <path>}` takes one path and an optional `lang=`. Prefer a compiling file in `example/` over a fenced block, because the analyzer keeps it from rotting. Region extraction is newer than some bundled dartdoc versions: run `dart doc` before relying on it.
 
 
-## CHANGELOG Best Practices
+## README and CHANGELOG
 
-### Format
-
-```markdown
-## 1.1.0
-
-- Added `newFeature()` method
-- Fixed null handling in `parse()` (#42)
-
-## 1.0.0
-
-- **Breaking change:** Renamed `oldMethod()` to `newMethod()`
-- Initial stable release
-
-### Upgrading from 0.x
-
-Change calls to `oldMethod()` to `newMethod()`.
-
-## 0.1.0
-
-- Initial development release
-```
-
-### Rules
-
-- Each version gets its own section
-- Consistent heading levels (all `##` or all `#`)
-- Highlight breaking changes prominently
-- Include migration guidance for major versions
-- Reference issue numbers where applicable
-- Workspace packages that are not published to pub.dev keep a pointer `CHANGELOG.md` to the repository-level changelog (one release record); per-version sections are cut from it only when a package is published
+- README: a one- or two-sentence description first, then badges, a screenshot for anything visual, features, installation, a usage example, limitations (platforms, minimum SDK), and links to API docs, contributing, and the license.
+- CHANGELOG: one `## <version>` section per release, newest first, same heading level throughout. Mark breaking changes (`**Breaking:**`) with migration steps, and reference issue numbers.
+- A workspace package that is not published keeps a one-line `CHANGELOG.md` pointing to the repository's changelog until it is published.
 
 
-## pub.dev Scoring (160 points max)
+## Publishing
 
-| Category | Points | Key Requirements |
-|----------|--------|------------------|
-| Documentation — API docs | 10 | ≥20% of public API has `///` doc comments |
-| Documentation — Example | 10 | Working example in `example/` directory |
-| Platform Support | 20 | Support multiple platforms (auto-detected from imports) |
-| Static Analysis | 50 | No errors, warnings, lints, or formatting issues |
-| Dependencies | 10 | All deps supported in latest version |
-| SDK Compatibility | 10 | Compatible with latest stable Dart/Flutter SDKs |
+pub.dev scores five categories: Dart file conventions, documentation (API docs and an `example/`), platform support, static analysis (errors, warnings, lints, formatting), and up-to-date dependencies. [pub.dev/help/scoring](https://pub.dev/help/scoring) is the current model.
 
-> Scoring criteria may evolve — check [pub.dev/help/scoring](https://pub.dev/help/scoring) for current model.
+Before publishing:
 
-### Score Maximization Checklist
+1. `dart analyze`, `dart test`, and `dart doc` run clean.
+2. `dart pub outdated` shows no stale dependency you could take.
+3. `CHANGELOG.md` has the new version, and `example/` runs.
+4. `dart pub publish --dry-run` passes. It checks the pubspec, `path:`/`git:` dependencies, and size (stay under 100 MB gzipped, 256 MB unpacked).
 
-- Complete pubspec.yaml with all recommended fields
-- `LICENSE` file (BSD-3-Clause preferred)
-- `README.md` with description, examples, features
-- `CHANGELOG.md` with proper per-version formatting
-- `example/` directory with working example code
-- Document ≥20% of public API with `///` doc comments
-- Support multiple platforms (avoid platform-specific imports when possible)
-- Use conditional imports for platform-specific code
-- Keep dependencies up-to-date
-- Use latest stable Dart SDK
+Then `dart pub publish`, or tag for automated publishing:
 
-
-## Publishing Workflow
-
-### Pre-Publish Checklist
-
-1. Verify `pubspec.yaml` — all required fields, valid URLs
-2. Run `dart analyze` — zero issues
-3. Run `dart test` — all tests passing
-4. Run `dart doc` — docs generate without errors
-5. Run `dart pub outdated` — review and update stale dependencies
-6. Run `dart pub publish --dry-run` — verify pre-flight checks pass
-7. Verify README renders correctly
-8. Check CHANGELOG includes new version entry
-9. Verify no `path:` or `git:` dependencies
-10. Check package size (< 100 MB gzip, < 256 MB uncompressed)
-11. Verify example code works
-
-### Publish Commands
-
-```bash
-# Dry run — validate without publishing
-dart pub publish --dry-run
-
-# Publish (interactive confirmation)
-dart pub publish
-```
-
-### Verified Publishers
-
-- **Recommended** for all published packages
-- Displays verified domain + badge on pub.dev (instead of personal email)
-- Setup: pub.dev → Create Publisher → DNS verification via Google Search Console
-
-### Automated Publishing (GitHub Actions)
-
-1. Enable on pub.dev Admin tab → "Automated publishing" → GitHub Actions
-2. Set repository and tag pattern (e.g., `v{{version}}`)
-3. Create workflow:
+- Enable it on the package's pub.dev Admin tab with the repository and a tag pattern such as `v{{version}}`.
+- Reuse setup-dart's workflow. Pin it by SHA: from v1.8.2 it uploads one fixed-name artifact (`package-archive`), so two publish jobs in one run collide.
 
 ```yaml
-# .github/workflows/publish.yml
-name: Publish to pub.dev
 on:
   push:
-    tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 jobs:
   publish:
     permissions:
-      id-token: write  # Required for OIDC
-    uses: dart-lang/setup-dart/.github/workflows/publish.yml@v1
+      id-token: write
+    uses: dart-lang/setup-dart/.github/workflows/publish.yml@<sha> # vX.Y.Z
 ```
 
-4. Tag and push to trigger: `git tag v1.2.3 && git push origin v1.2.3`
+Publish under a verified publisher (pub.dev → Create Publisher, domain verified through Google Search Console), so pub.dev shows the domain instead of a personal email.
+
+### .pubignore
+
+A `.pubignore` in a directory replaces that directory's `.gitignore` for publishing, so repeat the `.gitignore` entries you still need. Typical additions: `.github/`, `.vscode/`, `.idea/`, `tool/`, `benchmark/`, `doc/`, `.agent_temp/`, `pubspec_overrides.yaml`. Never publish secrets or large binaries.
 
 
-## Security & Maintenance
+## DartClaw
 
-- Monitor GitHub Advisory Database for dependency vulnerabilities
-- Mark discontinued packages as "discontinued" (don't unpublish)
-- Keep dependencies updated — stale deps hurt pub.dev score
-- Use `.pubignore` to exclude dev-only files from published package
-- Never publish secrets, credentials, or large binary files
-- Respond to issues/PRs actively — signals package health
+### Workspace-Wide Versioning Policy
 
+Every pubspec that `dev/tools/check_versions.sh` lists (all of `packages/*` plus `apps/dartclaw_cli`; not `dev/fitness`) `dartclawVersion` in `packages/dartclaw_runtime/lib/src/version.dart`, and the Homebrew formulas and Scoop manifests under `package/` that the script also checks carry the one release version.
 
-## .pubignore
+- Bump them all in one commit when the release is tagged, never one package as its breaking change lands.
+- `check_versions.sh` must pass before tagging; `release-binaries.yml` runs it.
+- Lockstep sets which packages bump; semver sets how far.
+- Diverging one package's version is a policy change and needs an ADR. Lockstep keeps one version axis instead of a cross-package compatibility matrix while the packages co-evolve before 1.0.
 
-Exclude files from published package (like `.gitignore` but for `dart pub publish`):
+### Publishing State
 
-```
-# Development files
-.github/
-.vscode/
-.idea/
-tool/
-benchmark/
-doc/
-.agent_temp/
-
-# Config
-.editorconfig
-.fvm/
-pubspec_overrides.yaml
-```
+Every workspace pubspec is `publish_to: none`, and `dev/adrs/008-sdk-publishing-strategy.md` records what publishes when. So each package's `CHANGELOG.md` is the pointer to the root `CHANGELOG.md`, and the root `pubspec.lock` is committed, because the workspace ships the CLI.

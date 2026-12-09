@@ -1,41 +1,6 @@
-import { updateRunningWorkflowsSection } from './sidebar_sections.js';
-
   const dartclaw = window.dartclaw = window.dartclaw || {};
   dartclaw.ui = dartclaw.ui || {};
   const ui = dartclaw.ui;
-  let cachedActiveWorkflows = [];
-  let workflowNotificationCount = 0;
-
-  function updateWorkflowSidebar(workflows) {
-    cachedActiveWorkflows = updateRunningWorkflowsSection(workflows);
-  }
-
-  function updateWorkflowBadge(count) {
-    workflowNotificationCount = count;
-    const badge = document.getElementById('workflows-badge');
-    if (!badge) return;
-    if (count > 0) {
-      badge.textContent = count;
-    }
-    badge.hidden = count <= 0;
-  }
-
-  function incrementWorkflowNotification() {
-    if (window.location.pathname === '/workflows') return;
-    workflowNotificationCount++;
-    updateWorkflowBadge(workflowNotificationCount);
-  }
-
-  function resetWorkflowNotification() {
-    workflowNotificationCount = 0;
-    updateWorkflowBadge(0);
-  }
-
-  function resetWorkflowNotificationIfOnWorkflowsPage() {
-    if (window.location.pathname === '/workflows') {
-      resetWorkflowNotification();
-    }
-  }
 
   function initWorkflowDetailSSE(owner) {
     const detailPage = document.querySelector('.workflow-detail-page');
@@ -200,15 +165,9 @@ import { updateRunningWorkflowsSection } from './sidebar_sections.js';
   function runWorkflowInitializers(owner) {
     bindWorkflowDetailToggles();
     if (owner) initWorkflowDetailSSE(owner);
-    resetWorkflowNotificationIfOnWorkflowsPage();
   }
 
   const workflowsControllerApi = {
-    renderSidebar: updateWorkflowSidebar,
-    restoreSidebar() {
-      updateWorkflowSidebar(cachedActiveWorkflows);
-    },
-    incrementNotification: incrementWorkflowNotification,
     onLoad: runWorkflowInitializers,
     onAfterSwap: runWorkflowInitializers,
     onHistoryRestore: runWorkflowInitializers,

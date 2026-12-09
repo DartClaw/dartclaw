@@ -10,14 +10,13 @@ import 'package:dartclaw_cli/src/commands/workflow/workflow_status_command.dart'
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime;
 import 'package:dartclaw_runtime/src/runtime/standalone_execution_lease.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory, WorkflowRunStatusChangedEvent;
+import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory, RunOrigin, WorkflowRunStatusChangedEvent;
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         WorkflowDefinition,
         WorkflowExecutionSurfaceHold,
         WorkflowRun,
-        WorkflowRunOrigin,
         WorkflowStep,
         WorkflowTaskType,
         skillProvisionerMarkerFile;
@@ -643,7 +642,7 @@ Future<String> runToAwaitingApproval(DartclawConfig config, WorkflowDefinition d
         .listen((_) {
           if (!settled.isCompleted) settled.complete();
         });
-    final run = await wiring.workflowService.start(definition, const {}, origin: WorkflowRunOrigin.unknown);
+    final run = await wiring.workflowService.start(definition, const {}, origin: RunOrigin.unknown);
     await settled.future.timeout(const Duration(seconds: 10));
     await sub.cancel();
     return run.id;

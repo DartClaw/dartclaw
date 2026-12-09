@@ -323,4 +323,3 @@ Planned for 0.29 (plan shared decision "One admitted schema transition", owner-d
 **Alternatives rejected.** Keeping the 0.27 transition beside the new one is a chain. An epoch bump with reset loses every operator's tasks and runs. Recovering earlier gate rounds from revise-step task descriptions is partial and carries no resolver, so only task push-backs are backfilled.
 
 **Consequence.** A 0.27 store starts once on a 0.28.x binary before 0.29. A 0.28.1 binary still opens a transitioned 0.29 store, because extra tables are tolerated. Read-only commands (`cleanup`, `workflow status`, `doctor`) refuse a 0.28.x store until `dartclaw serve` has run once.
-

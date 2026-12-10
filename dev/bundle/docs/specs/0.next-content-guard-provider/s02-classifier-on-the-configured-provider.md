@@ -211,3 +211,8 @@ Paths starting `../dartclaw-public/` name public-repo files as seen from the pri
 - **TI11** The classifier path takes no lease and no guard chain
   - **Verify**: `cmd: test -z "$(git grep -n ExecutionCoordinator -- packages/dartclaw_runtime/lib/src/runtime/security_wiring.dart)"` – exits 0, and the `CliContentClassifier` construction in `_wireContentGuard` takes no lease, coordinator or `GuardChain` argument
   - **SATISFIES**: SC02
+
+## Discovered Requirements
+
+- **Title**: Codex latency record is for `gpt-6-luna`. **Description**: S01 measured p50 4.5 s, p95 6.5 s (n=20, codex-cli 0.175.0, 2026-12-10) on `gpt-6-luna`; the sharedDecision "Codex latency outcome" resolves to: Codex classification ships, no Codex-family startup refusal. **Rationale**: the plan named no model; the shell's `DARTCLAW_LIVE_CODEX_MODEL=GPT-6.1-Luna` is refused by codex-cli 0.175.0 on a ChatGPT login. **Interpretation**: the owner confirmed (2026-12-10) `gpt-6-luna` is the model a Codex deployment puts in `guards.content.model`, so the record stands; use it in examples where a Codex model is shown. **Traced from**: S01/TI07. **Date**: 2026-12-10.
+- **Title**: CHANGELOG names the agent-visible failure text. **Description**: since S01, a failed classification's `failureReason` is the reason wire name alone, so `web_fetch`'s failure text ends in the code (e.g. `Content classification failed — unexpected`) rather than the exception text; this story's breaking CHANGELOG entry says so. **Rationale**: S01 deferred the CHANGELOG entry, since the PRD places it with S02/S03. **Interpretation**: one line in this story's entry; S03 adds only its own alert and health items. **Traced from**: S01/TI02. **Date**: 2026-12-10.

@@ -149,6 +149,11 @@ Paths starting `../dartclaw-public/` name public-repo files as seen from the pri
   - **SATISFIES**: SC02
 
 
+
+## Discovered Requirements
+
+- **Title**: The outcome subscriber must not throw. **Description**: `ContentScan.onOutcome` exceptions propagate out of `ContentScan.evaluate` (documented on the field), so a throwing subscriber fails the guard chain closed; the runtime subscriber only fires the event and updates the reporter, and catches nothing it could not handle locally. The outcome carries the raw detail; only `ContentScan`'s log line is scrubbed (one line, escapes stripped, last 4 KiB). **Rationale**: S01 settled observer error semantics, which the FIS left open. **Interpretation**: keep S01's propagation; do not wrap the observer in a swallowing try. **Traced from**: S01/TI02. **Date**: 2026-12-10.
+
 ## Final Validation Checklist
 
 - On a running `dartclaw serve` with `guards.content.enabled: true`, `GET /health` carries the `content_guard` object and the Health page shows the Content Guard card reading "no classifications yet": no unit test drives the `HarnessWiring` injection through the composed runtime.

@@ -1,0 +1,141 @@
+{
+  "schemaVersion": "2",
+  "prd": "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md",
+  "overview": {
+    "summary": "Content guard as a provider consumer (ADR-065): a locked-down CLI classifier for Claude and Codex in the kernel, wired to the configured provider's credential with startup refusals and the API transport deleted, then every classification failure surfaced as a throttled alert, a /health row and a Health page card."
+  },
+  "sharedDecisions": [
+    {
+      "title": "Classifier contract",
+      "description": "S01 adds, in `dartclaw_kernel`, one classifier-neutral contract home `content_classification_contract.dart` holding the classification prompt, the untrusted-content frame (`frameContent`), the four-label set and the Codex output schema; the constants move there off `AnthropicApiClassifier`, which references the new home until S02 deletes it. S01 adds `CliContentClassifier` (`cli_content_classifier.dart`) implementing the unchanged `ContentClassifier` interface, constructed with: the provider family (Claude or Codex, as `ProviderIdentity` names them), the provider executable, a resolved non-null model, a working directory, and an environment provider `Future<ClassifierEnvironment> Function()` called once per classification. `ClassifierEnvironment` is a kernel type carrying the environment map and an optional async `dispose`, which the classifier calls in `finally`; S02 adapts the runtime's `ProviderProbeEnvironment` (from `buildProviderProbeEnvironment`) into it. The classifier owns the D0 flag sets, the Claude nesting-variable strip, closed stdin, stdout-first errors and the kill on timeout; model defaulting and family refusals stay in S02's wiring.",
+      "stories": [
+        "S01",
+        "S02",
+        "S03"
+      ]
+    },
+    {
+      "title": "Classification outcome and reason codes",
+      "description": "S01 owns one reason-code enum in `dartclaw_kernel` whose wire names are `timeout`, `exit_nonzero`, `invalid_label`, `spawn`, `environment` (S01 may add one for an untyped error, named in its FIS). `CliContentClassifier` throws one typed failure carrying a reason code and the full error detail; an unrecognised label is a typed `invalid_label` failure, never a substituted label. `ContentScan` gains an optional outcome observer that receives exactly one outcome per classifier call: passed (the classifier returned any of the four labels, `safe` or not) or failed (reason code, full detail, and whether the content was blocked or passed unscanned). `invalid_label` always blocks, whatever `fail_open` says; every other failure follows `fail_open` as today. `ContentScan` stays the only truncate → classify → fail-policy authority. S03 subscribes the runtime to this observer; nothing else re-derives an outcome. A failed verdict's `failureReason`, which call sites return to the agent, is the reason wire name alone; the detail reaches only the outcome observer and the server log (owner, 2026-12-10).",
+      "stories": [
+        "S01",
+        "S03"
+      ]
+    },
+    {
+      "title": "Codex latency outcome",
+      "description": "S01 measures Codex classification latency (at least 20 classifications of representative content, codex-cli 0.174.0 or the installed version) and records p50, p95, the CLI version and the date in its FIS's Implementation Observations. S02 reads that record: p95 at or below 15 s means Codex classification ships; above 15 s means S02 adds the Codex-family startup refusal beside the ACP one and the run stops for the owner's fix decision before S02 completes.",
+      "stories": [
+        "S01",
+        "S02"
+      ]
+    },
+    {
+      "title": "Before S01 runs (owner)",
+      "description": "Settled 2026-12-10 (owner). (1) Milestone start: the owner assigns the version per the ROADMAP numbering policy, `git mv`s this spec directory to `docs/specs/<version>/` and rewrites its paths (`plan.json`, every FIS, the ROADMAP link), cuts `feat/<version>` from public `main`, and exports the bundle (private `docs/DEVELOPMENT-PROCESS.md` Path B). (2) Live-check credentials, in the shell that runs S01's live tests: `DARTCLAW_LIVE_CLAUDE_TOKEN` set to a token from `claude setup-token` (not `CLAUDE_CODE_OAUTH_TOKEN`, which would also switch the executing Claude Code session's own login); a Codex ChatGPT login (`codex login`; `codex login status` reports it) at `CODEX_HOME`, default `~/.codex`; `DARTCLAW_LIVE_CODEX_MODEL` set to the Codex model a deployment would put in `guards.content.model`. S01's live test fails, never skips, while one is missing.",
+      "stories": [
+        "S01"
+      ]
+    }
+  ],
+  "bindingConstraints": [
+    {
+      "featureId": "FR2",
+      "anchor": "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr2-locked-down-classifier-spawn"
+    },
+    {
+      "featureId": "FR3",
+      "anchor": "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr3-startup-refusal-of-an-unclassifiable-provider"
+    },
+    {
+      "featureId": "FR5",
+      "anchor": "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr5-failure-event-and-alert"
+    },
+    {
+      "featureId": "FR6",
+      "anchor": "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr6-content-guard-health-row-and-card"
+    },
+    {
+      "featureId": "NFR",
+      "anchor": "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#non-functional-requirements"
+    }
+  ],
+  "stories": [
+    {
+      "id": "S01",
+      "name": "Locked-Down CLI Classifier",
+      "dependsOn": [],
+      "status": "pending",
+      "fis": "s01-locked-down-cli-classifier.md",
+      "completedTaskIds": [],
+      "scope": "Kernel-only, additive. The classifier-neutral contract home, `CliContentClassifier` for the Claude and Codex families with the D0 lockdown, and the reason-coded outcome observer on `ContentScan`, all proven by kernel tests with an injected process factory. Settles the PRD's two empirical Open Questions against the real CLIs (`--safe-mode` with a setup-token and no interactive login; whether `codex exec --output-schema` takes a bare enum root and what reaches stdout) and records the Codex latency measurement. The existing `ClaudeBinaryClassifier` and `AnthropicApiClassifier` stay in place for S02 to delete. Docs: `PROMPT-SURFACES.md` rows for the moved prompt and the new spawn, ADR-054's template row, `dartclaw_kernel/AGENTS.md`.",
+      "sourceRefs": [
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr2-locked-down-classifier-spawn",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr5-failure-event-and-alert",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr7-codex-latency-gate",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr8-documentation-and-governance-records",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#open-questions"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/065-content-classifier-is-a-provider-consumer.md",
+        "dev/adrs/054-model-first-delegation-and-one-authority-per-concern.md"
+      ],
+      "sequencing": "First: S02 and S03 consume its classifier and outcome observer."
+    },
+    {
+      "id": "S02",
+      "name": "Classifier on the Configured Provider",
+      "dependsOn": [
+        "S01"
+      ],
+      "status": "pending",
+      "fis": "s02-classifier-on-the-configured-provider.md",
+      "completedTaskIds": [],
+      "scope": "Runtime story crossing into kernel config for the migration. `guards.content.provider` (default `agent.provider`) and an optional `guards.content.model` (Claude default `haiku`); `SecurityWiring` builds `CliContentClassifier` from the resolved provider target with the probe-environment builder, a working directory under the data directory, no lease. Startup exits non-zero for an ACP provider, an unresolvable executable, a Codex provider with no model and an unknown provider id, placed where registered-provider entries are known and before the server serves (content-guard wiring runs before harness wiring today). Applies the Codex latency outcome. Deletes `AnthropicApiClassifier`, `ClaudeBinaryClassifier` with its environment policy, the `anthropic_api` option and the `guards.content.classifier` field, migrating every caller (config meta, serializer, Settings form, dashboard and settings API-key flags); a config still setting the key loads with a warning. The Settings guard summary shows provider and model. Docs it falsifies: `configuration.md`, `security.md` (provider, refusals, removed key), CHANGELOG breaking entry with the Codex-deployment migration, `PROMPT-SURFACES.md` rows of the deleted classifiers, `security-architecture.md`, `configuration-architecture.md`, glossary row \"content classifier\".",
+      "sourceRefs": [
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr1-provider-consumer-classification",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr3-startup-refusal-of-an-unclassifiable-provider",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr4-one-transport-migrated-config",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr6-content-guard-health-row-and-card",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr7-codex-latency-gate",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr8-documentation-and-governance-records",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#edge-cases"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/065-content-classifier-is-a-provider-consumer.md",
+        "dev/adrs/053-subscription-default-provider-authentication.md",
+        "dev/adrs/037-universal-acp-harness.md",
+        "dev/design-system/DESIGN.md"
+      ],
+      "sequencing": "After S01, whose classifier it wires. Owns the Settings guard summary because removing the classifier field forces that change."
+    },
+    {
+      "id": "S03",
+      "name": "Classifier Failure Alert and Health",
+      "dependsOn": [
+        "S01",
+        "S02"
+      ],
+      "status": "pending",
+      "fis": "s03-classifier-failure-alert-and-health.md",
+      "completedTaskIds": [],
+      "scope": "Failure visibility, runtime with the event class in `dartclaw_core`. The runtime subscribes to `ContentScan`'s outcome observer: each failure fires a new `DartclawEvent` (provider id, reason code, blocked or passed unscanned, no CLI output) that `classifyAlert` maps to a critical `content_classifier_failure` alert through the existing throttle; each outcome updates a content-guard reporter injected into `HealthService` after construction, rendered as a `/health` row and a Health page card in the Pub/Sub card's layout, absent while the guard is disabled. `/health` top-level status is unchanged. Proven end to end by one failed classification reaching the alert router and the row. Docs it falsifies: `security.md` failure alert and health row, CHANGELOG, `observability-operations-architecture.md`.",
+      "sourceRefs": [
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr5-failure-event-and-alert",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr6-content-guard-health-row-and-card",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr8-documentation-and-governance-records",
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#success-metrics"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/065-content-classifier-is-a-provider-consumer.md",
+        "dev/adrs/057-workflow-events-stay-in-the-sealed-event-library.md",
+        "dev/design-system/DESIGN.md",
+        "dev/guidelines/VISUAL-VALIDATION-WORKFLOW.md"
+      ],
+      "sequencing": "Last: consumes S01's observer and edits `SecurityWiring` and `security.md` after S02 has."
+    }
+  ]
+}

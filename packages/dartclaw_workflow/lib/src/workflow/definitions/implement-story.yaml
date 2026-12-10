@@ -99,7 +99,10 @@ steps:
     maxRetries: 1
     prompt: "--auto {{context.spec_path}}"
 
-  # The implementation skill runs its story checks before this review.
+  # The implementation skill runs its story checks before this review. No
+  # --mode: this is the feature's last review before ship, so andthen:review
+  # resolves the full review's lenses – code, gap, security when its trigger
+  # fires, and outcome when a PRD governs the FIS.
   - id: integrated-review
     name: Integrated Review
     skill: andthen:review
@@ -109,7 +112,7 @@ steps:
     maxRetries: 1
     allowedTools: [shell, file_read, file_write, web_fetch, mcp_call, 'claude:Agent']
     prompt: >-
-      --mode gap --auto
+      --auto
       --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"
       Review implementation of {{context.spec_path}},
       i.e. all the changes in the current branch.
@@ -149,13 +152,14 @@ steps:
             schema: narrative_text
             description: Summary of what was changed during this remediation pass.
 
+      # No --mode, as in integrated-review, so it resolves the same lenses.
       - id: re-review
-        name: Re-review Gaps
+        name: Re-review After Remediation
         skill: andthen:review
         allowedTools: [shell, file_read, file_write, web_fetch, mcp_call, 'claude:Agent']
         inputs: [remediation_summary]
         prompt: >-
-          --mode gap,code,security --auto
+          --auto
           --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"
           Review implementation of {{context.spec_path}}.
         outputs:
@@ -165,15 +169,17 @@ steps:
           verdict: verdict
 
   # Closes out the branch the way andthen:ship does by hand: lands the FIS
-  # observations, deletes the shipped plan bundle and commits. Under --auto it
-  # stops before anything leaves the machine and returns the pull request,
-  # whose body ends with the Ship summary a PR viewer joins to the PRD.
+  # observations, deletes the shipped plan bundle and commits. --no-publish
+  # makes it push nothing and open no pull request: it returns the base
+  # branch, the pull request title and body verbatim, and the commands still
+  # to run. Publish opens the pull request from the reviewed candidate
+  # (ADR-063); its body ends with the Ship summary a PR viewer joins to the PRD.
   - id: ship
     name: Ship
     skill: andthen:ship
     allowedTools: [shell, file_read, file_write, file_edit]
     inputs: [review_report_path]
-    prompt: "--auto Ship the work of {{context.spec_path}}."
+    prompt: "--auto --no-publish Ship the work of {{context.spec_path}}."
     outputs:
       pull_request:
         format: json
@@ -190,4 +196,4 @@ steps:
               type: string
               minLength: 1
               description: The pull request body ship wrote, verbatim, ending with its Ship summary section.
-        description: The pull request ship returns under --auto in place of opening it; publish opens it.
+        description: The pull request title and body ship returns under --no-publish, which pushes and opens nothing; publish opens it.

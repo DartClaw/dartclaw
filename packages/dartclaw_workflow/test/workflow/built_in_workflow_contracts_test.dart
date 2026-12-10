@@ -284,7 +284,8 @@ void main() {
         final ship = def.steps.last;
         expect(ship.id, 'ship', reason: file);
         expect(ship.skill, 'andthen:ship', reason: file);
-        expect(_allPromptText(ship), startsWith('--auto'), reason: '$file: ship must not wait for a push answer');
+        // --auto: no push question; --no-publish: publish, not ship, pushes the reviewed candidate and opens the PR.
+        expect(_allPromptText(ship), startsWith('--auto --no-publish'), reason: file);
         expect(def.gitStrategy?.publish, isTrue, reason: file);
         expect(def.gitStrategy?.publishPullRequest, 'pull_request', reason: file);
         final schema = ship.outputs!['pull_request']!.schema as Map;
@@ -830,16 +831,39 @@ void main() {
       }
     });
 
-    test('implement-prd: whole-plan pass gates on the gap review, re-review on gap,code,security', () {
-      final def = _load('implement-prd.yaml');
-      final planReview = _flattenedSteps(def).firstWhere((s) => s.id == 'plan-review');
-      final planReviewText = _allPromptText(planReview);
+    test('feature-level reviews leave lens resolution to andthen:review; per-story reviews narrow it', () {
+      final prd = _load('implement-prd.yaml');
+      final story = _load('implement-story.yaml');
+      final planReviewText = _allPromptText(_flattenedSteps(prd).firstWhere((s) => s.id == 'plan-review'));
       expect(planReviewText, contains('{{context.plan}}'));
-      expect(planReviewText, contains('--mode gap'));
       expect(planReviewText, contains('--auto'));
 
-      final reReview = _flattenedSteps(def).firstWhere((s) => s.id == 're-review');
-      expect(_allPromptText(reReview), contains('--mode gap,code,security'));
+      // A fixed --mode would drop the lenses the full review resolves (outcome, and code/security under `gap`).
+      for (final (def, stepId) in [
+        (prd, 'plan-review'),
+        (prd, 're-review'),
+        (story, 'integrated-review'),
+        (story, 're-review'),
+      ]) {
+        expect(
+          _allPromptText(_flattenedSteps(def).firstWhere((s) => s.id == stepId)),
+          isNot(contains('--mode')),
+          reason: '${def.name}.$stepId',
+        );
+      }
+      // A story review must not run the outcome lens, which judges the whole PRD.
+      for (final stepId in ['review-story', 're-review-story']) {
+        expect(
+          _allPromptText(_flattenedSteps(prd).firstWhere((s) => s.id == stepId)),
+          contains('--mode gap,code,security'),
+          reason: stepId,
+        );
+      }
+    });
+
+    test('implement-prd stops on a failed story instead of reviewing a partial plan', () {
+      final storyPipeline = _flattenedSteps(_load('implement-prd.yaml')).singleWhere((s) => s.id == 'story-pipeline');
+      expect(storyPipeline.onFailure, OnFailurePolicy.fail);
     });
 
     test('only inline plan execution requests the reduced verification tier', () {

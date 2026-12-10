@@ -869,6 +869,75 @@ void main() {
     expect(workflowFollowUp(run), (taskId: draft.id, count: 2));
   });
 
+  group('a failed story stops implement-prd before plan-level review', () {
+    // S01 reports failed; S02 never depends on it.
+    Future<ExecutionTrace> runWithFailedFirstStory({required bool withDependentOfFailed}) =>
+        driver.executeBuiltInWorkflow(
+          workflowFileName: 'implement-prd.yaml',
+          variables: {
+            'FEATURE': 'Failed story check',
+            'PROJECT': 'demo-project',
+            'BRANCH': 'main',
+            'MAX_PARALLEL': '1',
+          },
+          responseForStep: (queued) async {
+            return switch (queued.stepKey) {
+              'discover-plan-state' => StubResponse(
+                outputs: {'prd': 'docs/specs/demo/prd.md', 'plan': '', 'technical_research': ''},
+              ),
+              'plan' => StubResponse(
+                outputs: {
+                  'plan': 'docs/specs/demo/plan.md',
+                  'story_specs': {
+                    'items': [
+                      {'id': 'S01', 'title': 'One', 'spec_path': 'docs/specs/demo/s01.md', 'dependencies': <String>[]},
+                      {'id': 'S02', 'title': 'Two', 'spec_path': 'docs/specs/demo/s02.md', 'dependencies': <String>[]},
+                      if (withDependentOfFailed)
+                        {
+                          'id': 'S03',
+                          'title': 'Three',
+                          'spec_path': 'docs/specs/demo/s03.md',
+                          'dependencies': ['S01'],
+                        },
+                    ],
+                  },
+                },
+              ),
+              'implement' when queued.mapIndex == 0 => const StubResponse(
+                outputs: {},
+                outcome: 'failed',
+                reason: 'S01 acceptance checks fail',
+              ),
+              _ => implementPrdCommonStub(
+                queued,
+                branch: 'story-${queued.mapIndex}',
+                worktreePath: '/tmp/worktrees/story-${queued.mapIndex}',
+              ),
+            };
+          },
+        );
+
+    test('with no dependent of the failed story, the independent story runs and then the run fails', () async {
+      final trace = await runWithFailedFirstStory(withDependentOfFailed: false);
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.finalRun?.errorMessage, contains("Foreach step 'story-pipeline': 1 iteration(s) failed"));
+      expect(trace.tasksForStep('review-story'), hasLength(1), reason: 'S02 runs its full pipeline');
+      expect(trace.count('plan-review'), 0);
+      expect(trace.count('remediate'), 0);
+      expect(trace.count('ship'), 0);
+    });
+
+    test('a story waiting on the failed one holds the run for approval after the independent story', () async {
+      final trace = await runWithFailedFirstStory(withDependentOfFailed: true);
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.awaitingApproval);
+      expect(trace.tasksForStep('review-story'), hasLength(1), reason: 'S02 runs, S03 never starts');
+      expect(trace.count('plan-review'), 0);
+      expect(trace.count('ship'), 0);
+    });
+  });
+
   // A6: discovery/reuse/resume fast-path matrix. Each row drives the shipped
   // implement-prd graph with a distinct discover-plan-state payload and
   // asserts the resulting prd/plan/implement/plan-review step counts (plus the

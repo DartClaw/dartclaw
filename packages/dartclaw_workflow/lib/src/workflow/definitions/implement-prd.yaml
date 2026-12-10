@@ -137,9 +137,14 @@ steps:
     type: foreach
     map_over: story_specs
     max_parallel: "{{MAX_PARALLEL}}"
-    # Story failures are captured in story_results and reviewed later; they
-    # should not block independent stories from running.
-    onFailure: continue
+    # A failed story stops the run before plan-review, so plan-level review
+    # and remediation never run on a partial plan. Stories that do not depend
+    # on it still run until nothing more can start; then a story waiting on
+    # it holds the run for approval, which resume does not clear (cancel and
+    # start a fresh run), and with no such story the run fails. A story whose
+    # task errors cancels the stories not yet started, under the child steps'
+    # default onError: fail.
+    onFailure: fail
     outputs:
       story_results:
         format: json
@@ -162,6 +167,8 @@ steps:
       # story before integration rather than deferring everything to the
       # diffuse whole-plan pass. Writes bare canonical review keys into the
       # per-iteration context that the nested loop's exit gate reads.
+      # --mode deliberately leaves out the outcome lens: it would judge this
+      # one story against the whole PRD. plan-review runs it.
       - id: review-story
         name: Review Story
         skill: andthen:review
@@ -223,8 +230,11 @@ steps:
     # so it needs file_write. shell/web_fetch/mcp_call cover git diff, dart
     # analyze, doc lookup, MCP-routed checks.
     allowedTools: [shell, file_read, file_write, web_fetch, mcp_call, 'claude:Agent']
+    # No --mode: andthen:review resolves the full review's lenses itself –
+    # code, gap, security when its trigger fires, and outcome when the plan
+    # names a PRD.
     prompt: >-
-      --mode gap --auto
+      --auto
       --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"
       Review implementation of {{context.plan}},
       i.e. all the changes in the current branch.
@@ -265,14 +275,15 @@ steps:
             description: Summary of what was changed during this remediation pass.
 
       # No session continuity – andthen:review reads the plan and the
-      # current workspace state on each iteration.
+      # current workspace state on each iteration. No --mode, as in
+      # plan-review, so it resolves the same lenses.
       - id: re-review
         name: Re-review After Remediation
         skill: andthen:review
         allowedTools: [shell, file_read, file_write, web_fetch, mcp_call, 'claude:Agent']
         inputs: [story_specs, story_results, remediation_summary]
         prompt: >-
-          --mode gap,code,security --auto
+          --auto
           --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"
           Review implementation of {{context.plan}}.
         outputs:
@@ -282,15 +293,17 @@ steps:
           verdict: verdict
 
   # Closes out the branch the way andthen:ship does by hand: lands the FIS
-  # observations, deletes the shipped plan bundle and commits. Under --auto it
-  # stops before anything leaves the machine and returns the pull request,
-  # whose body ends with the Ship summary a PR viewer joins to the PRD.
+  # observations, deletes the shipped plan bundle and commits. --no-publish
+  # makes it push nothing and open no pull request: it returns the base
+  # branch, the pull request title and body verbatim, and the commands still
+  # to run. Publish opens the pull request from the reviewed candidate
+  # (ADR-063); its body ends with the Ship summary a PR viewer joins to the PRD.
   - id: ship
     name: Ship
     skill: andthen:ship
     allowedTools: [shell, file_read, file_write, file_edit]
     inputs: [prd, story_results, review_report_path]
-    prompt: "--auto {{context.plan}}"
+    prompt: "--auto --no-publish {{context.plan}}"
     outputs:
       pull_request:
         format: json
@@ -307,4 +320,4 @@ steps:
               type: string
               minLength: 1
               description: The pull request body ship wrote, verbatim, ending with its Ship summary section.
-        description: The pull request ship returns under --auto in place of opening it; publish opens it.
+        description: The pull request title and body ship returns under --no-publish, which pushes and opens nothing; publish opens it.

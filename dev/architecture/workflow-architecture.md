@@ -531,8 +531,8 @@ For project-backed workflows, `WorkflowTurnAdapter` callbacks inject the host's 
 | `integrationBranch` (aliases `integration_branch`, `bootstrap`; disagreeing values are rejected) | Create a workflow-owned branch before step execution; tasks base on it |
 | `worktree` | `shared`, `per-task`, `per-map-item`, `inline` or `auto` (or `{mode: …}`) |
 | `promotion` | `merge`, `rebase`, `none` |
-| `publish.enabled` | Deterministic publish at completion; writes `publish.status`, `.branch`, `.remote`, `.pr_url`, `.error` |
-| `publish.pullRequest` | Names the step output (`{title, body}`) the opened PR uses instead of the last task's title and prompt; the built-ins point it at their closing `andthen:ship --auto --no-publish` step |
+| `publish.enabled` | Deterministic publish at completion; writes `publish.status`, `.branch`, `.remote`, `.pr_url`, `.error`, `.warnings` |
+| `publish.pullRequest` | Names the step output the opened PR uses instead of the last task's title and prompt: a `pull-request.json` handoff path, which `readPullRequestHandoff` (`workflow_pull_request.dart`) validates before the push and whose digest joins the publish candidate (ADR-063), or a `{title, body}` object; the built-ins point it at their closing `andthen:ship --auto --no-push` step. `PrCreator` uploads the handoff's attachments after the PR opens (`pr_attachment_upload.dart`, `gh pr edit --attach`); a file that does not upload is unlinked from the body and becomes a `publish.warnings` entry |
 | `cleanup.enabled` | Default true; `false` keeps worktrees and branches after a terminal state |
 | `artifacts` | Auto-commit of produced files (section 10.5) |
 | `merge_resolve` | Agent-resolved promotion conflicts (section 10.4) |

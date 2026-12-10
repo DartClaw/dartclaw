@@ -599,7 +599,7 @@ Key runtime behavior:
 - `worktree: per-map-item` isolates mapped story implementation branches while enabling promotion into the integration branch.
 - Dependency-aware `mapOver` / `foreach` collections validate ids and dependency metadata before dispatch; unknown IDs fail fast.
 - In promotion-aware `per-map-item` runs, dependents wait on the promoted set, not just the completed set. Promotion conflicts keep downstream items undispatched until retry / resume.
-- Publish runs deterministically at workflow completion (`publish.status`, `publish.branch`, `publish.remote`, `publish.pr_url`) rather than relying on task-accept side effects.
+- Publish runs deterministically at workflow completion (`publish.status`, `publish.branch`, `publish.remote`, `publish.pr_url`, and `publish.warnings` for what a successful delivery left undone) rather than relying on task-accept side effects.
 - Promotion and publish stop at `awaitingApproval` when committed or pending changes touch an
   [execution surface](tasks.md#review-workflow), before committing pending files, merging or pushing. The run shows
   the operation, destination, relevant worktrees and held paths. In connected mode, review the changes and approve
@@ -612,8 +612,48 @@ Key runtime behavior:
   approving, run `git remote get-url --push --all <remote>` in the source checkout. GitHub token credentials use HTTPS.
 - If Git review reports a split index, run `git update-index --no-split-index` in the named worktree and retry.
 - For GitHub-backed projects, deterministic publish uses the project's configured `github-token` credential for both branch push and PR creation. It does not depend on `gh auth login` or ambient SSH state.
+- A step's own pull request: `gitStrategy.publish.pullRequest` names the step output publish opens the pull request from, in place of the last task's title and prompt. See [Pull request handoff](#pull-request-handoff).
 - When a run completes with blocked (recoverable) stories – e.g. an ordinary (unmarked) `needsInput` story with no open dependent – the PR body lists them under an **Unresolved items** heading, naming the blocked story ids, so a green-looking PR never silently omits a story. The settle digest reports the same blocked rows. (An *escalated* remediation exhaustion never reaches this completed-with-blocked state: it always pauses the run for review first, regardless of dependents.)
 - `cleanup.enabled` (default `true`) removes workflow-owned worktrees and deletes the workflow's local branches – the workflow-root branch (`dartclaw/workflow/<runToken>`), the integration branch (`.../integration`), and any per-task story branches – when the run reaches a terminal status (completed, cancelled, or failed). Set `false` to retain them for post-mortem inspection; operators are then responsible for manual cleanup. A publish failure preserves evidence regardless of this flag.
+
+#### Pull Request Handoff
+
+The built-in `implement-story` and `implement-prd` end on a `ship` step that runs
+`andthen:ship --auto --no-push --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"` (AndThen 1.5.0 or later). Ship commits the
+close-out, pushes nothing and opens no pull request. It writes a handoff into the step's artifacts dir:
+`pull-request.json` (`schemaVersion`, `base`, `head`, `title`, `body`, `attachments`) and each screenshot, recording and
+SVG it captured, which the body references as `![alt](path)`. The step's `pull_request` output is that file's absolute
+path, and `gitStrategy.publish.pullRequest: pull_request` hands it to publish.
+
+Publish reads and validates the handoff before anything leaves the machine, and fails the run with a message naming the
+field when it is invalid:
+
+- `schemaVersion` is `"1"`; `base`, `head`, `title` and `body` are non-blank strings;
+- `attachments` is a list of at most 50 `{path, alt}` entries, `alt` a non-blank string or `null` for a recording;
+- each `path` is relative, has no `..` segment, space or `#`, ends in `.png`, `.gif`, `.jpg`, `.jpeg`, `.svg`, `.mp4`,
+  `.mov` or `.webm`, and resolves, symlinks resolved, to a regular file of at most 10 MiB inside the handoff folder.
+  10 MiB is GitHub's smallest per-file upload limit (images, and videos on free plans).
+
+Publish then pushes the reviewed candidate and opens the pull request as for any workflow: DartClaw's header and any
+**Unresolved items** first, ship's body last, its `![alt](path)` references intact. The pull request's base is the
+project's default branch and its head the branch publish pushed; when the handoff's `base` or `head` names another
+branch, DartClaw's choice stands and the difference is a warning.
+
+Once the pull request exists, publish writes the final body to `pull-request-body.md` in the handoff folder and runs
+`gh pr edit <number> --repo github.com/<owner>/<repo> --body-file <that file> --attach <path>#<alt>` (`--attach <path>`
+for a recording) in that folder, which uploads each file and rewrites its reference to the uploaded asset.
+`gh` runs with the project's `github-token` credential in `GH_TOKEN`, never on the command line, and needs to be on
+`PATH` at version 2.99 or later, the first with `--attach`. An attachment failure never fails delivery: when `gh` is
+missing or older, fails, or a file changed after validation, the pull request stays, publish removes the reference to
+each file not uploaded from the body (after a partial failure it reads the pull request's body to see which uploaded),
+and records each under `publish.warnings` with its reason.
+
+When publish holds for execution-surface review, the hold lists the attachments, and the approved candidate includes a
+digest of `pull-request.json` and of each attachment, so publish delivers the handoff that was approved; a changed
+handoff needs a fresh review. Ship leaves the `pr` of a kept bundle's `shipped` marker null for the caller, and
+DartClaw does not set it.
+
+A custom workflow may instead name an output holding a `{title, body}` object, which publish opens with no attachments.
 
 #### File-Based Artifact Contract
 
@@ -1030,7 +1070,7 @@ To wire it up end-to-end, expose the server publicly (or via a tunnel for local 
 
 ### `implement-story` – Feature Pipeline
 
-Pipeline that first classifies `FEATURE` with `dartclaw-discover-andthen-spec`. It accepts an inline feature description or an existing FIS path; an existing written source that is not a FIS fails with a pointer to `implement-prd`. Inline descriptions produce a FIS with `andthen:plan`; existing FIS files are reused. The workflow then implements via `andthen:exec-plan`, runs two reviews side by side – an integrated `andthen:review` with no `--mode`, so it resolves its full lens set (code, gap, security when its trigger fires, and outcome when a PRD governs the FIS), and `andthen:architecture --mode review` on the code the branch changed – and enters the remediation loop only when either review reports gating findings. Inside the loop, `remediate` fixes the integrated review's report and `remediate-architecture` the architecture review's, each only while its own review gates; `re-review` and `re-architecture-review` then overwrite their review's keys, and the loop exits when both counts are 0. If implementation completes every story in its plan, `andthen:exec-plan` runs one simplification pass inside that step. A final `ship` step runs `andthen:ship --auto --no-publish`, which commits the close-out, pushes nothing, and returns the pull request's title and body verbatim; `gitStrategy.publish.pullRequest` makes that the PR publish opens, so its body ends with AndThen's `## Ship summary` section.
+Pipeline that first classifies `FEATURE` with `dartclaw-discover-andthen-spec`. It accepts an inline feature description or an existing FIS path; an existing written source that is not a FIS fails with a pointer to `implement-prd`. Inline descriptions produce a FIS with `andthen:plan`; existing FIS files are reused. The workflow then implements via `andthen:exec-plan`, runs two reviews side by side – an integrated `andthen:review` with no `--mode`, so it resolves its full lens set (code, gap, security when its trigger fires, and outcome when a PRD governs the FIS), and `andthen:architecture --mode review` on the code the branch changed – and enters the remediation loop only when either review reports gating findings. Inside the loop, `remediate` fixes the integrated review's report and `remediate-architecture` the architecture review's, each only while its own review gates; `re-review` and `re-architecture-review` then overwrite their review's keys, and the loop exits when both counts are 0. If implementation completes every story in its plan, `andthen:exec-plan` runs one simplification pass inside that step. A final `ship` step runs `andthen:ship --auto --no-push --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"`, which commits the close-out, pushes nothing, and writes the pull request's title, body, screenshots and recordings as a [handoff](#pull-request-handoff); `gitStrategy.publish.pullRequest` makes that the PR publish opens, so its body ends with AndThen's `## Ship summary` section.
 
 Notable patterns:
 - **Narrow input guard**: FIS-path reuse is decided by `dartclaw-discover-andthen-spec`, not by relying on `andthen:plan` inference.
@@ -1046,7 +1086,7 @@ Role usage:
 
 ### `implement-prd` – Story Fan-Out
 
-Multi-story pipeline organized around PRD-as-input, a merged plan step (`andthen:plan`) that produces the story plan and per-story specs in one pass when needed, and the per-story exec layer. A per-story `foreach` pipeline then runs `implement -> review-story -> story-remediation` under `worktree: auto`, which means serial runs stay inline while real fan-out still gets per-item git isolation/promotion. Built-in step sequence: `discover-plan-state -> plan -> plan-approval -> story-pipeline -> plan-review + architecture-review (parallel) -> remediation-loop -> ship`. A story that fails stops the run before `plan-review`: stories that do not depend on it still run, then a story waiting on it holds the run for approval, and with none the run fails. `plan-review` and `re-review` pass no `--mode`, so the review resolves its full lens set; the per-story reviews keep `--mode gap,code,security`, because the outcome lens judges the whole PRD. `ship` runs `andthen:ship --auto --no-publish`: it deletes the shipped plan bundle, commits, and returns the pull request publish opens, as in `implement-story`.
+Multi-story pipeline organized around PRD-as-input, a merged plan step (`andthen:plan`) that produces the story plan and per-story specs in one pass when needed, and the per-story exec layer. A per-story `foreach` pipeline then runs `implement -> review-story -> story-remediation` under `worktree: auto`, which means serial runs stay inline while real fan-out still gets per-item git isolation/promotion. Built-in step sequence: `discover-plan-state -> plan -> plan-approval -> story-pipeline -> plan-review + architecture-review (parallel) -> remediation-loop -> ship`. A story that fails stops the run before `plan-review`: stories that do not depend on it still run, then a story waiting on it holds the run for approval, and with none the run fails. `plan-review` and `re-review` pass no `--mode`, so the review resolves its full lens set; the per-story reviews keep `--mode gap,code,security`, because the outcome lens judges the whole PRD. `ship` runs `andthen:ship --auto --no-push --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"`: it deletes the shipped plan bundle, commits, and hands off the pull request publish opens, as in `implement-story`.
 
 Notable patterns:
 - **PRD / Plan / Exec altitudes**: `discover-plan-state` requires an existing PRD, excludes `done` and `skipped` stories and direct or transitive dependents of `skipped` stories, and prunes only `done` dependencies; `plan` is the only step allowed to produce `stories` and `story_specs`; the foreach pipeline is the exec layer. An empty discovery catalog means no story remains runnable.

@@ -100,17 +100,27 @@ StubResponse implementStoryCommonStub(
         findingsCount: 0,
       ),
     ),
-    'ship' => shipStub,
+    'ship' => shipStub(queued),
     _ => throw StateError('Unexpected step: ${queued.stepKey}'),
   };
 }
 
-/// The closing `ship` step's pull request, as `andthen:ship --auto` returns it.
-const shipStub = StubResponse(
-  outputs: {
-    'pull_request': {'title': 'Ship the feature', 'body': 'Intent.\n\n## Ship summary\n\nPRD: -\n\nUndo: revert'},
-  },
-);
+/// The closing `ship` step's handoff, as `andthen:ship --auto --no-push` writes it into the step's artifacts dir.
+StubResponse shipStub(QueuedStep queued) {
+  final dir = Directory(stepArtifactsDirForTask(queued.task))..createSync(recursive: true);
+  final handoff = File(p.join(dir.path, 'pull-request.json'))
+    ..writeAsStringSync(
+      jsonEncode({
+        'schemaVersion': '1',
+        'base': 'main',
+        'head': 'feature',
+        'title': 'Ship the feature',
+        'body': 'Intent.\n\n## Ship summary\n\nPRD: -\n\nUndo: revert',
+        'attachments': <Object?>[],
+      }),
+    );
+  return StubResponse(outputs: {'pull_request': handoff.path});
+}
 
 StubResponse implementPrdCommonStub(
   QueuedStep queued, {
@@ -161,7 +171,7 @@ StubResponse implementPrdCommonStub(
       },
     ),
     'update-state' => StubResponse(outputs: {'state_update_summary': 'done'}),
-    'ship' => shipStub,
+    'ship' => shipStub(queued),
     _ => throw StateError('Unexpected step: ${queued.stepKey}'),
   };
 }

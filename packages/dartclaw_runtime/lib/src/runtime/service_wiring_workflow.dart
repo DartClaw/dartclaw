@@ -311,6 +311,7 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchLocalLane(
         defaultBranch: resolvedProject?.defaultBranch ?? config.tasks.worktreeBaseRef,
       ),
       approvedCandidate: approvedCandidate,
+      handoffDigest: pullRequest?.handoff?.digest,
     );
     if (result.status != WorkflowPublishStatus.success) return result;
     await _recordWorkflowPublishArtifacts(taskService, runId: runId, branch: branch, result: result);
@@ -325,6 +326,7 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchLocalLane(
       defaultBranch: resolvedProject.defaultBranch,
     ),
     approvedCandidate: approvedCandidate,
+    handoffDigest: pullRequest?.handoff?.digest,
     fetchRemoteTrackingRef: () => _fetchRemoteTrackingRefWithProjectAuth(
       config,
       dataDir: dataDir,
@@ -352,6 +354,7 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchWithCredentials({
   required String branch,
   required String baseRef,
   required String? approvedCandidate,
+  required String? handoffDigest,
   Future<ProcessResult> Function()? fetchRemoteTrackingRef,
 }) async {
   final String destination;
@@ -371,6 +374,7 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchWithCredentials({
     branch: branch,
     baseRef: baseRef,
     approvedCandidate: approvedCandidate,
+    handoffDigest: handoffDigest,
     destination: destination,
     pushBranch: (revision) =>
         pushService.push(project: project, branch: branch, sourceRevision: revision, expectedDestination: destination),
@@ -409,11 +413,12 @@ Future<WorkflowGitPublishResult> _finishWorkflowPublish(
       pullRequest: pullRequest,
     );
     result = switch (prResult) {
-      PrCreated(:final url) => WorkflowGitPublishResult(
+      PrCreated(:final url, :final warnings) => WorkflowGitPublishResult(
         status: WorkflowPublishStatus.success,
         branch: pushResult.branch,
         remote: pushResult.remote,
         prUrl: url,
+        warnings: warnings,
       ),
       PrCreationFailed(:final error, :final details) => WorkflowGitPublishResult(
         status: WorkflowPublishStatus.failed,
@@ -521,12 +526,14 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchWithProjectAuth({
     projectDir: resolvedProject.localPath,
     defaultBranch: resolvedProject.defaultBranch,
   );
+  final handoffDigest = pullRequest?.handoff?.digest;
   final pushResult = resolvedProject.remoteUrl.trim().isEmpty
       ? await publishWorkflowBranchLocally(
           projectDir: resolvedProject.localPath,
           branch: branch,
           baseRef: baseRef,
           approvedCandidate: approvedCandidate,
+          handoffDigest: handoffDigest,
         )
       : await _publishWorkflowBranchWithCredentials(
           project: resolvedProject,
@@ -534,6 +541,7 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchWithProjectAuth({
           branch: branch,
           baseRef: baseRef,
           approvedCandidate: approvedCandidate,
+          handoffDigest: handoffDigest,
         );
   return _finishWorkflowPublish(
     pushResult,

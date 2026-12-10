@@ -768,7 +768,7 @@ void main() {
             ),
             'architecture-review' || 're-architecture-review' => implementPrdCommonStub(queued),
             'update-state' => StubResponse(outputs: {'state_update_summary': 'updated after remediation'}),
-            'ship' => shipStub,
+            'ship' => shipStub(queued),
             _ => throw StateError('Unexpected step: ${queued.stepKey}'),
           };
         },

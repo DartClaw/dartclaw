@@ -458,7 +458,8 @@ class WorkflowRunNotificationSubscriber {
           _ when _showsWhole(hold) => hold.message,
           _ =>
             'Execution-surface changes need review before ${hold.publish ? 'publishing' : 'promoting'}: '
-                '${hold.paths.length} path${hold.paths.length == 1 ? '' : 's'}. '
+                '${hold.paths.length} path${hold.paths.length == 1 ? '' : 's'}'
+                '${hold.attachments.isEmpty ? '' : ' and ${hold.attachments.length} pull request attachment${hold.attachments.length == 1 ? '' : 's'}'}. '
                 'The list cannot be shown in full here; review and approve on the run page.',
         };
         final link = publicPageUrl(_baseUrl, '/workflows/${run.id}');

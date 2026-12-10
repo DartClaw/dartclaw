@@ -27,3 +27,12 @@ of operator intent.
 An unrelated edit can trigger another review if it changes the reviewed Git candidate. Exact approval can be
 retried on the same candidate. The prototype keeps the existing approval surfaces and storage without a new
 authentication mechanism or an old-format reader.
+
+## Amendment (2026-12-10) – the pull-request handoff is part of a publish candidate
+
+A publish that opens its pull request from an AndThen `pull-request.json` handoff adds the handoff's digest (SHA-256
+over the file's bytes and each attachment's path and bytes) to the candidate's delivery operation. Approval therefore
+covers the title, body and attachments it would deliver; a changed handoff yields a new candidate, and when that
+candidate touches an execution surface it needs a fresh hold. The hold lists the attachments. Publish reads the title
+and body from the bytes it digested and re-hashes each attachment before upload, skipping one that changed. A candidate
+without execution-surface changes still needs no hold, and a `{title, body}` pull request adds nothing to the identity.

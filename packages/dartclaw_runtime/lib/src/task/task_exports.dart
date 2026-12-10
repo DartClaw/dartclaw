@@ -28,6 +28,7 @@ export 'merge_executor.dart'
         TargetShaMismatch,
         UncleanIndex,
         UntrackedOverlap;
+export 'pr_attachment_upload.dart' show GitHubCliRunner, pullRequestBodyFileName, runGitHubCli;
 export 'pr_creator.dart'
     show
         PrCreator,

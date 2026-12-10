@@ -255,12 +255,18 @@ void main() {
         final ship = def.steps.last;
         expect(ship.id, 'ship', reason: file);
         expect(ship.skill, 'andthen:ship', reason: file);
-        // --auto: no push question; --no-publish: publish, not ship, pushes the reviewed candidate and opens the PR.
-        expect(allPromptText(ship), startsWith('--auto --no-publish'), reason: file);
+        // --auto: no push question; --no-push: publish, not ship, pushes the reviewed candidate and opens the PR from
+        // the pull-request.json handoff ship writes into the step's artifacts dir.
+        expect(
+          allPromptText(ship),
+          startsWith('--auto --no-push --output-dir "\$DARTCLAW_STEP_ARTIFACTS_DIR"'),
+          reason: file,
+        );
         expect(def.gitStrategy?.publish, isTrue, reason: file);
         expect(def.gitStrategy?.publishPullRequest, 'pull_request', reason: file);
-        final schema = ship.outputs!['pull_request']!.schema as Map;
-        expect(schema['required'], ['title', 'body'], reason: file);
+        final output = ship.outputs!['pull_request']!;
+        expect(output.format, OutputFormat.path, reason: file);
+        expect((output.resolverOverride as FileSystemOutput?)?.pathPattern, 'pull-request.json', reason: file);
         expect(
           ship.inputs,
           containsAll(['architecture-review.review_report_path', '${_codeReviewOf[file]}.review_report_path']),

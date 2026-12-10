@@ -1,3 +1,5 @@
+import 'dart:io' show FileSystemException;
+
 import 'workflow_definition.dart' show WorkflowDefinition;
 import 'workflow_run.dart' show WorkflowRun;
 import 'workflow_run_repository.dart';
@@ -8,6 +10,7 @@ import 'workflow_context.dart';
 import 'workflow_execution_surface_hold.dart';
 import 'workflow_gate_feedback.dart' show workflowRunProjectId;
 import 'workflow_git_port.dart' show WorkflowGitException;
+import 'workflow_pull_request.dart';
 import 'workflow_turn_adapter.dart';
 
 final _log = Logger('WorkflowGitLifecycle');
@@ -89,10 +92,13 @@ Future<String?> runDeterministicPublish({
   WorkflowPullRequest? pullRequest;
   final pullRequestKey = definition.gitStrategy?.publishPullRequest;
   if (pullRequestKey != null) {
-    pullRequest = _authoredPullRequest(context[pullRequestKey]);
-    if (pullRequest == null) {
-      return 'workflow publish requires context "$pullRequestKey" to hold a pull request with a non-blank '
-          'title and body';
+    try {
+      pullRequest = await workflowPullRequestFrom(context[pullRequestKey]);
+    } on FormatException catch (error) {
+      return 'workflow publish could not read the pull request in context "$pullRequestKey": ${error.message}';
+    } on FileSystemException catch (error) {
+      return 'workflow publish could not read the pull request in context "$pullRequestKey": ${error.message} '
+          '(${error.path})';
     }
   }
 
@@ -109,6 +115,7 @@ Future<String?> runDeterministicPublish({
         publish: true,
         destination: result.heldDestination,
         worktreePath: result.heldWorktreePath,
+        attachments: [...?pullRequest?.handoff?.attachments.map((attachment) => attachment.path)],
       );
     }
     context['publish.status'] = result.status.toJson();
@@ -117,6 +124,12 @@ Future<String?> runDeterministicPublish({
     context['publish.pr_url'] = result.prUrl;
     if (result.error != null && result.error!.isNotEmpty) {
       context['publish.error'] = result.error!;
+    }
+    if (result.warnings.isNotEmpty) {
+      context['publish.warnings'] = result.warnings;
+      for (final warning in result.warnings) {
+        _log.warning("Workflow '${run.id}': publish of '$branch': $warning");
+      }
     }
     await persistContext(run.id, context);
     final refreshedRun = (await repository.getById(run.id)) ?? run;
@@ -161,14 +174,4 @@ Future<void> cleanupWorkflowGit({
   } on FormatException catch (e, st) {
     _log.warning("Workflow '${run.id}' cleanup callback failed: $e", e, st);
   }
-}
-
-/// The step-authored pull request in [value], or null when it is not the
-/// `{title, body}` object the authoring step's schema promised.
-WorkflowPullRequest? _authoredPullRequest(Object? value) {
-  if (value is! Map) return null;
-  final title = value['title'];
-  final body = value['body'];
-  if (title is! String || title.trim().isEmpty || body is! String || body.trim().isEmpty) return null;
-  return WorkflowPullRequest(title: title, body: body);
 }

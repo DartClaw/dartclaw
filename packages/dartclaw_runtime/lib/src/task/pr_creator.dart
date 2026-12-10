@@ -7,6 +7,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowPullReque
 import 'package:logging/logging.dart';
 
 import '../project/project_auth_support.dart';
+import 'pr_attachment_upload.dart';
 
 const _gitHubApiVersion = '2026-03-10';
 
@@ -20,7 +21,11 @@ final class PrCreated extends PrCreationResult {
   /// The URL of the newly created PR.
   final String url;
 
-  const new(this.url);
+  /// What the creation left undone without failing, one line each with its reason: an attachment not uploaded, or
+  /// a handoff branch that differs from the one the PR uses.
+  final List<String> warnings;
+
+  const new(this.url, {this.warnings = const []});
 }
 
 /// GitHub PR creation failed.
@@ -70,10 +75,15 @@ class PrCreator {
   /// Injectable request runner for testing.
   final GitHubApiRunner? _apiRunner;
 
+  final GitHubCliRunner _gitHubCli;
+
   new({
     CredentialsConfig credentials = const CredentialsConfig.defaults(),
     HttpClientFactory? httpClientFactory,
     GitHubApiRunner? apiRunner,
+
+    /// Runs `gh` to upload a pull-request handoff's attachments, defaulting to [runGitHubCli].
+    GitHubCliRunner gitHubCli = runGitHubCli,
 
     /// GitHub REST API origin, defaulting to `https://api.github.com`.
     Uri? apiBaseUri,
@@ -83,6 +93,7 @@ class PrCreator {
   }) : _credentials = credentials,
        _httpClientFactory = httpClientFactory ?? HttpClient.new,
        _apiRunner = apiRunner,
+       _gitHubCli = gitHubCli,
        _apiBaseUri = apiBaseUri ?? Uri.parse('https://api.github.com'),
        _readTimeout = readTimeout;
 
@@ -93,7 +104,10 @@ class PrCreator {
   ///
   /// [pullRequest], when given, supplies the title and body in place of
   /// [task]'s. Its body stays last, so a section it ends with still ends the
-  /// PR; the host-written parts go above it.
+  /// PR; the host-written parts go above it. Its handoff's attachments are
+  /// uploaded once the PR exists (see [uploadPullRequestAttachments]); an
+  /// attachment that does not upload, and a handoff `base` or `head` other than
+  /// the PR's, is a warning on [PrCreated], never a failure.
   Future<PrCreationResult> create({
     required Project project,
     required Task task,
@@ -103,24 +117,27 @@ class PrCreator {
   }) async {
     final GitHubRepositoryRef repo;
     final Map<String, String> headers;
+    final String token;
     switch (_projectAccess(project)) {
       case _GitHubAccessRefused(:final failure):
         return failure;
-      case _GitHubAccessGranted(repo: final projectRepo, headers: final tokenHeaders):
+      case _GitHubAccessGranted(repo: final projectRepo, headers: final tokenHeaders, token: final projectToken):
         repo = projectRepo;
         headers = tokenHeaders;
+        token = projectToken;
     }
 
     try {
+      final body = pullRequest == null
+          ? _buildPrBody(task, notes: notes)
+          : _buildAuthoredPrBody(task, pullRequest.body, notes: notes);
       final prResponse = await _request(
         'POST',
         _apiBaseUri.resolve('/repos/${repo.owner}/${repo.name}/pulls'),
         headers: headers,
         body: jsonEncode({
           'title': pullRequest == null ? task.title : _scrubTitle(pullRequest.title),
-          'body': pullRequest == null
-              ? _buildPrBody(task, notes: notes)
-              : _buildAuthoredPrBody(task, pullRequest.body, notes: notes),
+          'body': body,
           'head': branch,
           'base': project.defaultBranch,
           if (project.pr.draft) 'draft': true,
@@ -160,8 +177,53 @@ class PrCreator {
         }
       }
 
+      final warnings = <String>[];
+      if (pullRequest?.handoff case final handoff?) {
+        if (handoff.base != project.defaultBranch) {
+          warnings.add(
+            'pull-request.json names base "${handoff.base}"; the pull request targets "${project.defaultBranch}", '
+            'the project\'s default branch',
+          );
+        }
+        if (handoff.head != branch) {
+          warnings.add(
+            'pull-request.json names head "${handoff.head}"; the pull request is from "$branch", the branch publish '
+            'pushed',
+          );
+        }
+        final pullUri = _apiBaseUri.resolve('/repos/${repo.owner}/${repo.name}/pulls/$issueNumber');
+        warnings.addAll(
+          await uploadPullRequestAttachments(
+            handoff: handoff,
+            body: body,
+            repo: repo,
+            number: issueNumber,
+            token: token,
+            gitHubCli: _gitHubCli,
+            readBody: () async {
+              final response = await _request('GET', pullUri, headers: headers);
+              if (response.statusCode != 200) throw StateError('GitHub returned HTTP ${response.statusCode}');
+              return switch (jsonDecode(response.body)) {
+                {'body': final String current} => current,
+                {'body': null} => '',
+                _ => throw const FormatException('GitHub returned a pull request without a body field'),
+              };
+            },
+            updateBody: (cleaned) async {
+              final response = await _request('PATCH', pullUri, headers: headers, body: jsonEncode({'body': cleaned}));
+              if (response.statusCode != 200) {
+                throw StateError(_extractGitHubMessage(response.body) ?? 'GitHub returned HTTP ${response.statusCode}');
+              }
+            },
+          ),
+        );
+      }
+
       _log.info('PR created for branch $branch: $url');
-      return PrCreated(url);
+      for (final warning in warnings) {
+        _log.warning('PR $url: $warning');
+      }
+      return PrCreated(url, warnings: warnings);
     } catch (e) {
       _log.warning('GitHub PR creation threw: $e');
       return PrCreationFailed(error: 'Failed to call GitHub API', details: e.toString());
@@ -248,7 +310,7 @@ class PrCreator {
         ),
       );
     }
-    return _GitHubAccessGranted(repo, {
+    return _GitHubAccessGranted(repo, entry.token, {
       HttpHeaders.acceptHeader: 'application/vnd.github+json',
       HttpHeaders.authorizationHeader: 'Bearer ${entry.token}',
       'X-GitHub-Api-Version': _gitHubApiVersion,
@@ -356,9 +418,10 @@ sealed class _GitHubAccess {
 
 final class _GitHubAccessGranted extends _GitHubAccess {
   final GitHubRepositoryRef repo;
+  final String token;
   final Map<String, String> headers;
 
-  const new(this.repo, this.headers);
+  const new(this.repo, this.token, this.headers);
 }
 
 final class _GitHubAccessRefused extends _GitHubAccess {

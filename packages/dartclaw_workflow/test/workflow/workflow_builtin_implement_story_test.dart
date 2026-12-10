@@ -208,7 +208,7 @@ void main() {
         're-architecture-review' => review('architecture-review', architectureFindings, queued.occurrence + 1),
         'remediate' => StubResponse(outputs: {'remediation_summary': 'Fixed the review findings'}),
         'remediate-architecture' => StubResponse(outputs: {'architecture_remediation_summary': 'Fixed the coupling'}),
-        'ship' => shipStub,
+        'ship' => shipStub(queued),
         _ => throw StateError('Unexpected step: ${queued.stepKey}'),
       };
     },

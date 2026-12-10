@@ -560,6 +560,37 @@ void main() {
     expect(changedDestination.heldDestination, 'origin/publish');
   });
 
+  test('execution-surface publish approval does not follow a changed pull-request handoff', () async {
+    final repo = await initGitRepo();
+    addTearDown(() => repo.deleteSync(recursive: true));
+    expect((await _git(repo.path, ['switch', '-c', 'publish'])).exitCode, 0);
+    File(p.join(repo.path, '.envrc')).writeAsStringSync('fixture\n');
+    var pushes = 0;
+
+    Future<WorkflowGitPublishResult> publish(String handoffDigest, [String? approved]) =>
+        publishWorkflowBranchWithRemotePush(
+          projectDir: repo.path,
+          branch: 'publish',
+          baseRef: 'main',
+          approvedCandidate: approved,
+          handoffDigest: handoffDigest,
+          pushBranch: (_) async {
+            pushes++;
+            return const PushSuccess();
+          },
+        );
+
+    final held = await publish('handoff-a');
+    expect(held.status, WorkflowPublishStatus.held, reason: held.error);
+    final changedHandoff = await publish('handoff-b', held.heldCandidate);
+    expect(changedHandoff.status, WorkflowPublishStatus.held, reason: changedHandoff.error);
+    expect(changedHandoff.heldCandidate, isNot(held.heldCandidate));
+    expect(pushes, 0);
+    final released = await publish('handoff-b', changedHandoff.heldCandidate);
+    expect(released.status, WorkflowPublishStatus.success, reason: released.error);
+    expect(pushes, 1);
+  });
+
   Future<({Directory repo, Future<WorkflowGitPublishResult> Function([String?]) publish, bool Function() pushed})>
   filteredPublishFixture(String cleanFilter) async {
     final repo = await initGitRepo();

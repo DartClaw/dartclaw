@@ -209,6 +209,17 @@ export 'src/workflow/workflow_approval_interaction.dart'
         WorkflowApprovalSource,
         workflowApprovalInteractionContextKey,
         workflowRevisionContextKey;
+export 'src/workflow/workflow_pull_request.dart'
+    show
+        WorkflowPullRequest,
+        WorkflowPullRequestAttachment,
+        WorkflowPullRequestHandoff,
+        pullRequestAttachmentExtensions,
+        pullRequestAttachmentMaxBytes,
+        pullRequestAttachmentMaxCount,
+        pullRequestHandoffFileName,
+        readPullRequestHandoff,
+        workflowPullRequestFrom;
 export 'src/workflow/workflow_service.dart'
     show WorkflowService, missingRequiredWorkflowVariables, missingRequiredWorkflowVariablesMessage;
 export 'src/workflow/workflow_service_deps.dart'
@@ -225,7 +236,6 @@ export 'src/workflow/workflow_turn_adapter.dart'
         WorkflowGitPromotionSuccess,
         WorkflowGitPublishResult,
         WorkflowPublishStatus,
-        WorkflowPullRequest,
         WorkflowStartResolution,
         WorkflowTurnAdapter,
         WorkflowTurnOutcome; // retained: host-injected workflow turn/git bridge seam

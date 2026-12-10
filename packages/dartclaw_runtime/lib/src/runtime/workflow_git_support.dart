@@ -616,11 +616,14 @@ Future<void> deleteWorkflowLocalBranch({required String projectDir, required Str
       await _readGit(projectDir, ['branch', '--delete', '--force', safeBranch]);
     });
 
+/// [handoffDigest], the digest of the pull-request handoff the publish delivers, joins the candidate identity, so an
+/// approval covers that handoff and a changed one needs a fresh review.
 Future<WorkflowGitPublishResult> publishWorkflowBranchLocally({
   required String projectDir,
   required String branch,
   required String baseRef,
   String? approvedCandidate,
+  String? handoffDigest,
   String remote = 'origin',
 }) {
   return _workflowGitRepoLock.acquire(_repoLockKey(projectDir), () async {
@@ -639,6 +642,7 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchLocally({
       remote: safeRemote,
       destination: destination,
       approvedCandidate: approvedCandidate,
+      handoffDigest: handoffDigest,
       pushBranch: (revision) async {
         final reviewedDestination = destination;
         if (reviewedDestination == null) return PushError('Remote "$safeRemote" has no push URL.');
@@ -673,11 +677,13 @@ WorkflowGitPublishResult _publishFailure(String branch, String remote, String er
 typedef WorkflowBranchPush = Future<PushResult> Function(String revision);
 typedef WorkflowRemoteTrackingRefFetch = Future<ProcessResult> Function();
 
+/// [handoffDigest] binds the pull-request handoff into the candidate, as in [publishWorkflowBranchLocally].
 Future<WorkflowGitPublishResult> publishWorkflowBranchWithRemotePush({
   required String projectDir,
   required String branch,
   required String baseRef,
   String? approvedCandidate,
+  String? handoffDigest,
   String? destination,
   required WorkflowBranchPush pushBranch,
   WorkflowRemoteTrackingRefFetch? fetchRemoteTrackingRef,
@@ -689,6 +695,7 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchWithRemotePush({
       branch: gitBranchName(branch),
       baseRef: baseRef,
       approvedCandidate: approvedCandidate,
+      handoffDigest: handoffDigest,
       destination: destination,
       remote: normalizeGitRefOperand(remote, label: 'workflow remote'),
       pushBranch: pushBranch,
@@ -702,6 +709,7 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchUnlocked({
   required String branch,
   required String baseRef,
   required String? approvedCandidate,
+  required String? handoffDigest,
   required String? destination,
   required String remote,
   required WorkflowBranchPush pushBranch,
@@ -715,7 +723,7 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchUnlocked({
       projectDir: projectDir,
       branch: branch,
       baseRef: safeBaseRef,
-      operation: ['publish', remote, destination],
+      operation: ['publish', remote, destination, ?handoffDigest],
     );
   } catch (error) {
     return _publishFailure(branch, remote, 'Failed to inspect execution surface: $error');

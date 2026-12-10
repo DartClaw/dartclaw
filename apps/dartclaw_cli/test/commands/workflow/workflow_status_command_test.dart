@@ -365,6 +365,46 @@ void main() {
         expect(text, isNot(contains('`dartclaw resume run-ap`')));
       });
 
+      test('a held publish lists the pull request attachments it would upload', () async {
+        final hold = WorkflowExecutionSurfaceHold(
+          branch: 'work/story',
+          paths: ['.github/workflows/check.yml'],
+          candidate: 'publish-candidate',
+          publish: true,
+          attachments: ['shots/login.png', 'login-flow.mp4'],
+        );
+        final transport = FakeApiTransport(
+          sendResponses: [
+            jsonResponse(200, {
+              'id': 'run-ap',
+              'definitionName': 'demo-wf',
+              'status': 'awaitingApproval',
+              'startedAt': '2026-06-01T10:00:00Z',
+              'isApprovalPaused': true,
+              'pendingApprovalStepId': 'ship',
+              'contextJson': {workflowExecutionSurfaceHoldKey: hold.toJson()},
+            }),
+          ],
+        );
+        final output = <String>[];
+        final runner = CommandRunner<void>('dartclaw', 'test')
+          ..addCommand(
+            WorkflowStatusCommand(
+              connection: ApiWorkflowConnection(
+                apiClient: DartclawApiClient(baseUri: Uri.parse('http://localhost:3333'), transport: transport),
+              ),
+              writeLine: output.add,
+            ),
+          );
+
+        await runner.run(['status', 'run-ap']);
+
+        final text = output.join('\n');
+        expect(text, contains('The pull request will carry these attachments from the ship handoff.'));
+        expect(text, contains('shots/login.png'));
+        expect(text, contains('login-flow.mp4'));
+      });
+
       test('connected execution-surface hold lists every path before the approve command', () async {
         final hold = WorkflowExecutionSurfaceHold(
           branch: 'work/story',

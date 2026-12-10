@@ -208,31 +208,28 @@ steps:
           architecture-review.gating_findings_count: gating_findings_count
 
   # Closes out the branch the way andthen:ship does by hand: lands the FIS
-  # observations, deletes the shipped plan bundle and commits. --no-publish
-  # makes it push nothing and open no pull request: it returns the base
-  # branch, the pull request title and body verbatim, and the commands still
-  # to run. Publish opens the pull request from the reviewed candidate
-  # (ADR-063); its body ends with the Ship summary a PR viewer joins to the PRD.
+  # observations, deletes the shipped plan bundle and commits. --no-push makes
+  # it push nothing and open no pull request: it writes the pull-request.json
+  # handoff (title, body, screenshots and recordings) into the step's artifacts
+  # dir. Publish validates it, opens the pull request from the reviewed
+  # candidate (ADR-063) and uploads the attachments; the body ends with the
+  # Ship summary a PR viewer joins to the PRD.
   - id: ship
     name: Ship
     skill: andthen:ship
     allowedTools: [shell, file_read, file_write, file_edit]
     inputs: [integrated-review.review_report_path, architecture-review.review_report_path]
-    prompt: "--auto --no-publish Ship the work of {{context.spec_path}}."
+    prompt: >-
+      --auto --no-push --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"
+      Ship the work of {{context.spec_path}}.
     outputs:
       pull_request:
-        format: json
+        format: path
+        pathPattern: pull-request.json
         schema:
-          type: object
-          additionalProperties: false
-          required: [title, body]
-          properties:
-            title:
-              type: string
-              minLength: 1
-              description: The pull request title ship wrote.
-            body:
-              type: string
-              minLength: 1
-              description: The pull request body ship wrote, verbatim, ending with its Ship summary section.
-        description: The pull request title and body ship returns under --no-publish, which pushes and opens nothing; publish opens it.
+          type: string
+          minLength: 1
+        description: >-
+          Absolute path of the pull-request.json handoff ship wrote under
+          --no-push into the step's artifacts dir; publish opens the pull
+          request from it and uploads its attachments.

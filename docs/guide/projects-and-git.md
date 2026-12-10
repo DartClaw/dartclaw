@@ -298,6 +298,8 @@ For project-backed workflows:
   - `publish.branch`
   - `publish.remote`
   - `publish.pr_url`
+  - `publish.warnings` – what a successful delivery left undone, such as a pull request attachment it could not
+    upload, one line each with its reason
 
 - Promotion and publish stop at `awaitingApproval` when the changes touch an execution surface, until a person
   approves them; see [Workflows § Workflow-owned Git lifecycle](workflows.md#workflow-owned-git-lifecycle).

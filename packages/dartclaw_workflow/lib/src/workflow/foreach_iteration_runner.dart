@@ -916,6 +916,29 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
           );
           return;
         }
+        if (_errorPolicyFor(result) == OnErrorPolicy.continueWorkflow && !result.accountingReadError) {
+          // As in a loop body: the failed child stays recorded and settled, so
+          // resume moves past it, and the item's outcome follows its remaining
+          // children.
+          iterResult[childStep.id] = Map<String, dynamic>.from(result.outputs);
+          completedSubStepIds.add(childStep.id);
+          _writeCompletedForeachSubStepIds(context, controllerStep.id, iterIndex, completedSubStepIds);
+          await persistProgress();
+          _fireStepCompletedEvent(
+            run: run,
+            step: childStep,
+            stepIndex: childStepIndex,
+            totalSteps: definition.steps.length,
+            taskId: result.task?.id ?? '',
+            success: false,
+            outcome: result.outcome,
+            reason: result.outcomeReason ?? result.error,
+            tokenCount: tokenCount,
+            tokenUsageComplete: result.tokenUsageComplete,
+            displayScope: _mapItemDisplayScope(mapContext),
+          );
+          continue;
+        }
         if (result.executionError && _errorPolicyFor(result) == OnErrorPolicy.fail) {
           recordControllerFailure(
             WorkflowForeachControllerFailure(result.error ?? "Foreach child step '${childStep.id}' failed"),

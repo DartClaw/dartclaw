@@ -5,7 +5,14 @@ import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show OnErrorPolicy, OnFailurePolicy, WorkflowContext, WorkflowDefinition, WorkflowStep, WorkflowTaskType;
+    show
+        OnErrorPolicy,
+        OnFailurePolicy,
+        WorkflowContext,
+        WorkflowDefinition,
+        WorkflowRun,
+        WorkflowStep,
+        WorkflowTaskType;
 import 'package:test/test.dart';
 
 import 'workflow_executor_test_support.dart';
@@ -87,7 +94,7 @@ void main() {
     expect(File(completedPath).readAsStringSync(), before);
   });
 
-  test('foreach continue retains a failed item and does not satisfy a success gate', () async {
+  test('foreach continue records a failed last child and settles the item on its remaining children', () async {
     final completedPath = '${h.tempDir.path}/completed';
     final readyDir = '${h.tempDir.path}/ready';
     Directory(readyDir).createSync();
@@ -108,8 +115,73 @@ void main() {
     expect(completed.status, WorkflowRunStatus.completed);
     final data = completed.contextJson['data'] as Map;
     expect(data['process[1].status'], 'failed', reason: '${completed.contextJson}');
-    expect(data['step.items.outcome'], 'failed');
-    expect(data['after.status'], isNot('success'));
+    expect(data['step.items.outcome'], isNot('failed'));
+  });
+
+  group('onError on a direct foreach child', () {
+    WorkflowDefinition checkThenFix(String fixLog, {OnErrorPolicy? onError}) => h.makeDefinition(
+      steps: [
+        const WorkflowStep(
+          id: 'items',
+          name: 'Items',
+          taskType: WorkflowTaskType.foreach,
+          mapOver: 'items',
+          foreachSteps: ['check', 'fix'],
+        ),
+        WorkflowStep(
+          id: 'check',
+          name: 'Check',
+          taskType: WorkflowTaskType.bash,
+          prompts: ['printf check-out-{{context.map.item}}; test {{context.map.item}} != b'],
+          onError: onError,
+        ),
+        WorkflowStep(
+          id: 'fix',
+          name: 'Fix',
+          taskType: WorkflowTaskType.bash,
+          prompts: [
+            "printf '%s:%s:%s\\n' {{context.map.item}} {{context.check.exitCode}} {{context.check.stdout}} >> '$fixLog'",
+          ],
+          entryGate: 'check.exitCode != 0',
+        ),
+      ],
+    );
+
+    Future<WorkflowRun> runItems(WorkflowDefinition workflow) async {
+      final run = h.makeRun(workflow);
+      await h.repository.insert(run);
+      await h.executor.execute(
+        run,
+        workflow,
+        WorkflowContext(
+          data: {
+            'items': ['a', 'b'],
+          },
+        ),
+      );
+      return (await h.repository.getById(run.id))!;
+    }
+
+    test('continue runs the item\'s next child, which reads the failed check\'s exit code and stdout', () async {
+      final fixLog = '${h.tempDir.path}/fix.log';
+      final finished = await runItems(checkThenFix(fixLog, onError: OnErrorPolicy.continueWorkflow));
+
+      expect(finished.status, WorkflowRunStatus.completed, reason: finished.errorMessage);
+      expect(File(fixLog).readAsLinesSync(), ['b:1:check-out-b']);
+      final data = finished.contextJson['data'] as Map;
+      expect(data['check[1].status'], 'failed');
+      expect(data['fix[1].status'], 'success');
+      expect(data['step.items.outcome'], isNot('failed'));
+    });
+
+    test('the default policy still fails the item before its next child', () async {
+      final fixLog = '${h.tempDir.path}/fix.log';
+      final finished = await runItems(checkThenFix(fixLog));
+
+      expect(finished.status, WorkflowRunStatus.failed);
+      expect(File(fixLog).existsSync(), isFalse);
+      expect((finished.contextJson['data'] as Map)['check[1].status'], 'failed');
+    });
   });
 
   test('foreach child fail is terminal despite controller onFailure continue', () async {

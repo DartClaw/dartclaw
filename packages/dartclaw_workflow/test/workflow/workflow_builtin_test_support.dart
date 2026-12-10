@@ -71,7 +71,7 @@ StubResponse implementStoryCommonStub(
   return switch (queued.stepKey) {
     'spec' => StubResponse(outputs: {'spec_path': specPath, 'spec_source': specSource}),
     'implement' => StubResponse(outputs: {'diff_summary': diffSummary}),
-    'integrated-review' => StubResponse(
+    'integrated-review' || 'architecture-review' => StubResponse(
       outputs: reviewReportContext(
         queued.stepKey,
         stepArtifactsDir: stepArtifactsDirForTask(queued.task),
@@ -81,9 +81,21 @@ StubResponse implementStoryCommonStub(
     'remediate' when includeRemediation => StubResponse(
       outputs: {'remediation_summary': remediationSummary, 'diff_summary': diffSummary},
     ),
+    'remediate-architecture' when includeRemediation => StubResponse(
+      outputs: {'architecture_remediation_summary': remediationSummary},
+    ),
     're-review' when includeRemediation => StubResponse(
       outputs: reviewReportContext(
         queued.stepKey,
+        scope: 'integrated-review',
+        stepArtifactsDir: stepArtifactsDirForTask(queued.task),
+        findingsCount: 0,
+      ),
+    ),
+    're-architecture-review' when includeRemediation => StubResponse(
+      outputs: reviewReportContext(
+        queued.stepKey,
+        scope: 'architecture-review',
         stepArtifactsDir: stepArtifactsDirForTask(queued.task),
         findingsCount: 0,
       ),
@@ -129,14 +141,23 @@ StubResponse implementPrdCommonStub(
         'plan-review.gating_findings_count': 0,
       },
     ),
+    'architecture-review' || 're-architecture-review' => StubResponse(
+      outputs: {
+        'findings_count': 0,
+        'architecture-review.findings_count': 0,
+        'gating_findings_count': 0,
+        'architecture-review.gating_findings_count': 0,
+      },
+    ),
     'remediate' => StubResponse(outputs: {'remediation_summary': remediationSummary, 'diff_summary': diffSummary}),
+    'remediate-architecture' => StubResponse(outputs: {'architecture_remediation_summary': remediationSummary}),
     're-review' => StubResponse(
       outputs: {
         'remediation_plan': 'No further remediation',
         'findings_count': 0,
-        're-review.findings_count': 0,
+        'plan-review.findings_count': 0,
         'gating_findings_count': 0,
-        're-review.gating_findings_count': 0,
+        'plan-review.gating_findings_count': 0,
       },
     ),
     'update-state' => StubResponse(outputs: {'state_update_summary': 'done'}),
@@ -153,18 +174,22 @@ String stepArtifactsDirForTask(Task task) {
   return (env as Map<Object?, Object?>)[stepArtifactsDirEnvVar]! as String;
 }
 
+/// A review step's outputs, under bare keys and under its [scope]'s keys
+/// (the step's own id unless a re-review writes another review's keys).
 Map<String, Object?> reviewReportContext(
   String stepId, {
+  String? scope,
   required String stepArtifactsDir,
   required int findingsCount,
   int? gatingFindingsCount,
 }) {
+  final keyScope = scope ?? stepId;
   return {
     'review_report_path': p.join(stepArtifactsDir, '$stepId-codex-2026-04-29.md'),
     'findings_count': findingsCount,
     'gating_findings_count': gatingFindingsCount ?? findingsCount,
-    '$stepId.findings_count': findingsCount,
-    '$stepId.gating_findings_count': gatingFindingsCount ?? findingsCount,
+    '$keyScope.findings_count': findingsCount,
+    '$keyScope.gating_findings_count': gatingFindingsCount ?? findingsCount,
   };
 }
 

@@ -761,11 +761,12 @@ void main() {
               outputs: {
                 'remediation_plan': 'No further remediation needed',
                 'findings_count': 0,
-                're-review.findings_count': 0,
+                'plan-review.findings_count': 0,
                 'gating_findings_count': 0,
-                're-review.gating_findings_count': 0,
+                'plan-review.gating_findings_count': 0,
               },
             ),
+            'architecture-review' || 're-architecture-review' => implementPrdCommonStub(queued),
             'update-state' => StubResponse(outputs: {'state_update_summary': 'updated after remediation'}),
             'ship' => shipStub,
             _ => throw StateError('Unexpected step: ${queued.stepKey}'),
@@ -776,6 +777,8 @@ void main() {
       expect(trace.finalRun?.status, WorkflowRunStatus.completed);
       expect(trace.count('remediate'), 1);
       expect(trace.count('re-review'), 1);
+      expect(trace.count('remediate-architecture'), 0, reason: 'the architecture review found nothing to fix');
+      expect(trace.count('re-architecture-review'), 1);
     },
   );
 

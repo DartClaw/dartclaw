@@ -47,15 +47,19 @@ String workflowFollowUpTaskId(String runId) => 'followup-$runId';
 /// A verdict is superseded, and contributes nothing, when its own step emitted
 /// `gating_findings_count > 0`: that model-written count is what the remediation
 /// loops gate on, and a remediated verdict is replaced by the re-review's. A
-/// step that declares no count keeps its verdict.
+/// step that declares no count keeps its verdict. A re-review that writes its
+/// review's own keys declares the same verdict key, which is read once.
 List<FollowUpFinding> collectFollowUpFindings(WorkflowDefinition definition, WorkflowContext context) {
   final findings = <FollowUpFinding>[];
+  // Top-level steps share the run context; a foreach child's outputs sit under its own step id.
+  final readVerdicts = <(String?, String)>{};
   for (final step in definition.steps) {
     final outputs = step.outputs ?? const <String, OutputConfig>{};
     final countKey = outputs.entries.where((e) => e.value.presetName == 'gating_findings_count').firstOrNull?.key;
+    final source = _foreachControllerOf(definition, step) == null ? null : step.id;
     for (final verdictKey in [
       for (final e in outputs.entries)
-        if (e.value.presetName == 'verdict') e.key,
+        if (e.value.presetName == 'verdict' && readVerdicts.add((source, e.key))) e.key,
     ]) {
       for (final stepOutputs in _stepOutputs(definition, step, context)) {
         if ((asInteger(stepOutputs[countKey]) ?? 0) > 0) continue;
@@ -84,9 +88,7 @@ Iterable<Map<Object?, Object?>> _stepOutputs(
   WorkflowStep step,
   WorkflowContext context,
 ) {
-  final controller = definition.steps
-      .where((s) => s.isForeachController && s.foreachSteps!.contains(step.id))
-      .firstOrNull;
+  final controller = _foreachControllerOf(definition, step);
   if (controller == null) return [context.data];
   final results = controller.outputKeys.isEmpty ? null : context[controller.outputKeys.first];
   return [
@@ -95,6 +97,9 @@ Iterable<Map<Object?, Object?>> _stepOutputs(
         if (result is Map && result[step.id] is Map) result[step.id] as Map<Object?, Object?>,
   ];
 }
+
+WorkflowStep? _foreachControllerOf(WorkflowDefinition definition, WorkflowStep step) =>
+    definition.steps.where((s) => s.isForeachController && s.foreachSteps!.contains(step.id)).firstOrNull;
 
 /// Creates [run]'s one follow-up draft task listing [findings], for an admin to start from the task page.
 ///

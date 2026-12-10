@@ -182,99 +182,84 @@ void main() {
     expect(workflowFollowUp(run), (taskId: draft.id, count: 1));
   });
 
-  test('implement-story integration enters remediation when integrated-review finds issues and exits after re-review is clean', () async {
-    final trace = await driver.executeBuiltInWorkflow(
-      workflowFileName: 'implement-story.yaml',
-      variables: {'FEATURE': 'Simplify-code workflows', 'PROJECT': 'demo-project', 'BRANCH': 'main'},
-      responseForStep: (queued) async {
-        return switch (queued.stepKey) {
-          'spec' => StubResponse(outputs: {'spec_path': 'docs/specs/test/spec-loop.md', 'spec_source': 'synthesized'}),
-          'implement' => StubResponse(outputs: {'diff_summary': 'LOOP_DIFF_MARKER'}),
-          'integrated-review' => StubResponse(
-            outputs: reviewReportContext(
-              queued.stepKey,
-              stepArtifactsDir: stepArtifactsDirForTask(queued.task),
-              findingsCount: 1,
-            ),
-          ),
-          'remediate' => StubResponse(
-            outputs: {'remediation_summary': 'Fixed the lint findings', 'diff_summary': 'LOOP_DIFF_MARKER_AFTER_FIX'},
-          ),
-          're-review' => StubResponse(
-            outputs: reviewReportContext(
-              queued.stepKey,
-              stepArtifactsDir: stepArtifactsDirForTask(queued.task),
-              findingsCount: 0,
-            ),
-          ),
-          'ship' => shipStub,
-          _ => throw StateError('Unexpected step: ${queued.stepKey}'),
-        };
-      },
-    );
+  // Stubs every review step; [integratedFindings] and [architectureFindings]
+  // give each review's gating count per run of it (first run, then re-runs).
+  Future<ExecutionTrace> runRemediation({
+    required List<int> integratedFindings,
+    required List<int> architectureFindings,
+  }) => driver.executeBuiltInWorkflow(
+    workflowFileName: 'implement-story.yaml',
+    variables: {'FEATURE': 'Harden remediation loop', 'PROJECT': 'demo-project', 'BRANCH': 'main'},
+    responseForStep: (queued) async {
+      StubResponse review(String scope, List<int> findings, int run) => StubResponse(
+        outputs: reviewReportContext(
+          queued.stepKey,
+          scope: scope,
+          stepArtifactsDir: stepArtifactsDirForTask(queued.task),
+          findingsCount: findings[run],
+        ),
+      );
+      return switch (queued.stepKey) {
+        'spec' => StubResponse(outputs: {'spec_path': 'docs/specs/test/spec-loop.md', 'spec_source': 'synthesized'}),
+        'implement' => StubResponse(outputs: {'diff_summary': 'FIRST_PASS_DIFF'}),
+        'integrated-review' => review('integrated-review', integratedFindings, 0),
+        're-review' => review('integrated-review', integratedFindings, queued.occurrence + 1),
+        'architecture-review' => review('architecture-review', architectureFindings, 0),
+        're-architecture-review' => review('architecture-review', architectureFindings, queued.occurrence + 1),
+        'remediate' => StubResponse(outputs: {'remediation_summary': 'Fixed the review findings'}),
+        'remediate-architecture' => StubResponse(outputs: {'architecture_remediation_summary': 'Fixed the coupling'}),
+        'ship' => shipStub,
+        _ => throw StateError('Unexpected step: ${queued.stepKey}'),
+      };
+    },
+  );
+
+  String stepReport(String stepId) => '/runtime-artifacts/steps/$stepId/$stepId-codex-2026-04-29.md';
+
+  test('implement-story runs both reviews and skips the remediation loop when neither gates', () async {
+    final trace = await runRemediation(integratedFindings: [0], architectureFindings: [0]);
+
+    expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+    expect(trace.count('integrated-review'), 1);
+    expect(trace.count('architecture-review'), 1);
+    expect(trace.count('remediate'), 0);
+    expect(trace.count('remediate-architecture'), 0);
+    expectReviewOutputDir(trace.tasksForStep('architecture-review').single);
+  });
+
+  test('implement-story fixes only the integrated review\'s findings when only it gates', () async {
+    final trace = await runRemediation(integratedFindings: [1, 0], architectureFindings: [0, 0]);
 
     expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
     expect(trace.count('remediate'), 1);
+    expect(trace.count('remediate-architecture'), 0);
     expect(trace.count('re-review'), 1);
-    expect(
-      trace.descriptionsByStep['remediate']!.single,
-      contains('/runtime-artifacts/reviews/aggregated-review-aggregate.md'),
-    );
+    expect(trace.count('re-architecture-review'), 1);
+    expect(trace.descriptionsByStep['remediate']!.single, contains(stepReport('integrated-review')));
     expectReviewOutputDir(trace.tasksForStep('re-review').single);
   });
 
-  test(
-    'implement-story narrows to the re-review report after the first remediation pass clears the aggregate',
-    () async {
-      final trace = await driver.executeBuiltInWorkflow(
-        workflowFileName: 'implement-story.yaml',
-        variables: {'FEATURE': 'Harden remediation loop', 'PROJECT': 'demo-project', 'BRANCH': 'main'},
-        responseForStep: (queued) async {
-          return switch (queued.stepKey) {
-            'spec' => StubResponse(
-              outputs: {'spec_path': 'docs/specs/test/spec-loop.md', 'spec_source': 'synthesized'},
-            ),
-            'implement' => StubResponse(outputs: {'diff_summary': 'FIRST_PASS_DIFF'}),
-            'integrated-review' => StubResponse(
-              outputs: reviewReportContext(
-                queued.stepKey,
-                stepArtifactsDir: stepArtifactsDirForTask(queued.task),
-                findingsCount: 1,
-              ),
-            ),
-            'remediate' => StubResponse(
-              outputs: {
-                'remediation_summary': 'Fixed the findings',
-                'diff_summary': queued.occurrence == 0 ? 'DIFF_AFTER_FIRST_FIX' : 'DIFF_AFTER_REREVIEW_FIX',
-              },
-            ),
-            're-review' => StubResponse(
-              outputs: reviewReportContext(
-                queued.stepKey,
-                stepArtifactsDir: stepArtifactsDirForTask(queued.task),
-                findingsCount: queued.occurrence == 0 ? 1 : 0,
-              ),
-            ),
-            'ship' => shipStub,
-            _ => throw StateError('Unexpected step: ${queued.stepKey}'),
-          };
-        },
-      );
+  test('implement-story fixes only the architecture review\'s findings when only it gates', () async {
+    final trace = await runRemediation(integratedFindings: [0, 0], architectureFindings: [1, 0]);
 
-      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
-      expect(trace.count('remediate'), 2);
-      expect(trace.count('re-review'), 2);
-      // Iteration 1: remediation reads the aggregator's report, not the
-      // review step's own file.
-      final firstRemediate = trace.descriptionsByStep['remediate']![0];
-      expect(firstRemediate, contains('/runtime-artifacts/reviews/aggregated-review-aggregate.md'));
-      // Iteration 2: the loop consumes only the fresh re-review report, captured
-      // from the re-review step's host-owned artifacts dir.
-      final secondRemediate = trace.descriptionsByStep['remediate']![1];
-      expect(secondRemediate, contains('/runtime-artifacts/steps/re-review/re-review-codex-2026-04-29.md'));
-      expect(secondRemediate, isNot(contains('aggregated-review-aggregate.md')));
-    },
-  );
+    expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+    expect(trace.count('remediate'), 0);
+    expect(trace.count('remediate-architecture'), 1);
+    expect(trace.descriptionsByStep['remediate-architecture']!.single, contains(stepReport('architecture-review')));
+    expectReviewOutputDir(trace.tasksForStep('re-architecture-review').single);
+  });
+
+  test('implement-story keeps looping while either review gates, each pass reading the latest report', () async {
+    final trace = await runRemediation(integratedFindings: [1, 1, 0], architectureFindings: [1, 0, 0]);
+
+    expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+    expect(trace.count('re-review'), 2);
+    expect(trace.count('remediate'), 2);
+    expect(trace.count('remediate-architecture'), 1, reason: 'the architecture re-review cleared after pass 1');
+    final remediations = trace.descriptionsByStep['remediate']!;
+    expect(remediations[0], contains(stepReport('integrated-review')));
+    expect(remediations[1], contains(stepReport('re-review')));
+  });
 
   test('implement-story commits generated artifacts to a local-path workflow branch and publishes to origin', () async {
     final tempDir = driver.tempDir;

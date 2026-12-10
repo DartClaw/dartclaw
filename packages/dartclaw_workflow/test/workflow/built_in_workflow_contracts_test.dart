@@ -39,6 +39,10 @@ import '_support/workflow_test_paths.dart';
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Each implementation workflow's code review, which runs beside its
+/// `architecture-review`.
+const _codeReviewOf = {'implement-story.yaml': 'integrated-review', 'implement-prd.yaml': 'plan-review'};
+
 String _loadSource(String fileName) => File(p.join(workflowDefinitionsDir(), fileName)).readAsStringSync();
 
 /// Returns a review step's single review-report path output entry, or null.
@@ -257,7 +261,48 @@ void main() {
         expect(def.gitStrategy?.publishPullRequest, 'pull_request', reason: file);
         final schema = ship.outputs!['pull_request']!.schema as Map;
         expect(schema['required'], ['title', 'body'], reason: file);
-        expect(ship.inputs, contains('review_report_path'), reason: '$file: ship reads the latest review verdicts');
+        expect(
+          ship.inputs,
+          containsAll(['architecture-review.review_report_path', '${_codeReviewOf[file]}.review_report_path']),
+          reason: '$file: ship reads both reviews\' latest reports',
+        );
+      }
+    });
+
+    test('both implementation workflows run two scoped reviews, each with its own fix step', () {
+      for (final MapEntry(key: file, value: codeReview) in _codeReviewOf.entries) {
+        final def = loadBuiltInWorkflow(file);
+        final steps = {for (final s in flattenedSteps(def)) s.id: s};
+        expect(steps.values.where((s) => s.taskType == WorkflowTaskType.aggregateReviews), isEmpty, reason: file);
+        expect(
+          def.nodes.whereType<ParallelGroupNode>().map((node) => node.stepIds),
+          contains(equals([codeReview, 'architecture-review'])),
+          reason: '$file: the first-pass reviews run side by side',
+        );
+        final loop = def.loops.singleWhere((l) => l.id == 'remediation-loop');
+        expect(
+          loop.entryGate,
+          '$codeReview.gating_findings_count > 0 || architecture-review.gating_findings_count > 0',
+          reason: file,
+        );
+        expect(
+          loop.exitGate,
+          '$codeReview.gating_findings_count == 0 && architecture-review.gating_findings_count == 0',
+          reason: file,
+        );
+        for (final (review, fix, reReview) in [
+          (codeReview, 'remediate', 're-review'),
+          ('architecture-review', 'remediate-architecture', 're-architecture-review'),
+        ]) {
+          final keys = ['$review.review_report_path', '$review.findings_count', '$review.gating_findings_count'];
+          expect(steps[review]!.outputKeys, containsAll(keys), reason: '$file → $review');
+          expect(steps[reReview]!.outputKeys, containsAll(keys), reason: '$file → $reReview overwrites $review');
+          expect(steps[fix]!.entryGate, '$review.gating_findings_count > 0', reason: '$file → $fix gate');
+          expect(allPromptText(steps[fix]!).trim(), '--auto {{context.$review.review_report_path}}', reason: fix);
+          expect(loop.steps, containsAll([fix, reReview]), reason: file);
+        }
+        expect(steps['architecture-review']!.skill, 'andthen:architecture', reason: file);
+        expect(allPromptText(steps['architecture-review']!), startsWith('--mode review --auto'), reason: file);
       }
     });
 
@@ -524,25 +569,37 @@ void main() {
     });
 
     test('remediation steps use the installed fix skill with a report path', () {
-      const expectedStepIds = <String, Set<String>>{
-        'implement-story.yaml': {'remediate'},
-        'implement-prd.yaml': {'remediate-story', 'remediate'},
-        'code-review.yaml': {'remediate'},
-        'implement-story-inline.yaml': {'remediate'},
-        'implement-prd-inline.yaml': {'remediate-story', 'remediate'},
-        'multi-agent-review-inline.yaml': {'remediate'},
-        'review-and-remediate-inline.yaml': {'remediate'},
+      // Step id → the context key holding the report it fixes.
+      const expectedSteps = <String, Map<String, String>>{
+        'implement-story.yaml': {
+          'remediate': 'integrated-review.review_report_path',
+          'remediate-architecture': 'architecture-review.review_report_path',
+        },
+        'implement-prd.yaml': {
+          'remediate-story': 'review_report_path',
+          'remediate': 'plan-review.review_report_path',
+          'remediate-architecture': 'architecture-review.review_report_path',
+        },
+        'code-review.yaml': {'remediate': 'review_report_path'},
+        'implement-story-inline.yaml': {'remediate': 'review_report_path'},
+        'implement-prd-inline.yaml': {'remediate-story': 'review_report_path', 'remediate': 'review_report_path'},
+        'multi-agent-review-inline.yaml': {'remediate': 'review_report_path'},
+        'review-and-remediate-inline.yaml': {'remediate': 'review_report_path'},
       };
 
-      for (final entry in expectedStepIds.entries) {
+      for (final entry in expectedSteps.entries) {
         final def = builtInWorkflows.contains(entry.key)
             ? loadBuiltInWorkflow(entry.key)
             : loadInlineWorkflow(entry.key);
-        final steps = flattenedSteps(def).where((step) => entry.value.contains(step.id)).toList();
-        expect(steps.map((step) => step.id).toSet(), entry.value, reason: '${entry.key} remediation steps');
+        final steps = flattenedSteps(def).where((step) => entry.value.containsKey(step.id)).toList();
+        expect(
+          steps.map((step) => step.id).toSet(),
+          entry.value.keys.toSet(),
+          reason: '${entry.key} remediation steps',
+        );
         for (final step in steps) {
           expect(step.skill, 'andthen:implement-fix', reason: '${entry.key} → "${step.id}" skill');
-          expect(allPromptText(step).trim(), '--auto {{context.review_report_path}}');
+          expect(allPromptText(step).trim(), '--auto {{context.${entry.value[step.id]}}}', reason: step.id);
         }
       }
     });
@@ -657,17 +714,15 @@ void main() {
       expect(checked, greaterThan(0), reason: 'workflows must include aggregated review source steps');
     });
 
-    test('review workflows aggregate first-pass findings and re-review overwrites simple names', () {
+    test('inline review workflows aggregate first-pass findings and re-review overwrites simple names', () {
       final expectedSources = {
-        'implement-story.yaml': ['integrated-review'],
-        'implement-prd.yaml': ['plan-review'],
         'implement-story-inline.yaml': ['integrated-review'],
         'implement-prd-inline.yaml': ['plan-review'],
       };
 
       for (final entry in expectedSources.entries) {
         final file = entry.key;
-        final def = file.endsWith('-inline.yaml') ? loadInlineWorkflow(file) : loadBuiltInWorkflow(file);
+        final def = loadInlineWorkflow(file);
         final aggregate = flattenedSteps(def).firstWhere((s) => s.id == 'review-aggregate');
         final loop = def.loops.firstWhere((l) => l.id == 'remediation-loop');
         final remediate = flattenedSteps(def).firstWhere((s) => s.id == 'remediate');
@@ -684,14 +739,8 @@ void main() {
         expect(remediate.inputs, isNot(contains('review_report_path')), reason: '$file → remediate no-op report input');
         expect(remediate.inputs, isNot(contains('architecture_review_findings')), reason: file);
         // Inline maintainer variants may append a verification-scope sentence
-        // deferring heavy suites to their deterministic verify-all gate; the
-        // shipped built-ins keep the exact minimal invocation.
-        final remediatePrompt = allPromptText(remediate).trim();
-        if (file.endsWith('-inline.yaml')) {
-          expect(remediatePrompt, startsWith('--auto {{context.review_report_path}}'), reason: file);
-        } else {
-          expect(remediatePrompt, '--auto {{context.review_report_path}}', reason: file);
-        }
+        // deferring heavy suites to their deterministic verify-all gate.
+        expect(allPromptText(remediate).trim(), startsWith('--auto {{context.review_report_path}}'), reason: file);
         expect(remediate.outputs?.containsKey('architecture_review_findings'), isNot(isTrue), reason: file);
         expect(remediate.outputs?.containsKey('diff_summary'), isNot(isTrue), reason: file);
         expect(reReview.outputKeys, containsAll(['review_report_path', 'findings_count', 'gating_findings_count']));
@@ -1125,12 +1174,19 @@ void main() {
   });
 
   group('Review verdict outputs feed the follow-up draft', () {
-    // Output key is named like the step's own count keys; a prefixed step feeds
-    // review-aggregate, so the prefix rule applies to its verdict too.
+    // Output key is named like the step's own count keys, so a re-review that
+    // overwrites a first-pass review's keys writes its verdict key too.
     const verdictOutputs = {
       'code-review.yaml': {'review-code': 'review-code.verdict', 're-review': 're-review.verdict'},
-      'implement-prd.yaml': {'review-story': 'verdict', 'plan-review': 'plan-review.verdict', 're-review': 'verdict'},
-      'implement-story.yaml': {'integrated-review': 'integrated-review.verdict', 're-review': 'verdict'},
+      'implement-prd.yaml': {
+        'review-story': 'verdict',
+        'plan-review': 'plan-review.verdict',
+        're-review': 'plan-review.verdict',
+      },
+      'implement-story.yaml': {
+        'integrated-review': 'integrated-review.verdict',
+        're-review': 'integrated-review.verdict',
+      },
     };
 
     for (final entry in verdictOutputs.entries) {

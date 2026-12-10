@@ -247,7 +247,7 @@ Review steps emit several distinct datum types, and the canonical key name encod
 
 | Concept | Canonical key | Datum type / preset | Produced by |
 |---------|---------------|---------------------|-------------|
-| Review report location | `review_report_path` | Review-report path (`review_report_path` preset) | `andthen:review` steps, and the `aggregate-reviews` step (bare, post-aggregate) |
+| Review report location | `review_report_path` | Review-report path (`review_report_path` preset) | `andthen:review` and `andthen:architecture --mode review` steps, and the `aggregate-reviews` step (bare, post-aggregate) |
 | Total findings | `findings_count` | Non-negative integer (`findings_count` preset) | The same review / aggregate steps |
 | Auto-remediable gate value | `gating_findings_count` | Non-negative integer (`gating_findings_count` preset) | The same review / aggregate steps; read by the remediation loop's `entryGate`/`exitGate` |
 | Structured pass/findings object | `verdict` (or `review_verdict`) | `{pass, findings_count, findings[], summary}` (`verdict` preset) | The built-in review steps, whose non-gating findings feed the [follow-up draft](#follow-up-draft-from-review-findings), and custom review steps that want the inline object instead of a report path |
@@ -256,7 +256,7 @@ Review steps emit several distinct datum types, and the canonical key name encod
 
 The counts a review reports (`findings_count`, `gating_findings_count`) are the integers it emitted under their schema. The host never recomputes one by counting a `verdict`'s findings; a declared count key that carries no integer fails schema validation.
 
-Parallel source review steps prefix every key with their step id (`<source-step-id>.review_report_path`, etc.); the `aggregate-reviews` step's own outputs and single-review workflows keep the bare canonical names. Prefixing is **enforced**, not just conventional: a source step feeding an `aggregate-reviews` step that declares a bare (or mis-prefixed) review key fails validation, with a message naming the step and the required `<stepId>.`-prefixed form. The built-in remediation loop gates exclusively on `gating_findings_count` — it never branches on a `verdict` field. This convention is contract-locked in `built_in_workflow_contracts_test.dart`.
+Parallel source review steps prefix every key with their step id (`<source-step-id>.review_report_path`, etc.); the `aggregate-reviews` step's own outputs and single-review workflows keep the bare canonical names. Prefixing is **enforced**, not just conventional: a source step feeding an `aggregate-reviews` step that declares a bare (or mis-prefixed) review key fails validation, with a message naming the step and the required `<stepId>.`-prefixed form. Reviews that each feed their own fix step need no aggregator, as in the built-in `implement-story` and `implement-prd`: each review keeps its prefixed keys, its re-review inside the loop writes the same keys, each fix step's `entryGate` reads its own review's count, and the loop enters on `a.gating_findings_count > 0 || b.gating_findings_count > 0` and exits on `a.gating_findings_count == 0 && b.gating_findings_count == 0`. The built-in remediation loops gate exclusively on `gating_findings_count` keys — never on a `verdict` field. This convention is contract-locked in `built_in_workflow_contracts_test.dart`.
 
 > **Migration:** the review-report-path key was previously named `review_findings`. That name is retired — a workflow declaring a `review_findings` output is rejected at parse time, naming `review_report_path` as the replacement. Rename `review_findings` → `review_report_path` (and `<stepId>.review_findings` → `<stepId>.review_report_path`).
 
@@ -264,13 +264,13 @@ Parallel source review steps prefix every key with their step id (`<source-step-
 
 Findings below the gating severity (`medium`, `low`) never trigger remediation, so they would otherwise stay in a report file. When an `implement-story`, `implement-prd` or `code-review` run **completes** with such findings, the host creates one task in `draft` that lists them (severity, location, description), with the run page path and the run's `TARGET` / `FEATURE` / `BRANCH` / `PR_NUMBER` inputs. It is an ordinary task: nothing runs until you start it from its task page, and it is not tied to the run's review or merge flow. The run page shows "N follow-ups" linking to it, `GET /api/workflows/runs/<id>` returns `followUpTaskId`, and the "finished" chat post carries one line, "N follow-ups → <task page link>".
 
-- Only a review's final verdict counts: a review whose own `gating_findings_count` is above 0 was remediated, and the re-review's verdict replaces it. In `implement-prd`, a story whose review needed its remediation loop contributes nothing; story reviews and the plan review otherwise merge into the same draft, and a finding both report is listed twice.
+- Only a review's final verdict counts: a review whose own `gating_findings_count` is above 0 was remediated, and the re-review's verdict replaces it. In `implement-prd`, a story whose review needed its remediation loop contributes nothing; story reviews and the plan review otherwise merge into the same draft, and a finding both report is listed twice. The built-in architecture reviews declare no `verdict`, so their non-gating findings stay in their reports.
 - A run with nothing to list, and a run that fails or is cancelled, creates no draft. If creating the draft fails, the run still completes and the failure is logged with the run id.
 - A custom review step takes part by declaring a `verdict` output next to its `gating_findings_count` (the same step-prefix rule applies), as a top-level step, inside a loop, or as a direct child of a foreach. `critical` and `high` findings gate, the same rule the review prompt states; there is no switch to turn the draft off.
 
 #### Aggregating Parallel Reviews
 
-Use `type: aggregate-reviews` when parallel review steps should feed one downstream remediation loop. The step is deterministic and runs in the Dart host through `aggregate_step_runner.dart`; it does not create an agent task.
+Use `type: aggregate-reviews` when parallel review steps should feed one remediation step; when each review gets its own fix step, skip it (see [Review Output-Key Convention](#review-output-key-convention)). The step is deterministic and runs in the Dart host through `aggregate_step_runner.dart`; it does not create an agent task.
 
 The YAML shape is fixed:
 
@@ -1030,7 +1030,7 @@ To wire it up end-to-end, expose the server publicly (or via a tunnel for local 
 
 ### `implement-story` – Feature Pipeline
 
-Pipeline that first classifies `FEATURE` with `dartclaw-discover-andthen-spec`. It accepts an inline feature description or an existing FIS path; an existing written source that is not a FIS fails with a pointer to `implement-prd`. Inline descriptions produce a FIS with `andthen:plan`; existing FIS files are reused. The workflow then implements via `andthen:exec-plan`, runs an integrated `andthen:review` with no `--mode`, so the review resolves its full lens set (code, gap, security when its trigger fires, and outcome when a PRD governs the FIS), and enters the remediation loop only when the loop `entryGate` sees remaining findings. If implementation completes every story in its plan, `andthen:exec-plan` runs one simplification pass inside that step. A final `ship` step runs `andthen:ship --auto --no-publish`, which commits the close-out, pushes nothing, and returns the pull request's title and body verbatim; `gitStrategy.publish.pullRequest` makes that the PR publish opens, so its body ends with AndThen's `## Ship summary` section.
+Pipeline that first classifies `FEATURE` with `dartclaw-discover-andthen-spec`. It accepts an inline feature description or an existing FIS path; an existing written source that is not a FIS fails with a pointer to `implement-prd`. Inline descriptions produce a FIS with `andthen:plan`; existing FIS files are reused. The workflow then implements via `andthen:exec-plan`, runs two reviews side by side – an integrated `andthen:review` with no `--mode`, so it resolves its full lens set (code, gap, security when its trigger fires, and outcome when a PRD governs the FIS), and `andthen:architecture --mode review` on the code the branch changed – and enters the remediation loop only when either review reports gating findings. Inside the loop, `remediate` fixes the integrated review's report and `remediate-architecture` the architecture review's, each only while its own review gates; `re-review` and `re-architecture-review` then overwrite their review's keys, and the loop exits when both counts are 0. If implementation completes every story in its plan, `andthen:exec-plan` runs one simplification pass inside that step. A final `ship` step runs `andthen:ship --auto --no-publish`, which commits the close-out, pushes nothing, and returns the pull request's title and body verbatim; `gitStrategy.publish.pullRequest` makes that the PR publish opens, so its body ends with AndThen's `## Ship summary` section.
 
 Notable patterns:
 - **Narrow input guard**: FIS-path reuse is decided by `dartclaw-discover-andthen-spec`, not by relying on `andthen:plan` inference.
@@ -1041,12 +1041,12 @@ Notable patterns:
 
 Role usage:
 - `@planner`: `spec`
-- `@reviewer`: `integrated-review`, `re-review`
-- `@executor`: `implement`, `remediate`
+- `@reviewer`: `integrated-review`, `architecture-review`, `re-review`, `re-architecture-review`
+- `@executor`: `implement`, `remediate`, `remediate-architecture`
 
 ### `implement-prd` – Story Fan-Out
 
-Multi-story pipeline organized around PRD-as-input, a merged plan step (`andthen:plan`) that produces the story plan and per-story specs in one pass when needed, and the per-story exec layer. A per-story `foreach` pipeline then runs `implement -> review-story -> story-remediation` under `worktree: auto`, which means serial runs stay inline while real fan-out still gets per-item git isolation/promotion. Built-in step sequence: `discover-plan-state -> plan -> plan-approval -> story-pipeline -> plan-review -> review-aggregate -> remediation-loop -> ship`. A story that fails stops the run before `plan-review`: stories that do not depend on it still run, then a story waiting on it holds the run for approval, and with none the run fails. `plan-review` and `re-review` pass no `--mode`, so the review resolves its full lens set; the per-story reviews keep `--mode gap,code,security`, because the outcome lens judges the whole PRD. `ship` runs `andthen:ship --auto --no-publish`: it deletes the shipped plan bundle, commits, and returns the pull request publish opens, as in `implement-story`.
+Multi-story pipeline organized around PRD-as-input, a merged plan step (`andthen:plan`) that produces the story plan and per-story specs in one pass when needed, and the per-story exec layer. A per-story `foreach` pipeline then runs `implement -> review-story -> story-remediation` under `worktree: auto`, which means serial runs stay inline while real fan-out still gets per-item git isolation/promotion. Built-in step sequence: `discover-plan-state -> plan -> plan-approval -> story-pipeline -> plan-review + architecture-review (parallel) -> remediation-loop -> ship`. A story that fails stops the run before `plan-review`: stories that do not depend on it still run, then a story waiting on it holds the run for approval, and with none the run fails. `plan-review` and `re-review` pass no `--mode`, so the review resolves its full lens set; the per-story reviews keep `--mode gap,code,security`, because the outcome lens judges the whole PRD. `ship` runs `andthen:ship --auto --no-publish`: it deletes the shipped plan bundle, commits, and returns the pull request publish opens, as in `implement-story`.
 
 Notable patterns:
 - **PRD / Plan / Exec altitudes**: `discover-plan-state` requires an existing PRD, excludes `done` and `skipped` stories and direct or transitive dependents of `skipped` stories, and prunes only `done` dependencies; `plan` is the only step allowed to produce `stories` and `story_specs`; the foreach pipeline is the exec layer. An empty discovery catalog means no story remains runnable.
@@ -1058,14 +1058,14 @@ Notable patterns:
 - **Dependency-aware story slices**: `story_specs` is the executable fan-out contract. Every item should carry `id`, `spec_path`, and `dependencies` (`[]` for roots). The foreach pipeline may run multiple ready stories concurrently, but stories with prerequisites remain undispatched until their dependencies are promoted successfully.
 - **Runtime-owned git lifecycle**: authored YAML focuses on planning/spec/remediation handoffs while `gitStrategy` handles quick review, promotion, publish, and cleanup.
 - **Step defaults**: planner, executor, reviewer, and workflow-general roles are resolved once for the whole workflow.
-- **Bounded remediation**: the batch follows the same remediation/re-review loop pattern as `code-review`, stopping on success or after `maxIterations: 3`.
+- **Bounded remediation**: the plan-level loop has one fix step per review (`remediate` for `plan-review`, `remediate-architecture` for `architecture-review`), each gated on its own review's count, and stops when both re-reviews report 0 gating findings or after `maxIterations: 3`.
 - **Follow-up draft**: non-gating findings from the story reviews and the plan review merge into one draft task when the run completes (see [Follow-Up Draft from Review Findings](#follow-up-draft-from-review-findings)).
 
 Role usage:
 - `@workflow`: `discover-plan-state`
 - `@planner`: `plan`
-- `@executor`: `implement`, `remediate-story`, `remediate`
-- `@reviewer`: `review-story`, `plan-review`, `re-review`
+- `@executor`: `implement`, `remediate-story`, `remediate`, `remediate-architecture`
+- `@reviewer`: `review-story`, `plan-review`, `architecture-review`, `re-review`, `re-architecture-review`
 
 ### `code-review` – Review And Remediate Loop
 
@@ -1178,6 +1178,7 @@ DartClaw ships five DC-native skills and resolves all other workflow steps throu
 - `andthen:plan` – feature specifications, plans, and per-story specifications
 - `andthen:exec-plan` – spec execution / implementation driver
 - `andthen:review` – implementation, code, security, and outcome review
+- `andthen:architecture` – architecture review in `implement-story` and `implement-prd`
 - `andthen:implement-fix` – remediation loop driver
 - `andthen:triage` – failure investigation
 

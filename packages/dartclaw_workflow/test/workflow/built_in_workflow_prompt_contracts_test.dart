@@ -108,18 +108,22 @@ void main() {
       };
       for (final entry in definitions.entries) {
         for (final step in flattenedSteps(entry.value)) {
-          if (step.id.endsWith('review') || step.id == 'gap-review') {
+          if (step.id.endsWith('architecture-review')) {
+            expect(step.skill, 'andthen:architecture', reason: '${entry.key} → ${step.id}');
+          } else if (step.id.endsWith('review')) {
             expect(step.skill, 'andthen:review', reason: '${entry.key} → ${step.id}');
           }
         }
       }
     });
 
-    test('andthen:review steps pin reports to the host-owned step artifacts dir', () {
+    test('review and architecture-review steps pin reports to the host-owned step artifacts dir', () {
       var checked = 0;
       for (final file in builtInWorkflows) {
         final def = loadBuiltInWorkflow(file);
-        for (final step in flattenedSteps(def).where((s) => s.skill == 'andthen:review')) {
+        for (final step in flattenedSteps(
+          def,
+        ).where((s) => s.skill == 'andthen:review' || s.skill == 'andthen:architecture')) {
           checked++;
           expect(
             allPromptText(step),

@@ -330,18 +330,29 @@ steps:
         expect(def.steps.any((s) => s.id == 'verify-refine'), isFalse);
       }
 
-      // implement-story / implement-prd aggregate parallel reviews into
-      // simple context keys, then re-review overwrites the same keys inside the loop.
+      // implement-story / implement-prd run a code review and an architecture
+      // review, each under its own keys; the loop runs while either gates.
       final specRemLoop = implementStory.loops.single;
-      expect(specRemLoop.entryGate, 'gating_findings_count > 0');
-      expect(specRemLoop.exitGate, 'gating_findings_count == 0');
+      expect(
+        specRemLoop.entryGate,
+        'integrated-review.gating_findings_count > 0 || architecture-review.gating_findings_count > 0',
+      );
+      expect(
+        specRemLoop.exitGate,
+        'integrated-review.gating_findings_count == 0 && architecture-review.gating_findings_count == 0',
+      );
 
-      // implement-prd now has two loops: the whole-plan remediation loop
-      // and the per-story (foreach-nested) story-remediation loop. Both gate on
-      // gating_findings_count.
+      // implement-prd has two loops: the whole-plan remediation loop and the
+      // per-story (foreach-nested) story-remediation loop.
       final planRemLoop = implementPrd.loops.firstWhere((l) => l.id == 'remediation-loop');
-      expect(planRemLoop.entryGate, 'gating_findings_count > 0');
-      expect(planRemLoop.exitGate, 'gating_findings_count == 0');
+      expect(
+        planRemLoop.entryGate,
+        'plan-review.gating_findings_count > 0 || architecture-review.gating_findings_count > 0',
+      );
+      expect(
+        planRemLoop.exitGate,
+        'plan-review.gating_findings_count == 0 && architecture-review.gating_findings_count == 0',
+      );
       final storyRemLoop = implementPrd.loops.firstWhere((l) => l.id == 'story-remediation');
       expect(storyRemLoop.entryGate, 'gating_findings_count > 0');
       expect(storyRemLoop.exitGate, 'gating_findings_count == 0');

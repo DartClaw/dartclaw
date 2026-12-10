@@ -99,13 +99,18 @@ steps:
     maxRetries: 1
     prompt: "--auto {{context.spec_path}}"
 
-  # The implementation skill runs its story checks before this review. No
-  # --mode: this is the feature's last review before ship, so andthen:review
-  # resolves the full review's lenses – code, gap, security when its trigger
-  # fires, and outcome when a PRD governs the FIS.
+  # Two reviews of the branch, side by side. The implementation skill runs
+  # its story checks before them. No --mode on andthen:review: this is the
+  # feature's last review before ship, so it resolves the full review's
+  # lenses – code, gap, security when its trigger fires, and outcome when a
+  # PRD governs the FIS. andthen:architecture covers what those lenses do
+  # not: modularity, coupling, dependency direction. Each review keeps its
+  # own keys, and its re-run in the remediation loop overwrites them, so the
+  # loop gates always read both latest counts.
   - id: integrated-review
     name: Integrated Review
     skill: andthen:review
+    parallel: true
     # Retry so one transient reviewer failure does not abort the remediation
     # + verify tail.
     onFailure: retry
@@ -122,51 +127,85 @@ steps:
       integrated-review.gating_findings_count: gating_findings_count
       integrated-review.verdict: verdict
 
-  # The aggregator normalizes the prefixed review keys to the bare keys the
-  # remediation loop reads and writes the report the remediate step consumes.
-  - id: review-aggregate
-    name: Aggregate Review Findings
-    type: aggregate-reviews
-    aggregateReviews: [integrated-review]
+  - id: architecture-review
+    name: Architecture Review
+    skill: andthen:architecture
+    parallel: true
+    onFailure: retry
+    maxRetries: 1
+    allowedTools: [shell, file_read, file_write, web_fetch, mcp_call, 'claude:Agent']
+    prompt: >-
+      --mode review --auto
+      --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"
+      The code this branch changed for {{context.spec_path}}; judge those
+      changes against the base, not code the branch left alone.
     outputs:
-      review_report_path: review_report_path
-      findings_count: findings_count
-      gating_findings_count: gating_findings_count
+      architecture-review.review_report_path: review_report_path
+      architecture-review.findings_count: findings_count
+      architecture-review.gating_findings_count: gating_findings_count
 
   - id: remediation-loop
     name: Remediation Loop
     type: loop
     maxIterations: 3
-    entryGate: "gating_findings_count > 0"
-    exitGate: "gating_findings_count == 0"
+    entryGate: "integrated-review.gating_findings_count > 0 || architecture-review.gating_findings_count > 0"
+    exitGate: "integrated-review.gating_findings_count == 0 && architecture-review.gating_findings_count == 0"
     steps:
       - id: remediate
         name: Remediate Findings
         skill: andthen:implement-fix
-        entryGate: "gating_findings_count > 0"
+        entryGate: "integrated-review.gating_findings_count > 0"
         allowedTools: [shell, file_read, file_write, file_edit, web_fetch, mcp_call]
         inputs: [spec_path]
-        prompt: "--auto {{context.review_report_path}}"
+        prompt: "--auto {{context.integrated-review.review_report_path}}"
         outputs:
           remediation_summary:
             schema: narrative_text
             description: Summary of what was changed during this remediation pass.
 
+      - id: remediate-architecture
+        name: Remediate Architecture Findings
+        skill: andthen:implement-fix
+        entryGate: "architecture-review.gating_findings_count > 0"
+        allowedTools: [shell, file_read, file_write, file_edit, web_fetch, mcp_call]
+        inputs: [spec_path]
+        prompt: "--auto {{context.architecture-review.review_report_path}}"
+        outputs:
+          architecture_remediation_summary:
+            schema: narrative_text
+            description: Summary of what was changed during this pass to resolve the architecture findings.
+
       # No --mode, as in integrated-review, so it resolves the same lenses.
+      # Loop bodies run sequentially; the two re-reviews follow both fixes.
       - id: re-review
         name: Re-review After Remediation
         skill: andthen:review
         allowedTools: [shell, file_read, file_write, web_fetch, mcp_call, 'claude:Agent']
-        inputs: [remediation_summary]
+        inputs: [remediation_summary, architecture_remediation_summary]
         prompt: >-
           --auto
           --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"
           Review implementation of {{context.spec_path}}.
         outputs:
-          review_report_path: review_report_path
-          findings_count: findings_count
-          gating_findings_count: gating_findings_count
-          verdict: verdict
+          integrated-review.review_report_path: review_report_path
+          integrated-review.findings_count: findings_count
+          integrated-review.gating_findings_count: gating_findings_count
+          integrated-review.verdict: verdict
+
+      - id: re-architecture-review
+        name: Architecture Re-review After Remediation
+        skill: andthen:architecture
+        allowedTools: [shell, file_read, file_write, web_fetch, mcp_call, 'claude:Agent']
+        inputs: [remediation_summary, architecture_remediation_summary]
+        prompt: >-
+          --mode review --auto
+          --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"
+          The code this branch changed for {{context.spec_path}}; judge those
+          changes against the base, not code the branch left alone.
+        outputs:
+          architecture-review.review_report_path: review_report_path
+          architecture-review.findings_count: findings_count
+          architecture-review.gating_findings_count: gating_findings_count
 
   # Closes out the branch the way andthen:ship does by hand: lands the FIS
   # observations, deletes the shipped plan bundle and commits. --no-publish
@@ -178,7 +217,7 @@ steps:
     name: Ship
     skill: andthen:ship
     allowedTools: [shell, file_read, file_write, file_edit]
-    inputs: [review_report_path]
+    inputs: [integrated-review.review_report_path, architecture-review.review_report_path]
     prompt: "--auto --no-publish Ship the work of {{context.spec_path}}."
     outputs:
       pull_request:

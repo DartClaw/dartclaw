@@ -184,6 +184,7 @@ The separation matters operationally: parse errors are syntax and shape failures
 | `_validateMapStepConstraints` | error/log warning | Foreach has per-item steps and one output key, not `parallel` |
 | `_validateAggregateReviewsConstraints` | error | Aggregate-reviews sources and output format/preset triple |
 | `_validateAggregateReviewsPlacement` | error | Aggregators outside loops and foreach bodies |
+| `_validateBashCommandTemplates` | error | Bash scripts pass the runner's own script-shape check (`validateBashCommandTemplate`) |
 | `_validateReviewSourcePrefixing` | error | Review output keys prefixed by their source step |
 | `_validateMultiPromptProviders` | error | Multi-prompt provider supports continuity (`@` aliases skipped, re-checked at runtime) |
 | `_validateHybridStepRules` | error/warning | The step-type and session-continuity rules below |

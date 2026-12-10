@@ -1,6 +1,19 @@
 part of '../workflow_definition_validator.dart';
 
 extension _WorkflowStepTypeRules on WorkflowDefinitionValidator {
+  /// Applies the bash runner's own script-shape check, so a definition that
+  /// passes validation does not fail it at run time.
+  void _validateBashCommandTemplates(WorkflowDefinition definition, List<WorkflowValidationError> errors) {
+    for (final step in definition.steps) {
+      if (step.taskType != WorkflowTaskType.bash) continue;
+      try {
+        validateBashCommandTemplate(step.prompts?.firstOrNull ?? '');
+      } on ArgumentError catch (e) {
+        errors.add(_contextErr(step.id, 'Bash step "${step.id}": ${e.message}'));
+      }
+    }
+  }
+
   /// Validates cross-field constraints on steps that declare `map_over`.
   void _validateMapStepConstraints(WorkflowDefinition definition, List<WorkflowValidationError> errors) {
     final mapRule = stepRule.fields.firstWhere((field) => field.names.contains('map_over'));

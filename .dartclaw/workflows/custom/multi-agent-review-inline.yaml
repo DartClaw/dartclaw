@@ -139,7 +139,7 @@ steps:
     type: bash
     timeout: 90m
     script: >-
-      bash .dartclaw/workflows/custom/scripts/verify-gate.sh all
+      .dartclaw/workflows/custom/scripts/verify-gate.sh all
       {{workflow.runtime_artifacts_dir}}
     outputs:
       verify-all.result: text
@@ -169,7 +169,7 @@ steps:
         type: bash
         timeout: 90m
         script: >-
-          bash .dartclaw/workflows/custom/scripts/verify-gate.sh all
+          .dartclaw/workflows/custom/scripts/verify-gate.sh all
           {{workflow.runtime_artifacts_dir}}
         outputs:
           verify-recheck.result: text

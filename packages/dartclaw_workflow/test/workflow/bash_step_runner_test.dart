@@ -430,6 +430,7 @@ void main() {
         'implement-story-inline.yaml',
         'implement-prd-inline.yaml',
         'review-and-remediate-inline.yaml',
+        'multi-agent-review-inline.yaml',
       ]) {
         final definition = WorkflowDefinitionParser().parse(File(p.join(customDir, file)).readAsStringSync());
         for (final id in const ['verify-all', 'verify-recheck']) {

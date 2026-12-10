@@ -3,7 +3,7 @@ import 'workflow_dsl_rules.dart';
 
 import 'package:logging/logging.dart';
 
-import 'bash_step_runner.dart' show bashStepMetadataKeys;
+import 'bash_step_runner.dart' show bashStepMetadataKeys, validateBashCommandTemplate;
 import 'gate_evaluator.dart' show GateEvaluator;
 import 'workflow_artifact_committer.dart' show workflowHasArtifactProducer;
 import 'output_resolver.dart' show FileSystemOutput;
@@ -128,6 +128,7 @@ class WorkflowDefinitionValidator {
     _validateMapStepConstraints(definition, errors);
     _validateAggregateReviewsConstraints(definition, errors);
     _validateAggregateReviewsPlacement(definition, errors);
+    _validateBashCommandTemplates(definition, errors);
     _validateReviewSourcePrefixing(definition, errors);
     if (continuityProviders != null) {
       _validateMultiPromptProviders(definition, errors, continuityProviders);

@@ -122,7 +122,7 @@ extension _WorkflowReferenceRules on WorkflowDefinitionValidator {
                 (s) => s.id == loopStepId,
                 orElse: () => step, // unreachable if loop references are valid
               );
-              loopProduced.addAll(loopStep.outputKeys);
+              loopProduced.addAll(_readableContextKeys(loopStep));
             }
           }
         }
@@ -140,9 +140,14 @@ extension _WorkflowReferenceRules on WorkflowDefinitionValidator {
       }
 
       // Add this step's outputs to produced set for subsequent steps
-      producedSoFar.addAll(step.outputKeys);
+      producedSoFar.addAll(_readableContextKeys(step));
     }
   }
+
+  Iterable<String> _readableContextKeys(WorkflowStep step) => [
+    ...step.outputKeys,
+    if (step.taskType == WorkflowTaskType.bash) ...bashStepMetadataKeys(step.id),
+  ];
 
   void _validateMapOverReferences(WorkflowDefinition definition, List<WorkflowValidationError> errors) {
     // Build the set of context keys produced by steps in order.

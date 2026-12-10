@@ -3,6 +3,7 @@ import 'workflow_dsl_rules.dart';
 
 import 'package:logging/logging.dart';
 
+import 'bash_step_runner.dart' show bashStepMetadataKeys;
 import 'gate_evaluator.dart' show GateEvaluator;
 import 'workflow_artifact_committer.dart' show workflowHasArtifactProducer;
 import 'output_resolver.dart' show FileSystemOutput;

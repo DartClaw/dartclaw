@@ -430,7 +430,7 @@ Zero task, zero token. Runs through `SafeProcess` with a sanitized environment (
 | Child processes | background jobs are part of the step and are awaited or cleaned up when observed; detached or daemonized services are unsupported |
 | Timeout | `timeout` seconds, default 60. POSIX: SIGTERM then SIGKILL after 2 s on the observed tree. Windows: hard-terminates the direct root; uncontained descendants may survive. If cleanup cannot be confirmed, later bash steps stay blocked until restart |
 | Output | stdout and stderr each capped at 64 KB with a `[truncated]` marker. `format: json` parses stdout, `lines` splits non-empty lines, `text` passes it raw |
-| Context keys | `<id>.status` (`success` or `failed`), `.exitCode` (`-1` on any failure), `.workdir`, `.stderr` (non-empty), `.stdoutTruncated`, `.stderrTruncated`, `.error` on failure |
+| Context keys | `<id>.status` (`success` or `failed`), `.exitCode` (the command's own code on a non-zero exit; `-1` when it never started, timed out, left cleanup unconfirmed, or its declared outputs failed to parse), `.workdir` on success, `.stderr` (non-empty on success, always on failure), `.stdout` and `.error` on failure, `.stdoutTruncated`, `.stderrTruncated`. A failure extracts no declared output. The validator lets later steps list `status`, `exitCode`, `stdout`, `stderr` and `error` in `inputs:` undeclared (`bashStepMetadataKeys`) |
 | Failure | an execution error: governed by `onError` |
 
 ### 8.2 Approval

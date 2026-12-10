@@ -940,7 +940,7 @@
       "packages/dartclaw_workflow/lib/src/workflow/bash_step_runner.dart::#top::_containedWorkdir": 7,
       "packages/dartclaw_workflow/lib/src/workflow/bash_step_runner.dart::#top::_remainingUntil": 2,
       "packages/dartclaw_workflow/lib/src/workflow/bash_step_runner.dart::#top::extractBashOutputs": 13,
-      "packages/dartclaw_workflow/lib/src/workflow/bash_step_runner.dart::#top::bashFailure": 4,
+      "packages/dartclaw_workflow/lib/src/workflow/bash_step_runner.dart::#top::_bashFailure": 4,
       "packages/dartclaw_workflow/lib/src/workflow/context_extractor.dart::ContextExtractor::new": 4,
       "packages/dartclaw_workflow/lib/src/workflow/context_extractor.dart::ContextExtractor::extract": 39,
       "packages/dartclaw_workflow/lib/src/workflow/context_extractor.dart::ContextExtractor::_resolveFileSystemOutput": 4,

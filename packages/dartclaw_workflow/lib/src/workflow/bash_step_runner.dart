@@ -124,11 +124,11 @@ Future<StepOutcome> executeBashStep({
   try {
     workDir = resolveBashWorkdir(step: step, context: context, dataDir: dataDir, templateEngine: templateEngine);
   } catch (e) {
-    return bashFailure(step, 'workdir resolution failed: $e');
+    return _bashFailure(step, 'workdir resolution failed: $e');
   }
 
   if (!Directory(workDir).existsSync()) {
-    return bashFailure(step, 'workdir does not exist: $workDir');
+    return _bashFailure(step, 'workdir does not exist: $workDir');
   }
 
   final rawCommand = step.prompts?.firstOrNull ?? '';
@@ -137,7 +137,7 @@ Future<StepOutcome> executeBashStep({
     validateBashCommandTemplate(rawCommand);
     resolvedCommand = resolveBashCommand(rawCommand, context, templateEngine: templateEngine);
   } catch (e) {
-    return bashFailure(step, 'command substitution failed: $e');
+    return _bashFailure(step, 'command substitution failed: $e');
   }
 
   final timeoutSeconds = step.timeoutSeconds ?? 60;
@@ -145,7 +145,7 @@ Future<StepOutcome> executeBashStep({
   final owner = processOwner ?? sharedBashProcessOwner;
   await retryOwnedBashProcesses(owner, platformCapabilities);
   if (owner.cleanupPendingProcesses.isNotEmpty) {
-    return bashFailure(step, 'prior Bash process-tree cleanup remains unconfirmed');
+    return _bashFailure(step, 'prior Bash process-tree cleanup remains unconfirmed');
   }
   final BashShellInvocation shell;
   try {
@@ -159,7 +159,7 @@ Future<StepOutcome> executeBashStep({
       executableLookup: executableLookup,
     );
   } on UnsupportedCapabilityError catch (e) {
-    return bashFailure(step, e.toString());
+    return _bashFailure(step, e.toString());
   }
   late Process process;
   try {
@@ -175,7 +175,7 @@ Future<StepOutcome> executeBashStep({
       runInShell: false,
     );
   } catch (e) {
-    return bashFailure(step, 'process execution failed: $e');
+    return _bashFailure(step, 'process execution failed: $e');
   }
   owner.track(process);
   final stdoutCollector = _BoundedOutputCollector(process.stdout, _bashStdoutMaxBytes);
@@ -210,13 +210,17 @@ Future<StepOutcome> executeBashStep({
     );
     if (exitConfirmed) owner.confirmExit(process);
     final cancelledOutputs = await Future.wait([stdoutCollector.cancel(), stderrCollector.cancel()]);
-    final stderr = cancelledOutputs[1];
-    return bashFailure(step, 'timed out after ${timeoutSeconds}s', stderr: stderr.text);
+    return _bashFailure(
+      step,
+      'timed out after ${timeoutSeconds}s',
+      stdout: cancelledOutputs[0],
+      stderr: cancelledOutputs[1],
+    );
   }
   await descendantTracking;
   if (owner.unidentifiedDescendantCleanup(process)) {
     owner.markCleanupPending(process);
-    return bashFailure(step, 'process-tree inspection failed; cleanup remains unconfirmed');
+    return _bashFailure(step, 'process-tree inspection failed; cleanup remains unconfirmed');
   }
   final descendantIdentities = owner.descendantIdentitiesOf(process);
   if (descendantIdentities.isNotEmpty) {
@@ -232,28 +236,34 @@ Future<StepOutcome> executeBashStep({
         rootExitAlreadyObserved: true,
       ),
     );
-    if (!cleanupConfirmed) return bashFailure(step, 'process-tree cleanup remains unconfirmed');
+    if (!cleanupConfirmed) return _bashFailure(step, 'process-tree cleanup remains unconfirmed');
   }
   owner.confirmExit(process);
 
   final stdoutResult = outputResults[0];
   final stderrResult = outputResults[1];
-  final stdout = stdoutResult.truncated ? '${stdoutResult.text}[truncated]' : stdoutResult.text;
-  final stderr = stderrResult.truncated ? '${stderrResult.text}[truncated]' : stderrResult.text;
+  final stdout = stdoutResult.markedText;
+  final stderr = stderrResult.markedText;
 
   if (exitCode != 0) {
     _log.warning(
       "Workflow '${run.id}': bash step '${step.id}' exited $exitCode"
       "${stderr.isNotEmpty ? ': ${stderr.trim()}' : ''}",
     );
-    return bashFailure(step, 'exited with code $exitCode', stderr: stderr);
+    return _bashFailure(
+      step,
+      'exited with code $exitCode',
+      exitCode: exitCode,
+      stdout: stdoutResult,
+      stderr: stderrResult,
+    );
   }
 
   final Map<String, dynamic> outputs;
   try {
     outputs = extractBashOutputs(step, stdout);
   } on FormatException catch (e) {
-    return bashFailure(step, e.message, stderr: stderr);
+    return _bashFailure(step, e.message, stdout: stdoutResult, stderr: stderrResult);
   }
 
   return StepOutcome(
@@ -427,17 +437,38 @@ Map<String, dynamic> extractBashOutputs(WorkflowStep step, String stdout) {
   return outputs;
 }
 
-/// Returns a failed [StepOutcome] for a bash step.
-StepOutcome bashFailure(WorkflowStep step, String reason, {String? stderr}) {
+/// Context keys a bash step writes about its own run, readable by later steps without an `outputs:`
+/// declaration: `status` and `exitCode` always, `stdout` and `error` on failure, `stderr` on failure
+/// and on a success that wrote to it.
+List<String> bashStepMetadataKeys(String stepId) => [
+  for (final key in const ['status', 'exitCode', 'stdout', 'stderr', 'error']) '$stepId.$key',
+];
+
+const _noOutput = _BoundedOutput('', truncated: false);
+
+// -1 stands for "no trustworthy exit status": the command never started, timed out, left
+// process-tree cleanup unconfirmed, or exited 0 with stdout its declared outputs could not parse.
+// stdout and stderr are always written, empty when nothing was captured, so a loop never shows a
+// previous iteration's output as the current one's.
+StepOutcome _bashFailure(
+  WorkflowStep step,
+  String reason, {
+  int exitCode = -1,
+  _BoundedOutput stdout = _noOutput,
+  _BoundedOutput stderr = _noOutput,
+}) {
   _log.info("Bash step '${step.id}' failed: $reason");
   return StepOutcome(
     step: step,
     outputs: {
       '${step.id}.status': 'failed',
-      '${step.id}.exitCode': -1,
+      '${step.id}.exitCode': exitCode,
       '${step.id}.tokenCount': 0,
       '${step.id}.error': reason,
-      if (stderr != null && stderr.isNotEmpty) '${step.id}.stderr': stderr,
+      '${step.id}.stdout': stdout.markedText,
+      '${step.id}.stderr': stderr.markedText,
+      if (stdout.truncated) '${step.id}.stdoutTruncated': true,
+      if (stderr.truncated) '${step.id}.stderrTruncated': true,
     },
     tokenCount: 0,
     success: false,

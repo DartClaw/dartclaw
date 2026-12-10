@@ -64,9 +64,18 @@ export 'src/glob_pattern.dart' show globToRegex;
 export 'src/file_guard.dart' show FileAccessLevel, FileGuard, FileGuardConfig, FileGuardRule;
 export 'src/network_guard.dart' show NetworkGuard, NetworkGuardConfig, isLoopbackHost;
 export 'src/message_redactor.dart' show MessageRedactor;
-export 'src/content_classifier.dart' show ContentClassifier;
+export 'src/cli_content_classifier.dart'
+    show ClassifierEnvironment, ClassifierEnvironmentProvider, ClassifierProcessFactory, CliContentClassifier;
+export 'src/content_classification_contract.dart' show ContentClassificationContract;
+export 'src/content_classifier.dart' show ContentClassifier, ContentClassifierFailure, ContentClassifierFailureReason;
 export 'src/content_guard.dart' show ContentGuard, truncateUtf8Bytes;
-export 'src/content_scan.dart' show ContentScan, ContentScanVerdict;
+export 'src/content_scan.dart'
+    show
+        ContentClassificationFailed,
+        ContentClassificationOutcome,
+        ContentClassificationPassed,
+        ContentScan,
+        ContentScanVerdict;
 export 'src/anthropic_api_classifier.dart' show AnthropicApiClassifier;
 export 'src/claude_binary_classifier.dart' show ClaudeBinaryClassifier;
 export 'src/env_substitute.dart' show envReferences, envSubstitute;

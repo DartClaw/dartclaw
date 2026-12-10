@@ -65,9 +65,22 @@
       "id": "S01",
       "name": "Locked-Down CLI Classifier",
       "dependsOn": [],
-      "status": "pending",
+      "status": "done",
       "fis": "s01-locked-down-cli-classifier.md",
-      "completedTaskIds": [],
+      "completedTaskIds": [
+        "TI01",
+        "TI02",
+        "TI03",
+        "TI04",
+        "TI05",
+        "TI06",
+        "TI07",
+        "TI08"
+      ],
+      "verified": {
+        "at": "2026-12-10T06:47Z",
+        "summary": "dart test --run-skipped -t integration packages/dartclaw_kernel/test/cli_content_classifier_live_test.dart --plain-name \"classifies\" -> exit=0, +2: All tests passed!"
+      },
       "scope": "Kernel-only, additive. The classifier-neutral contract home, `CliContentClassifier` for the Claude and Codex families with the D0 lockdown, and the reason-coded outcome observer on `ContentScan`, all proven by kernel tests with an injected process factory. Settles the PRD's two empirical Open Questions against the real CLIs (`--safe-mode` with a setup-token and no interactive login; whether `codex exec --output-schema` takes a bare enum root and what reaches stdout) and records the Codex latency measurement. The existing `ClaudeBinaryClassifier` and `AnthropicApiClassifier` stay in place for S02 to delete. Docs: `PROMPT-SURFACES.md` rows for the moved prompt and the new spawn, ADR-054's template row, `dartclaw_kernel/AGENTS.md`.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr2-locked-down-classifier-spawn",

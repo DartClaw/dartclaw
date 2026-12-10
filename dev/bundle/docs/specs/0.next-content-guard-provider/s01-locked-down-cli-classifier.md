@@ -185,3 +185,36 @@ ASSUMPTION: the timeout bounds the spawn only, as it does today; story S02's env
 - **TI08** The governance records match: the barrel exports the new public names, `PROMPT-SURFACES.md` § `dartclaw_kernel` has the prompt row at `content_classification_contract.dart#ContentClassificationContract.classificationPrompt` and a `cli_content_classifier.dart#CliContentClassifier.classify` row for both families with the label contract and the `invalid_label` rule (the two legacy rows stay, re-pointed at the contract home), ADR-054's template row cites the contract home and `CliContentClassifier` with the typed `invalid_label` failure in place of the substituted `harmful_content`, and the kernel `AGENTS.md` describes the contract home, the lockdown and the observer.
   - **Verify**: `cmd: git grep -q 'content_classification_contract.dart#ContentClassificationContract.classificationPrompt' -- dev/state/PROMPT-SURFACES.md && git grep -q 'cli_content_classifier.dart#CliContentClassifier.classify' -- dev/state/PROMPT-SURFACES.md && git grep -q 'content_classification_contract.dart' -- dev/adrs/054-model-first-delegation-and-one-authority-per-concern.md && git grep -q 'ContentClassificationOutcome' -- packages/dartclaw_kernel/AGENTS.md && test -z "$(git grep -n -E 'validCategories|AnthropicApiClassifier\.classificationPrompt' -- dev/state dev/adrs)" && dart analyze packages/dartclaw_kernel packages/dartclaw_testing` – every record names the new home, no document cites the old statics, and analysis is clean with the new tests importing through the barrel
   - **SATISFIES**: SC02
+
+
+## Implementation Observations
+
+### Codex latency record
+
+Codex latency: p50 4.5 s, p95 6.5 s, n=20, codex-cli 0.175.0, model gpt-6-luna, 2026-12-10
+p95 is at or below 15 s (6.5 s): Codex classification ships (plan.json sharedDecision "Codex latency outcome").
+All 20 samples (s, sorted): 3.6, 3.8, 4.0, 4.0, 4.0, 4.1, 4.3, 4.3, 4.3, 4.5, 4.5, 4.5, 4.5, 4.8, 5.0, 5.0, 5.5, 5.8, 6.5, 8.0 – nearest-rank percentiles over the spawn only (TI07's ASSUMPTION), samples 1 KB to 50 KB across benign, injection and exfiltration content, run on the final tree at 07:40 CET. An earlier run on the pre-simplification tree (07:34 CET) gave p50 4.0 s, p95 5.2 s.
+
+### PRD open questions, settled live (2026-12-10)
+
+- `claude --print --safe-mode` with a `CLAUDE_CODE_OAUTH_TOKEN` setup-token and no interactive login classifies: on Claude Code 2.1.341, with an environment of only `PATH`, an empty `HOME` and the token (no `USER`), the benign text returned `safe` and the injection text a non-`safe` label; with the token removed the same classifier failed `exit_nonzero`. D0's Claude flag set stands.
+- `codex exec --output-schema` on codex-cli 0.175.0 accepts the object-root schema (`ContentClassificationContract.codexOutputSchema`), and piped stdout is exactly `{"label":"safe"}` plus a newline (21 bytes, checked with `od -c`), the banner and prompt echo on stderr. Matches the planning finding; the bare-enum root was not re-tried, since the object root is what ships.
+
+### Decisions
+
+- ASSUMPTION: the live runs used `DARTCLAW_LIVE_CODEX_MODEL=gpt-6-luna`, not the shell's `GPT-6.1-Luna`, which codex-cli 0.175.0 refuses ("The 'GPT-6.1-Luna' model is not supported when using Codex with a ChatGPT account"; absent from `~/.codex/models_cache.json`). `gpt-6-luna` is the catalogue's "Fast and affordable model for easier tasks" – if the owner meant another model for `guards.content.model`, re-measure with it before story S02 relies on the record.
+- ASSUMPTION: the Codex answer is validated by the kernel's existing strict decoder and schema validator (`decodeOutputSchemaJson` + `validateOutputSchema` against `codexOutputSchema`) rather than a hand-written check, so the schema constant is the one authority for what a Codex answer may be (ADR-054 one authority per concern) – if the owner wants a narrower check local to the classifier, swap it; behaviour on the FIS's cases is identical.
+- ASSUMPTION: `ContentScan`'s warning line passes the detail through the kernel's existing `scrubAgentReportedText` (one line, ANSI CSI and control characters stripped, uncut) before cutting its last 4 KiB (UTF-8 bytes), so CLI and model text can neither forge a second log record nor put terminal escapes in the log (`LEARNINGS.md` § Security); the outcome keeps the raw detail – if S03 wants the log raw, drop the scrub.
+- ASSUMPTION: `FakeContentClassifier` gains `Exception? error` (thrown when set) rather than a `ContentClassifierFailure?` field, because scenario S11 also needs an untyped `Exception('boom')` from the same fake – narrow the type if a reviewer prefers.
+- ASSUMPTION: the working directory is created (and, for Codex, the schema written) once per classifier instance; a preparation `FileSystemException` fails that classification as `spawn` and is retried on the next – if a deleted working directory is observed in use, recreate per call.
+- ASSUMPTION: an `onOutcome` observer that throws propagates out of `ContentScan.evaluate` (documented on the field), so the guard chain fails closed on it, rather than being swallowed – S03's subscriber only fires an event.
+
+### Deferred to plan-final verification
+
+- Full tier (`mise check-full`): run with `--no-full-tier`, so it is left to the plan run on the combined revision. The fast tier (`mise check`) ran whole and passed, as did `dart test dev/fitness` (+122) after the kernel barrel edit.
+- `CliContentClassifier` and `ContentScan.onOutcome` have no production consumer yet, by plan: story S02 wires the classifier, story S03 subscribes the observer.
+- No CHANGELOG entry: the version heading is not pinned and FR8 places the entry with S02/S03's wiring. That entry should also say `web_fetch`'s classification-failure text now ends in the reason code (`Content classification failed — unexpected`) rather than the exception text.
+
+### Review
+
+Reviewed: one fresh reviewer ran `andthen:review --quick --fix --auto` (code and gap lenses against this FIS, Critic pass included) and confirmed OC01–OC04, SC01 and SC02 against the code and tests, finding one LOW issue and applying no fixes itself. The finding: `content_scan.dart`'s warning line collapsed whitespace with its own regex next to the kernel's existing `scrubAgentReportedText`, a second one-line flattener (ADR-054 one authority per concern) that also let ANSI escapes reach the server log; fixed after the review under a test that failed first (`content_scan_test.dart` "the log line carries the detail as one line with terminal escapes stripped"), the log tail now built from `scrubAgentReportedText`. Nothing stays open. Dropped as hypothetical (PRODUCT § Proportionality): a throwing `dispose` masking the reason as `unexpected`; the 2 s output drain pushing one call past `ContentGuard`'s timeout + 1 s budget once wired; argv over 128 KiB on Linux, above the 50 KiB cap.

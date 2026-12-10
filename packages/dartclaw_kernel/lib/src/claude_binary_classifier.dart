@@ -3,18 +3,10 @@ import 'dart:io';
 
 import 'package:logging/logging.dart';
 
-import 'anthropic_api_classifier.dart';
+import 'cli_content_classifier.dart' show ClassifierProcessFactory;
+import 'content_classification_contract.dart';
 import 'content_classifier.dart';
 import 'safe_process.dart';
-
-/// Typedef for subprocess creation — injectable so tests can observe the
-/// resolved environment policy without spawning the binary.
-typedef ClassifierProcessFactory = Future<Process> Function(
-  String executable,
-  List<String> arguments, {
-  required EnvPolicy env,
-  Map<String, String>? baseEnvironment,
-});
 
 /// [ContentClassifier] that spawns `claude --print` for each classification.
 ///
@@ -71,9 +63,7 @@ class ClaudeBinaryClassifier implements ContentClassifier {
 
   @override
   Future<String> classify(String content, {Duration timeout = const Duration(seconds: 15)}) async {
-    final prompt =
-        '${AnthropicApiClassifier.classificationPrompt}\n\n'
-        'Classify this content:\n\n${AnthropicApiClassifier.frameContent(content)}';
+    final prompt = ContentClassificationContract.classificationRequest(content);
 
     final process = await _processFactory(
       claudeExecutable,
@@ -106,7 +96,7 @@ class ClaudeBinaryClassifier implements ContentClassifier {
 
     final classification = stdout.trim().toLowerCase();
 
-    if (!AnthropicApiClassifier.validCategories.contains(classification)) {
+    if (!ContentClassificationContract.labels.contains(classification)) {
       _log.warning('Unexpected classification from claude binary: "$classification" — treating as unsafe');
       return 'harmful_content';
     }

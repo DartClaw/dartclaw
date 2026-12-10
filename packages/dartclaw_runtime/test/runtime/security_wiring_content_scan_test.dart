@@ -2,7 +2,10 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:dartclaw_runtime/src/health/content_guard_monitor.dart';
+import 'package:dartclaw_runtime/src/health/health_service.dart';
 import 'package:dartclaw_runtime/src/runtime/security_wiring.dart';
+import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -108,14 +111,43 @@ void main() {
       expect(wiring.contentGuard!.scan, same(scan));
       expect(wiring.contentGuardProviderId, 'claude');
       expect(wiring.contentGuardModel, 'haiku');
+      expect(scan.onOutcome, isNotNull);
+      expect(wiring.contentGuardMonitor!.status, {'provider': 'claude', 'consecutive_failures': 0});
     });
 
     test('is null when content classification is disabled', () async {
       final wiring = await wire(configWith(enabled: false));
       expect(wiring.contentScan, isNull);
       expect(wiring.contentGuard, isNull);
+      expect(wiring.contentGuardMonitor, isNull);
       expect(wiring.contentGuardProviderId, isNull);
       expect(wiring.contentGuardModel, isNull);
+    });
+  });
+
+  group('the content_guard health row', () {
+    Future<Map<String, dynamic>> healthWith(ContentGuardMonitor? monitor) {
+      final health = HealthService(worker: FakeAgentHarness(), sessionsDir: p.join(tempDir.path, 'sessions'))
+        ..contentGuardMonitor = monitor;
+      return health.getStatus();
+    }
+
+    test('is absent from /health while the guard is disabled', () async {
+      final wiring = await wire(configWith(enabled: false));
+
+      final status = await healthWith(wiring.contentGuardMonitor);
+
+      expect(status.containsKey('content_guard'), isFalse);
+      expect(status['status'], 'healthy');
+    });
+
+    test("is the wired monitor's row while the guard is enabled", () async {
+      onPath('claude');
+      final wiring = await wire(configWith());
+
+      final status = await healthWith(wiring.contentGuardMonitor);
+
+      expect(status['content_guard'], {'provider': 'claude', 'consecutive_failures': 0});
     });
   });
 

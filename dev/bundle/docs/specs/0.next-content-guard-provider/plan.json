@@ -147,9 +147,20 @@
         "S01",
         "S02"
       ],
-      "status": "pending",
       "fis": "s03-classifier-failure-alert-and-health.md",
-      "completedTaskIds": [],
+      "completedTaskIds": [
+        "TI01",
+        "TI02",
+        "TI03",
+        "TI04",
+        "TI05",
+        "TI06"
+      ],
+      "verified": {
+        "at": "2026-12-10T09:27Z",
+        "summary": "dart test --reporter=failures-only packages/dartclaw_runtime/test/runtime/content_guard_failure_visibility_test.dart -> exit=0, +3: All tests passed!"
+      },
+      "status": "done",
       "scope": "Failure visibility, runtime with the event class in `dartclaw_core`. The runtime subscribes to `ContentScan`'s outcome observer: each failure fires a new `DartclawEvent` (provider id, reason code, blocked or passed unscanned, no CLI output) that `classifyAlert` maps to a critical `content_classifier_failure` alert through the existing throttle; each outcome updates a content-guard reporter injected into `HealthService` after construction, rendered as a `/health` row and a Health page card in the Pub/Sub card's layout, absent while the guard is disabled. `/health` top-level status is unchanged. Proven end to end by one failed classification reaching the alert router and the row. Docs it falsifies: `security.md` failure alert and health row, CHANGELOG, `observability-operations-architecture.md`.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr5-failure-event-and-alert",

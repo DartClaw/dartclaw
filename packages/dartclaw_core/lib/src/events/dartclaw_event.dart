@@ -7,6 +7,7 @@ part 'runner_events.dart';
 part 'auth_events.dart';
 part 'compaction_events.dart';
 part 'container_events.dart';
+part 'content_classifier_events.dart';
 part 'credential_events.dart';
 part 'governance_events.dart';
 part 'knowledge_events.dart';

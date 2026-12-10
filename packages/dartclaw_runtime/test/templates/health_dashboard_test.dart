@@ -22,7 +22,11 @@ SidebarData _emptySidebar() => (
 
 const _emptyNavItems = <NavItem>[];
 
-String _render({String status = 'healthy', Map<String, dynamic>? pubsubHealth}) => healthDashboardTemplate(
+String _render({
+  String status = 'healthy',
+  Map<String, dynamic>? pubsubHealth,
+  Map<String, dynamic>? contentGuardHealth,
+}) => healthDashboardTemplate(
   status: status,
   uptimeSeconds: 3600,
   workerState: 'idle',
@@ -33,7 +37,24 @@ String _render({String status = 'healthy', Map<String, dynamic>? pubsubHealth}) 
   navItems: _emptyNavItems,
   auditPage: AuditPage.empty,
   pubsubHealth: pubsubHealth,
+  contentGuardHealth: contentGuardHealth,
 );
+
+/// The rendered Content Guard card, from its title to the end of its footer badge.
+String _contentGuardCard(String html) {
+  final start = html.indexOf('<span class="card-title">Content Guard</span>');
+  expect(start, greaterThan(-1), reason: 'no Content Guard card');
+  final footer = html.indexOf('<div class="card-footer">', start);
+  return html.substring(start, html.indexOf('</div>', footer) + '</div>'.length);
+}
+
+/// The value cell of the row labelled [label] in [card].
+String _rowValue(String card, String label) {
+  final match = RegExp('<span class="card-row-label">$label</span>\\s*<span class="card-row-value[^"]*">([^<]*)</span>')
+      .firstMatch(card);
+  expect(match, isNotNull, reason: 'no $label row');
+  return match!.group(1)!;
+}
 
 String _renderSettings({required String status}) => settingsTemplate(
   sidebarData: _emptySidebar(),
@@ -205,6 +226,63 @@ void main() {
 
       expect(html, contains('Storage'));
       expect(html, contains('Pub/Sub'));
+    });
+  });
+
+  group('health dashboard Content Guard card', () {
+    test('before any classification it reads "no classifications yet" with both times never', () {
+      final card = _contentGuardCard(_render(contentGuardHealth: {'provider': 'claude', 'consecutive_failures': 0}));
+
+      expect(card, contains('class="status-badge status-badge-muted">no classifications yet<'));
+      expect(_rowValue(card, 'Provider'), 'claude');
+      expect(_rowValue(card, 'Last Pass'), 'never');
+      expect(_rowValue(card, 'Last Failure'), 'never');
+      expect(_rowValue(card, 'Consecutive Failures'), '0');
+      expect(_rowValue(card, 'Last Reason'), 'none');
+    });
+
+    test('after a failure it reads failing with the count and the reason', () {
+      final lastFailure = DateTime.now().toUtc().subtract(const Duration(minutes: 3)).toIso8601String();
+      final card = _contentGuardCard(
+        _render(
+          contentGuardHealth: {
+            'provider': 'claude',
+            'last_failure_at': lastFailure,
+            'consecutive_failures': 1,
+            'last_failure_reason': 'environment',
+          },
+        ),
+      );
+
+      expect(card, contains('class="status-badge status-badge-error">failing<'));
+      expect(_rowValue(card, 'Last Pass'), 'never');
+      expect(_rowValue(card, 'Last Failure'), '3m ago');
+      expect(_rowValue(card, 'Consecutive Failures'), '1');
+      expect(_rowValue(card, 'Last Reason'), 'environment');
+    });
+
+    test('after a following pass it reads ok with zero failures and keeps the last reason', () {
+      final now = DateTime.now().toUtc();
+      final card = _contentGuardCard(
+        _render(
+          contentGuardHealth: {
+            'provider': 'claude',
+            'last_pass_at': now.subtract(const Duration(minutes: 1)).toIso8601String(),
+            'last_failure_at': now.subtract(const Duration(minutes: 3)).toIso8601String(),
+            'consecutive_failures': 0,
+            'last_failure_reason': 'environment',
+          },
+        ),
+      );
+
+      expect(card, contains('class="status-badge status-badge-success">ok<'));
+      expect(_rowValue(card, 'Last Pass'), '1m ago');
+      expect(_rowValue(card, 'Consecutive Failures'), '0');
+      expect(_rowValue(card, 'Last Reason'), 'environment');
+    });
+
+    test('is absent without a content_guard row', () {
+      expect(_render(), isNot(contains('Content Guard')));
     });
   });
 

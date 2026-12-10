@@ -109,6 +109,7 @@ AlertClassification? classifyAlert(DartclawEvent event) {
       'credential_contract_break',
       AlertSeverity.critical,
     ),
+    ContentClassifierFailureEvent() => _contentClassifierAlert(event),
     // Healthy and unknown are recorded and rendered, never alerted: a recovery
     // message is noise and an uncheckable credential is not a fault.
     CredentialHealthChangedEvent() => null,
@@ -160,6 +161,18 @@ AlertClassification _credentialAlert(CredentialHealthChangedEvent event, String 
       'Expires': '${event.expiry!.expiresAt.toIso8601String()}${event.expiry!.derived ? " (estimated)" : ""}',
   },
 );
+
+/// One alert type for every reason code and both outcomes, so the throttle
+/// collapses a failing classifier into one alert whatever mix of reasons it hits.
+AlertClassification _contentClassifierAlert(ContentClassifierFailureEvent event) {
+  final outcome = event.blocked ? 'blocked' : 'passed unscanned';
+  return (
+    alertType: 'content_classifier_failure',
+    severity: AlertSeverity.critical,
+    body: "Provider '${event.providerId}': ${event.reason.wireName}, content $outcome",
+    details: {'Provider': event.providerId, 'Reason': event.reason.wireName, 'Outcome': outcome},
+  );
+}
 
 /// Returns `true` if a failed task started at [origin] should generate an
 /// alert.

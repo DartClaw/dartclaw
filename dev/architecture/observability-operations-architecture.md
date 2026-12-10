@@ -57,6 +57,7 @@ A pure function returning alert type, severity, body and detail fields together;
 | `EmergencyStopEvent` | `emergency_stop` | critical |
 | `CredentialHealthChangedEvent` `nearing-expiry` / `refresh-failure` | `credential_expiry` / `credential_refresh_failure` | warning |
 | `CredentialHealthChangedEvent` `reauth-required` / `contract-break` | `credential_reauth_required` / `credential_contract_break` | critical |
+| `ContentClassifierFailureEvent` (any reason code, blocked or passed unscanned) | `content_classifier_failure` | critical |
 
 `healthy` and `unknown` credential states are recorded but never alerted: a recovery message is noise and an uncheckable credential is not a fault. The daily token budget does not appear here: it has no EventBus event, only an SSE broadcast and a channel notification (§11).
 
@@ -96,6 +97,7 @@ Sources: `packages/dartclaw_runtime/lib/src/alerts/` (`alert_classifier.dart`, `
 | `artifact_disk_bytes` | recursive size of `tasks/*/artifacts` |
 | `daily_usage` | `UsageTracker.dailySummary()`, when present |
 | `pubsub`, `slack` | `PubSubHealthReporter` (`dartclaw_google_chat`), `SlackHealthReporter` (`dartclaw_slack`), when the channel is configured |
+| `content_guard` | `ContentGuardMonitor` (`health/content_guard_monitor.dart`), while `guards.content.enabled`: `provider`, `last_pass_at`, `last_failure_at`, `consecutive_failures`, `last_failure_reason`; the dashboard renders it as the Content Guard card |
 
 `/health` is unauthenticated, so reporters expose counters, timestamps and reason codes only, never IDs, secrets or message content. `PubSubHealthReporter` always returns a map (`status: disabled` when unconfigured) so the dashboard can render "Not configured".
 
@@ -110,6 +112,10 @@ Execution capacity is not on `/health`; see §7.
 The single writer of per-provider credential health (`alerts/credential_health_monitor.dart`). Three producers enter through it: the hourly `credential-health` scheduled job (`probe()`), the fail-closed admission refusal, and upstream adapter classifications (`report()`). It keeps last-known state per provider (process-local) and acts only on a transition: it records the state on `ProviderStatusService`, fires `CredentialHealthChangedEvent` (consumed by `AlertRouter`), and logs a warning for degraded states. The warning is unconditional because `AlertRouter` returns early when alerts are off, unrouted or untargeted, and credential health must never be silent. A restart re-announces a condition that is still true.
 
 Producers must call `report()`; firing the event directly would reintroduce divergent per-path reports. Credential mechanics are in [Security Architecture](security-architecture.md).
+
+### ContentGuardMonitor
+
+The single writer of the content guard's health row and the only producer of `ContentClassifierFailureEvent`. `SecurityWiring` builds it with the resolved classifier provider and passes it to the one `ContentScan` as its outcome observer; `HarnessWiring` sets it on the `HealthService` it builds (a late setter, as for `slackReporter`). A returned label of any kind sets `last_pass_at` and resets the counter; a failure sets the failure time and reason, increments the counter, and fires one event on every failure, not only on a transition, because `AlertThrottle` is what collapses repeats. It logs nothing: `ContentScan`'s warning line carries the full error. The row and the event hold the provider id, timestamps, the counter and the reason wire name only, since `/health` is unauthenticated and the failure detail can echo the untrusted content. It is in memory, and the top-level `status` never reads it.
 
 ### Container health
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show ContentClassifierFailureReason;
 import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
@@ -65,6 +66,26 @@ void main() {
       await Future<void>.delayed(Duration.zero);
 
       expect(events, isEmpty);
+    });
+
+    test('on<ContentClassifierFailureEvent>() receives the provider, reason and outcome intact', () async {
+      final events = <ContentClassifierFailureEvent>[];
+      bus.on<ContentClassifierFailureEvent>().listen(events.add);
+
+      bus.fire(
+        ContentClassifierFailureEvent(
+          providerId: 'claude-work',
+          reason: ContentClassifierFailureReason.timeout,
+          blocked: false,
+          timestamp: now,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(events, hasLength(1));
+      expect(events.single.providerId, 'claude-work');
+      expect(events.single.reason, ContentClassifierFailureReason.timeout);
+      expect(events.single.blocked, isFalse);
     });
 
     test('on<DartclawEvent>() receives all event types', () async {

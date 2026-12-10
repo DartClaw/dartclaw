@@ -134,6 +134,7 @@ class SecurityWiring implements Reconfigurable {
   ContentGuard? _contentGuard;
   ContentClassifier? _contentClassifier;
   ContentScan? _contentScan;
+  ContentGuardMonitor? _contentGuardMonitor;
   String? _contentGuardProviderId;
   String? _contentGuardModel;
   bool _contentGuardFailOpen = false;
@@ -154,6 +155,10 @@ class SecurityWiring implements Reconfigurable {
   /// The one scan every classification site shares, or null when the content
   /// guard is disabled — a null scan means "no classification", never an implicit block.
   ContentScan? get contentScan => _contentScan;
+
+  /// The outcome observer of [contentScan], which keeps the content guard's
+  /// health row and fires its failure events, or null when the guard is disabled.
+  ContentGuardMonitor? get contentGuardMonitor => _contentGuardMonitor;
 
   /// The provider the content classifier runs on, or null when the guard is disabled.
   String? get contentGuardProviderId => _contentGuardProviderId;
@@ -878,10 +883,12 @@ class SecurityWiring implements Reconfigurable {
     _contentClassifier = classifier;
     _contentGuardProviderId = providerId;
     _contentGuardModel = model;
+    final monitor = _contentGuardMonitor = ContentGuardMonitor(providerId: providerId, eventBus: _eventBus);
     final scan = _contentScan = ContentScan(
       classifier: classifier,
       maxContentBytes: security.contentGuardMaxBytes,
       failOpen: _contentGuardFailOpen,
+      onOutcome: monitor.record,
     );
     _contentGuard = ContentGuard(scan: scan);
   }

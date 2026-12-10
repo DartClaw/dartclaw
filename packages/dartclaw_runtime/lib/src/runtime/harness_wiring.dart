@@ -868,12 +868,12 @@ class HarnessWiring {
     final primaryHarness = _harness;
     _healthService = primaryHarness == null
         ? null
-        : HealthService(
+        : (HealthService(
             worker: primaryHarness,
             sessionsDir: _storage.sessions.baseDir,
             tasksDir: p.join(config.server.dataDir, 'tasks'),
             usageTracker: _usageTracker,
-          );
+          )..contentGuardMonitor = _security.contentGuardMonitor);
 
     _logicalAgentSessions = LogicalAgentSessionService(
       dispatch: ({required sessionId, required message, required agentId, required createSession}) async {

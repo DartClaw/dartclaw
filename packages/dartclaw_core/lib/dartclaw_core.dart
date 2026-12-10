@@ -396,6 +396,7 @@ export 'src/events/dartclaw_event.dart'
         ContainerStartedEvent,
         ContainerStoppedEvent,
         ContainerCrashedEvent,
+        ContentClassifierFailureEvent,
         CredentialHealthChangedEvent,
         CredentialHealthState,
         RunnerLifecycleEvent,

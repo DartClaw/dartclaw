@@ -262,6 +262,33 @@ it loads with a warning naming `guards.content.provider` and `providers.<id>.aut
 A failed classification blocks the content (or passes it unscanned under `guards.content.fail_open: true`), and the
 failure text an agent sees ends in a reason code such as `environment` or `timeout`, never the CLI's output.
 
+#### Failure alert and health row
+
+Every failed classification raises one critical `content_classifier_failure` alert: a blocked one, one passed
+unscanned under `fail_open`, and an unrecognised label, which always blocks. The alert names the provider, the reason
+code and the outcome (`blocked` or `passed unscanned`), never the CLI's output; the full error is in the server log.
+Repeats collapse through the alert throttle (`alerts.cooldown_seconds`, `alerts.burst_threshold`) into one summary, so
+a classifier failing on every fetch pages once per window. Alerts are off by default (`alerts.enabled: false`) and need
+a target; when `alerts.routes` is non-empty, add a `content_classifier_failure` route, or the alert reaches no target.
+
+With or without an alert target, `GET /health` carries a `content_guard` object while the guard is enabled, and the
+Health page (`/health-dashboard`) shows it as the Content Guard card. With the guard disabled, neither appears. The row
+is kept in memory and starts empty on restart, and a failing classifier does not change the top-level `status`, which
+reports the agent worker alone.
+
+| Field | Meaning |
+|---|---|
+| `provider` | The provider the classifier runs on. |
+| `last_pass_at` | ISO-8601 UTC time of the last classification that returned a label, `safe` or not. Absent until one does. |
+| `last_failure_at` | ISO-8601 UTC time of the last failed classification. Absent until one fails. |
+| `consecutive_failures` | Failures since the last label; a label resets it to 0. |
+| `last_failure_reason` | Reason code of the last failure, kept after a pass. Absent until one fails. |
+
+The reason codes are `timeout`, `exit_nonzero` (the CLI exited non-zero, as on a lapsed login), `invalid_label` (an
+answer that is not one of the four labels), `spawn` (the CLI could not start), `environment` (the provider's
+credential or environment could not be prepared) and `unexpected`. The card's badge reads `failing` while
+`consecutive_failures` is above 0, `ok` after a pass, and `no classifications yet` before the first classification.
+
 ### Read-Only Sessions
 
 A task or workflow step put in read-only mode admits shell commands from an **allowlist** of commands proven

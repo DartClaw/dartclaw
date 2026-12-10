@@ -72,6 +72,7 @@ class AlertFormatter {
     'job_failure' => 'Scheduled Job Failure',
     'budget_warning' => 'Budget Warning',
     'compaction' => 'Context Compaction',
+    'content_classifier_failure' => 'Content Classifier Failure',
     'credential_expiry' => 'Credential Nearing Expiry',
     'credential_refresh_failure' => 'Credential Refresh Failed',
     'credential_reauth_required' => 'Re-authentication Required',

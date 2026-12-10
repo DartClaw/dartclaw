@@ -89,7 +89,10 @@ The content guard classifies on `agent.provider` unless `guards.content.provider
 only on Claude or Codex. With a Codex provider, set `guards.content.model` (for example `gpt-6-luna`) before running
 `dartclaw serve`, because `init` does not write it. While the guard is on, startup stops on a Codex provider with no
 model, an ACP provider, a `guards.content.provider` naming no entry, or a provider executable that resolves on no
-`PATH` entry; see [Security § Content Classifier](security.md#content-classifier).
+`PATH` entry; see [Security § Content Classifier](security.md#content-classifier). Every failed classification raises a
+critical `content_classifier_failure` alert where an alert target is configured, and the `content_guard` row on
+`/health` and the Health page's Content Guard card show the classifier's state either way; see
+[Security § Failure alert and health row](security.md#failure-alert-and-health-row).
 
 ```bash
 # dartclaw setup is an alias for dartclaw init

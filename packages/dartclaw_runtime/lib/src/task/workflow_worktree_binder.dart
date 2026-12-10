@@ -56,11 +56,10 @@ final class WorkflowWorktreeBinder implements WorkflowTaskBindingCoordinator {
     final workflowRunId = workflowStepExecution?.workflowRunId;
     if (workflowRunId == null || workflowRunId.isEmpty) return null;
     final strategy = await workflowGitWorktreeMode(task);
-    if (strategy == 'shared') return workflowRunId;
+    if (strategy == 'shared') return WorkflowWorktreeBinding.keyFor(workflowRunId);
     if (strategy == 'per-map-item') {
       final iterIndex = workflowStepExecution?.mapIterationIndex;
-      if (iterIndex is int) return '$workflowRunId:map:$iterIndex';
-      return workflowRunId;
+      return WorkflowWorktreeBinding.keyFor(workflowRunId, mapIterationIndex: iterIndex is int ? iterIndex : null);
     }
     return null;
   }

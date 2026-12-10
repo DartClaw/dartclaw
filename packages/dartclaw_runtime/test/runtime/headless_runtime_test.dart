@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowTaskType;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show OnErrorPolicy, WorkflowTaskType;
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
@@ -837,7 +837,15 @@ steps:
           project: '{{PROJECT}}',
           gitStrategy: WorkflowGitStrategy(integrationBranch: true, promotion: 'none', publish: false),
           steps: [
-            WorkflowStep(id: 'noop', name: 'Noop', taskType: WorkflowTaskType.bash, prompts: ['true']),
+            // No agent step creates the shared worktree this bash step would
+            // run in, so it fails; the run only needs a step to settle.
+            WorkflowStep(
+              id: 'noop',
+              name: 'Noop',
+              taskType: WorkflowTaskType.bash,
+              prompts: ['true'],
+              onError: OnErrorPolicy.continueWorkflow,
+            ),
           ],
         );
 

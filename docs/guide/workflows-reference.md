@@ -101,7 +101,7 @@ relevant declarations directly. The table below presents that declaration for au
 | `onMaxIterations` | string | `fail` | Loop exhaustion policy: `fail`, top-level-only `continue`, or foreach/map-nested-only `escalate` |
 | `onFailure` / `on_failure` | string | `fail` | Step outcome policy: `fail`, `continue`, `retry`, or `pause` |
 | `onError` / `on_error` | string | `fail` | Execution error policy: `fail`, `pause`, or `continue` |
-| `workdir` | string | workspace root | Working directory for `bash` steps |
+| `workdir` | string | the step's workspace | Working directory for `bash` steps, relative to the step's workspace and inside it ([`bash` Steps](#bash-steps)) |
 | `auto_frame_context` / `autoFrameContext` | bool | `true` | Disable XML auto-framing of declared inputs and workflow variables when false |
 | `emitsOwnOutcome` / `emits_own_outcome` | bool | `false` | Skip automatic step-outcome framing; the skill emits its own marker |
 | `workflow_variables` / `workflowVariables` | list | `[]` | Workflow variables to auto-frame as inert data |
@@ -223,6 +223,8 @@ The built-in `implement-prd` ships one such gate. It is skipped unless you start
     test_result:
       format: text
 ```
+
+A bash step runs in the workspace an agent step at the same position would use: the project checkout when the run is inline (or `per-task`), the run's shared worktree, or, inside a `foreach` body with per-item worktrees, that item's worktree. A relative `workdir` resolves against that workspace, and a `workdir` that leaves it fails the step. In a worktree scope the worktree exists once an agent step in that scope has run, so a bash step placed before the first one fails, naming the cause. Only a run with no project workspace keeps the old directory, `<data_dir>/workspace`, where `workdir` must stay inside `<data_dir>`: a definition without `project:`, where agent steps run outside any project too, or one whose project resolves to no checkout.
 
 `{{context.*}}` and `{{VAR}}` substitutions are shell-escaped for use as unquoted ordinary arguments. Caller-owned shell quotes, `eval`, and direct nested `sh`/`bash` invocations are rejected before execution. Workflow definitions are trusted code: do not route substituted values into another interpreter or write and later execute them as code.
 

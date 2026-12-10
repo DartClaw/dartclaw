@@ -23,6 +23,11 @@ class WorkflowWorktreeBinding {
   /// Creates a [WorkflowWorktreeBinding] value.
   const new({required this.key, required this.path, required this.branch, required this.workflowRunId});
 
+  /// The [key] of a run's shared worktree, or of one map/foreach item's
+  /// worktree when [mapIterationIndex] is given.
+  static String keyFor(String workflowRunId, {int? mapIterationIndex}) =>
+      mapIterationIndex == null ? workflowRunId : '$workflowRunId:map:$mapIterationIndex';
+
   /// Returns a copy of this binding with the given fields replaced.
   WorkflowWorktreeBinding copyWith({String? key, String? path, String? branch, String? workflowRunId}) =>
       WorkflowWorktreeBinding(

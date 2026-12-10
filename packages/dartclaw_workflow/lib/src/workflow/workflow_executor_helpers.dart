@@ -228,6 +228,60 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     final persistedWorktreePath = (await _repository.getWorktreeBinding(run.id))?.path.trim();
     if (persistedWorktreePath != null && persistedWorktreePath.isNotEmpty) return persistedWorktreePath;
 
+    return _resolveProjectCheckoutRoot(definition, context);
+  }
+
+  /// The directory a bash step runs in by default: the one an agent step at the
+  /// same position would use – the run's shared worktree, the foreach item's
+  /// worktree, or the project checkout (inline, and per-task, where every agent
+  /// task gets a fresh worktree of its own). Null when the run has no project
+  /// workspace: the definition names no `project:` (agent steps then run outside
+  /// any project too), or its project resolves to no checkout.
+  ///
+  /// Throws [StateError] when the step's scope uses a worktree that no earlier
+  /// agent step has created yet: the runtime creates worktrees for agent tasks,
+  /// and the engine cannot create one itself.
+  Future<String?> _resolveBashWorkspaceRoot(
+    WorkflowRun run,
+    WorkflowDefinition definition,
+    WorkflowStep step,
+    WorkflowContext context, {
+    MapContext? mapCtx,
+    int? enclosingMaxParallel,
+  }) async {
+    if (definition.project == null) return null;
+    final checkout = await _resolveProjectCheckoutRoot(definition, context);
+    if (checkout == null) return null;
+    final mode = _resolvedWorktreeModeForScope(
+      definition,
+      step,
+      context,
+      enclosingMaxParallel: enclosingMaxParallel,
+      enclosingMapScope: mapCtx != null,
+    );
+    final (key, scope) = switch (mode) {
+      'shared' => (WorkflowWorktreeBinding.keyFor(run.id), "the run's shared worktree"),
+      'per-map-item' => (
+        WorkflowWorktreeBinding.keyFor(run.id, mapIterationIndex: mapCtx?.index),
+        mapCtx == null ? "the run's worktree" : "item ${mapCtx.index}'s worktree",
+      ),
+      _ => (null, null),
+    };
+    if (key == null) return checkout;
+    final bindings = await _repository.getWorktreeBindings(run.id);
+    final path = bindings.where((binding) => binding.key == key).lastOrNull?.path.trim();
+    if (path == null || path.isEmpty) {
+      throw StateError(
+        "bash step '${step.id}' runs in $scope, which no earlier agent step has created; "
+        'place an agent step before it in the same scope',
+      );
+    }
+    return path;
+  }
+
+  /// The project checkout of the run, or the default workspace root when the
+  /// project resolves to none.
+  Future<String?> _resolveProjectCheckoutRoot(WorkflowDefinition definition, WorkflowContext context) async {
     // _resolveWorkflowProjectTemplate yields null for an unset optional project
     // variable (standalone/inline), so an empty/absent project id falls through
     // to the default workspace root rather than failing the run.

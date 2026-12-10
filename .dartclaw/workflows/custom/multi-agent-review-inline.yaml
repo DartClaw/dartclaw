@@ -132,14 +132,14 @@ steps:
 
   # Deterministic CI-equivalent gate: verify-gate.sh runs fixed commands (not
   # agent-chosen), captures logs under the run artifacts dir, and prints
-  # pass/fail for the fix loop. Bash steps run on the host with workdir
-  # <dataDir>/workspace, hence the relative script path.
+  # pass/fail for the fix loop. Bash steps run on the host in the step's
+  # workspace, here the live checkout (inline).
   - id: verify-all
     name: Verify CI Gate
     type: bash
     timeout: 90m
     script: >-
-      bash ../workflows/custom/scripts/verify-gate.sh all
+      bash .dartclaw/workflows/custom/scripts/verify-gate.sh all
       {{workflow.runtime_artifacts_dir}}
     outputs:
       verify-all.result: text
@@ -169,7 +169,7 @@ steps:
         type: bash
         timeout: 90m
         script: >-
-          bash ../workflows/custom/scripts/verify-gate.sh all
+          bash .dartclaw/workflows/custom/scripts/verify-gate.sh all
           {{workflow.runtime_artifacts_dir}}
         outputs:
           verify-recheck.result: text

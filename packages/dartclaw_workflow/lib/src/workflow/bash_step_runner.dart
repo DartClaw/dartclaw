@@ -118,11 +118,18 @@ Future<StepOutcome> executeBashStep({
   PlatformCapabilities? capabilities,
   ExecutableLookupExecutor? executableLookup,
   BashProcessOwner? processOwner,
+  Future<String?> Function()? resolveWorkspaceRoot,
 }) async {
   assert(step.taskType == WorkflowTaskType.bash, 'bash runner received non-bash step ${step.id}');
   final String workDir;
   try {
-    workDir = resolveBashWorkdir(step: step, context: context, dataDir: dataDir, templateEngine: templateEngine);
+    workDir = resolveBashWorkdir(
+      step: step,
+      context: context,
+      dataDir: dataDir,
+      templateEngine: templateEngine,
+      workspaceRoot: await resolveWorkspaceRoot?.call(),
+    );
   } catch (e) {
     return _bashFailure(step, 'workdir resolution failed: $e');
   }
@@ -284,12 +291,20 @@ Future<StepOutcome> executeBashStep({
 }
 
 /// Resolves the working directory for a bash step.
+///
+/// [workspaceRoot] is the step's active workspace (the project checkout or
+/// worktree an agent step at the same position would use): the default
+/// working directory, the base of a relative `workdir`, and the root a
+/// `workdir` must stay inside. Without one the step runs in
+/// `<dataDir>/workspace`, and a `workdir` must stay inside [dataDir].
 String resolveBashWorkdir({
   required WorkflowStep step,
   required WorkflowContext context,
   required String dataDir,
   required WorkflowTemplateEngine templateEngine,
+  String? workspaceRoot,
 }) {
+  final activeRoot = workspaceRoot == null ? null : p.normalize(p.absolute(workspaceRoot));
   if (step.workdir != null) {
     if (step.workdir!.contains(RegExp(r'\{\{\s*context\.'))) {
       throw ArgumentError('workdir must not reference context values');
@@ -298,11 +313,26 @@ String resolveBashWorkdir({
     if (resolved.isEmpty) {
       throw ArgumentError('workdir resolved to an empty path');
     }
-    return _containedWorkdir(resolved, dataDir: dataDir);
+    if (activeRoot != null) {
+      return _containedWorkdir(
+        resolved,
+        root: activeRoot,
+        base: activeRoot,
+        rootLabel: 'the step workspace $activeRoot',
+      );
+    }
+    final dataDirRoot = p.normalize(p.absolute(dataDir));
+    return _containedWorkdir(
+      resolved,
+      root: dataDirRoot,
+      base: DartclawConfig.workspaceDirFor(dataDirRoot),
+      rootLabel: 'dataDir',
+    );
   }
-  final workspaceRoot = DartclawConfig.workspaceDirFor(dataDir);
-  Directory(workspaceRoot).createSync(recursive: true);
-  return p.normalize(p.absolute(workspaceRoot));
+  if (activeRoot != null) return activeRoot;
+  final dataDirWorkspace = DartclawConfig.workspaceDirFor(dataDir);
+  Directory(dataDirWorkspace).createSync(recursive: true);
+  return p.normalize(p.absolute(dataDirWorkspace));
 }
 
 /// Resolves template references in a shell command.
@@ -376,14 +406,10 @@ Never _throwUnsafeBashInterpolation() {
   );
 }
 
-String _containedWorkdir(String resolved, {required String dataDir}) {
-  final dataDirRoot = p.normalize(p.absolute(dataDir));
-  final workspaceRoot = DartclawConfig.workspaceDirFor(dataDirRoot);
-  final candidate = p.isAbsolute(resolved)
-      ? p.normalize(p.absolute(resolved))
-      : p.normalize(p.join(workspaceRoot, resolved));
-  if (candidate != dataDirRoot && !p.isWithin(dataDirRoot, candidate)) {
-    throw ArgumentError('workdir escapes dataDir: $resolved');
+String _containedWorkdir(String resolved, {required String root, required String base, required String rootLabel}) {
+  final candidate = p.isAbsolute(resolved) ? p.normalize(p.absolute(resolved)) : p.normalize(p.join(base, resolved));
+  if (candidate != root && !p.isWithin(root, candidate)) {
+    throw ArgumentError('workdir escapes $rootLabel: $resolved');
   }
 
   // Materialize the workdir up front so the realpath check has something to
@@ -394,10 +420,10 @@ String _containedWorkdir(String resolved, {required String dataDir}) {
   if (!dir.existsSync()) {
     dir.createSync(recursive: true);
   }
-  final rootReal = Directory(dataDirRoot).resolveSymbolicLinksSync();
+  final rootReal = Directory(root).resolveSymbolicLinksSync();
   final candidateReal = Directory(candidate).resolveSymbolicLinksSync();
   if (candidateReal != rootReal && !p.isWithin(rootReal, candidateReal)) {
-    throw ArgumentError('workdir resolves outside dataDir: $resolved');
+    throw ArgumentError('workdir resolves outside $rootLabel: $resolved');
   }
   return candidate;
 }

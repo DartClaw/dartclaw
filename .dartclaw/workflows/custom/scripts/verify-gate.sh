@@ -3,9 +3,8 @@
 # Deterministic verification gate for the inline DartClaw workflows.
 #
 # Invoked from a workflow `type: bash` step after the review/remediation loop.
-# Bash steps run on the host with a sandboxed working directory under the run
-# data dir, so this script does NOT rely on its cwd: it locates the repo root by
-# walking up from the artifacts directory passed as $2 (which lives under
+# The script does not rely on its cwd: it locates the repo root by walking up
+# from the artifacts directory passed as $2 (which lives under
 # <repo>/.dartclaw/...).
 #
 # It runs one or all CI-equivalent gates, captures full output under

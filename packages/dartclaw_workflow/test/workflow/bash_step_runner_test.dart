@@ -434,7 +434,7 @@ void main() {
         final definition = WorkflowDefinitionParser().parse(File(p.join(customDir, file)).readAsStringSync());
         for (final id in const ['verify-all', 'verify-recheck']) {
           final authored = definition.steps.singleWhere((step) => step.id == id).prompts!.single;
-          const executable = '../workflows/custom/scripts/verify-gate.sh';
+          const executable = '.dartclaw/workflows/custom/scripts/verify-gate.sh';
           expect(authored, startsWith('$executable all '));
           final step = WorkflowStep(
             id: id,

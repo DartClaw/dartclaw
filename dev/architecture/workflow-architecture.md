@@ -426,7 +426,7 @@ Zero task, zero token. Runs through `SafeProcess` with a sanitized environment (
 | Concern | Behaviour |
 |---|---|
 | Command | `prompt:` or `script:` (exclusive). `{{context.*}}`, `{{workflow.*}}` and `{{VAR}}` are shell-escaped; templates that sit inside caller quotes, or in a command using `eval`, nested `sh`/`bash`, heredocs or command substitution, are rejected. `{{map.*}}` is unavailable |
-| Working directory | `workdir` (templates allowed, no `{{context.*}}`; must resolve inside `<dataDir>`, symlink-checked), default `<dataDir>/workspace/` |
+| Working directory | The step's active workspace, as an agent step at the same position would get it (`_resolveBashWorkspaceRoot`): project checkout inline or `per-task`, else the shared or per-item worktree from the run's `WorkflowWorktreeBinding` (a scope whose worktree no agent step has created yet fails the step). `workdir` (templates allowed, no `{{context.*}}`) resolves against it and must stay inside it, symlink-checked. A run with no project workspace (no `project:`, or a project that resolves to no checkout) keeps `<dataDir>/workspace/`, with `workdir` contained in `<dataDir>` |
 | Child processes | background jobs are part of the step and are awaited or cleaned up when observed; detached or daemonized services are unsupported |
 | Timeout | `timeout` seconds, default 60. POSIX: SIGTERM then SIGKILL after 2 s on the observed tree. Windows: hard-terminates the direct root; uncontained descendants may survive. If cleanup cannot be confirmed, later bash steps stay blocked until restart |
 | Output | stdout and stderr each capped at 64 KB with a `[truncated]` marker. `format: json` parses stdout, `lines` splits non-empty lines, `text` passes it raw |

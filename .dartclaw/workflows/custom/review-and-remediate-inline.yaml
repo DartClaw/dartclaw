@@ -132,15 +132,15 @@ steps:
   # verification: verify-gate.sh runs fixed commands, captures output under the
   # run artifacts dir, and prints `pass`/`fail` that the fix loop branches on.
   #
-  # Bash steps execute on the host with a sandboxed workdir (<dataDir>/workspace);
-  # verify-gate.sh lives at <dataDir>/workflows/custom (committed under
-  # .dartclaw/workflows/custom/) and locates the repo itself.
+  # Bash steps execute on the host in the step's workspace, here the live
+  # checkout (inline); verify-gate.sh is committed under
+  # .dartclaw/workflows/custom/scripts/.
   - id: verify-all
     name: Verify CI Gate
     type: bash
     timeout: 90m
     script: >-
-      ../workflows/custom/scripts/verify-gate.sh all
+      .dartclaw/workflows/custom/scripts/verify-gate.sh all
       {{workflow.runtime_artifacts_dir}}
     outputs:
       verify-all.result: text
@@ -170,7 +170,7 @@ steps:
         type: bash
         timeout: 90m
         script: >-
-          ../workflows/custom/scripts/verify-gate.sh all
+          .dartclaw/workflows/custom/scripts/verify-gate.sh all
           {{workflow.runtime_artifacts_dir}}
         outputs:
           verify-recheck.result: text

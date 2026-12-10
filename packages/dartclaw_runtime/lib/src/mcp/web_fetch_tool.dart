@@ -13,7 +13,7 @@ import 'package:meta/meta.dart';
 /// MCP tool that fetches a URL, converts HTML to markdown, and scans
 /// the content through [ContentScan] before returning it to the agent.
 ///
-/// A null [ContentScan] means no classification is configured; the fetched
+/// A null [ContentScan] means the content guard is disabled; the fetched
 /// content is then returned under the `maxLength` char truncation alone.
 class WebFetchTool implements McpTool {
   static final _log = Logger('WebFetchTool');

@@ -589,10 +589,6 @@
   (none)
 === guards.content#scalar ===
   [blocking] Invalid type for content: "int" — using defaults
-=== guards.content.classifier#non-member ===
-  [blocking] Invalid guards.content.classifier: "__dartclaw_not_a_member__" — using default
-=== guards.content.classifier#type-nonstring ===
-  [blocking] Invalid type for classifier: "int" — using defaults
 === guards.content.enabled#type-nonbool ===
   [blocking] Invalid type for enabled: "String" — using default
 === guards.content.fail_open#type-nonbool ===
@@ -605,6 +601,8 @@
   [blocking] Invalid type for max_bytes: "String" — using default
 === guards.content.model#type-nonstring ===
   [blocking] Invalid type for model: "int" — using defaults
+=== guards.content.provider#type-nonstring ===
+  [blocking] Invalid type for provider: "int" — using defaults
 === guards.enabled#type-nonbool ===
   [blocking] Invalid type for guards.enabled: "String" — using default
 === guards.fail_open#type-nonbool ===

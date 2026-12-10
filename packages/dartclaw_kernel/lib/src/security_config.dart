@@ -42,11 +42,12 @@ class SecurityConfig {
   /// contentGuardEnabled.
   final bool contentGuardEnabled;
 
-  /// contentGuardClassifier.
-  final String contentGuardClassifier;
+  /// The `providers.<id>` entry content classification runs on; `null` means `agent.provider`.
+  final String? contentGuardProvider;
 
-  /// contentGuardModel.
-  final String contentGuardModel;
+  /// Model the content classifier passes to its provider CLI; `null` leaves the
+  /// choice to wiring, which defaults a Claude provider and refuses a Codex one.
+  final String? contentGuardModel;
 
   /// contentGuardMaxBytes.
   final int contentGuardMaxBytes;
@@ -65,9 +66,9 @@ class SecurityConfig {
     this.guardsYaml = const {},
     this.bashStep = const SecurityBashStepConfig(),
     this.contentGuardEnabled = true,
-    this.contentGuardClassifier = 'claude_binary',
+    this.contentGuardProvider,
     this.contentGuardFailOpen = false,
-    this.contentGuardModel = 'haiku',
+    this.contentGuardModel,
     this.contentGuardMaxBytes = 50 * 1024,
     this.guardAuditMaxRetentionDays = 30,
   });
@@ -81,7 +82,7 @@ class SecurityConfig {
     Map<String, dynamic>? guardsYaml,
     SecurityBashStepConfig? bashStep,
     bool? contentGuardEnabled,
-    String? contentGuardClassifier,
+    String? contentGuardProvider,
     bool? contentGuardFailOpen,
     String? contentGuardModel,
     int? contentGuardMaxBytes,
@@ -92,7 +93,7 @@ class SecurityConfig {
       guardsYaml: guardsYaml ?? this.guardsYaml,
       bashStep: bashStep ?? this.bashStep,
       contentGuardEnabled: contentGuardEnabled ?? this.contentGuardEnabled,
-      contentGuardClassifier: contentGuardClassifier ?? this.contentGuardClassifier,
+      contentGuardProvider: contentGuardProvider ?? this.contentGuardProvider,
       contentGuardFailOpen: contentGuardFailOpen ?? this.contentGuardFailOpen,
       contentGuardModel: contentGuardModel ?? this.contentGuardModel,
       contentGuardMaxBytes: contentGuardMaxBytes ?? this.contentGuardMaxBytes,
@@ -108,7 +109,7 @@ class SecurityConfig {
           const DeepCollectionEquality().equals(guardsYaml, other.guardsYaml) &&
           bashStep == other.bashStep &&
           contentGuardEnabled == other.contentGuardEnabled &&
-          contentGuardClassifier == other.contentGuardClassifier &&
+          contentGuardProvider == other.contentGuardProvider &&
           contentGuardFailOpen == other.contentGuardFailOpen &&
           contentGuardModel == other.contentGuardModel &&
           contentGuardMaxBytes == other.contentGuardMaxBytes &&
@@ -120,7 +121,7 @@ class SecurityConfig {
     const DeepCollectionEquality().hash(guardsYaml),
     bashStep,
     contentGuardEnabled,
-    contentGuardClassifier,
+    contentGuardProvider,
     contentGuardFailOpen,
     contentGuardModel,
     contentGuardMaxBytes,

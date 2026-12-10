@@ -177,6 +177,15 @@ class DartclawRuntime {
   @visibleForTesting
   final Future<ProviderProbeEnvironment> Function(String providerId) providerProbeEnvironment;
 
+  /// The one content scan every guarded boundary classifies through, or null
+  /// while the content guard is disabled.
+  ///
+  /// Its classifier spawns the provider CLI with no injectable starter, so a
+  /// classification through this scan is the only way to observe that spawn
+  /// from the composition root.
+  @visibleForTesting
+  final ContentScan? contentScan;
+
   static final _log = Logger('DartclawRuntime');
 
   const new({
@@ -210,6 +219,7 @@ class DartclawRuntime {
     required this.workflowRegistry,
     required this.workflowService,
     required this.providerProbeEnvironment,
+    this.contentScan,
   });
 
   /// Assembles the whole runtime from [config].
@@ -1033,6 +1043,13 @@ class _RuntimeAssembly {
       // waits until the MCP registry is ready. Headless builds have no registry
       // and the gateway refuses bridged-MCP grants.
       mcpHandlerRef: headless ? null : () => ctx.composedServerGetter().mcpHandler,
+      // `declare` is synchronous and I/O-free by contract, so declaring here
+      // ahead of HarnessWiring's own declare is safe; the content guard needs
+      // the registrar-owned (ACP) providers before harness wiring runs.
+      declaredProviderEntries: firstClaimProviderEntries([
+        for (final registrar in harnessRegistrars) registrar.declare(config),
+      ]),
+      providerProbeEnvironment: (providerId) => _providerProbeEnvironment(ctx, providerId),
     );
     await security.wire(agentDefs: agentDefs);
     return security;

@@ -85,6 +85,12 @@ Some channel features require the server to be running before they can complete.
 
 Full track does not change security defaults. Guards remain enabled unless you explicitly pass `--no-content-guard`. That flag is available but not recommended for channel deployments.
 
+The content guard classifies on `agent.provider` unless `guards.content.provider` names another provider entry, and
+only on Claude or Codex. With a Codex provider, set `guards.content.model` (for example `gpt-6-luna`) before running
+`dartclaw serve`, because `init` does not write it. While the guard is on, startup stops on a Codex provider with no
+model, an ACP provider, a `guards.content.provider` naming no entry, or a provider executable that resolves on no
+`PATH` entry; see [Security § Content Classifier](security.md#content-classifier).
+
 ```bash
 # dartclaw setup is an alias for dartclaw init
 dartclaw setup
@@ -443,11 +449,11 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | **guards** |  |  |  |
 | `guards.command.extra_blocked_patterns` | array |  | Regexes added to the built-in destructive-command set. An invalid pattern fails the guard build rather than being skipped silently.Read-only here: the guard-editor endpoints own writes to this path, and they normalize each entry and refuse a change the guard build rejects. (file-only, not settable via API or CLI) |
 | `guards.command.extra_blocked_pipe_targets` | array |  | Programs added to the built-in set that must never be piped into, such as an interpreter reading from a download.Read-only here: the guard-editor endpoints own writes to this path, and they normalize each entry and refuse a change the guard build rejects. (file-only, not settable via API or CLI) |
-| `guards.content.classifier` | string | one of "anthropic_api", "claude_binary" | Which classifier runs: the local Claude binary, or the Anthropic API. (restart required) |
 | `guards.content.enabled` | boolean |  | Classify model-visible content before it reaches the agent. (restart required) |
 | `guards.content.fail_open` | boolean |  | Let unscorable content through when the classifier itself fails. Turning it on means unchecked material can reach the agent. (restart required) |
 | `guards.content.max_bytes` | integer | minimum 1 | Bytes handed to the classifier; longer material is truncated before scoring. (restart required) |
-| `guards.content.model` | string |  | Model the classifier uses. A cheaper one lowers the cost of every scan. (restart required) |
+| `guards.content.model` | null or string |  | Model the classifier uses. Null means haiku on a Claude provider; a Codex provider needs one set, or startup stops. (restart required) |
+| `guards.content.provider` | null or string |  | Provider entry the classifier runs on, with that provider's own credential. Claude or Codex only; null uses agent.provider. (restart required) |
 | `guards.enabled` | boolean |  | Master switch for the whole guard pipeline. On by default; read-only, because turning enforcement off is a YAML-and-restart decision, not an API call. (file-only, not settable via API or CLI) |
 | `guards.fail_open` | boolean |  | Whether an unexpected guard failure warns instead of blocking. Fail-closed by default; read-only for the same reason as the master switch. (file-only, not settable via API or CLI) |
 | `guards.file.extra_rules` | array |  | Path rules added to the built-in protections. An allow rule exempts matching paths from every other rule, built-in ones included. Two rules over one pattern with different levels fail the guard build.Read-only here: the guard-editor endpoints own writes to this path, and they normalize each entry and refuse a change the guard build rejects. (file-only, not settable via API or CLI) |
@@ -763,8 +769,8 @@ environment variable name(s) the referenced credential declares (e.g. a credenti
 injects `ACME_API_KEY`); the secret never appears in argv, the inherited parent environment, logs, or the audit record.
 A credentialed stdio server whose credential declares no env var name fails closed rather than guessing one. `network_class` is
 required classification metadata and must be `local`, `private`, or `public`; the default HTTP transport applies the
-blocked-range/DNS egress policy to `public` servers before sending request bodies. When content classification is
-configured, a `public` server's successful tool results are also content-classified before reaching an agent, and a
+blocked-range/DNS egress policy to `public` servers before sending request bodies. While the content guard is
+enabled, a `public` server's successful tool results are also content-classified before reaching an agent, and a
 result whose text exceeds `guards.content.max_bytes` is denied. `allow_tools` is the outbound egress
 allowlist: an empty list denies all calls for that server. `surface_tools` controls only harness-facing tool-list
 visibility: an empty list exposes no external tools through that pool's filter, and each listed tool must exist in the
@@ -1038,6 +1044,7 @@ recorded here.
 | `andthen` (whole subtree) | – DartClaw no longer provisions AndThen skills |
 | `advisor` (whole subtree) | – Run supervision is the workflow orchestration agent |
 | `guards.input_sanitizer` (whole subtree) | `guards.content` – the classifier is the only injection judge |
+| `guards.content.classifier` | `guards.content.provider` – the classifier runs on a provider entry with its credential; an API-key deployment sets `providers.<id>.auth: api_key` |
 | `canvas` (whole subtree) | – Removed in 0.18.0 |
 | `crowd_coding` (whole subtree) | `features.thread_binding` plus `governance.crowd_coding` |
 | `delegation` (whole subtree) | Define logical agents under `agent.agents`; start them with `sessions_spawn` and continue them with `sessions_send` |

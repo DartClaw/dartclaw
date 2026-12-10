@@ -354,7 +354,7 @@ final class OutboundMcpPool {
   /// or null when it may pass.
   ///
   /// Only servers declared `network_class: public` are scanned; a null scan means
-  /// classification is not configured, never an implicit block.
+  /// the content guard is disabled, never an implicit block.
   Future<String?> _contentDenialReason(String serverName, OutboundMcpCallResult result) async {
     final scan = _contentScan;
     if (scan == null) return null;

@@ -87,7 +87,7 @@ class _GrantRecordingSecurityWiring extends SecurityWiring {
     required super.eventBus,
     required super.exitFn,
     required super.auditLogger,
-  });
+  }) : super(providerProbeEnvironment: (_) => throw UnimplementedError('this test classifies no content'));
 
   final grants =
       <

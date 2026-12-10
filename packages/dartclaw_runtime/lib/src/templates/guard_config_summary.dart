@@ -60,7 +60,8 @@ class GuardConfigItem {
 List<GuardConfigSummary> extractGuardConfigs(
   GuardChain? guardChain, {
   required SecurityConfig security,
-  bool apiKeyConfigured = false,
+  String? provider,
+  String? model,
   bool failOpen = false,
 }) {
   if (guardChain == null) return [];
@@ -80,7 +81,7 @@ List<GuardConfigSummary> extractGuardConfigs(
     }
   }
 
-  summaries.add(_buildContentGuardSummary(security, apiKeyConfigured: apiKeyConfigured, failOpen: failOpen));
+  summaries.add(_buildContentGuardSummary(security, provider: provider, model: model, failOpen: failOpen));
 
   return summaries;
 }
@@ -185,16 +186,14 @@ GuardConfigSummary _extractNetworkGuard(NetworkGuard guard) {
   );
 }
 
+/// [provider] and [model] are what wiring resolved, null while the guard is disabled, because
+/// only wiring knows the `agent.provider` fallback and the Claude model default.
 GuardConfigSummary _buildContentGuardSummary(
   SecurityConfig security, {
-  required bool apiKeyConfigured,
+  required String? provider,
+  required String? model,
   required bool failOpen,
 }) {
-  final classifier = security.contentGuardClassifier;
-  final isClaudeBinary = classifier == 'claude_binary';
-  final apiKeyDisplay = isClaudeBinary ? 'N/A (OAuth)' : (apiKeyConfigured ? 'Configured' : 'Not configured');
-  final apiKeyStyle = isClaudeBinary ? 'badge-muted' : (apiKeyConfigured ? 'badge-success' : 'badge-muted');
-
   return GuardConfigSummary(
     name: 'Content Guard',
     guardKey: 'content-guard',
@@ -209,14 +208,9 @@ GuardConfigSummary _buildContentGuardSummary(
             value: security.contentGuardEnabled ? 'Yes' : 'No',
             style: security.contentGuardEnabled ? 'badge-success' : 'badge-muted',
           ),
-          GuardConfigItem(label: 'Classifier', value: classifier, style: 'mono'),
-          GuardConfigItem(
-            label: 'Model',
-            value: security.contentGuardModel.isNotEmpty ? security.contentGuardModel : '-',
-            style: 'mono',
-          ),
+          GuardConfigItem(label: 'Provider', value: provider ?? '-', style: 'mono'),
+          GuardConfigItem(label: 'Model', value: model ?? '-', style: 'mono'),
           GuardConfigItem(label: 'Max content', value: formatBytes(security.contentGuardMaxBytes)),
-          GuardConfigItem(label: 'API key', value: apiKeyDisplay, style: apiKeyStyle),
           GuardConfigItem(
             label: 'Fail behavior',
             value: failOpen ? 'Fail-open' : 'Fail-closed',

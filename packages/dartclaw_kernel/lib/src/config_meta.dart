@@ -416,6 +416,13 @@ abstract final class ConfigMeta {
       match: LegacyKeyMatch.subtree,
       replacement: 'Ignoring removed advisor config; run supervision is the workflow orchestration agent.',
     ),
+    'guards.content.classifier': ToleratedLegacyKey(
+      path: 'guards.content.classifier',
+      match: LegacyKeyMatch.exact,
+      replacement:
+          'Ignoring removed guards.content.classifier; the classifier runs on the provider guards.content.provider '
+          'names (default agent.provider), and an API-key deployment sets providers.<id>.auth: api_key.',
+    ),
     'guards.input_sanitizer': ToleratedLegacyKey(
       path: 'guards.input_sanitizer',
       match: LegacyKeyMatch.subtree,

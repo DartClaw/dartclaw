@@ -65,6 +65,7 @@ Owned by [security-architecture.md](../architecture/security-architecture.md) §
 | Guard Verdict | Sealed outcome: `GuardPass` (allow), `GuardWarn` (log + allow), `GuardBlock` (deny) | decision, outcome, result |
 | Guard Audit | Persistent, daily-rotated NDJSON journal of every guard verdict (`AuditEntry`: guard, hook, verdict, reason, tool, caller identity), kept as security evidence, not telemetry | guard log, security audit |
 | Tool Approval Request | A provider binary's request for the Dart host's permission to execute a tool, handled by the Guard Chain | permission request, approval prompt |
+| content classifier | The `ContentGuard`'s injection judge: one `claude --print` or `codex exec` run on the provider `guards.content.provider` names (default `agent.provider`), with that provider's credential (ADR-065) | content-guard model, classifier backend, classifier provider |
 | egress guard | Guard boundary that evaluates outbound MCP calls before external network or subprocess dispatch and records allow/deny audit evidence (ADR-039) | network filter, outbound policy |
 | Defense-in-Depth | Independent, overlapping security controls: OS-level (container isolation, host-held credentials) plus application-level (guards, budgets) | layered security |
 

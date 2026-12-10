@@ -51,6 +51,7 @@ void main() {
     exitFn: _unexpectedExit,
     subscriptionCredentials: subscriptions,
     auditLogger: GuardAuditLogger(dataDir: tempDir.path),
+    providerProbeEnvironment: (_) => throw UnimplementedError('this test classifies no content'),
   );
 
   Map<String, CredentialEntry> storedClaudeToken([String token = _storedSetupToken]) => {

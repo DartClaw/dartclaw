@@ -96,7 +96,8 @@ void main() {
       final context = PageContext(
         sessions: _StubSessionService(),
         config: const DartclawConfig(server: ServerConfig(name: 'Acme')),
-        contentGuardApiKeyConfigured: true,
+        contentGuardProvider: 'claude',
+        contentGuardModel: 'haiku',
         contentGuardFailOpen: true,
         schedulingJobs: const [
           {'name': 'heartbeat'},
@@ -115,7 +116,8 @@ void main() {
 
       expect(context.appName, 'Acme');
       expect(fallback.appName, 'DartClaw');
-      expect(context.contentGuardApiKeyConfigured, isTrue);
+      expect(context.contentGuardProvider, 'claude');
+      expect(context.contentGuardModel, 'haiku');
       expect(context.contentGuardFailOpen, isTrue);
       expect(context.schedulingJobs.single['name'], 'heartbeat');
       expect(context.systemJobNames, ['heartbeat']);

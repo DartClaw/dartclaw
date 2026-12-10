@@ -1884,14 +1884,6 @@
         "content": {
           "additionalProperties": false,
           "properties": {
-            "classifier": {
-              "description": "Which classifier runs: the local Claude binary, or the Anthropic API. (restart required)",
-              "enum": [
-                "anthropic_api",
-                "claude_binary"
-              ],
-              "type": "string"
-            },
             "enabled": {
               "description": "Classify model-visible content before it reaches the agent. (restart required)",
               "type": "boolean"
@@ -1906,8 +1898,18 @@
               "type": "integer"
             },
             "model": {
-              "description": "Model the classifier uses. A cheaper one lowers the cost of every scan. (restart required)",
-              "type": "string"
+              "description": "Model the classifier uses. Null means haiku on a Claude provider; a Codex provider needs one set, or startup stops. (restart required)",
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "provider": {
+              "description": "Provider entry the classifier runs on, with that provider's own credential. Claude or Codex only; null uses agent.provider. (restart required)",
+              "type": [
+                "null",
+                "string"
+              ]
             }
           },
           "type": [

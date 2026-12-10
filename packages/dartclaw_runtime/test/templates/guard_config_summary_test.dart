@@ -20,10 +20,7 @@ void main() {
         ],
       );
 
-      final configs = extractGuardConfigs(
-        chain,
-        security: const SecurityConfig(contentGuardEnabled: true, contentGuardClassifier: 'claude_binary'),
-      );
+      final configs = extractGuardConfigs(chain, security: const SecurityConfig(contentGuardEnabled: true));
 
       // 3 from chain (ToolPolicyGuard skipped) + 1 ContentGuard = 4
       expect(configs, hasLength(4));
@@ -133,53 +130,30 @@ void main() {
   });
 
   group('ContentGuard extraction', () {
-    test('claude_binary classifier shows N/A for API key', () {
-      final configs = extractGuardConfigs(
+    test('content guard summary shows the resolved provider and model', () {
+      final enabled = extractGuardConfigs(
         GuardChain(guards: []),
-        security: const SecurityConfig(
-          contentGuardEnabled: true,
-          contentGuardClassifier: 'claude_binary',
-          contentGuardModel: 'sonnet',
-          contentGuardMaxBytes: 50 * 1024,
-        ),
-      );
+        security: const SecurityConfig(contentGuardEnabled: true, contentGuardMaxBytes: 50 * 1024),
+        provider: 'claude',
+        model: 'haiku',
+      ).firstWhere((c) => c.guardKey == 'content-guard');
+      final items = {for (final item in enabled.sections.single.items) item.label: item};
+      expect(enabled.enabled, isTrue);
+      expect(items['Provider']!.value, 'claude');
+      expect(items['Provider']!.style, 'mono');
+      expect(items['Model']!.value, 'haiku');
+      expect(items.keys, isNot(contains('Classifier')));
+      expect(items.keys, isNot(contains('API key')));
+      expect(items.keys, unorderedEquals(['Enabled', 'Provider', 'Model', 'Max content', 'Fail behavior']));
 
-      final cg = configs.firstWhere((c) => c.guardKey == 'content-guard');
-      expect(cg.enabled, isTrue);
-
-      final configSection = cg.sections.first;
-      final apiKeyItem = configSection.items.firstWhere((i) => i.label == 'API key');
-      expect(apiKeyItem.value, 'N/A (OAuth)');
-      expect(apiKeyItem.style, 'badge-muted');
-
-      final modelItem = configSection.items.firstWhere((i) => i.label == 'Model');
-      expect(modelItem.value, 'sonnet');
-    });
-
-    test('anthropic_api classifier with no key shows Not configured', () {
-      final configs = extractGuardConfigs(
+      // Wiring resolves nothing for a disabled guard, so neither row shows a configured or default value.
+      final disabled = extractGuardConfigs(
         GuardChain(guards: []),
-        security: const SecurityConfig(contentGuardEnabled: true, contentGuardClassifier: 'anthropic_api'),
-      );
-
-      final cg = configs.firstWhere((c) => c.guardKey == 'content-guard');
-      final configSection = cg.sections.first;
-      final apiKeyItem = configSection.items.firstWhere((i) => i.label == 'API key');
-      expect(apiKeyItem.value, 'Not configured');
-    });
-
-    test('anthropic_api classifier with key shows Configured', () {
-      final configs = extractGuardConfigs(
-        GuardChain(guards: []),
-        security: const SecurityConfig(contentGuardEnabled: true, contentGuardClassifier: 'anthropic_api'),
-        apiKeyConfigured: true,
-      );
-
-      final cg = configs.firstWhere((c) => c.guardKey == 'content-guard');
-      final configSection = cg.sections.first;
-      final apiKeyItem = configSection.items.firstWhere((i) => i.label == 'API key');
-      expect(apiKeyItem.value, 'Configured');
-      expect(apiKeyItem.style, 'badge-success');
+        security: const SecurityConfig(contentGuardEnabled: false, contentGuardModel: 'sonnet'),
+      ).firstWhere((c) => c.guardKey == 'content-guard');
+      final disabledItems = {for (final item in disabled.sections.single.items) item.label: item.value};
+      expect(disabledItems['Provider'], '-');
+      expect(disabledItems['Model'], '-');
     });
 
     test('disabled content guard shows No', () {

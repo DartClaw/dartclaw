@@ -102,9 +102,25 @@
       "dependsOn": [
         "S01"
       ],
-      "status": "pending",
+      "status": "done",
       "fis": "s02-classifier-on-the-configured-provider.md",
-      "completedTaskIds": [],
+      "completedTaskIds": [
+        "TI01",
+        "TI02",
+        "TI03",
+        "TI04",
+        "TI05",
+        "TI06",
+        "TI07",
+        "TI08",
+        "TI09",
+        "TI10",
+        "TI11"
+      ],
+      "verified": {
+        "at": "2026-12-10T09:12Z",
+        "summary": "dart test --reporter=failures-only packages/dartclaw_runtime/test/runtime/content_guard_provider_wiring_test.dart packages/dartclaw_runtime/test/runtime/security_wiring_content_scan_test.dart -> exit=0, +13: All tests passed!"
+      },
       "scope": "Runtime story crossing into kernel config for the migration. `guards.content.provider` (default `agent.provider`) and an optional `guards.content.model` (Claude default `haiku`); `SecurityWiring` builds `CliContentClassifier` from the resolved provider target with the probe-environment builder, a working directory under the data directory, no lease. Startup exits non-zero for an ACP provider, an unresolvable executable, a Codex provider with no model and an unknown provider id, placed where registered-provider entries are known and before the server serves (content-guard wiring runs before harness wiring today). Applies the Codex latency outcome. Deletes `AnthropicApiClassifier`, `ClaudeBinaryClassifier` with its environment policy, the `anthropic_api` option and the `guards.content.classifier` field, migrating every caller (config meta, serializer, Settings form, dashboard and settings API-key flags); a config still setting the key loads with a warning. The Settings guard summary shows provider and model. Docs it falsifies: `configuration.md`, `security.md` (provider, refusals, removed key), CHANGELOG breaking entry with the Codex-deployment migration, `PROMPT-SURFACES.md` rows of the deleted classifiers, `security-architecture.md`, `configuration-architecture.md`, glossary row \"content classifier\".",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr1-provider-consumer-classification",

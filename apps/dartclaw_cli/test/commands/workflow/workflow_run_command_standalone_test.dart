@@ -554,6 +554,8 @@ steps:
         agent: const AgentConfig(provider: 'codex'),
         providers: const ProvidersConfig(entries: {'codex': ProviderEntry(executable: 'codex', poolSize: 0)}),
         server: ServerConfig(port: 0, dataDir: tempDir.path, claudeExecutable: Platform.resolvedExecutable),
+        // A Codex default provider with no guards.content.model refuses startup; this test classifies nothing.
+        security: const SecurityConfig(contentGuardEnabled: false),
       );
       final fakeHome = p.join(tempDir.path, 'claude-only-home');
       _writeSkill(p.join(fakeHome, '.claude', 'skills'), 'dartclaw-discover-andthen-spec');
@@ -723,6 +725,8 @@ steps:
           },
         ),
         server: ServerConfig(port: 0, dataDir: tempDir.path, claudeExecutable: Platform.resolvedExecutable),
+        // A Codex default provider with no guards.content.model refuses startup; this test classifies nothing.
+        security: const SecurityConfig(contentGuardEnabled: false),
       );
       final workflowsDir = Directory(p.join(config.server.dataDir, 'workflows', 'custom'))..createSync(recursive: true);
       File(p.join(workflowsDir.path, 'agent-demo.yaml')).writeAsStringSync('''
@@ -776,6 +780,8 @@ steps:
           entries: {configuredProviderId: ProviderEntry(executable: 'codex', poolSize: 1)},
         ),
         server: ServerConfig(port: 0, dataDir: tempDir.path, claudeExecutable: Platform.resolvedExecutable),
+        // A Codex default provider with no guards.content.model refuses startup; this test classifies nothing.
+        security: const SecurityConfig(contentGuardEnabled: false),
       );
       final createdHarnesses = <FakeAgentHarness>[];
       final factory = HarnessFactory()

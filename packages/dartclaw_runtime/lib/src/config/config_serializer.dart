@@ -123,7 +123,7 @@ class ConfigSerializer {
       'guards': {
         'content': {
           'enabled': config.security.contentGuardEnabled,
-          'classifier': config.security.contentGuardClassifier,
+          'provider': config.security.contentGuardProvider,
           'model': config.security.contentGuardModel,
           'maxBytes': config.security.contentGuardMaxBytes,
         },

@@ -72,6 +72,7 @@ DartclawRuntime _assembleRuntime(
     workflowRegistry: workflowRegistry,
     workflowService: workflowService,
     providerProbeEnvironment: providerProbeEnvironment,
+    contentScan: security?.contentScan,
     prepareExecutionShutdown: task.prepareExecutionShutdown,
     shutdownExtras: () async {
       try {

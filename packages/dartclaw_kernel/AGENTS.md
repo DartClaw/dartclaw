@@ -10,9 +10,9 @@ utilities used across package boundaries. Barrel: `lib/dartclaw_kernel.dart`, wi
   `meta`, `path`, `yaml`, and `yaml_edit`.
 - Do not add server, channel, workflow, database-engine-specific storage, or Shelf concerns. Channel-specific config classes stay in
   their channel packages; server serializers and live subscribers stay in the runtime package.
-- Outbound HTTP is limited to the shared one-shot seam in `http_request.dart` (`HttpClientFactory`, `httpRequest`) and
-  the classifiers that call it. It sits at this tier because every tier above needs it and none may be imported from
-  here; a service client, a connection pool, or a streaming transport still does not belong in this package.
+- Outbound HTTP is limited to the shared one-shot seam in `http_request.dart` (`HttpClientFactory`, `httpRequest`); no
+  kernel code calls it. It sits at this tier because every tier above needs it and none may be imported from here; a
+  service client, a connection pool, or a streaming transport still does not belong in this package.
 - Shared value types are immutable data shapes with JSON/Map serialization. Services and concrete persistence do not
   belong with them.
 - Guards evaluate policy and return verdicts. They do not fire runtime events. The composing runtime translates

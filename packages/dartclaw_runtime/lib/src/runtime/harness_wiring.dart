@@ -174,9 +174,7 @@ class HarnessWiring {
   Map<String, ProviderEntry> get registeredProviderEntries => _registrarProviderEntries;
 
   /// The owned provider entries, first claim winning.
-  Map<String, ProviderEntry> get _registrarProviderEntries => {
-    for (final registration in _registrations.reversed) ...registration.providerEntries,
-  };
+  Map<String, ProviderEntry> get _registrarProviderEntries => firstClaimProviderEntries(_registrations);
 
   Set<String> get _registrarProviderIds => _registrarProviderEntries.keys.toSet();
 

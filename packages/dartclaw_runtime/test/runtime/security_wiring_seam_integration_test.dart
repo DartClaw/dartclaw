@@ -5,7 +5,11 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:test/test.dart';
 
-const _baseSecurityConfig = SecurityConfig(guards: GuardConfig(enabled: true, failOpen: false));
+// No test here classifies content, so the content guard stays off.
+const _baseSecurityConfig = SecurityConfig(
+  guards: GuardConfig(enabled: true, failOpen: false),
+  contentGuardEnabled: false,
+);
 const _baseConfig = DartclawConfig(security: _baseSecurityConfig);
 
 /// Builds a [SecurityWiring] registered with [configNotifier] so that
@@ -26,6 +30,7 @@ SecurityWiring _buildRegisteredWiring({
     configNotifier: configNotifier,
     messageRedactor: messageRedactor,
     auditLogger: auditLogger ?? GuardAuditLogger(dataDir: dataDir),
+    providerProbeEnvironment: (_) => throw UnimplementedError('this test classifies no content'),
   );
 }
 

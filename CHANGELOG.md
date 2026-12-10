@@ -14,6 +14,12 @@ loader *currently* tolerates is a live inventory, not history, and lives in *Dep
 
 ---
 
+## [0.29.1] - 2026-12-10
+
+### Changed
+
+- **The content classifier runs on a configured provider, and `guards.content.classifier` is removed (breaking, `guards.content.*`)** – each classification is one locked-down `claude --print` or `codex exec` run on the provider `guards.content.provider` names (default `agent.provider`), with that provider's own credential, resolved again for every classification, so there is no second login to keep alive. `guards.content.model` defaults to `haiku` on a Claude provider and must be set on a Codex one. The `anthropic_api` transport and its separate key are gone, and a config still setting `guards.content.classifier` loads with a warning naming `guards.content.provider` and the key is ignored. While the guard is enabled, startup stops with one error line when the classifier's provider is an ACP provider, `guards.content.provider` names no `providers.<id>` entry, the provider executable resolves on no `PATH` entry, or a Codex provider has no `guards.content.model`. A failed classification's text, such as `web_fetch`'s, now ends in a reason code (`Content classification failed — unexpected`) rather than the exception text. The Settings page's content-guard summary shows the provider and model in place of the API-key and classifier rows ([Security](docs/guide/security.md#content-classifier)). **Migration:** an API-key deployment sets `providers.<id>.auth: api_key` on the classifier's provider. A Codex deployment with the guard on now classifies through Codex and must set a Codex `guards.content.model` (for example `gpt-6-luna`), or point `guards.content.provider` at a Claude entry; a leftover `haiku` fails every classification. A containerized Claude deployment needs `claude` on the host `PATH`. SDK: `AnthropicApiClassifier` and `ClaudeBinaryClassifier` leave `dartclaw_kernel`; `SecurityConfig.contentGuardClassifier` is replaced by `contentGuardProvider`, and `contentGuardModel` is nullable.
+
 ## [0.29.0] - 2026-12-09
 
 ### Added

@@ -212,6 +212,47 @@ Paths starting `../dartclaw-public/` name public-repo files as seen from the pri
   - **Verify**: `cmd: test -z "$(git grep -n ExecutionCoordinator -- packages/dartclaw_runtime/lib/src/runtime/security_wiring.dart)"` – exits 0, and the `CliContentClassifier` construction in `_wireContentGuard` takes no lease, coordinator or `GuardChain` argument
   - **SATISFIES**: SC02
 
+## Implementation Observations
+
+### Codex latency branch (TI06)
+
+S01's record (p95 6.5 s on `gpt-6-luna`, codex-cli 0.175.0, 2026-12-10) is at or below 15 s, so nothing was added: a Codex content-guard provider wires, and the only Codex-specific refusal is the missing model.
+
+### Decisions
+
+- ASSUMPTION: `SecurityWiring` takes `providerProbeEnvironment` as a required constructor parameter, so no construction can build a classifier with no credential path; tests that classify nothing pass a closure that throws – an owner preferring an optional parameter with a fail-closed default would make it nullable.
+- ASSUMPTION: `DartclawRuntime` exposes the wired scan as `@visibleForTesting contentScan`, so the composition-root proofs classify through the real wiring rather than a test seam – S03 may read it for its end-to-end proof.
+- ASSUMPTION: `Process.start` resolves a bare executable name on the test process's own `PATH`, not the spawn environment's, so the composition-root proofs name their stand-ins by absolute path; the startup executable check still resolves a bare name on the wiring environment's `PATH`, which `security_wiring_content_scan_test.dart` proves with an injected one – a classifier that should resolve on the spawn environment's `PATH` would need `runInShell` or its own lookup in S01's classifier.
+- ASSUMPTION: `wireTestSecurity` (`harness_wiring_fixture.dart`) turns the content guard off unless the caller supplies a probe-environment builder, and the `SecurityWiring`, headless and standalone-CLI tests that classify nothing set `contentGuardEnabled: false`, per § Constraints & Gotchas; `harness_wiring_test.dart#wired logical-agent sessions apply the configured content guard` now classifies through a stand-in answering `prompt_injection` under `fail_open: true`, so only the verdict can block (checked: answering `safe` fails it) – before, it passed on `/bin/echo` through the deleted binary classifier.
+- ASSUMPTION: `.dartclaw/dartclaw.yaml`, the config `dev/tools/dartclaw-workflows/run.sh` uses, is Codex with no content-guard model like TI09's two profiles, so it gets `guards.content.model: gpt-5.5` (its `agent.model`); `temporary_conversation.yaml` sets no `agent.model`, so it gets `gpt-6-luna`, the Discovered Requirement's deployment model – the owner may prefer `guards.content.enabled: false` there.
+- ASSUMPTION: the CHANGELOG entry opens a `## [0.29.1] - 2026-12-10` section although the version is not yet pinned: shipped sections are records, and `dev/tools/check_versions.sh` reads the heading only at release, where preparation re-dates it – the owner may prefer to hold the entry until the pin.
+- ASSUMPTION: scenario S13 (no `providers` section) is proven inside the S01 composition test, whose config has no `providers` section and wires on `claude`, rather than as a separate test.
+- ASSUMPTION: the content guard still wires (and its refusals still run) under `guards.enabled: false`, as before this story, because the same scan serves `web_fetch` and outbound MCP results, not only the guard chain.
+
+#### DRIFT
+
+- spec-stale: SC01/TI07's Verify `test -z "$(…) $(…)"` can never exit 0 – the literal space between the two substitutions makes the string non-empty – and its pathspecs `'packages/*/lib'` / `'apps/*/lib'` match no file (git pathspec `*` without `:(glob)` matches `lib` only as a whole path, per `LEARNINGS.md`). Run instead as two `git grep` calls with `':(glob)packages/*/lib/**'` and `':(glob)apps/*/lib/**'`: both print nothing.
+- spec-stale: TI09's restricted `PATH` (`dart`'s directory, `/usr/bin`, `/bin`) has no `node`, which the runtime's controller tests need, and Homebrew's `node` directory also holds `codex`. Run with a directory holding only a `node` symlink appended (`.agent_temp/s02-node-shim`).
+
+### Deferred to plan-final verification
+
+- Full tier (`mise check-full`): run with `--no-full-tier`, so it is left to the plan run on the combined revision. The fast tier (`mise check`) ran whole and passed, as did `dart test dev/fitness` (+122) after the kernel barrel edit.
+
+### Verification notes
+
+- The fast tier's format step later failed only on `packages/dartclaw_workflow/test/workflow/{built_in_workflow_contracts_test.dart,workflow_builtin_implement_prd_test.dart}`, uncommitted edits of another session in the shared worktree; its other steps re-ran green on the final tree (`dart analyze --fatal-infos` no issues, `arch_check` 18/18, `server_test.dart` +31), and `dart format` reports no file of this story.
+- `embedded_assets_test.dart` failed twice in the restricted-`PATH` runtime suite because the gitignored generated library held `build/bridge-embed` assets from an earlier embed; `dart run dev/tools/embed_assets.dart` cleared it (+1). Not this story's.
+
+### Review
+
+- Note (visual, P4): with the guard disabled, the Content Guard card still shows the green `Fail-closed` badge beside `Enabled: No` (`guard_config_summary.dart`, behaviour unchanged by this story). Routing: Note – render it muted or `-` while disabled if the owner wants.
+
+Reviewed: one fresh reviewer (`andthen:review --quick --fix --auto`) – 0 Fix, 3 Note: F1 no on-screen check of the S12 card, closed by a fresh `andthen:visual-validation` reviewer (pass in 8 of 9 state × viewport × theme cells, disabled/mobile/dark not captured; one P4 above, open); F2 two stale "not configured" null-scan dartdocs (`outbound_mcp_pool.dart`, `web_fetch_tool.dart`) and F3 `configuration.md` not pointing at the refusals, both fixed after review as doc tidies. Open: the P4 badge note.
+
+### Noticed but not touching
+
+- NOTICED BUT NOT TOUCHING: `dartclaw init` writes only `guards.content.enabled` (`apps/dartclaw_cli/lib/src/commands/init/setup_apply.dart`), so an operator who picks Codex and keeps the default guard on gets a config `dartclaw serve` refuses until `guards.content.model` is set (inferred from the code; the refusal line names the fix). Which model `init` should write, or whether it should ask, is an owner decision. Routing: owner, via the plan run's triage.
+
 ## Discovered Requirements
 
 - **Title**: Codex latency record is for `gpt-6-luna`. **Description**: S01 measured p50 4.5 s, p95 6.5 s (n=20, codex-cli 0.175.0, 2026-12-10) on `gpt-6-luna`; the sharedDecision "Codex latency outcome" resolves to: Codex classification ships, no Codex-family startup refusal. **Rationale**: the plan named no model; the shell's `DARTCLAW_LIVE_CODEX_MODEL=GPT-6.1-Luna` is refused by codex-cli 0.175.0 on a ChatGPT login. **Interpretation**: the owner confirmed (2026-12-10) `gpt-6-luna` is the model a Codex deployment puts in `guards.content.model`, so the record stands; use it in examples where a Codex model is shown. **Traced from**: S01/TI07. **Date**: 2026-12-10.

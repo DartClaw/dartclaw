@@ -27,6 +27,8 @@ agent:
 
 guards:
   enabled: true
+  content:
+    model: gpt-5.5
 
 providers:
   claude:

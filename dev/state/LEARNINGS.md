@@ -292,6 +292,7 @@
 - **The `fast` tier skips `dev/fitness`.** Its barrel allowlist is line-keyed: one added `show` name in `dartclaw_runtime.dart` shifts 20 entries, red only in the local fitness gate. Run `dart test dev/fitness` after barrel edits.
 - **The conversation-loop browser profile is outside CI.** Chat UI changes pass CI while its assertions drift – `q1-e11` had never run. Rerun it after touching chat markup.
 - **A session-route test that builds its own `sessionRoutes(...)` and dispatches a turn must pass `onConversationCreated: (c) => addTearDown(c.beginShutdown)`.** Otherwise its turn-started inbox signal reads `meta.json` after `tearDown` deletes the temp dir; under load it surfaces as `PathNotFoundException … This test failed after it had already completed`, often in another test.
+- **`Process.start` looks a bare executable name up on the test process's own `PATH`, not the `environment:` it passes.** A stand-in placed only on an injected `PATH` is skipped and the developer's real `claude`/`codex` runs, so the test passes locally and differs on CI; name a spawned stand-in by absolute path.
 - **Stage an identity marker outside its fresh destination.** A crash that leaves the temporary file inside an otherwise empty home makes the retry correctly refuse that now-nonempty unmarked directory.
 
 ## Scheduling

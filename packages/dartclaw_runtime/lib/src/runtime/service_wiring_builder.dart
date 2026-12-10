@@ -246,9 +246,8 @@ DartclawServer _composeRuntimeServer(
       workflowRunControl: workflowRunControl,
       workflowDefinitionSource: workflowRegistry,
       kgService: storage.kg,
-      contentGuardApiKeyConfigured:
-          config.security.contentGuardClassifier == 'claude_binary' ||
-          (Platform.environment['ANTHROPIC_API_KEY']?.isNotEmpty ?? false),
+      contentGuardProvider: security.contentGuardProviderId,
+      contentGuardModel: security.contentGuardModel,
       contentGuardFailOpen: security.contentGuardFailOpen,
       schedulingJobs: scheduling.displayJobs,
       systemJobNames: scheduling.systemJobNames,

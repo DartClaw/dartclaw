@@ -11,6 +11,7 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
     show DartclawServer, ExecutionAdmission, ExecutionRequest, ExecutionSurface, WorkerCreationException;
 import 'package:dartclaw_testing/dartclaw_testing.dart';
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show ProviderProbeEnvironment;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -60,11 +61,6 @@ void main() {
       ),
       credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')}),
       gateway: const GatewayConfig(authMode: 'none'),
-      // No usable content classifier here (claudeExecutable is not claude), and
-      // the product default is now fail-closed. Keep these wiring tests on the
-      // old effective posture so a classifier error does not block every handoff;
-      // the content-guard test below copyWiths this and still blocks on a verdict.
-      security: const SecurityConfig(contentGuardFailOpen: true),
     );
 
     await writeWorkspacePromptFiles(config.workspaceDir);
@@ -81,13 +77,16 @@ void main() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 
-  Future<void> wireStorageAndSecurity() async {
+  Future<void> wireStorageAndSecurity({
+    Future<ProviderProbeEnvironment> Function(String providerId)? providerProbeEnvironment,
+  }) async {
     storage = await wireTestStorage(config: config, eventBus: eventBus, exitFn: _unexpectedExit);
     security = await wireTestSecurity(
       config: config,
       dataDir: tempDir.path,
       eventBus: eventBus,
       exitFn: _unexpectedExit,
+      providerProbeEnvironment: providerProbeEnvironment,
     );
   }
 
@@ -971,14 +970,22 @@ void main() {
   });
 
   test('wired logical-agent sessions apply the configured content guard', () async {
+    final classifier = File(p.join(tempDir.path, 'classifier'))
+      ..writeAsStringSync('#!/bin/sh\necho prompt_injection\n');
+    Process.runSync('chmod', ['+x', classifier.path]);
     config = config.copyWith(
-      server: ServerConfig(dataDir: tempDir.path, claudeExecutable: '/bin/echo'),
+      providers: ProvidersConfig(entries: {'claude': ProviderEntry(executable: classifier.path, poolSize: 1)}),
       agent: const AgentConfig(
         provider: 'claude',
         definitions: [AgentDefinition(id: 'search', description: 'Search', prompt: 'Search')],
       ),
+      // Fail-open, so only the classifier's verdict can block: a failed
+      // classification would pass the result through.
+      security: const SecurityConfig(contentGuardFailOpen: true),
     );
-    await wireStorageAndSecurity();
+    await wireStorageAndSecurity(
+      providerProbeEnvironment: (_) async => ProviderProbeEnvironment(const {'PATH': '/usr/bin:/bin'}),
+    );
     await wireHarnessWithServer(fakeFactory(['claude']));
 
     final resultFuture = harnessWiring!.logicalAgentSessions.handleSessionsSpawn({
@@ -996,7 +1003,7 @@ void main() {
     expect((result['content'] as List).first['text'], contains('content-guard'));
     expect(await storage!.sessions.listSessions(type: SessionType.logicalAgent), isEmpty);
     expect(await storage!.sessions.listSessions(type: SessionType.archive), hasLength(1));
-  });
+  }, testOn: 'posix');
 
   test('knowledge-inbox no-tools turn policy blocks tool calls on the acquired worker chain', () async {
     await wireStorageAndSecurity();

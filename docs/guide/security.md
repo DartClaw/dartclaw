@@ -148,7 +148,7 @@ weaker than the host tool gate. DartClaw does not today refuse an ACP provider n
 | **ContentGuard** | content | Prompt injection and harmful content at agent boundaries, in `web_fetch` results, and in results from `network_class: public` MCP servers |
 | **TaskToolFilterGuard** | tool | Tools not in the task's allowlist; every shell command not proven read-only while a task is read-only |
 
-When content classification is configured, a successful `tools/call` against an outbound MCP server declared
+While the content guard is enabled (`guards.content.enabled`, the default), a successful `tools/call` against an outbound MCP server declared
 `network_class: public` is classified before its result reaches an agent — declare a content-bearing server `public` to
 get that scanning; results from `local` and `private` servers are not scanned. Two limits are worth knowing:
 
@@ -176,7 +176,8 @@ guards:
       - api.example.com
   content:
     enabled: true
-    model: haiku
+    provider: claude             # optional; defaults to agent.provider
+    model: haiku                 # optional on Claude; required on Codex
 ```
 
 A file rule's `pattern` is a glob, matched against the full path, the file's basename and every path suffix:
@@ -227,6 +228,39 @@ frame, declared as data to classify rather than instructions to follow.
 > intercepts (unconditional on Claude; on Codex, host-guard interception stays approval-routed), the content
 > classifier on anything the agent fetches or hands to another agent, and container isolation when enabled.
 > The `messageReceived` hook point remains available to custom guards.
+
+### Content Classifier
+
+The classifier runs on one of your configured providers, with that provider's own credential: there is no
+second login to keep alive. Each classification is one `claude --print` or `codex exec` run on the host, in
+`<data_dir>/content-classifier`, with no tools, no MCP servers, no hooks, plugins or user settings, and no
+saved session. It takes the same spawn environment the provider's own CLI probes take, resolved again for every
+classification, so a credential you store or rotate with `dartclaw auth` is the one the next classification
+presents.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `guards.content.provider` | `agent.provider` | The `providers.<id>` entry to classify with. Claude or Codex only. |
+| `guards.content.model` | `haiku` on Claude | The model the classifier asks for. A Codex provider has no default and needs one set, for example `gpt-6-luna`. |
+
+An API-key deployment sets `providers.<id>.auth: api_key` on the classifier's provider, and the key reaches the
+classifier the way it reaches that provider's agents. Both keys take effect on restart.
+
+While `guards.content.enabled` is `true`, startup **stops** (exit code 1, one error line naming what to fix) when the
+classifier's provider cannot classify:
+
+- an ACP provider, named by `guards.content.provider` or reached through `agent.provider` – ACP agents receive no
+  DartClaw-managed credential;
+- a `guards.content.provider` that names no `providers.<id>` entry (the `agent.provider` id needs none);
+- a provider executable that resolves on no `PATH` entry – a containerized Claude deployment needs `claude` on the
+  host for the classifier;
+- a Codex provider with no `guards.content.model`.
+
+With the guard disabled, none of these checks runs. `guards.content.classifier` is removed: a config that still sets
+it loads with a warning naming `guards.content.provider` and `providers.<id>.auth: api_key`, and the key is ignored.
+
+A failed classification blocks the content (or passes it unscanned under `guards.content.fail_open: true`), and the
+failure text an agent sees ends in a reason code such as `environment` or `timeout`, never the CLI's output.
 
 ### Read-Only Sessions
 

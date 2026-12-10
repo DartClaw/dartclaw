@@ -5,7 +5,11 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:test/test.dart';
 
-const _enabledSecurity = SecurityConfig(guards: GuardConfig(enabled: true, failOpen: false));
+// No test here classifies content, so the content guard stays off.
+const _enabledSecurity = SecurityConfig(
+  guards: GuardConfig(enabled: true, failOpen: false),
+  contentGuardEnabled: false,
+);
 const _baseConfig = DartclawConfig(security: _enabledSecurity);
 
 ConfigDelta _delta(DartclawConfig previous, DartclawConfig current) {
@@ -37,6 +41,7 @@ void main() {
       exitFn: (code) => throw Exception('exitFn called with $code'),
       configNotifier: configNotifier,
       auditLogger: GuardAuditLogger(dataDir: dataDir),
+      providerProbeEnvironment: (_) => throw UnimplementedError('this test classifies no content'),
     );
   }
 
@@ -143,7 +148,9 @@ void main() {
     });
 
     test('reconfigure() when guard chain is null (guards disabled at startup) — no-ops safely', () async {
-      const disabledBase = DartclawConfig(security: SecurityConfig(guards: GuardConfig(enabled: false)));
+      const disabledBase = DartclawConfig(
+        security: SecurityConfig(guards: GuardConfig(enabled: false), contentGuardEnabled: false),
+      );
       final wiring = buildWiring(disabledBase);
       await wiring.wire(agentDefs: []);
 

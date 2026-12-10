@@ -43,8 +43,10 @@ void main() {
     DartclawConfig? config,
     Map<String, String>? environment,
   }) {
+    final base = config ?? DartclawConfig();
     return SecurityWiring(
-      config: (config ?? DartclawConfig()).copyWith(container: container),
+      // No test here classifies content, so the content guard stays off.
+      config: base.copyWith(container: container, security: base.security.copyWith(contentGuardEnabled: false)),
       dataDir: tempDir.path,
       localRepositoryDir: tempDir.path,
       eventBus: eventBus,
@@ -52,6 +54,7 @@ void main() {
       platformCapabilities: PlatformCapabilities(operatingSystem: operatingSystem),
       environment: environment,
       auditLogger: GuardAuditLogger(dataDir: tempDir.path),
+      providerProbeEnvironment: (_) => throw UnimplementedError('this test classifies no content'),
     );
   }
 

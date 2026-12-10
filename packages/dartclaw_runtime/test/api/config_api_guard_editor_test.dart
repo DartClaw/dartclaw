@@ -5,12 +5,17 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/api/config_apply_service.dart';
 import 'package:dartclaw_runtime/src/api/guard_editor_service.dart' show validateGuardEditorConfig;
 import 'package:dartclaw_runtime/src/auth/request_auth_context.dart';
+import 'package:dartclaw_runtime/src/web/pages/settings_page.dart' show guardRegistryFields;
+import 'package:dartclaw_runtime/src/web/settings/settings_surface.dart';
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 import 'package:test/test.dart';
+
+import '../test_utils.dart';
 
 void main() {
   late Directory tempDir;
@@ -438,6 +443,85 @@ workspace:
       );
 
       expect(response.statusCode, 403);
+    });
+  });
+
+  group('content guard provider and model', () {
+    setUpAll(() async => initTemplates(await resolveTemplatesDir()));
+    tearDownAll(resetTemplates);
+
+    const guardFields = (id: 'guard-fields', title: 'Guard configuration', action: '/settings/guards/fields');
+
+    SettingsSurface buildSurface() {
+      final writer = ConfigWriter(configPath: configPath);
+      return SettingsSurface(
+        writer: writer,
+        dataDir: dataDir,
+        runtimeConfig: RuntimeConfig(heartbeatEnabled: true, gitSyncEnabled: true),
+        applyService: ConfigApplyService(writer: writer, validator: const ConfigValidator(), dataDir: dataDir),
+      );
+    }
+
+    Future<Response> submitEditor(Map<String, String> form) => buildSurface().handleOwnedSubmit(
+      withAdminAuthContext(
+        Request(
+          'POST',
+          Uri.parse('http://localhost${guardFields.action}'),
+          body: form.entries
+              .map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
+              .join('&'),
+          headers: const {'content-type': 'application/x-www-form-urlencoded'},
+        ),
+      ),
+      id: guardFields.id,
+      title: guardFields.title,
+      fields: guardRegistryFields(),
+      action: guardFields.action,
+    );
+
+    test('guards.content.model clears and guards.content.provider is restart-tier', () async {
+      final base = File(configPath).readAsStringSync();
+      void writeModel() =>
+          File(configPath)
+              .writeAsStringSync(base.replaceFirst('guards:\n', 'guards:\n  content:\n    model: sonnet\n'));
+      writeModel();
+
+      final editor = buildSurface().renderOwnedFields(
+        id: guardFields.id,
+        title: guardFields.title,
+        fields: guardRegistryFields(),
+        action: guardFields.action,
+      );
+      expect(editor, contains('name="guards.content.provider"'));
+      expect(editor, contains('name="guards.content.model"'));
+      expect(editor, isNot(contains('guards.content.classifier')));
+
+      final config = await readJson(await request(createRouter(), 'GET', '/api/config'));
+      final content = (config['guards'] as Map<String, dynamic>)['content'] as Map<String, dynamic>;
+      expect(content['model'], 'sonnet');
+      expect(content, contains('provider'));
+      expect(content, isNot(contains('classifier')));
+      final fields = (config['_meta'] as Map<String, dynamic>)['fields'] as Map<String, dynamic>;
+      expect(fields.keys, containsAll(['guards.content.provider', 'guards.content.model']));
+      expect(fields.keys, isNot(contains('guards.content.classifier')));
+
+      final cleared = await submitEditor({'guards.content.model': '', 'guards.content.provider': ''});
+      expect(cleared.statusCode, 200);
+      expect(File(configPath).readAsStringSync(), isNot(contains('model:')));
+      expect(DartclawConfig.load(configPath: configPath).security.contentGuardModel, isNull);
+
+      writeModel();
+      final patched = await request(
+        createRouter(),
+        'PATCH',
+        '/api/config',
+        body: {'guards.content.model': null, 'guards.content.provider': 'claude-work'},
+      );
+      expect(patched.statusCode, 200);
+      expect((await readJson(patched))['pendingRestart'], contains('guards.content.provider'));
+      final yaml = File(configPath).readAsStringSync();
+      expect(yaml, isNot(contains('model:')));
+      expect(DartclawConfig.load(configPath: configPath).security.contentGuardProvider, 'claude-work');
     });
   });
 }

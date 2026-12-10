@@ -243,7 +243,7 @@ The outbound MCP client consumes configured external servers over stdio or HTTP.
 2. `EgressGuard` (`hookPoint: outboundMcpToolsCall`) checks the per-server `allow_tools` list; unknown server or tool blocks. `surface_tools` only controls harness-facing tool visibility.
 3. Per-server governance: `rate_limit.calls`/`window_seconds`, `token_budget.tokens`/`window_seconds`.
 4. A guard audit entry is written before dispatch, and denials are audited too. A throwing guard or audit write fails the call closed (`Egress denied: guard/audit failure`).
-5. For `network_class: public`, the result passes through `ContentScan`. Usage is charged first (the server served the call; a budget counting only delivered content would never bound a blocked server). Text over `guards.content.max_bytes` is denied before any classifier call, since prefix-scan-and-pass would leave the bulk unscanned. `local`/`private` servers and failed calls are not scanned; a null `ContentScan` means classification is not configured.
+5. For `network_class: public`, the result passes through `ContentScan`. Usage is charged first (the server served the call; a budget counting only delivered content would never bound a blocked server). Text over `guards.content.max_bytes` is denied before any classifier call, since prefix-scan-and-pass would leave the bulk unscanned. `local`/`private` servers and failed calls are not scanned; a null `ContentScan` means the content guard is disabled.
 
 Content denials share the egress path on purpose: `guard: EgressGuard`, `hook: outbound_mcp_tools_call`, `error.code: egress_denied`; the reason string discriminates (`Content blocked: classified as <label>`, `Content classification failed (fail-closed)`, `Content blocked: result exceeds guards.content.max_bytes (<cap> bytes)`, the configured cap, never the attacker-influenced length). A blocked call writes one pass entry (egress) and one block entry (content). Outbound entries add `server`, `tool`, `decision`, `principal` (falls back to the caller's `sessionId` when no principal is set), `sessionId`, `credentialRef`.
 
@@ -542,9 +542,9 @@ Webhook routes sit outside the gateway middleware (exact public paths plus the `
 
 ## Content Classification and Redaction
 
-**`ContentClassifier`** (`claude_binary` default, or `anthropic_api` with `ANTHROPIC_API_KEY`) returns `safe`, `prompt_injection`, `harmful_content`, or `exfiltration_attempt`, and throws on error.
+**`ContentClassifier`** returns `safe`, `prompt_injection`, `harmful_content`, or `exfiltration_attempt`, and throws a reason-coded `ContentClassifierFailure` on error. Its one implementation, `CliContentClassifier`, is a consumer of the provider `guards.content.provider` names (default `agent.provider`; ADR-065): each classification is one locked-down `claude --print` or `codex exec` spawn on the host, in `<data_dir>/content-classifier`, with the environment the composition root's provider probe builder (`buildProviderProbeEnvironment`) resolves for that provider at that moment, so it presents exactly the credential the provider's agents present, a rotated one included, and a Codex store refusal reaches credential health as a probe's does. It takes no `ExecutionCoordinator` lease and passes no guard chain. The model is `guards.content.model`, else `haiku` for Claude; Codex has no default. While the guard is enabled, `SecurityWiring` refuses startup (one severe line, exit 1) for a provider that cannot classify, in this order: an ACP registration (checked on the registrar-declared entries before family resolution, since an ACP binary named `claude-code-acp` reads as Claude), an explicit `guards.content.provider` with no `providers.<id>` entry that is not `agent.provider`, an executable that resolves on no `PATH` entry, a Codex provider with no `guards.content.model`, and a family other than Claude or Codex.
 
-**`ContentScan`** is the one place a classification and its fail policy are decided, for every scanning site: `ContentGuard`, `web_fetch`, and `public` outbound MCP results. `SecurityWiring` builds it once from `guards.content.*` and injects it at all three; null means classification is not configured, never an implicit block. It truncates to `guards.content.max_bytes` (50 KiB, UTF-8 safe) and classifies exactly that span, times out at 15 s, passes empty input without a classifier call, and returns a verdict as data (blocked, label, failure reason, scanned span) so each site formats its own message. `guards.content.fail_open` is the only fail-policy input (constructor default fail-closed); `exceedsCap` answers the over-cap question without a classifier call.
+**`ContentScan`** is the one place a classification and its fail policy are decided, for every scanning site: `ContentGuard`, `web_fetch`, and `public` outbound MCP results. `SecurityWiring` builds it once from `guards.content.*` and injects it at all three; null means the guard is disabled, never an implicit block. It truncates to `guards.content.max_bytes` (50 KiB, UTF-8 safe) and classifies exactly that span, times out at 15 s, passes empty input without a classifier call, and returns a verdict as data (blocked, label, failure reason, scanned span) so each site formats its own message. `guards.content.fail_open` is the only fail-policy input (constructor default fail-closed); `exceedsCap` answers the over-cap question without a classifier call.
 
 **`ContentGuard`** adds only the `beforeAgentSend` gate and its `enabled` check. It is called directly (not via the chain) by `LogicalAgentSessionService` on a logical agent's result before it returns to the main agent, and by the search MCP tools on concatenated result titles and snippets. At the handoff it prefix-scans `max_bytes` and passes the whole result: that content is an agent's own output, the opposite of the two third-party paths (`web_fetch` returns only the scanned span; an over-cap `public` MCP result is denied). `LogicalAgentSessionService` logs every verdict through the audit logger; the search tools return the block error and write no audit entry. A block at the logical-agent site also discards a failed spawn. The call sites are drawn in the [call sites figure](#guard-summary).
 
@@ -560,7 +560,7 @@ Webhook routes sit outside the gateway middleware (exact public paths plus the `
 
 `redact()` never throws; on internal error it returns `[REDACTED]` when literals were supplied, otherwise the input unchanged.
 
-**Source**: `packages/dartclaw_kernel/lib/src/content_scan.dart`, `content_guard.dart`, `content_classifier.dart`, `output_schema.dart`, `message_redactor.dart`, `packages/dartclaw_core/lib/src/agents/logical_agent_session_service.dart`
+**Source**: `packages/dartclaw_kernel/lib/src/content_scan.dart`, `content_guard.dart`, `content_classifier.dart`, `cli_content_classifier.dart`, `output_schema.dart`, `message_redactor.dart`, `packages/dartclaw_runtime/lib/src/runtime/security_wiring.dart`, `packages/dartclaw_core/lib/src/agents/logical_agent_session_service.dart`
 
 ---
 
@@ -751,8 +751,8 @@ guards:
   network: { extra_allowed_domains: [], extra_exfil_patterns: [], agent_overrides: {} }
   content:
     enabled: true
-    classifier: claude_binary    # claude_binary | anthropic_api
-    model: haiku
+    provider: null               # a providers.<id> entry, Claude or Codex; null = agent.provider
+    model: null                  # null = haiku on Claude; required on Codex
     fail_open: false
     max_bytes: 51200
 guard_audit:

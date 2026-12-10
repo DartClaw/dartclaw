@@ -206,10 +206,10 @@
   <a href="../security-architecture.md#content-classification-and-redaction"><g class="n tint k-ext" id="clf">
     <rect class="box" x="816" y="320" width="160" height="104" rx="9"/>
     <text class="name" x="828" y="343">ContentClassifier</text>
-    <text class="sub" x="828" y="361">claude_binary (default)</text>
-    <text class="sub" x="828" y="377">or anthropic_api</text>
+    <text class="sub" x="828" y="361">claude or codex CLI on</text>
+    <text class="sub" x="828" y="377">guards.content.provider</text>
     <g class="chip k-neu"><rect x="828" y="400" width="107" height="16" rx="8"/><text x="835" y="412">throws on error</text></g>
-    <g class="d"><text class="p1" x="36" y="774"><tspan class="b">ContentClassifier</tspan> · returns safe, prompt_injection, harmful_content or exfiltration_attempt</text><text class="p2" x="36" y="794">The classifier's own provider spawn runs outside the guard chain. content_classifier.dart.</text></g>
+    <g class="d"><text class="p1" x="36" y="774"><tspan class="b">ContentClassifier</tspan> · returns safe, prompt_injection, harmful_content or exfiltration_attempt</text><text class="p2" x="36" y="794">One locked-down spawn per classification on the provider's own credential, outside the guard chain. cli_content_classifier.dart.</text></g>
   </g></a>
   <a href="../security-architecture.md#hook-points-and-guardcontext"><g class="n tint k-host" id="tr">
     <rect class="box" x="24" y="582" width="210" height="76" rx="9"/>

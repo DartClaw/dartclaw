@@ -19,6 +19,16 @@ List<String> workerDisallowedTools({
   return [...userDisallowedTools, 'WebFetch', 'WebSearch'];
 }
 
+/// The provider entries [registrations] own, the first registration to claim
+/// an id owning it ([HarnessRegistration.providerEntries]).
+///
+/// The one merge both the composition root (before security wiring, from
+/// `declare`) and [HarnessWiring] (from its own registrations) read, so content
+/// guard wiring and harness wiring agree on which providers a registrar owns.
+Map<String, ProviderEntry> firstClaimProviderEntries(List<HarnessRegistration> registrations) => {
+  for (final registration in registrations.reversed) ...registration.providerEntries,
+};
+
 /// Why [providerId] cannot present the credential selected for it, or `null`
 /// when it can — the credential half of every execution-admission verdict.
 ///

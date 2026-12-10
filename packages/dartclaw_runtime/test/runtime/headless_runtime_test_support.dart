@@ -119,6 +119,8 @@ final class HeadlessRuntimeFixture {
       projects: projects,
       workflow: workflow,
       tasks: tasks,
+      // No headless test classifies content, so the content guard stays off.
+      security: const SecurityConfig(contentGuardEnabled: false),
     );
   }
 

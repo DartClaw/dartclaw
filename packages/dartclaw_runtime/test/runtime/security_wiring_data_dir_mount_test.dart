@@ -44,6 +44,7 @@ void main() {
         eventBus: eventBus,
         exitFn: _unexpectedExit,
         auditLogger: GuardAuditLogger(dataDir: dataDir),
+        providerProbeEnvironment: (_) => throw UnimplementedError('this test classifies no content'),
       );
 
   List<LogRecord> wiringRecords() => records.where((record) => record.loggerName == 'SecurityWiring').toList();

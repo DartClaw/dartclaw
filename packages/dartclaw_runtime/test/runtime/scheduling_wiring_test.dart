@@ -200,6 +200,7 @@ void main() {
               eventBus: eventBus,
               exitFn: neverExit,
               auditLogger: auditLogger,
+              providerProbeEnvironment: (_) => throw UnimplementedError('this test classifies no content'),
             );
       await security.wire(agentDefs: [AgentDefinition.searchAgent()]);
       addTearDown(security.dispose);

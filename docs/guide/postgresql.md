@@ -240,7 +240,7 @@ foreign, or incompatible schema refuses.
 
 Help, version, init, configuration validation, and other database-independent commands remain available when
 PostgreSQL is absent. Database-backed commands fail closed without a SQLite fallback. Stop the server before running
-one-shot database clients such as `dartclaw rebuild-index` or `dartclaw cleanup`.
+one-shot database clients such as `dartclaw rebuild-index` or `dartclaw sessions cleanup`.
 
 ## Search and Language
 

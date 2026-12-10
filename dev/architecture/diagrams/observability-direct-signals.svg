@@ -135,7 +135,7 @@
     <rect class="box" x="670" y="172" width="300" height="46" rx="9"/>
     <text class="name mono-name" x="682" y="191">usage_daily:YYYY-MM-DD</text>
     <text class="sub" x="682" y="207">KV aggregate; /health, BudgetEnforcer</text>
-    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">usage_daily:YYYY-MM-DD</tspan> · daily input and output totals, per-agent split, token_usage_complete</text><text class="p2" x="36" y="616">Holds budget_warning_posted_at once BudgetEnforcer warned, so the once-per-day warning survives a restart. Dated by server-local day.</text></g>
+    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">usage_daily:YYYY-MM-DD</tspan> · daily input and output totals, per-agent split, token_usage_complete</text><text class="p2" x="36" y="616">Holds budget_warning_posted_at, so the once-per-day warning survives a restart. Dated by the day in governance.budget.timezone (default UTC).</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#runner-and-capacity-observability"><g class="n line k-host" id="ec">
     <rect class="box" x="32" y="272" width="190" height="70" rx="9"/>

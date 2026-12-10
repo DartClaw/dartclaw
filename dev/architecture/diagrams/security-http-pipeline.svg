@@ -122,7 +122,7 @@
     <g class="step"><circle cx="48" cy="150.0" r="10"/><text x="48" y="154.0">1</text></g>
     <text class="name mono-name" x="66" y="143">logRequests</text>
     <text class="sub" x="66" y="159">request log, sanitized logger</text>
-    <g class="d"><text class="p1" x="36" y="668"><tspan class="b">logRequests</tspan> · shelf request log through a sanitized logger</text><text class="p2" x="36" y="688">Only a secret= query value (the WhatsApp webhook secret) is redacted; a ?token= bootstrap URL is logged as sent. server_deps.dart.</text></g>
+    <g class="d"><text class="p1" x="36" y="668"><tspan class="b">logRequests</tspan> · shelf request log through a sanitized logger</text><text class="p2" x="36" y="688">Logs token (gateway bootstrap), t (signed source link) and secret (WhatsApp webhook) query values as REDACTED. server_deps.dart.</text></g>
   </g></a>
   <a href="../security-architecture.md#http-authentication"><g class="n tint k-sec" id="hdr">
     <rect class="box" x="28" y="196" width="262" height="52" rx="9"/>

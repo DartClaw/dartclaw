@@ -1,6 +1,6 @@
 # Projects and Git
 
-> Current through: **0.28.2**
+> Current through: **0.29.1**
 
 DartClaw manages git repositories as **projects** -- first-class entities that tasks can target. Tasks that explicitly set
 `configJson.needsWorktree: true` branch from a project, work in isolation, and push results back on acceptance. A single
@@ -232,6 +232,8 @@ The exact path is `<data_dir>/workspace/.dartclaw/worktrees/<taskId>/`, keyed by
 
 Each task with a worktree gets a branch named `dartclaw/task-<taskId>`. If that name is taken (e.g., from a previous failed cleanup), DartClaw appends a suffix: `dartclaw/task-<taskId>-2`, `-3`, etc., up to 100 attempts.
 
+Improvement proposals publish each pull request on its own `dartclaw/improve/<id>` branch, keyed by the proposal ID; the project checkout keeps its HEAD and working tree, and no such branch stays in it ([Workflows](workflows.md#improvement-proposals)).
+
 Cancelling or cleaning up a task leaves unmerged commits on its task branch and uncommitted changes in its worktree directory. Save any uncommitted changes you need before [startup reaping](#stale-worktree-reaping) removes the worktree.
 
 ### Stale Worktree Reaping
@@ -252,6 +254,8 @@ The accept flow depends on whether the task targets an external project or `_loc
 2. **PR creation** (if `pr.strategy: github-pr`) -- `PrCreator` calls the GitHub REST API with the same project credential reference used for git transport. Draft and label settings are preserved, and the PR URL is stored as a task artifact.
 
 3. **Deterministic failures** -- Missing, mismatched, or unauthorized GitHub credentials fail fast with structured auth errors instead of waiting on interactive git prompts. If the branch push succeeds but PR creation fails, the branch remains on the remote and the error is recorded as an artifact.
+
+4. **Retried accept** -- A project task keeps its worktree until the accept transition commits, and a retried accept pushes the same branch again and reuses the pull request its first attempt opened.
 
 | PR Strategy | On Accept |
 |-------------|-----------|

@@ -201,7 +201,7 @@
     <text class="sub" x="558" y="409">max_bytes (50 KiB), 15 s</text>
     <text class="sub" x="558" y="425">timeout; fail_open is</text>
     <text class="sub" x="558" y="441">the only fail policy</text>
-    <g class="d"><text class="p1" x="36" y="774"><tspan class="b">ContentScan</tspan> · returns a verdict as data (blocked, label, failure reason, scanned span), so each site formats its own message</text><text class="p2" x="36" y="794">Empty input passes without a classifier call; exceedsCap answers the over-cap question first. Default is fail-closed. content_scan.dart.</text></g>
+    <g class="d"><text class="p1" x="36" y="774"><tspan class="b">ContentScan</tspan> · returns a verdict as data (blocked, label, failure reason, scanned span); empty input skips the classifier</text><text class="p2" x="36" y="794">Every outcome goes to ContentGuardMonitor: the /health content_guard row and a critical content_classifier_failure alert. content_scan.dart.</text></g>
   </g></a>
   <a href="../security-architecture.md#content-classification-and-redaction"><g class="n tint k-ext" id="clf">
     <rect class="box" x="816" y="320" width="160" height="104" rx="9"/>
@@ -230,7 +230,7 @@
     <text class="name" x="712" y="605">GuardChain</text>
     <text class="sub" x="712" y="623">no shipped guard acts on these</text>
     <text class="sub" x="712" y="639">hooks; custom guards can</text>
-    <g class="d"><text class="p1" x="36" y="774"><tspan class="b">GuardChain</tspan> · evaluateMessageReceived and evaluateBeforeAgentSend run the runner's own layered chain, the one the tool hook uses</text><text class="p2" x="36" y="794">A guard added with DartclawServer.registerGuard is lost on a guards.* reload (replaceGuards swaps the whole base list).</text></g>
+    <g class="d"><text class="p1" x="36" y="774"><tspan class="b">GuardChain</tspan> · evaluateMessageReceived and evaluateBeforeAgentSend run the runner's own layered chain, the one the tool hook uses</text><text class="p2" x="36" y="794">A guard added with DartclawServer.registerGuard survives a guards.* reload and runs after the config-built guards. guard.dart.</text></g>
   </g></a>
   <g transform="translate(24,692)">
     <g class="tint k-sec"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">guard or scan</text>

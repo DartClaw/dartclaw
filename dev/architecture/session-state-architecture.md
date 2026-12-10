@@ -303,7 +303,7 @@ The turn id is generated and `turn_state.json` written only after admission and 
 | `RunnerLifecycleEvent`, `ProjectLifecycleEvent` | `RunnerStateChangedEvent`, `ProjectStatusChangedEvent` |
 | Unparented | `TurnWaitStateChangedEvent`, `LoopDetectedEvent`, `EmergencyStopEvent`, `OutboundMcpGovernanceEvent`, `FailedAuthEvent`, `GuardBlockEvent`, `ToolPermissionDeniedEvent`, `ConfigChangedEvent`, `CredentialHealthChangedEvent`, `ContentClassifierFailureEvent`, `ScheduledJobFailedEvent`, `ContextResearchMetricsEvent`, `WorkflowCliTurnProgressEvent`, `WorkflowCliStallEvent` |
 
-`SessionLifecycleSubscriber` (wired in `security_wiring.dart`) logs the three session events. Producers fire without knowing consumers; consumers (SSE bridge, alert router, audit bridge, `GroupSessionInitializer`, `ScopeReconciler`) are described in [Observability](observability-operations-architecture.md) and [Configuration](configuration-architecture.md). Rationale: [ADR-011](../adrs/011-event-driven-architecture.md).
+`SessionLifecycleSubscriber` (wired in `security_wiring.dart`) logs the two session events. Producers fire without knowing consumers; consumers (SSE bridge, alert router, audit bridge, `GroupSessionInitializer`, `ScopeReconciler`) are described in [Observability](observability-operations-architecture.md) and [Configuration](configuration-architecture.md). Rationale: [ADR-011](../adrs/011-event-driven-architecture.md).
 
 ---
 
@@ -344,7 +344,7 @@ DM access control and pairing are in [Channel Messaging](channel-messaging-archi
 | 4 | Delete archived sessions oldest-first until usage is at most 80% of the budget | `max_disk_mb` (0) |
 | 5 | Delete artifacts of terminal tasks older than the window | `tasks.artifact_retention_days` |
 
-Protected from stages 1, 2 and 4: `main`, `task`, any session with an active turn (`isSessionActive`), a `channel` session whose key is active, and a `cron` session whose job is active. The scheduled job treats every existing channel session key as active whenever a channel is registered; `dartclaw cleanup` does so whenever a channel is enabled in config, and derives active jobs from config. Stages 0 and 5 run only from the scheduled job; `dartclaw cleanup` passes no inbox or task service. Stage 5 and the audit-file cleanup that follows the scheduled run are outside the session model.
+Protected from stages 1, 2 and 4: `main`, `task`, any session with an active turn (`isSessionActive`), a `channel` session whose key is active, and a `cron` session whose job is active. The scheduled job treats every existing channel session key as active whenever a channel is registered; `dartclaw sessions cleanup` does so whenever a channel is enabled in config, and derives active jobs from config. Stages 0 and 5 run only from the scheduled job; `dartclaw sessions cleanup` passes no inbox or task service. Stage 5 and the audit-file cleanup that follows the scheduled run are outside the session model.
 
 ---
 

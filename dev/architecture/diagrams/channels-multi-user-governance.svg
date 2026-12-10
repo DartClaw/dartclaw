@@ -106,7 +106,7 @@
     <g class="e main f-rate t-queue"><path d="M280,502 V524"/><text class="el" x="288" y="518" text-anchor="start">within limit</text></g>
     <g class="e main f-queue t-model"><path d="M280,582 V604"/><text class="el" x="288" y="598" text-anchor="start">turn starts</text></g>
     <g class="e  f-admin t-cmd"><path d="M640,138 H588 V394 H522"/><text class="el" x="526" y="387" text-anchor="start">admin-only</text></g>
-    <g class="e  f-admin t-gated"><path d="M808,176 V248"/><text class="el" x="816" y="232" text-anchor="start">admin-only</text></g>
+    <g class="e  f-admin t-gated"><path d="M808,192 V248"/><text class="el" x="816" y="232" text-anchor="start">admin-only</text></g>
     <g class="e  f-model t-origin"><path d="M520,634 H604 V392 H654"/><text class="el" x="524" y="627" text-anchor="start">task_create</text></g>
     <g class="e  f-origin t-notif"><path d="M808,428 V450"/><text class="el" x="816" y="444" text-anchor="start">where to post</text></g>
     <g class="e  f-notif t-bind"><path d="M808,524 V546"/><text class="el" x="816" y="540" text-anchor="start">opens task-&lt;id&gt;</text></g>
@@ -166,20 +166,21 @@
     <g class="d"><text class="p1" x="36" y="790"><tspan class="b">resolveChannelTurnOverrides</tspan> · model and effort resolve per turn: row, sessions.channels, sessions.*, governance.crowd_coding</text><text class="p2" x="36" y="810">crowd_coding applies to group sessions only; the top-level crowd_coding key is ignored with a warning.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#91-governance-settings"><g class="n solid k-sec" id="admin">
-    <rect class="box" x="640" y="100" width="336" height="76" rx="9"/>
+    <rect class="box" x="640" y="100" width="336" height="92" rx="9"/>
     <text class="name mono-name" x="652" y="123">governance.admin_senders</text>
     <g class="badge"><rect x="919" y="111" width="47" height="16" rx="8"/><text x="942" y="123">ADMIN</text></g>
     <text class="sub" x="652" y="141">who may run reserved commands, review tasks</text>
     <text class="sub" x="652" y="157">and resolve run approvals; empty list: everyone</text>
-    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">governance.admin_senders</tspan> · an empty list makes every sender an admin, which in a group lets every member approve or reject runs</text><text class="p2" x="36" y="810">An unidentified channel sender is an admin only where every sender is. The web caller is authenticated separately.</text></g>
+    <text class="sub" x="652" y="173">may act, none recorded as admin</text>
+    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">governance.admin_senders</tspan> · an empty list lets every sender act, so in a group every member may approve or reject runs</text><text class="p2" x="36" y="810">An unidentified channel sender is an admin only where every sender is. The web caller is authenticated separately.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#43-creating-and-reviewing-tasks-from-chat"><g class="n tint k-sec" id="gated">
     <rect class="box" x="656" y="250" width="304" height="84" rx="9"/>
     <text class="name mono-name" x="668" y="273">task_review · run approvals</text>
     <text class="sub" x="668" y="291">task_review tool, Accept / Reject cards</text>
-    <text class="sub" x="668" y="307">run buttons, workflow_resume, workflow_cancel</text>
-    <text class="sub" x="668" y="323">every call is audited</text>
-    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">task_review · run approvals</tspan> · task_review: accept, reject, push_back; a chat caller must be an admin and a delegated turn is refused</text><text class="p2" x="36" y="810">Run control audits every call (guard RunApprovalGate); Google Chat cards go through adminGatedReviewHandler (guard TaskReviewGate).</text></g>
+    <text class="sub" x="668" y="307">run buttons, workflow_resume, workflow_cancel,</text>
+    <text class="sub" x="668" y="323">workflow_request_changes; every call audited</text>
+    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">task_review · run approvals</tspan> · task_review: accept, reject, push_back; a chat caller must be an admin and a delegated turn is refused</text><text class="p2" x="36" y="810">Audited as RunApprovalGate, or TaskReviewGate for Chat cards. Each Chat card review and run click writes a review_feedback row: admin or channel.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#44-run-origin"><g class="n tint k-host" id="origin">
     <rect class="box" x="656" y="356" width="304" height="72" rx="9"/>

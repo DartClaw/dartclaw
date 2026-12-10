@@ -152,7 +152,7 @@
     <rect class="box" x="24" y="340" width="180" height="44" rx="9"/>
     <text class="name mono-name" x="36" y="359">/mcp tools/call</text>
     <text class="sub" x="36" y="375">inbound, base chain only</text>
-    <g class="d"><text class="p1" x="36" y="638"><tspan class="b">/mcp tools/call</tspan> · inbound MCP dispatch evaluates the base chain only</text><text class="p2" x="36" y="658">No runner, so no TaskToolFilterGuard; one AuditEntry is written per dispatch.</text></g>
+    <g class="d"><text class="p1" x="36" y="638"><tspan class="b">/mcp tools/call</tspan> · inbound MCP dispatch evaluates the base chain only; one AuditEntry is written per dispatch</text><text class="p2" x="36" y="658">No runner, so no TaskToolFilterGuard, but a declared allowedTools still narrows listing and calls (StepToolsCallerPolicy).</text></g>
   </g></a>
   <a href="../security-architecture.md#commandguard"><g class="n tint k-sec" id="g1">
     <rect class="box" x="300" y="166" width="270" height="44" rx="9"/>

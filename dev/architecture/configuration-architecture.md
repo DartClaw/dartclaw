@@ -38,7 +38,7 @@ Section classes live beside it in `dartclaw_kernel/lib/src/*_config.dart`, named
 | Section | Class | Reload tier | What a reload applies |
 |---------|-------|-------------|-----------------------|
 | `server` | `ServerConfig` | `reloadable` | `concurrency.max_parallel_turns` only (§6). `port`, `host`, `data_dir` are carried forward from the running config |
-| `sessions` | `SessionConfig` | `reloadable` | `reset_hour`, `idle_timeout_minutes`; `dm_scope`/`group_scope` are declared `live` but do not reach session-key derivation (§5) |
+| `sessions` | `SessionConfig` | `reloadable` | `reset_hour`, `idle_timeout_minutes`; `dm_scope`/`group_scope` are `live` and reach the next session-key derivation through `ScopeReconciler` (§5) |
 | `context` | `ContextConfig` | `reloadable` | `reserve_tokens`, `max_result_bytes`; `warning_threshold` is `live` |
 | `security` | `SecurityConfig` | `reloadable` | Guard chain rebuilt from the new declarations |
 | `logging` | `LoggingConfig` | `reloadable` | `redact_patterns`; `level`, `format`, `file` need a restart |

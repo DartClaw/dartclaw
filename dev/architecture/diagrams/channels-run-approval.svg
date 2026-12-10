@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 896" width="1000" height="896" role="img" aria-labelledby="title desc">
   <title id="title">Run approval from chat</title>
-  <desc id="desc">WorkflowRunNotificationSubscriber issues a nonce-bearing interaction through WorkflowService, posts Approve and Reject buttons through the channel adapter and binds the sent message to the interaction. A click goes through ChannelRunApprovalHandler to WorkflowRunControl.handleApproval; a refusal answers the clicker (Slack ephemerally), and any resolution makes the subscriber edit the post once to remove the buttons.</desc>
+  <desc id="desc">WorkflowRunNotificationSubscriber issues a nonce-bearing interaction through WorkflowService, posts Approve and Reject buttons, plus Request changes while the gate has revisions left, through the channel adapter and binds the sent message to the interaction. A click goes through ChannelRunApprovalHandler to WorkflowRunControl.handleApproval; a refusal answers the clicker (Slack ephemerally), and any resolution makes the subscriber edit the post once to remove the buttons.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -95,10 +95,10 @@
   <g class="edges">
     <g class="e dash f-svc t-sub"><path d="M400,226 H146"/><text class="el" x="364" y="218" text-anchor="end">WorkflowApprovalRequestedEvent</text><g class="step k-host"><circle cx="380" cy="226" r="10"/><text x="380" y="230">1</text></g></g>
     <g class="e  f-sub t-svc"><path d="M144,272 H398"/><text class="el" x="180" y="264" text-anchor="start">issueApprovalInteraction (nonce)</text><g class="step k-host"><circle cx="164" cy="272" r="10"/><text x="164" y="276">2</text></g></g>
-    <g class="e  f-sub t-ad"><path d="M144,318 H663"/><text class="el" x="180" y="310" text-anchor="start">post: Approve / Reject + nonce</text><g class="step k-host"><circle cx="164" cy="318" r="10"/><text x="164" y="322">3</text></g></g>
+    <g class="e  f-sub t-ad"><path d="M144,318 H663"/><text class="el" x="180" y="296" text-anchor="start">post + nonce: Approve / Reject /</text><text class="el" x="180" y="310" text-anchor="start">Request changes (revisions left)</text><g class="step k-host"><circle cx="164" cy="318" r="10"/><text x="164" y="322">3</text></g></g>
     <g class="e  f-ad t-chat"><path d="M665,364 H891"/><text class="el" x="701" y="356" text-anchor="start">approval post with buttons</text><g class="step k-host"><circle cx="685" cy="364" r="10"/><text x="685" y="368">4</text></g></g>
     <g class="e  f-sub t-svc"><path d="M144,410 H398"/><text class="el" x="180" y="402" text-anchor="start">bindApprovalPost: message id</text><g class="step k-host"><circle cx="164" cy="410" r="10"/><text x="164" y="414">5</text></g></g>
-    <g class="e  f-chat t-ad"><path d="M893,500 H667"/><text class="el" x="857" y="492" text-anchor="end">click Approve or Reject</text><g class="step k-host"><circle cx="873" cy="500" r="10"/><text x="873" y="504">6</text></g></g>
+    <g class="e  f-chat t-ad"><path d="M893,500 H667"/><text class="el" x="857" y="478" text-anchor="end">click Approve, Reject</text><text class="el" x="857" y="492" text-anchor="end">or Request changes</text><g class="step k-host"><circle cx="873" cy="500" r="10"/><text x="873" y="504">6</text></g></g>
     <g class="e  f-ad t-svc"><path d="M665,546 H402"/><text class="el" x="629" y="538" text-anchor="end">ChannelRunApprovalHandler(request)</text><g class="step k-host"><circle cx="645" cy="546" r="10"/><text x="645" y="550">7</text></g></g>
     <g class="e  f-svc t-ad"><path d="M400,592 H663"/><text class="el" x="436" y="584" text-anchor="start">Resolved | Refused | Failed</text><g class="step k-host"><circle cx="420" cy="592" r="10"/><text x="420" y="596">8</text></g></g>
     <g class="e dash bad f-ad t-chat"><path d="M665,638 H891"/><text class="el" x="701" y="630" text-anchor="start">refused or failed: answered to the clicker</text><g class="step k-sec"><circle cx="685" cy="638" r="10"/><text x="685" y="642">9</text></g></g>
@@ -114,19 +114,19 @@
     <text class="sub" x="36" y="141">WorkflowRunNotificationSubscriber</text>
   </g></a>
   <a href="../channel-messaging-architecture.md#62-run-approvals-from-chat"><g class="n solid k-host" id="svc">
-    <title>issueApprovalInteraction checks the pending step and any execution-surface candidate displayed by the subscriber. bindApprovalPost associates a message with the single-use nonce. WorkflowRunControl.handleApproval checks the admin and nonce and audits the resolution.</title>
+    <title>issueApprovalInteraction checks the pending step and any execution-surface candidate displayed by the subscriber. bindApprovalPost associates a message with the single-use nonce. WorkflowRunControl.handleApproval checks the admin and nonce and audits the resolution. It records the round as a review_feedback row (resolver admin when governance.admin_senders lists the sender, else channel) in the run update's transaction.</title>
     <rect class="box" x="290" y="100" width="220" height="64" rx="9"/>
     <text class="name mono-name" x="302" y="123">WorkflowService</text>
     <text class="sub" x="302" y="141">+ WorkflowRunControl</text>
   </g></a>
   <a href="../channel-messaging-architecture.md#62-run-approvals-from-chat"><g class="n tint k-chan" id="ad">
-    <title>parses a click and calls ChannelRunApprovalHandler. Never checks admin status and never edits the post. WhatsApp and Signal render no buttons and use the workflow_resume and workflow_cancel tools.</title>
+    <title>parses a click and calls ChannelRunApprovalHandler. Never checks admin status and never edits the post. WhatsApp and Signal render no buttons and use the workflow_resume, workflow_cancel and workflow_request_changes tools.</title>
     <rect class="box" x="560" y="100" width="210" height="64" rx="9"/>
     <text class="name" x="572" y="123">channel adapter</text>
     <text class="sub" x="572" y="141">Slack or Google Chat</text>
   </g></a>
   <a href="../channel-messaging-architecture.md#62-run-approvals-from-chat"><g class="n line k-chan" id="chat">
-    <title>the clicker, identified as the inbound path identifies senders: Slack user ID, Google Chat users/&lt;id&gt;. An empty governance.admin_senders makes every member an admin.</title>
+    <title>the clicker, identified as the inbound path identifies senders: Slack user ID, Google Chat users/&lt;id&gt;. An empty governance.admin_senders lets every member act, recorded as channel.</title>
     <rect class="box" x="810" y="100" width="166" height="64" rx="9"/>
     <text class="name" x="822" y="123">chat user</text>
     <text class="sub" x="822" y="141">admin sender</text>

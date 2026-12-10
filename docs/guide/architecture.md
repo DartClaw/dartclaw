@@ -1,6 +1,6 @@
 # Architecture
 
-> Current through: **0.28.2**
+> Current through: **0.29.1**
 
 DartClaw is a 2-layer agent runtime where each layer has a distinct role and trust level. The Dart host owns all state, security, and orchestration. Agent CLI binaries handle reasoning and tool execution. This document explains how they fit together, why they are separated, and how the major subsystems interact.
 
@@ -25,9 +25,8 @@ package boundaries from drifting after refactors, see
 │  claude, codex, or ACP agent binaries                   │
 │  Owns: agent reasoning, tool execution,                 │
 │        bash commands, file operations                   │
-│  Trust: PROVIDER-BOUND — Claude can run in Docker;      │
-│         Codex uses its configured approval/sandbox      │
-│         mode; ACP depends on topology                   │
+│  Trust: PROVIDER-BOUND — Claude and Codex can run in    │
+│         a container; ACP runs on the host               │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -116,7 +115,8 @@ packages/
                          channel interfaces, events, PostgreSQL storage,
                          lexical/vector indexes, and workflow/task seams.
 
-  dartclaw_search/       Native embedding provider for local hybrid search.
+  dartclaw_search/       Hybrid search composition, vector sync, and embedding
+                         providers.
 
   dartclaw_acp/          ACP harness adapter and registrar composed by the CLI.
 
@@ -207,14 +207,16 @@ DartClaw rebuilds it from canonical Markdown; inconsistent canonical content fai
 | Tables | Contents | Authoritative? |
 |----------|----------|----------------|
 | Memory and conversation lexical/vector projections | Search rows rebuilt from canonical memory and session NDJSON | No — rebuildable via `dartclaw rebuild-index` |
-| Tasks, goals, executions, workflow runs, artifacts, turn traces, task events, review feedback, knowledge facts | Relational data and state-machine transitions | Yes |
+| Tasks, goals, executions, workflow runs, artifacts, turn traces, task events, review feedback, prompt-job runs, improvement proposals, knowledge facts | Relational data and state-machine transitions | Yes |
 
 PostgreSQL 14+ uses native full-text search for the default lexical mode. Hybrid retrieval is explicit and adds an
-administrator-installed pgvector extension plus an embedding provider. Startup validates the connection and schema;
-`doctor --fix` may bootstrap only an empty current application schema; `serve` upgrades a store at the released 0.28.x
-schema in place, adding the review feedback table and recording each past task push-back in it, and refuses any other
-incompatible store untouched. A 0.27 store starts once on 0.28.x first. See [PostgreSQL](postgresql.md) for native
-setup, backup/restore, and the bounded v0.26.1 cutover. Standalone workflow runs (`dartclaw workflow run
+administrator-installed pgvector extension plus an embedding provider. Startup validates the connection and schema.
+`dartclaw init` provisions the database and bootstraps its empty schema; after manual provisioning, `doctor --fix`
+bootstraps an empty schema. `serve` upgrades a store at the released 0.28.x schema in place, adding the review
+feedback, prompt-job run and improvement tables and recording each past task push-back as review feedback, and refuses
+any other incompatible store untouched. A 0.27 store starts once on 0.28.x first. Moving a SQLite installation to
+PostgreSQL is a fresh start: no importer exists. See [PostgreSQL](postgresql.md) for native setup, backup/restore, and
+the SQLite upgrade steps. Standalone workflow runs (`dartclaw workflow run
 --standalone`) need no database: they keep their execution records in a locked JSON checkpoint under
 `<data_dir>/standalone/`.
 
@@ -310,7 +312,7 @@ The task system (added in 0.8) enables structured background work with review fl
 draft → queued → running → review → accepted
                    │         │
                    │         ├→ rejected
-                   │         └→ queued (push-back)
+                   │         └→ running (push-back)
                    │
                    └→ interrupted → queued
 ```
@@ -424,14 +426,17 @@ DartClaw exposes an internal MCP (Model Context Protocol) server that provides c
 
 Built-in MCP tools:
 
-| Tool | Purpose |
-|------|---------|
-| `memory_apply` / `memory_observe` | Curated personal-memory and capture writes |
-| `memory_search` / `memory_read` | Read-only indexed retrieval and bounded canonical or native source-owner reads |
-| `sessions_spawn` | Creates a configured logical-agent conversation and returns its handle after the first turn |
-| `sessions_send` | Continues the logical-agent conversation identified by that handle |
-| `web_fetch` | Fetch web content (SSRF-hardened: DNS resolution, private IP blocking) |
-| `brave_search` / `tavily_search` | Web search via configurable provider |
+| Family | Tools | Purpose |
+|--------|-------|---------|
+| Memory | `memory_apply`, `memory_observe`, `memory_search`, `memory_read` | Curated personal-memory and capture writes; read-only indexed retrieval and bounded canonical reads |
+| Knowledge | `context_research`, `kg_query`, `kg_timeline`, `kg_contradictions`, `kg_add`, `kg_invalidate`, `wiki_write` | Cited research across owner knowledge, knowledge-graph facts, wiki pages |
+| Agents | `sessions_spawn`, `sessions_send` | Start a configured logical-agent conversation and continue it by its handle |
+| Tasks | `task_create`, `task_list`, `review_list`, `task_review`, `task_bind`, `task_unbind`, `feedback_list` | Create, list, review and bind tasks; read the review feedback record |
+| Workflows | `workflow_run`, `workflow_list`, `workflow_status`, `workflow_resume`, `workflow_cancel`, `workflow_request_changes` | Start, inspect and steer workflow runs, including approval gates |
+| Improvement | `improvement_signals` | Hands an improvement workflow step its project's review feedback and recorded failures |
+| Scheduling and media | `schedule_upsert`, `schedule_list`, `attach_media` | Manage scheduled jobs; send a workspace file to the owner as a media attachment |
+| Web | `web_fetch`, `brave_search`, `tavily_search` | Fetch web content (SSRF-hardened); web search when that provider is enabled with an API key |
+| Onboarding | `onboarding_complete` | Ends onboarding; registered only while `ONBOARDING.md` exists |
 
 Additional tools can be registered via the `registerTool()` SDK API.
 

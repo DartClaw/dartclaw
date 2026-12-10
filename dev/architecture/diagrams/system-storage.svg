@@ -103,7 +103,7 @@
   <g class="edges">
     <g class="e dash f-sessions t-conv"><path d="M340,172 H402"/><text class="el" x="371" y="164" text-anchor="middle">derives</text></g>
     <g class="e dash f-workspace t-mem"><path d="M340,260 H402"/><text class="el" x="371" y="252" text-anchor="middle">derives</text></g>
-    <g class="e  f-backend t-rows"><path d="M554,464 V440"/><text class="el" x="562" y="456" text-anchor="start">repositories</text></g>
+    <g class="e  f-backend t-rows"><path d="M554,478 V454"/><text class="el" x="562" y="470" text-anchor="start">repositories</text></g>
     <g class="e dash f-standalone t-rows"><path d="M754,412 H706"/><text class="el" x="730" y="404" text-anchor="middle">replaces</text></g>
   </g>
 
@@ -162,20 +162,21 @@
     <g class="d"><text class="p1" x="36" y="688"><tspan class="b">memory_chunks</tspan> · lexical projection of canonical memory, one corpus per principal</text><text class="p2" x="36" y="708">Reconciled at startup by CanonicalIndexReconciler; a failed reconcile is logged and canonical memory stays available.</text></g>
   </g></a>
   <a href="../data-model.md#34-tables"><g class="n solid k-store" id="rows">
-    <rect class="box" x="404" y="310" width="300" height="128" rx="9"/>
+    <rect class="box" x="404" y="310" width="300" height="142" rx="9"/>
     <text class="name" x="416" y="333">Authoritative rows</text>
     <text class="mono" x="416" y="351">tasks · task_artifacts · task_events</text>
     <text class="mono" x="416" y="367">goals · agent_executions · turns</text>
-    <text class="mono" x="416" y="383">workflow_runs</text>
+    <text class="mono" x="416" y="383">workflow_runs · review_feedback</text>
     <text class="mono" x="416" y="399">workflow_step_executions · kg_facts</text>
-    <text class="sub" x="416" y="415">tasks, executions, runs, traces, facts</text>
-    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">Authoritative rows</tspan> · the relational record: tasks, goals, executions, workflow runs, traces, task events, knowledge-graph facts</text><text class="p2" x="36" y="708">turns is written fire-and-forget by TurnTraceService; task_events is awaited by TaskEventService before the bus event is emitted.</text></g>
+    <text class="mono" x="416" y="415">prompt_job_runs · improvement_*</text>
+    <text class="sub" x="416" y="433">tasks, executions, runs, traces, feedback, facts</text>
+    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">Authoritative rows</tspan> · tasks, executions, workflow runs, traces, events, facts, review feedback, prompt-job runs, improvements</text><text class="p2" x="36" y="708">turns is written fire-and-forget by TurnTraceService; task_events is awaited by TaskEventService before the bus event is emitted.</text></g>
   </g></a>
   <a href="../data-model.md#31-backend"><g class="n tint k-host" id="backend">
-    <rect class="box" x="404" y="466" width="300" height="76" rx="9"/>
-    <text class="name mono-name" x="416" y="489">PostgresBackend</text>
-    <text class="sub" x="416" y="507">one pool (database.pool_size, default 5)</text>
-    <text class="sub" x="416" y="523">PostgresSchemaGate, dartclaw_schema marker</text>
+    <rect class="box" x="404" y="480" width="300" height="76" rx="9"/>
+    <text class="name mono-name" x="416" y="503">PostgresBackend</text>
+    <text class="sub" x="416" y="521">one pool (database.pool_size, default 5)</text>
+    <text class="sub" x="416" y="537">PostgresSchemaGate, dartclaw_schema marker</text>
     <g class="d"><text class="p1" x="36" y="688"><tspan class="b">PostgresBackend</tspan> · prepared statements and asynchronous transactions behind the DatabaseBackend port, shared by every repository and index</text><text class="p2" x="36" y="708">The schema gate admits an empty database, the exact current schema or one released transition; every other shape is refused without mutation.</text></g>
   </g></a>
   <a href="../data-model.md#instance-local-and-small-stores"><g class="n tint k-neu" id="turn">

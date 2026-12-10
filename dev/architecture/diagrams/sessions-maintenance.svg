@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 774" width="1000" height="774" role="img" aria-labelledby="title desc">
   <title id="title">Session maintenance</title>
-  <desc id="desc">SessionMaintenanceService.run, started by the scheduled session-maintenance job or by dartclaw cleanup, runs up to six stages in order: settle idle conversations, archive stale sessions, archive past the count cap, delete orphaned cron sessions, delete archived sessions over the disk budget, delete artifacts of terminal tasks. Stages 1, 2 and 4 skip protected sessions. In warn mode the run only plans and reports.</desc>
+  <desc id="desc">SessionMaintenanceService.run, started by the scheduled session-maintenance job or by dartclaw sessions cleanup, runs up to six stages in order: settle idle conversations, archive stale sessions, archive past the count cap, delete orphaned cron sessions, delete archived sessions over the disk budget, delete artifacts of terminal tasks. Stages 1, 2 and 4 skip protected sessions. In warn mode the run only plans and reports.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -118,9 +118,9 @@
   </g></a>
   <a href="../session-state-architecture.md#sessionmaintenanceservice"><g class="n tint k-host" id="cli">
     <rect class="box" x="344" y="104" width="300" height="52" rx="9"/>
-    <text class="name mono-name" x="356" y="123">dartclaw cleanup</text>
+    <text class="name mono-name" x="356" y="123">dartclaw sessions cleanup</text>
     <text class="sub" x="356" y="139">--dry-run: warn mode; --enforce: enforce</text>
-    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">dartclaw cleanup</tspan> · apps/dartclaw_cli cleanup_command.dart</text><text class="p2" x="36" y="746">Passes no inbox or task service, so stages 0 and 5 do not run; active channel keys and cron jobs are derived from config.</text></g>
+    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">dartclaw sessions cleanup</tspan> · apps/dartclaw_cli cleanup_command.dart</text><text class="p2" x="36" y="746">Passes no inbox or task service, so stages 0 and 5 do not run; active channel keys and cron jobs are derived from config.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionmaintenanceservice"><g class="n solid k-host" id="run">
     <rect class="box" x="24" y="186" width="600" height="52" rx="9"/>

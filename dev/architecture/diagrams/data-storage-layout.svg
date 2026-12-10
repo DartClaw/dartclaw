@@ -102,7 +102,7 @@
     <g class="e  f-sessions t-lexical"><path d="M440,173 H558"/><text class="el" x="499" y="165" text-anchor="middle">conversation rows</text></g>
     <g class="e  f-workspace t-lexical"><path d="M440,253 H558"/><text class="el" x="499" y="245" text-anchor="middle">memory rows</text></g>
     <g class="e dash f-lexical t-vectors"><path d="M764,288 V320"/><text class="el" x="774" y="309" text-anchor="start">VectorSynchronizer</text></g>
-    <g class="e dash join f-execjson t-auth"><path d="M764,598 V530"/><text class="el" x="774" y="560" text-anchor="start">same repository contracts</text></g>
+    <g class="e dash join f-execjson t-auth"><path d="M764,598 V538"/><text class="el" x="774" y="560" text-anchor="start">same repository contracts</text></g>
   </g>
 
   <a href="../data-model.md#sessions-and-messages"><g class="n solid k-store" id="sessions">
@@ -164,14 +164,15 @@
     <g class="d"><text class="p1" x="36" y="780"><tspan class="b">memory_vectors · conversation_vectors</tspan> · pgvector rows keyed (user_id, document_id, chunk_index), ranked within one fingerprint and dimension</text><text class="p2" x="36" y="800">Created only after preflightVectorExtension proves pgvector; a partial projection refuses startup with reset-and-rebuild guidance.</text></g>
   </g></a>
   <a href="../data-model.md#34-tables"><g class="n solid k-store" id="auth">
-    <rect class="box" x="560" y="416" width="408" height="112" rx="9"/>
+    <rect class="box" x="560" y="416" width="408" height="120" rx="9"/>
     <text class="name" x="572" y="439">authoritative tables</text>
     <g class="badge"><rect x="897" y="427" width="61" height="16" rx="8"/><text x="928" y="439">PG_DUMP</text></g>
     <text class="sub" x="572" y="457">no other copy; the schema gate validates them required-only</text>
     <text class="mono" x="572" y="473">tasks · agent_executions · workflow_step_executions</text>
     <text class="mono" x="572" y="489">task_artifacts · goals · task_events · turns</text>
     <text class="mono" x="572" y="505">workflow_runs · kg_facts · dartclaw_schema</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">authoritative tables</tspan> · tasks, executions, artifacts, goals, events, traces, runs, knowledge facts and the epoch marker; no other copy exists</text><text class="p2" x="36" y="800">PostgresSchemaGate refuses a mismatch with back-up-then-recreate guidance; no migration runner (workflow_run_migrations is inert).</text></g>
+    <text class="mono" x="572" y="521">review_feedback · prompt_job_runs · improvement_*</text>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">authoritative tables</tspan> · tasks, executions, runs, traces, facts, review feedback, prompt-job runs, improvement proposals</text><text class="p2" x="36" y="800">PostgresSchemaGate bootstraps an empty schema, accepts the exact one, applies the 0.28.x transition, refuses any other shape: back up, then recreate.</text></g>
   </g></a>
   <a href="../data-model.md#4-standalone-execution-checkpoint"><g class="n tint k-store" id="execjson">
     <rect class="box" x="560" y="600" width="408" height="76" rx="9"/>

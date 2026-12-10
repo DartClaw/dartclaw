@@ -2,7 +2,7 @@
 
 How DartClaw contains an agent that can run shell commands: container isolation, the guard chain, credential mediation, access control, audit, content classification, and runtime governance (rate limits, token budgets, loop detection, emergency controls). It is the authority for those concerns. Harness protocols and turn lifecycle live in [control-protocol.md](control-protocol.md), package wiring in [system-architecture.md](system-architecture.md), stores in [data-model.md](data-model.md), and log/metric mechanics in [observability-operations-architecture.md](observability-operations-architecture.md).
 
-**Current through**: 0.29.0
+**Current through**: 0.29.1
 
 ---
 
@@ -160,7 +160,7 @@ The Claude hook is registered without a matcher so every built-in and dynamicall
 
 The interception point follows the provider, never the dispatching surface. Interactive and channel turns, tasks, cron and system jobs, logical-agent sessions, and workflow steps all run on a `TurnRunner` with the layered chain, in `dartclaw serve` and in standalone `dartclaw workflow`. Blocked calls are audited identically; `guard_coverage_path_parity_integration_test.dart` proves it for one blocked shell command on the interactive and workflow paths (Claude host `PreToolUse`, container off).
 
-Bounds that carry over: a Codex workflow step under `approval: never` is not host-intercepted, and nothing in `packages/dartclaw_runtime/lib/src` refuses an ACP provider on the workflow surface, so a step naming an ACP agent leases an ACP worker with reverse-call mediation only, not the host tool gate. Two paths sit outside runner surfaces: inbound `/mcp` dispatch (base chain only, no per-runner policy) and the content classifier's own provider spawn (no chain).
+Bounds that carry over: a Codex workflow step under `approval: never` is not host-intercepted, and nothing in `packages/dartclaw_runtime/lib/src` refuses an ACP provider on the workflow surface, so a step naming an ACP agent leases an ACP worker with reverse-call mediation only, not the host tool gate. Two paths sit outside runner surfaces: inbound `/mcp` dispatch (base chain only; a declared `allowedTools` still narrows it through `StepToolsCallerPolicy`) and the content classifier's own provider spawn (no chain).
 
 **Source**: `packages/dartclaw_core/lib/src/harness/claude_code_harness.dart`, `codex_harness.dart`, `packages/dartclaw_acp/lib/src/acp_reverse_call_handlers.dart`, `acp_container_admission.dart`
 
@@ -257,7 +257,7 @@ Known limitation: tools reached through the live `/mcp` adapter use system attri
 
 `McpProtocolHandler` evaluates the composition root's base chain at `beforeToolCall` for every `tools/call` and writes one `AuditEntry` per dispatch on both verdicts (`hook: mcp_tool_call`), after caller-policy authorization and schema validation and before the tool runs. One interception covers every registered tool, so a new tool cannot be forgotten. The entry carries tool, decision, the tool's read/write class, and the principal: the authenticated client's authority id, or `system` (`mcpStewardPrincipal`) when the transport authenticates the deployment rather than a caller. Nothing in the request payload participates. The guard sees the canonical name (a scoped view carries the registered-name to canonical map its policy authorizes by), with the registered name on `rawProviderToolName`.
 
-Fail-closed: a block returns a tool error (`isError: true`, not a JSON-RPC error); a throwing evaluator or failed audit write refuses the call without running the tool. Policy denial, unknown tool, and schema rejection answer earlier and are not recorded twice. Coverage is the base chain only: `TaskToolFilterGuard` is per runner and MCP dispatch has no runner, so session read-only mode and per-task allowlists do not apply here. `kg_invalidate` keeps its own fact-ownership check on top.
+Fail-closed: a block returns a tool error (`isError: true`, not a JSON-RPC error); a throwing evaluator or failed audit write refuses the call without running the tool. Policy denial, unknown tool, and schema rejection answer earlier and are not recorded twice. Coverage is the base chain only: `TaskToolFilterGuard` is per runner and MCP dispatch has no runner, so session read-only mode does not apply at `/mcp`; a declared `allowedTools` (a step's or a task's) narrows listing and calls through `StepToolsCallerPolicy` ([Inbound MCP Authentication](#inbound-mcp-authentication)). `kg_invalidate` keeps its own fact-ownership check on top.
 
 **Source**: `packages/dartclaw_runtime/lib/src/mcp/mcp_server.dart`
 
@@ -504,7 +504,7 @@ Three gates decide whether a chat sender may change shared state. All use `Gover
 - *Resolver kind.* The control is the one place a gate's resolver is built, stored as-is on the review feedback row each resolution appends in the transaction of its run update ([workflow-architecture.md](workflow-architecture.md#82-approval)): `admin` for the web entry, a click's sender as `channelReviewResolver` classifies it (`admin` only when listed in a non-empty `governance.admin_senders`, else `channel`), and `agent` for a tool call with the turn's channel and sender. A resolution whose row cannot be written does not take effect.
 - *Audit.* Guard `RunApprovalGate`; hook `button`, `tool`, or `web`; verdict `pass`/`block`; decision `allow`, `deny`, or `error`; `channel`; sender in `peerId`/`principal`; `tool` `resume`, `cancel`, `requestChanges` (`checkRequestChanges` for a refused check); `reason` on refusal, failure, or an allowed revision; `runId`, `stepId`.
 
-**Task review gate**: a chat review card (Google Chat's `task_accept`/`task_reject`; Slack renders no review buttons) is gated by `adminGatedReviewHandler` (`task/channel_review_gate.dart`, applied by `ChannelWiring`): non-admin clicks are refused and leave the task in review. Entries use guard `TaskReviewGate`, hook `button` or `tool`, the task ID in `reason`; no nonce. The `task_review` tool (also `push_back`) admits a chat turn through the same rule (`admitTaskReview`) and refuses delegated turns; `task_bind`/`task_unbind` do the same for `/bind` and `/unbind`, with refusals audited under guard `ReservedCommand`, hook `tool`. HTTP review routes are unchanged. Web turns and callers with no turn are not gated.
+**Task review gate**: a chat review card (Google Chat's `task_accept`/`task_reject`; Slack renders no review buttons) is gated by `adminGatedReviewHandler` (`task/channel_review_gate.dart`, applied by `ChannelWiring`): non-admin clicks are refused and leave the task in review. An admitted click is recorded with `channelReviewResolver` on a `review_feedback` row committed with the transition; a click naming no sender is refused, since its row could not say who resolved it. Entries use guard `TaskReviewGate`, hook `button` or `tool`, the task ID in `reason`; no nonce. The `task_review` tool (also `push_back`) admits a chat turn through the same rule (`admitTaskReview`) and refuses delegated turns; `task_bind`/`task_unbind` do the same for `/bind` and `/unbind`, with refusals audited under guard `ReservedCommand`, hook `tool`. HTTP review routes are unchanged. Web turns and callers with no turn are not gated.
 
 ### Webhooks
 
@@ -612,7 +612,7 @@ Layer 5 protects a deployment from cost overruns, flooding, and runaway agents, 
 
 ### Admin Sender Model
 
-`governance.admin_senders` lists admin sender IDs, checked by `GovernanceConfig.isAdmin(senderId)`. **An empty list (default) makes every sender an admin.** That suits a single-user deployment; in a group channel it lets every member run the emergency commands, change shared knowledge, resolve workflow approvals, and review tasks, so list the admins wherever a channel has more than one person.
+`governance.admin_senders` lists admin sender IDs, checked by `GovernanceConfig.isAdmin(senderId)`. **An empty list (default) makes every sender an admin** (recorded as `channel`, not `admin`, on review feedback rows). That suits a single-user deployment; in a group channel it lets every member run the emergency commands, change shared knowledge, resolve workflow approvals, and review tasks, so list the admins wherever a channel has more than one person.
 
 Admin status: exempts a sender from the per-sender rate limit and the `max_queued`/`max_pause_queued` caps (so with the default empty list those limits never fire); gates `/stop`, `/pause`, `/resume`, `/bind`, `/unbind`, the shared-write gate, the run approval gate, and chat task review ([Privileged Chat Actions](#privileged-chat-actions)). It does not exempt anyone from the global turn limit or the token budget.
 
@@ -627,7 +627,7 @@ All governance except the channel-level limits runs in `TurnRunner.admitTurn`, c
 
 Steps 3 and 4 record state, so they run after the lock: an attempt the global cap rejects must not have counted. For polled fail-fast requests (tasks, workflow steps) the worker permit is taken before admission for the same reason, since the poller retries every cycle. Provider `pool_size` is the later hard execution bound, not a substitute for governance. A `BudgetExhaustedException` or `LoopDetectedException` at task admission fails the task non-retryably (`budgetExceeded`, `loopDetected`); a channel turn gets a polite budget-exhausted reply and no retry.
 
-Inbound channel order, before any turn exists: pause intercept (reserved commands excepted) → reserved commands → thread-binding lookup → per-sender rate limit → bound-thread routing → `MessageQueue` (debounce, `max_queue_depth`, `max_queued`, `queue_strategy`) → admission above.
+Inbound channel order, before any turn exists: thread-binding lookup → pause intercept (reserved commands excepted) → reserved commands → per-sender rate limit → bound-thread routing → `MessageQueue` (debounce, `max_queue_depth`, `max_queued`, `queue_strategy`) → admission above.
 
 ### Rate Limiting
 

@@ -5,13 +5,14 @@ import 'package:args/command_runner.dart';
 import 'package:dartclaw_cli/src/commands/workflow/standalone_lifecycle_support.dart' show requiredWorkflowProviders;
 import 'package:dartclaw_cli/src/commands/workflow/workflow_run_command.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime, DartclawRuntimeExecutionStack;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime, DartclawRuntimeExecutionStack, ExitFn;
 import 'package:dartclaw_runtime/src/runtime/standalone_execution_lease.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show MergeResolveConfig, WorkflowDefinition, WorkflowGitStrategy, WorkflowStep, WorkflowTaskType;
 import 'package:dartclaw_workflow/testing.dart';
+import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -94,6 +95,7 @@ WorkflowRunCommand _standaloneCommand({
   FakeProviderAuthPreflight? providerAuthPreflight,
   FakeSkillIntrospector? skillIntrospector,
   InMemoryWorkflowRunRepository? runs,
+  ExitFn exitFn = fakeExit,
   bool runWorkflowSkillsBootstrap = false,
 }) {
   final tasks = InMemoryTaskRepository();
@@ -114,7 +116,7 @@ WorkflowRunCommand _standaloneCommand({
     executionRepositoryTransactorFactory: (_) => const InMemoryExecutionRepositoryTransactor(),
     stdoutLine: stdoutOutput?.add ?? (_) {},
     stderrLine: stderrOutput?.add ?? (_) {},
-    exitFn: fakeExit,
+    exitFn: exitFn,
     runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap,
     providerAuthPreflight: providerAuthPreflight ?? FakeProviderAuthPreflight(),
     skillIntrospector: skillIntrospector ?? FakeSkillIntrospector({}),
@@ -156,10 +158,21 @@ steps:
       }
     });
 
-    test('standalone json mode emits structured events and exits 0', () async {
+    test('standalone json mode emits structured events and closes its log before exiting 0', () async {
       final output = <String>[];
       final errors = <String>[];
-      final command = _standaloneCommand(config: config, stdoutOutput: output, stderrOutput: errors);
+      final logFile = File(p.join(config.logsDir, 'workflow.log'));
+      String? logAtExit;
+      final command = _standaloneCommand(
+        config: config,
+        stdoutOutput: output,
+        stderrOutput: errors,
+        exitFn: (code) {
+          logAtExit = logFile.readAsStringSync();
+          Logger('WorkflowRunCommandTest').info('exit callback');
+          fakeExit(code);
+        },
+      );
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
 
       await expectLater(
@@ -177,6 +190,8 @@ steps:
       );
       // The settle-time digest is emitted as a single structured object (S04).
       expect(output.last, contains('"type":"workflow_run_digest"'));
+      expect(logAtExit, contains('completed successfully'));
+      expect(logFile.readAsStringSync(), isNot(contains('exit callback')));
       expect(output.last, contains('"nextActions"'));
       expect(errors, isEmpty);
     });
@@ -541,7 +556,7 @@ steps:
       expect(
         output,
         containsAllInOrder([
-          '[workflow] Starting: source-only-skill (1 steps)',
+          '[workflow] Starting: source-only-skill (1 step)',
           '[workflow] Failed at step 1/1: Missing skills for provider "claude": '
               'dartclaw-discover-andthen-spec. Available: 0 skills.',
         ]),
@@ -593,7 +608,7 @@ steps:
       expect(
         output,
         containsAllInOrder([
-          '[workflow] Starting: provider-mismatch (1 steps)',
+          '[workflow] Starting: provider-mismatch (1 step)',
           '[workflow] Failed at step 1/1: Missing skills for provider "codex": '
               'dartclaw-discover-andthen-spec. Available: 0 skills.',
         ]),

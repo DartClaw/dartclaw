@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show MessageRedactor;
 import 'package:logging/logging.dart';
 
 import 'log_formatter.dart';
@@ -16,6 +17,7 @@ class LogService {
   static bool suppressOutputForTests = false;
 
   final LogFormatter _formatter;
+  final LogFormatter? _terminalFormatter;
   final IOSink? _fileSink;
   final Level _level;
   final Level _terminalLevel;
@@ -28,11 +30,13 @@ class LogService {
   /// sink, which [terminal] replaces (default `stderr.writeln`).
   new({
     required LogFormatter formatter,
+    LogFormatter? terminalFormatter,
     IOSink? fileSink,
     Level level = Level.INFO,
     Level? terminalLevel,
     void Function(String line)? terminal,
   }) : _formatter = formatter,
+       _terminalFormatter = terminalFormatter,
        _fileSink = fileSink,
        _level = level,
        _terminalLevel = terminalLevel ?? level,
@@ -41,7 +45,7 @@ class LogService {
   /// Convenience factory from string config values.
   ///
   /// When [redactor] is provided, it is used for all log redaction (ignoring
-  /// [redactPatterns]). Otherwise a default [LogRedactor] is created.
+  /// [redactPatterns]). Otherwise the default redactor includes [redactPatterns].
   factory fromConfig({
     String format = 'human',
     String? logFile,
@@ -51,10 +55,10 @@ class LogService {
     List<String> redactPatterns = const [],
     LogRedactor? redactor,
   }) {
-    final effectiveRedactor = redactor ?? LogRedactor();
+    final effectiveRedactor = redactor ?? LogRedactor(redactor: MessageRedactor(extraPatterns: redactPatterns));
     final formatter = switch (format) {
       'json' => JsonFormatter(redactor: effectiveRedactor),
-      _ => HumanFormatter(redactor: effectiveRedactor, colorize: stderr.hasTerminal),
+      _ => HumanFormatter(redactor: effectiveRedactor),
     };
 
     IOSink? fileSink;
@@ -64,6 +68,9 @@ class LogService {
 
     return LogService(
       formatter: formatter,
+      terminalFormatter: formatter is HumanFormatter && stderr.hasTerminal
+          ? HumanFormatter(redactor: effectiveRedactor, colorize: true)
+          : null,
       fileSink: fileSink,
       level: _parseLevel(level),
       terminalLevel: terminalLevel == null ? null : _parseLevel(terminalLevel),
@@ -87,11 +94,11 @@ class LogService {
   }
 
   void _handleRecord(LogRecord record) {
-    final line = _formatter.format(record);
+    late final plain = _formatter.format(record);
     if (record.level >= _terminalLevel && !_suppressOutput && !suppressOutputForTests) {
-      _terminal(line);
+      _terminal(_terminalFormatter?.format(record) ?? plain);
     }
-    _fileSink?.writeln(line);
+    _fileSink?.writeln(plain);
   }
 
   /// Flush and close file sink. Safe to call multiple times.

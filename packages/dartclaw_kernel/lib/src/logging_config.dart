@@ -11,9 +11,7 @@ class LoggingConfig {
   /// file.
   final String? file;
 
-  /// The level the config file or a CLI flag set, or null when neither did, so
-  /// a consumer can choose its own default (the standalone workflow terminal
-  /// uses WARNING) without overriding an operator's explicit choice.
+  /// The level supplied by the config file or CLI, or null when neither set one.
   final String? configuredLevel;
 
   /// redactPatterns.

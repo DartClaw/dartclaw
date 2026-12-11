@@ -241,6 +241,20 @@ void main() {
       expect(lines.any((l) => l.contains('dartclaw workflow resume run-1 --standalone')), isTrue);
     });
 
+    test('human renderer uses spaces in approval statuses', () {
+      final digest = buildWorkflowRunDigest(
+        commandPrefix: 'dartclaw workflow',
+        run: _run(WorkflowRunStatus.awaitingApproval, {'s01.approval.status': 'pending'}),
+        definition: _definition(),
+        childTasks: const [],
+      );
+      final lines = renderWorkflowRunDigestLines(digest);
+
+      expect(lines.first, '[digest] Run run-1 – awaiting approval');
+      expect(lines[1], startsWith('  1. s01: awaiting approval'));
+      expect(digest.rows.first.toJson(), containsPair('status', 'awaiting_approval'));
+    });
+
     test('color renderer wraps statuses in ANSI and strips back to the plain form', () {
       final run = _run(WorkflowRunStatus.completed, {'s01.status': 'success', 's02.status': 'failed'});
       final digest = buildWorkflowRunDigest(

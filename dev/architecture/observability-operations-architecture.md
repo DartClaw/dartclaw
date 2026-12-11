@@ -227,8 +227,10 @@ Codex native questions DartClaw cannot answer are surfaced only as a WARNING thr
 |-----|---------|
 | `logging.format` | `human` (`json`) |
 | `logging.level` | `INFO` |
-| `logging.file` | unset (stderr only) |
+| `logging.file` | unset (serve uses stderr only; standalone workflows append to `<data_dir>/logs/workflow.log`) |
 | `logging.redact_patterns` | empty |
+
+Standalone workflow runtime commands write at `logging.level` to the file and show WARNING and above on the terminal, subject to that level.
 
 Sources: `packages/dartclaw_runtime/lib/src/logging/`, `packages/dartclaw_kernel/lib/src/logging_config.dart`, `message_redactor.dart`.
 

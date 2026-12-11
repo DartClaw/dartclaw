@@ -17,7 +17,8 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowExecutionSurfaceHold,
         WorkflowRun,
         WorkflowStep,
-        workflowContextValue;
+        workflowContextValue,
+        workflowStatusLabel;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show FileWorkflowRunRepository, WorkflowRunRepository;
 
 import '../config_loader.dart';
@@ -177,7 +178,7 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
       '  Steps:       ${steps.where((step) => step['status'] == 'completed').length}/${steps.length} completed',
     );
     writeLine(
-      '  Tokens:      ${_formatNumber((run['totalTokens'] as num?)?.toInt() ?? 0)}${run['tokenUsageComplete'] == true ? '' : ' (incomplete lower bound)'}',
+      '  Tokens:      ${formatNumber((run['totalTokens'] as num?)?.toInt() ?? 0)}${run['tokenUsageComplete'] == true ? '' : ' (incomplete lower bound)'}',
     );
     _printApiWhyPaused(run);
     if (run['errorMessage'] != null) {
@@ -198,7 +199,7 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
       final rawStatus = step['status']?.toString() ?? 'pending';
       final status = rawStatus.padRight(18);
       final tokens = step['tokenCount'] is num
-          ? _formatNumber((step['tokenCount'] as num).toInt())
+          ? formatNumber((step['tokenCount'] as num).toInt())
           : switch (rawStatus) {
               'skipped' => '0',
               'pending' => '—',
@@ -261,7 +262,9 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
     final isAwaitingApproval =
         pendingApprovalStepId != null &&
         (run.status == WorkflowRunStatus.awaitingApproval || run.status == WorkflowRunStatus.paused);
-    final statusDisplay = isAwaitingApproval ? 'paused (awaiting approval)' : run.status.name;
+    final statusDisplay = isAwaitingApproval
+        ? 'paused (awaiting approval)'
+        : workflowStatusLabel(run.status).toLowerCase();
     writeLine('  Status:      $statusDisplay');
     writeLine('  Started:     ${formatLocalDateTime(run.startedAt.toIso8601String())}');
     if (run.completedAt != null) {
@@ -269,7 +272,7 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
     }
     writeLine('  Steps:       ${run.currentStepIndex}/${_totalSteps(run)} completed');
     writeLine(
-      '  Tokens:      ${_formatNumber(run.totalTokens)}${run.tokenUsageComplete ? '' : ' (incomplete lower bound)'}',
+      '  Tokens:      ${formatNumber(run.totalTokens)}${run.tokenUsageComplete ? '' : ' (incomplete lower bound)'}',
     );
     final executionSurfaceHold = standaloneExecutionSurfaceHold(run);
     if (executionSurfaceHold != null) {
@@ -305,23 +308,38 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
     if (childTasks.isEmpty) {
       return;
     }
-    writeLine('');
-    writeLine(
-      '  ${'STEP'.padRight(6)}  ${'NAME'.padRight(30)}  ${'STATUS'.padRight(10)}  ${'TOKENS'.padRight(8)}  DURATION',
-    );
+    const nameWidth = 30;
+    var stepWidth = 6;
+    var statusWidth = 10;
+    var tokenWidth = 8;
+    final totalSteps = _totalSteps(run);
+    final rows = <({String step, String name, String status, String tokens, String duration})>[];
     for (final task in childTasks) {
       final stepNum = task.stepIndex != null ? '${task.stepIndex! + 1}' : '?';
-      final totalStr = _totalSteps(run).toString();
-      final stepLabel = '$stepNum/$totalStr'.padRight(6);
-      final name = truncate(scrubAgentReportedText(task.title), 30, suffix: '...').padRight(30);
-      final status = task.status.name.padRight(10);
+      final step = '$stepNum/$totalSteps';
+      final name = truncate(scrubAgentReportedText(task.title), nameWidth, suffix: '...');
+      final status = task.status.name;
       final stepId = task.stepIndex != null && definition != null && task.stepIndex! < definition.steps.length
           ? definition.steps[task.stepIndex!].id
           : null;
       final count = stepId == null ? null : workflowContextValue(run, '$stepId.tokenCount');
-      final tokens = (count is num ? _formatNumber(count.toInt()) : 'unavailable').padRight(8);
-      final duration = _taskDuration(task);
-      writeLine('  $stepLabel  $name  $status  $tokens  $duration');
+      final tokens = count is num ? formatNumber(count.toInt()) : 'unavailable';
+      if (step.length > stepWidth) stepWidth = step.length;
+      if (status.length > statusWidth) statusWidth = status.length;
+      if (tokens.length > tokenWidth) tokenWidth = tokens.length;
+      rows.add((step: step, name: name, status: status, tokens: tokens, duration: _taskDuration(task)));
+    }
+
+    writeLine('');
+    writeLine(
+      '  ${'STEP'.padRight(stepWidth)}  ${'NAME'.padRight(nameWidth)}  '
+      '${'STATUS'.padRight(statusWidth)}  ${'TOKENS'.padRight(tokenWidth)}  DURATION',
+    );
+    for (final row in rows) {
+      writeLine(
+        '  ${row.step.padRight(stepWidth)}  ${row.name.padRight(nameWidth)}  '
+        '${row.status.padRight(statusWidth)}  ${row.tokens.padRight(tokenWidth)}  ${row.duration}',
+      );
     }
   }
 
@@ -339,16 +357,4 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
     }
     return humanizeSpan(task.startedAt!, task.completedAt, false, false);
   }
-}
-
-String _formatNumber(int value) {
-  final raw = value.toString();
-  final buffer = StringBuffer();
-  for (var index = 0; index < raw.length; index++) {
-    if (index > 0 && (raw.length - index) % 3 == 0) {
-      buffer.write(',');
-    }
-    buffer.write(raw[index]);
-  }
-  return buffer.toString();
 }

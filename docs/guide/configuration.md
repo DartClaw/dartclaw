@@ -264,7 +264,7 @@ These are the settings most operators need first. The exhaustive reference below
 | `sessions.reset_hour` | integer | -1–23 | Local hour at which main, channel and cron sessions are archived and restarted under the same key. -1 keeps them until idle timeout or maintenance. User-created sessions are never reset. (reload) |
 | `sessions.dm_scope` | string | one of "per-channel-contact", "per-contact", "shared" | How direct messages map onto sessions: one shared, one per contact, or one per contact per channel. (live) |
 | `sessions.group_scope` | string | one of "per-member", "shared" | How group messages map onto sessions: one shared per group, or one per member. (live) |
-| `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out. Unset, it is INFO, except that a standalone workflow run shows only WARNING and above in the terminal. FINE includes per-turn detail and is noisy in production. (restart required) |
+| `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out, INFO by default. Standalone workflow commands show WARNING and above in the terminal, subject to this level. FINE includes per-turn detail and is noisy in production. (restart required) |
 | `logging.format` | string | one of "human", "json" | human is readable in a terminal; json emits line-delimited records for a log shipper. (restart required) |
 | `workspace.git_sync.enabled` | boolean |  | Commit workspace changes to the local repository on the git-sync schedule. On by default; not available under container isolation, where agents can write the workspace repository. (live) |
 | `workspace.git_sync.push_enabled` | boolean |  | Also push those commits to the workspace origin remote, when one exists. On by default; ignored while git sync itself is off. (live) |
@@ -493,9 +493,9 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `knowledge.wiki_lint.enabled` | boolean |  | Run the wiki lint report on a schedule. It reports only and never rewrites a page. (restart required) |
 | `knowledge.wiki_lint.interval_minutes` | integer | 1–1440 | Minutes between lint runs. Clamped to 1–1440. (restart required) |
 | **logging** |  |  |  |
-| `logging.file` | null or string |  | Path written in addition to stderr. Null logs to stderr only. (restart required) |
+| `logging.file` | null or string |  | Log file path. Unset, standalone workflow commands use <data_dir>/logs/workflow.log; serve logs to stderr only. (restart required) |
 | `logging.format` | string | one of "human", "json" | human is readable in a terminal; json emits line-delimited records for a log shipper. (restart required) |
-| `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out. Unset, it is INFO, except that a standalone workflow run shows only WARNING and above in the terminal. FINE includes per-turn detail and is noisy in production. (restart required) |
+| `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out, INFO by default. Standalone workflow commands show WARNING and above in the terminal, subject to this level. FINE includes per-turn detail and is noisy in production. (restart required) |
 | `logging.redact_patterns` | array or null |  | Regexes whose matches are masked before any line is written out. (reload) |
 | **mcp_servers** |  |  |  |
 | `mcp_servers.<name>.allow_tools` | array |  | Tools this server may actually run. Empty denies every outbound call. (restart required) |

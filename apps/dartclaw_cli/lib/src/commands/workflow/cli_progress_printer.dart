@@ -43,6 +43,8 @@ class CliProgressPrinter {
 
   bool get _liveActive => _live != null && _live.enabled;
 
+  String get _stepUnit => totalSteps == 1 ? 'step' : 'steps';
+
   /// Whether permanent lines (and the settle digest) should carry ANSI color —
   /// true only on an interactive TTY with a live line. Drivers thread this into
   /// the digest renderer so its coloring matches the rest of the run output.
@@ -54,7 +56,7 @@ class CliProgressPrinter {
       const StyledSpan('[workflow]', _cTag),
       const StyledSpan(' Starting: '),
       StyledSpan(workflowName, _cId),
-      StyledSpan(' ($totalSteps steps)', _cMeta),
+      StyledSpan(' ($totalSteps $_stepUnit)', _cMeta),
     ]);
   }
 
@@ -176,7 +178,7 @@ class CliProgressPrinter {
       const StyledSpan('[workflow]', _cTag),
       const StyledSpan(' '),
       const StyledSpan('Completed:', _cDone),
-      StyledSpan(' $completedSteps/$totalSteps steps'),
+      StyledSpan(' $completedSteps/$totalSteps $_stepUnit'),
       const StyledSpan(' (', _cMeta),
       StyledSpan(elapsed, _cMeta),
       const StyledSpan(', ', _cMeta),

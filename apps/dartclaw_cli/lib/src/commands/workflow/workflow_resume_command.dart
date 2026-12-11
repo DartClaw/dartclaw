@@ -3,6 +3,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show WorkflowApprovalRefusal, WorkflowApprovalRefused, WorkflowExecutionSurfaceHold;
 
 import 'standalone_execution_surface_recovery.dart';
+import 'standalone_lifecycle_support.dart' show exitStandaloneAfterCleanup;
 import 'workflow_run_id_command.dart';
 
 class WorkflowResumeCommand extends WorkflowRunIdCommand {
@@ -73,6 +74,6 @@ class WorkflowResumeCommand extends WorkflowRunIdCommand {
     for (final line in standaloneExecutionSurfaceRecoveryLines(hold)) {
       stderrLine(line);
     }
-    exitFn(1);
+    exitStandaloneAfterCleanup(1);
   }
 }

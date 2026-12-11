@@ -26,6 +26,20 @@ void main() {
       expect(output.first, '[workflow] Starting: implement-story (6 steps)');
     });
 
+    test('a one-step workflow uses singular in both summaries', () {
+      final oneStep = CliProgressPrinter(
+        commandPrefix: 'dartclaw-workflow',
+        totalSteps: 1,
+        workflowName: 'single-step',
+        writeLine: output.add,
+      );
+      oneStep.workflowStarted();
+      oneStep.workflowCompleted(1, 0);
+
+      expect(output.first, '[workflow] Starting: single-step (1 step)');
+      expect(output.last, startsWith('[workflow] Completed: 1/1 step ('));
+    });
+
     test('stepRunning includes provider when present', () {
       printer.stepRunning(0, 'research', 'Research & Design', 'claude');
       expect(output.first, '[step 1/6] research: Research & Design – running (claude)');

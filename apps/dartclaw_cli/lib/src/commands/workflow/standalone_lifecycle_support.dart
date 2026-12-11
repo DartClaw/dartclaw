@@ -21,12 +21,12 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         syntheticWorkflowSkillSteps,
         resolveStepConfig;
 import 'package:meta/meta.dart';
+import 'package:path/path.dart' as p;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
     show
         CredentialPreflight,
         CredentialPreflightException,
         DartclawRuntime,
-        LogRedactor,
         LogService,
         StandaloneExecutionLeaseException,
         workflowRoleDefaultsFromConfig;
@@ -36,30 +36,44 @@ import '../cli_global_options.dart';
 import '../connected_command_support.dart';
 import 'live_status_line.dart';
 
-/// Installs the root-logger sink for a standalone run from the config's
-/// `logging:` section.
-///
-/// Standalone lanes compose the runtime headlessly and print only their own
-/// progress lines, so without this every runtime diagnostic — provider stderr
-/// included — is discarded and the configured level is inert. Callers own
-/// [LogService.dispose].
-///
-/// The terminal shows WARNING and above unless the config sets a level; the
-/// log file always receives [LoggingConfig.level]. An enabled [liveStatusLine]
-/// receives terminal records through [LiveStatusLine.writePermanent], so each
-/// prints whole above the spinner instead of onto its half-drawn line.
+/// Writes standalone diagnostics at the configured level and shows warnings
+/// and errors above the active progress line. Callers own [LogService.dispose].
 LogService installStandaloneLogging(DartclawConfig config, {LiveStatusLine? liveStatusLine}) {
+  final logFile = File(config.logging.file ?? p.join(config.logsDir, 'workflow.log'));
+  logFile.parent.createSync(recursive: true);
   final logService = LogService.fromConfig(
     format: config.logging.format,
-    logFile: config.logging.file,
+    logFile: logFile.path,
     level: config.logging.level,
-    terminalLevel: config.logging.configuredLevel ?? 'WARNING',
+    terminalLevel: 'WARNING',
     terminal: liveStatusLine != null && liveStatusLine.enabled ? liveStatusLine.writePermanent : null,
-    redactor: LogRedactor(redactor: MessageRedactor(extraPatterns: config.logging.redactPatterns)),
+    redactPatterns: config.logging.redactPatterns,
   );
   logService.install();
   return logService;
 }
+
+/// Keeps logging installed through startup and shutdown, and returns the
+/// requested exit code only after the file sink is flushed.
+Future<int> withStandaloneLogging(
+  DartclawConfig config,
+  LiveStatusLine liveStatusLine,
+  Future<int> Function() action,
+) async {
+  final logService = installStandaloneLogging(config, liveStatusLine: liveStatusLine);
+  try {
+    return await action();
+  } on _StandaloneExit catch (exit) {
+    return exit.code;
+  } finally {
+    await logService.dispose();
+  }
+}
+
+/// Adapts synchronous exit callbacks to unwind through [withStandaloneLogging].
+Never exitStandaloneAfterCleanup(int code) => throw _StandaloneExit(code);
+
+final class const _StandaloneExit(final int code) implements Exception;
 
 /// The composed in-process runtime plus the loaded run, handed to a standalone
 /// lifecycle action callback.
@@ -205,87 +219,84 @@ abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedComma
     final liveStatusLine = provisionWorkers
         ? LiveStatusLine.forStdout(jsonOutput: jsonOutput)
         : LiveStatusLine(enabled: false);
-    final logService = installStandaloneLogging(config, liveStatusLine: liveStatusLine);
-
-    final env = environment ?? Platform.environment;
-    try {
-      CredentialPreflight.enforce(config, env);
-    } on CredentialPreflightException catch (error) {
-      for (final item in error.errors) {
-        stderrLine(item.message);
-      }
-      exitFn(1);
-    }
-
-    final staging = await DartclawRuntime.stageHeadless(
-      config,
-      dataDir: dataDir,
-      environment: env,
-      skillProvisionerEnvironment: env,
-      harnessFactory: harnessFactory ?? HarnessFactory(),
-      taskBackendFactory: taskBackendFactory,
-      taskBackendIsPrepared: taskBackendIsPrepared,
-      taskRepositoryFactory: taskRepositoryFactory,
-      workflowRunRepositoryFactory: workflowRunRepositoryFactory,
-      agentExecutionRepositoryFactory: agentExecutionRepositoryFactory,
-      workflowStepExecutionRepositoryFactory: workflowStepExecutionRepositoryFactory,
-      executionRepositoryTransactorFactory: executionRepositoryTransactorFactory,
-      stderrLine: stderrLine,
-      exitFn: exitFn,
-      runWorkflowSkillsBootstrap: bootstrapSkills,
-      skillIntrospector: skillIntrospector,
-      providerAuthPreflight: providerAuthPreflight,
-    );
-
-    DartclawRuntime? runtime;
-    try {
-      final run = await staging.loadWorkflowRun(runId);
-      if (run == null) {
-        stderrLine('Workflow run not found: $runId');
-        exitFn(1);
-      }
-      preflightRun?.call(run);
-
-      if (provisionWorkers) {
-        final definition = WorkflowDefinition.fromJson(run.definitionJson);
-        final executionProviders = requiredWorkflowProviders(
-          definition,
-          config,
-          context: WorkflowContext.fromJson(run.contextJson),
-        );
-        try {
-          await staging.preflightProviderAuth(executionProviders);
-        } on WorkflowPreflightException catch (error) {
-          stderrLine(error.message);
-          exitFn(1);
-        }
-        try {
-          runtime = await staging.completeForExecution(executionProviders);
-        } on StandaloneExecutionLeaseException catch (error) {
-          stderrLine(error.message);
-          exitFn(1);
-        }
-      } else {
-        runtime = await staging.completeForLifecycle();
-      }
-
+    final code = await withStandaloneLogging(config, liveStatusLine, () async {
+      final env = environment ?? Platform.environment;
       try {
-        final code = await action(
-          StandaloneLifecycleSession(runtime: runtime, run: run, liveStatusLine: liveStatusLine),
-        );
-        exitFn(code);
-      } on StateError catch (error) {
-        stderrLine(error.message);
-        exitFn(1);
+        CredentialPreflight.enforce(config, env);
+      } on CredentialPreflightException catch (error) {
+        for (final item in error.errors) {
+          stderrLine(item.message);
+        }
+        return 1;
       }
-    } finally {
-      if (runtime != null) {
-        await runtime.shutdown();
-      } else {
-        await staging.dispose();
+
+      final staging = await DartclawRuntime.stageHeadless(
+        config,
+        dataDir: dataDir,
+        environment: env,
+        skillProvisionerEnvironment: env,
+        harnessFactory: harnessFactory ?? HarnessFactory(),
+        taskBackendFactory: taskBackendFactory,
+        taskBackendIsPrepared: taskBackendIsPrepared,
+        taskRepositoryFactory: taskRepositoryFactory,
+        workflowRunRepositoryFactory: workflowRunRepositoryFactory,
+        agentExecutionRepositoryFactory: agentExecutionRepositoryFactory,
+        workflowStepExecutionRepositoryFactory: workflowStepExecutionRepositoryFactory,
+        executionRepositoryTransactorFactory: executionRepositoryTransactorFactory,
+        stderrLine: stderrLine,
+        exitFn: exitStandaloneAfterCleanup,
+        runWorkflowSkillsBootstrap: bootstrapSkills,
+        skillIntrospector: skillIntrospector,
+        providerAuthPreflight: providerAuthPreflight,
+      );
+
+      DartclawRuntime? runtime;
+      try {
+        final run = await staging.loadWorkflowRun(runId);
+        if (run == null) {
+          stderrLine('Workflow run not found: $runId');
+          return 1;
+        }
+        preflightRun?.call(run);
+
+        if (provisionWorkers) {
+          final definition = WorkflowDefinition.fromJson(run.definitionJson);
+          final executionProviders = requiredWorkflowProviders(
+            definition,
+            config,
+            context: WorkflowContext.fromJson(run.contextJson),
+          );
+          try {
+            await staging.preflightProviderAuth(executionProviders);
+          } on WorkflowPreflightException catch (error) {
+            stderrLine(error.message);
+            return 1;
+          }
+          try {
+            runtime = await staging.completeForExecution(executionProviders);
+          } on StandaloneExecutionLeaseException catch (error) {
+            stderrLine(error.message);
+            return 1;
+          }
+        } else {
+          runtime = await staging.completeForLifecycle();
+        }
+
+        try {
+          return await action(StandaloneLifecycleSession(runtime: runtime, run: run, liveStatusLine: liveStatusLine));
+        } on StateError catch (error) {
+          stderrLine(error.message);
+          return 1;
+        }
+      } finally {
+        if (runtime != null) {
+          await runtime.shutdown();
+        } else {
+          await staging.dispose();
+        }
       }
-      await logService.dispose();
-    }
+    });
+    exitFn(code);
   }
 }
 

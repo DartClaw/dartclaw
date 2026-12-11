@@ -12,8 +12,15 @@ import 'package:test/test.dart';
 
 import '../../helpers/capturing_stdout.dart';
 
-DartclawConfig _configFrom(String yaml) =>
-    loadCliConfig(configPath: '/tmp/dartclaw.yaml', env: const {'HOME': '/home/testuser'}, fileReader: (_) => yaml);
+DartclawConfig _configFrom(String yaml) {
+  final dir = Directory.systemTemp.createTempSync('standalone_config');
+  addTearDown(() => dir.deleteSync(recursive: true));
+  return loadCliConfig(
+    configPath: p.join(dir.path, 'config.yaml'),
+    env: {'HOME': dir.path},
+    fileReader: (_) => 'data_dir: .\n$yaml',
+  );
+}
 
 /// Installs standalone logging with real stderr swapped for a capture, emits
 /// [emit], and returns what reached the terminal sink.
@@ -21,13 +28,14 @@ Future<List<String>> _captureStandaloneStderr(
   DartclawConfig config,
   void Function() emit, {
   LiveStatusLine? liveStatusLine,
+  bool hasTerminal = false,
 }) async {
   final stderrLines = <String>[];
   await IOOverrides.runZoned(() async {
     final logService = installStandaloneLogging(config, liveStatusLine: liveStatusLine);
     emit();
     await logService.dispose();
-  }, stderr: () => CapturingStdout(stderrLines));
+  }, stderr: () => CapturingStdout(stderrLines, hasTerminal: hasTerminal));
   return stderrLines;
 }
 
@@ -143,15 +151,20 @@ logging:
       expect(file, contains('[claude stderr] rate limited'));
     });
 
-    test('an explicitly configured level still reaches the terminal', () async {
-      final config = _configFrom('''
-logging:
-  level: INFO
-''');
+    test('FINE diagnostics append to the default log while only warnings reach the terminal', () async {
+      final config = _configFrom('logging:\n  level: FINE\n');
+      final log = File(p.join(config.server.dataDir, 'logs', 'workflow.log'));
+      final first = await _captureStandaloneStderr(config, () => Logger('ProjectService').fine('first run'));
+      final next = await _captureStandaloneStderr(config, () {
+        Logger('ProjectService').info('second run');
+        Logger('ProjectService').warning('second warning');
+      }, hasTerminal: true);
 
-      final terminal = await _captureStandaloneStderr(config, () => Logger('ProjectService').info('Loaded 3 projects'));
-
-      expect(terminal.join('\n'), contains('Loaded 3 projects'));
+      expect(first, isEmpty);
+      expect(next.single, contains('second warning'));
+      expect(next.single, contains('\x1b['));
+      expect(log.readAsStringSync(), isNot(contains('\x1b[')));
+      expect(log.readAsStringSync(), matches(RegExp(r'first run.*second run.*second warning', dotAll: true)));
     });
   });
 

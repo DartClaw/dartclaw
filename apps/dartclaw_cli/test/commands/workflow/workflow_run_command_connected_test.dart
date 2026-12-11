@@ -133,7 +133,7 @@ void main() {
       );
 
       expect(output.any((line) => line.contains('Starting: demo-workflow')), isTrue);
-      expect(output.any((line) => line.contains('Completed: 1/1 steps')), isTrue);
+      expect(output.any((line) => line.contains('Completed: 1/1 step (')), isTrue);
       expect(errorOutput, isEmpty);
       expect(transport.requests.first.uri.path, '/api/workflows/run');
       expect(transport.requests.last.uri.path, '/api/workflows/runs/run-1/events');
@@ -216,7 +216,7 @@ void main() {
         throwsA(isA<FakeExit>().having((e) => e.code, 'code', 0)),
       );
 
-      expect(output.any((line) => line.contains('Completed: 1/1 steps')), isTrue);
+      expect(output.any((line) => line.contains('Completed: 1/1 step (')), isTrue);
       expect(errorOutput, isEmpty);
     });
 
@@ -669,11 +669,11 @@ void main() {
       );
 
       expect(output, [
-        '[workflow] Starting: demo-workflow (1 steps)',
+        '[workflow] Starting: demo-workflow (1 step)',
         '[step 1/1] step-1[S01]: First step – running',
         '[step 1/1] step-1[S01]: review (auto-accepted)',
         '[step 1/1] step-1[S01]: completed (0s, 12 tokens)',
-        '[workflow] Completed: 1/1 steps (0s, 12 tokens)',
+        '[workflow] Completed: 1/1 step (0s, 12 tokens)',
       ]);
       expect(errorOutput, isEmpty);
     });
@@ -715,10 +715,7 @@ void main() {
         throwsA(isA<FakeExit>().having((e) => e.code, 'code', 0)),
       );
 
-      expect(output, [
-        '[workflow] Starting: demo-workflow (1 steps)',
-        '[workflow] Completed: 1/1 steps (0s, 12 tokens)',
-      ]);
+      expect(output, ['[workflow] Starting: demo-workflow (1 step)', '[workflow] Completed: 1/1 step (0s, 12 tokens)']);
       expect(errorOutput, isEmpty);
     });
 

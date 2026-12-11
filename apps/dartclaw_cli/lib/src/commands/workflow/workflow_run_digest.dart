@@ -1,7 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' show Task, humanizeSpan;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowDefinition, WorkflowExecutionSurfaceHold, WorkflowRun, stepStatusFromTask;
+    show WorkflowDefinition, WorkflowExecutionSurfaceHold, WorkflowRun, stepStatusFromTask, workflowStatusLabel;
 
 import 'live_status_line.dart';
 import 'standalone_execution_surface_recovery.dart';
@@ -202,7 +202,7 @@ List<String> renderWorkflowRunDigestLines(WorkflowRunDigest digest, {bool color 
       const StyledSpan(' Run '),
       StyledSpan(digest.runId, ansiCyan),
       const StyledSpan(' – '),
-      StyledSpan(digest.status.name, _runStatusColor(digest.status)),
+      StyledSpan(workflowStatusLabel(digest.status).toLowerCase(), _runStatusColor(digest.status)),
     ]),
   ];
   if (!digest.tokenUsageComplete) {
@@ -214,7 +214,7 @@ List<String> renderWorkflowRunDigestLines(WorkflowRunDigest digest, {bool color 
       const StyledSpan(' '),
       StyledSpan(row.stepId, ansiCyan),
       const StyledSpan(': '),
-      StyledSpan(row.status, _stepStatusColor(row.status)),
+      StyledSpan(row.status.replaceAll('_', ' '), _stepStatusColor(row.status)),
     ];
     if (row.reason != null) {
       spans.add(const StyledSpan(' – ', ansiDim));

@@ -6,7 +6,7 @@ import 'package:dartclaw_cli/src/commands/workflow/api_workflow_connection.dart'
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_status_command.dart';
 import 'package:dartclaw_client/dartclaw_client.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show FileExecutionStore;
+import 'package:dartclaw_core/dartclaw_core.dart' show FileExecutionStore, FileTaskRepository, Task, TaskStatus;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DartclawConfig, ServerConfig, WorkflowRunStatus;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
@@ -89,6 +89,70 @@ void main() {
 
       expect(output.single, contains('Existing PostgreSQL runs are not imported'));
       expect(File(config.standaloneExecutionPath).existsSync(), isFalse);
+    });
+
+    test('standalone status keeps tokens and durations aligned for interrupted and completed tasks', () async {
+      final directory = Directory.systemTemp.createTempSync('workflow_status_columns_');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final config = DartclawConfig(server: ServerConfig(dataDir: directory.path));
+      final definition = WorkflowDefinition(
+        name: 'local-review',
+        description: 'Review a local change',
+        steps: const [
+          WorkflowStep(id: 'prepare', name: 'Prepare', prompts: ['Prepare the change']),
+          WorkflowStep(id: 'review', name: 'Review', prompts: ['Review the change']),
+        ],
+      );
+      final now = DateTime.utc(2026, 6, 1);
+      final store = await FileExecutionStore.open(config.standaloneExecutionPath);
+      try {
+        await FileWorkflowRunRepository(store).insert(
+          WorkflowRun(
+            id: 'local-1',
+            definitionName: definition.name,
+            status: WorkflowRunStatus.paused,
+            startedAt: now,
+            updatedAt: now,
+            currentStepIndex: 1,
+            definitionJson: definition.toJson(),
+            contextJson: const {
+              'data': {'prepare.tokenCount': 12345},
+            },
+          ),
+        );
+        final tasks = FileTaskRepository(store);
+        for (final (index, status) in [TaskStatus.accepted, TaskStatus.interrupted].indexed) {
+          final step = definition.steps[index];
+          await tasks.insert(
+            Task(
+              id: step.id,
+              title: step.name,
+              description: step.name,
+              status: status,
+              createdAt: now,
+              workflowRunId: 'local-1',
+              stepIndex: index,
+              startedAt: now,
+              completedAt: now.add(Duration(seconds: index + 1)),
+            ),
+          );
+        }
+      } finally {
+        await store.close();
+      }
+
+      final output = <String>[];
+      final runner = CommandRunner<void>('dartclaw-workflow', 'test')
+        ..addCommand(WorkflowStatusCommand(standaloneOnly: true, config: config, writeLine: output.add));
+      await runner.run(['status', 'local-1']);
+
+      final header = output.singleWhere((line) => line.contains('DURATION'));
+      final accepted = output.singleWhere((line) => line.contains('accepted'));
+      final interrupted = output.singleWhere((line) => line.contains('interrupted'));
+      expect(accepted.indexOf('12,345'), header.indexOf('TOKENS'));
+      expect(interrupted.indexOf('unavailable'), header.indexOf('TOKENS'));
+      expect(accepted.indexOf('1s'), header.indexOf('DURATION'));
+      expect(interrupted.indexOf('2s'), header.indexOf('DURATION'));
     });
 
     test('standalone status names both worktrees of a persisted promotion hold', () async {

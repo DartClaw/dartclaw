@@ -32,7 +32,8 @@ import '../config_loader.dart';
 import '../connected_command_support.dart' show resolveServerUri;
 import 'cli_progress_printer.dart';
 import 'live_status_line.dart';
-import 'standalone_lifecycle_support.dart' show installStandaloneLogging, requiredWorkflowProviders;
+import 'standalone_lifecycle_support.dart'
+    show exitStandaloneAfterCleanup, requiredWorkflowProviders, withStandaloneLogging;
 import 'standalone_run_harness.dart';
 
 /// Runs a workflow either against a live server or in standalone mode.
@@ -249,101 +250,101 @@ class WorkflowRunCommand extends Command<void> {
     Directory(dataDir).createSync(recursive: true);
 
     final liveStatusLine = LiveStatusLine.forStdout(jsonOutput: jsonOutput);
-    final logService = installStandaloneLogging(config, liveStatusLine: liveStatusLine);
-
-    final environment = _environment ?? Platform.environment;
-    try {
-      CredentialPreflight.enforce(config, environment);
-    } on CredentialPreflightException catch (error) {
-      for (final item in error.errors) {
-        _stderrLine(item.message);
-      }
-      _exitFn(1);
-    }
-
-    final staging = await DartclawRuntime.stageHeadless(
-      config,
-      dataDir: dataDir,
-      environment: environment,
-      skillProvisionerEnvironment: environment,
-      harnessFactory: _harnessFactory ?? HarnessFactory(),
-      taskBackendFactory: _taskBackendFactory,
-      taskBackendIsPrepared: _taskBackendIsPrepared,
-      taskRepositoryFactory: _taskRepositoryFactory,
-      workflowRunRepositoryFactory: _workflowRunRepositoryFactory,
-      agentExecutionRepositoryFactory: _agentExecutionRepositoryFactory,
-      workflowStepExecutionRepositoryFactory: _workflowStepExecutionRepositoryFactory,
-      executionRepositoryTransactorFactory: _executionRepositoryTransactorFactory,
-      stderrLine: _stderrLine,
-      exitFn: _exitFn,
-      runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap,
-      preferSourceTreeAssets: preferSourceTreeAssets,
-      skillIntrospector: _skillIntrospector,
-      providerAuthPreflight: _providerAuthPreflight,
-    );
-
-    DartclawRuntime? runtime;
-    try {
-      final definition = staging.workflowRegistry.getByName(workflowName);
-      if (definition == null) {
-        _reportUnknownWorkflow(staging, workflowName, runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap);
-        _exitFn(1);
-      }
-      // Gate referenced-provider auth before configuring execution services.
-      // An unreferenced provider (for example a logged-out default) is never
-      // probed or made eligible for workflow execution.
-      final referencedProviders = requiredWorkflowProviders(definition, config);
+    final code = await withStandaloneLogging(config, liveStatusLine, () async {
+      final environment = _environment ?? Platform.environment;
       try {
-        await staging.preflightProviderAuth(referencedProviders);
-      } on WorkflowPreflightException catch (error) {
-        _stderrLine(error.message);
-        _exitFn(1);
-      }
-      try {
-        runtime = await staging.completeForExecution(referencedProviders);
-      } on StandaloneExecutionLeaseException catch (error) {
-        _stderrLine(error.message);
-        _exitFn(1);
+        CredentialPreflight.enforce(config, environment);
+      } on CredentialPreflightException catch (error) {
+        for (final item in error.errors) {
+          _stderrLine(item.message);
+        }
+        return 1;
       }
 
-      final printer = CliProgressPrinter(
-        commandPrefix: commandPrefix(this),
-        totalSteps: definition.steps.length,
-        workflowName: definition.name,
-        writeLine: _stdoutLine,
-        standalone: true,
-        liveStatusLine: liveStatusLine,
+      final staging = await DartclawRuntime.stageHeadless(
+        config,
+        dataDir: dataDir,
+        environment: environment,
+        skillProvisionerEnvironment: environment,
+        harnessFactory: _harnessFactory ?? HarnessFactory(),
+        taskBackendFactory: _taskBackendFactory,
+        taskBackendIsPrepared: _taskBackendIsPrepared,
+        taskRepositoryFactory: _taskRepositoryFactory,
+        workflowRunRepositoryFactory: _workflowRunRepositoryFactory,
+        agentExecutionRepositoryFactory: _agentExecutionRepositoryFactory,
+        workflowStepExecutionRepositoryFactory: _workflowStepExecutionRepositoryFactory,
+        executionRepositoryTransactorFactory: _executionRepositoryTransactorFactory,
+        stderrLine: _stderrLine,
+        exitFn: exitStandaloneAfterCleanup,
+        runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap,
+        preferSourceTreeAssets: preferSourceTreeAssets,
+        skillIntrospector: _skillIntrospector,
+        providerAuthPreflight: _providerAuthPreflight,
       );
 
-      final finalRun = await driveStandaloneWorkflowRun(
-        service: runtime.workflowService,
-        taskService: runtime.taskService,
-        definition: definition,
-        eventBus: runtime.eventBus,
-        printer: printer,
-        jsonOutput: jsonOutput,
-        stdoutLine: _stdoutLine,
-        interrupts: _interrupts,
-        exitFn: _exitFn,
-        trigger: () => runtime!.workflowService.start(
-          definition,
-          variables,
-          projectId: projectId,
-          allowDirtyLocalPath: allowDirtyLocalPath,
-          inline: inline,
-          approvals: approvals,
-          origin: const RunOrigin(surface: 'cli', starter: 'operator'),
-        ),
-      );
-      _exitFn(standaloneWorkflowExitCode(finalRun.status));
-    } finally {
-      if (runtime != null) {
-        await runtime.shutdown();
-      } else {
-        await staging.dispose();
+      DartclawRuntime? runtime;
+      try {
+        final definition = staging.workflowRegistry.getByName(workflowName);
+        if (definition == null) {
+          _reportUnknownWorkflow(staging, workflowName, runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap);
+          return 1;
+        }
+        // Gate referenced-provider auth before configuring execution services.
+        // An unreferenced provider (for example a logged-out default) is never
+        // probed or made eligible for workflow execution.
+        final referencedProviders = requiredWorkflowProviders(definition, config);
+        try {
+          await staging.preflightProviderAuth(referencedProviders);
+        } on WorkflowPreflightException catch (error) {
+          _stderrLine(error.message);
+          return 1;
+        }
+        try {
+          runtime = await staging.completeForExecution(referencedProviders);
+        } on StandaloneExecutionLeaseException catch (error) {
+          _stderrLine(error.message);
+          return 1;
+        }
+
+        final printer = CliProgressPrinter(
+          commandPrefix: commandPrefix(this),
+          totalSteps: definition.steps.length,
+          workflowName: definition.name,
+          writeLine: _stdoutLine,
+          standalone: true,
+          liveStatusLine: liveStatusLine,
+        );
+
+        final finalRun = await driveStandaloneWorkflowRun(
+          service: runtime.workflowService,
+          taskService: runtime.taskService,
+          definition: definition,
+          eventBus: runtime.eventBus,
+          printer: printer,
+          jsonOutput: jsonOutput,
+          stdoutLine: _stdoutLine,
+          interrupts: _interrupts,
+          exitFn: _exitFn,
+          trigger: () => runtime!.workflowService.start(
+            definition,
+            variables,
+            projectId: projectId,
+            allowDirtyLocalPath: allowDirtyLocalPath,
+            inline: inline,
+            approvals: approvals,
+            origin: const RunOrigin(surface: 'cli', starter: 'operator'),
+          ),
+        );
+        return standaloneWorkflowExitCode(finalRun.status);
+      } finally {
+        if (runtime != null) {
+          await runtime.shutdown();
+        } else {
+          await staging.dispose();
+        }
       }
-      await logService.dispose();
-    }
+    });
+    _exitFn(code);
   }
 
   /// Explains why a requested workflow did not resolve: its own load-time

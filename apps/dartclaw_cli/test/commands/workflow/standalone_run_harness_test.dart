@@ -464,6 +464,7 @@ void main() {
       expect(frames[4]['itemId'], 'S02');
       expect(frames[4]['displayScope'], 'S02');
       expect(frames[6]['definitionName'], 'parity');
+      expect(frames.last['status'], 'awaitingApproval');
     });
 
     test('JSON progress retains unavailable step usage and measured-zero iteration usage', () async {
@@ -488,7 +489,7 @@ void main() {
         '[workflow] Approval request: approve the plan',
         '[workflow] Use `dartclaw workflow resume run-1 --standalone` to approve '
             'or `dartclaw workflow cancel run-1 --standalone` to reject.',
-        '[digest] Run run-1 – awaitingApproval',
+        '[digest] Run run-1 – awaiting approval',
         '  1. first: running',
         '  2. mapped: not started',
         '[digest] Next:',

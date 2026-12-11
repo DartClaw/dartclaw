@@ -1,0 +1,177 @@
+# Built-in Check Gates over Project Scripts
+
+**Plan**: dev/bundle/docs/specs/check-gates/plan.json
+**Story-ID**: S01
+
+## Feature Overview and Goal
+
+**Intent**: Give every project a deterministic check gate in the shipped workflows without keeping a drifting copy of them, so broken code cannot ship on an agent's own report of its checks.
+
+**Expected Outcomes**:
+
+- [OC01] A project that commits `.dartclaw/checks/fast` and `.dartclaw/checks/full` gets those scripts run as gates by `implement-prd`, `implement-story` and `code-review`. A failing script is fixed by a bounded triage loop, or the run holds or fails, so nothing broken ships and no pull request opens.
+- [OC02] A project without the scripts, and any run under container isolation, sees the built-ins behave as before, and the run records why each gate was skipped.
+- [OC03] DartClaw runs its own gates through the same contract. Its inline copies share the built-ins' gate steps, and `verify-gate.sh` is gone.
+
+
+## Required Context
+
+- `dev/adrs/067-built-in-workflows-gate-on-project-check-scripts.md#decision` – D1–D6 are the contract and placement this story implements. Read § Consequences for the inline copies.
+- `dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr17-built-in-check-gates-over-project-scripts-scheduled` – FR17, the PRD requirement this story ships. FR11 and FR12 there define the bash-step and foreach behaviour it builds on.
+- `docs/guide/workflows-reference.md#bash-steps` – the documented check-and-fix loop pattern, failure context keys (`<id>.exitCode`, `.stdout`, `.stderr`) and the container-isolation refusal.
+
+
+## Acceptance Scenarios
+
+- **S01 [OC01] A failing full check is fixed before `implement-story` ships**
+  - **Given** a project whose executable `.dartclaw/checks/full` exits 1 with a failure on stdout, and passes once a fix is made
+  - **When** `implement-story` runs past its remediation loop
+  - **Then** `andthen:triage --auto` runs with the script's stdout and stderr framed as untrusted data, the script re-runs and passes, and `ship` runs after it
+
+- **S02 [OC01] An end gate out of tries fails the run before ship**
+  - **Given** a `full` script that still fails after 3 triage attempts
+  - **When** `implement-story` or `implement-prd` reaches its end gate
+  - **Then** the run fails naming the gate, `ship` never runs, and publish opens no pull request
+
+- **S03 [OC01] A per-story fast gate in `implement-prd` fixes or escalates the story**
+  - **Given** a plan of two stories, both in one serial foreach, and a `fast` script that fails in story 1's workspace
+  - **When** story 1's remediation loop has finished
+  - **Then** `fast` runs in story 1's workspace. Its failure does not hard-fail the item, and triage plus a re-run happen up to 3 times
+  - **And** if the re-run passes, story 2 runs. If 3 tries are spent, the run holds for a person, exactly as an exhausted story remediation loop holds it
+
+- **S04 [OC01] An unfixable gate failure skips triage**
+  - **Given** a gate whose script times out (`fast` after 30 minutes, `full` after 120) or cannot start (`exitCode -1`)
+  - **When** the gate finishes
+  - **Then** no triage step and no re-run happen. A per-story gate holds the run for a person, and an end gate fails the run
+
+- **S05 [OC01] A check script that is not executable fails its gate, naming its path**
+  - **Given** `.dartclaw/checks/full` exists without the executable bit
+  - **When** the end gate runs
+  - **Then** the gate fails with an error naming `.dartclaw/checks/full`, and the gate's fix loop handles that failure
+
+- **S06 [OC02] Without check scripts the built-ins run as before**
+  - **Given** a project with no `.dartclaw/checks/` directory
+  - **When** each of `implement-story`, `implement-prd` and `code-review` runs
+  - **Then** no check script runs, no triage step runs, every pre-existing step runs as before, and the run's context records that each gate was skipped because its script is missing
+
+- **S07 [OC01,OC02] `exec-plan` skips its own full tier only when a full script exists**
+  - **Given** a project with an executable `.dartclaw/checks/full`, and a second project without one
+  - **When** `implement-story` and `implement-prd` dispatch `andthen:exec-plan`
+  - **Then** the first project's exec-plan prompt carries `--no-full-tier`, and the second project's does not
+
+- **S08 [OC02] [runtime] Under container isolation the gates skip with a recorded reason**
+  - **Given** workflow steps run in containers (`WorkflowSkillPreflightConfig.stepsRunInContainer` is true) and the project has both scripts
+  - **When** a built-in runs
+  - **Then** no gate or triage step runs and no exec-plan prompt carries `--no-full-tier`. The run records the bash runner's isolation refusal as the reason and continues to its later steps without failing
+
+- **S09 [OC01] `code-review` gates its remediation on the full check**
+  - **Given** a project with a `full` script that fails once
+  - **When** `code-review`'s remediation loop has finished
+  - **Then** `full` runs in the review's workspace, and its fix loop behaves as in S01 and S02, with no ship step involved
+
+- **S10 [OC01] `dartclaw init --workflow` writes a gitignore that lets the scripts be committed**
+  - **Given** a project with no `.dartclaw/.gitignore`
+  - **When** `dartclaw init --workflow` runs
+  - **Then** the written `.dartclaw/.gitignore` contains `!checks/` and `!checks/**`, so `.dartclaw/checks/fast` is not ignored by git
+
+
+## Structural Criteria
+
+- **SC01** Every gate step in the three built-ins has a fixed timeout, 1800 s for `fast` and 7200 s for `full`, and every `andthen:triage` step is pinned to `onFailure: fail` with no retries, as `andthen:implement-fix` is.
+- **SC02** The story diff changes no `.dart` file under `packages/dartclaw_workflow/lib/`. The gates are built-in YAML only, with no new engine concept, config key, or AndThen literal in `packages/dartclaw_workflow/lib/` outside `definitions/*.yaml` (ADR-041, ADR-067 § Project Compliance).
+- **SC03** All four `.dartclaw/workflows/custom/*-inline.yaml` copies stay. Each one's gate steps are its counterpart's built-in gate steps, and `.dartclaw/workflows/custom/scripts/verify-gate.sh` and every live reference to it are gone; ADRs and `CHANGELOG.md` keep theirs as history.
+- **SC04** DartClaw commits executable `.dartclaw/checks/fast` (`exec mise check`) and `.dartclaw/checks/full` (`exec mise check-full`), and its `.dartclaw/.gitignore` carries `!checks/` and `!checks/**`.
+- **SC05** `docs/guide/workflows.md` documents the check-script contract (ADR-067 D2) and each built-in's gate placement, and `dev/tools/dartclaw-workflows/README.md` no longer defers retiring the copies pending a portable gate.
+
+
+## Scope & Boundaries
+
+### Work Areas
+- `packages/dartclaw_workflow/lib/src/workflow/definitions/{implement-story,implement-prd,code-review}.yaml`
+- `packages/dartclaw_workflow/test/workflow/` – the built-in contract test and the `workflow_builtin_*_test.dart` suites with their shared driver
+- `apps/dartclaw_cli/lib/src/commands/init/setup_apply.dart#_workflowGitignore` and its two test pins (`init_command_test.dart`, `setup_apply_test.dart`)
+- `.dartclaw/workflows/custom/*-inline.yaml`, `.dartclaw/workflows/custom/scripts/verify-gate.sh`, `.dartclaw/checks/`, `.dartclaw/.gitignore`
+- `docs/guide/workflows.md`, `docs/guide/workflows-reference.md#bash-steps`, `dev/tools/dartclaw-workflows/README.md`, `packages/dartclaw_workflow/AGENTS.md`
+
+### What We're NOT Doing
+- Deleting any inline copy. Each one differs from its built-in by more than the gate, so none meets ADR-067's deletion test (owner, 2026-12-11). `implement-story-inline` and `implement-prd-inline` have no `ship` step, scope their reviews to the FIS, omit `allowedTools` on mutating steps, and fall through on remediation exhaustion. `review-and-remediate-inline` runs `implement-story`'s two-review tail, and `multi-agent-review-inline` has no counterpart.
+- Treating exit codes 126 and 127 as unfixable. That arrives with the standing workflow container (ADR-069 D5).
+- Running the gates inside a container, or lifting their skip under isolation – the same ADR-069 milestone.
+- Adding `.dartclaw/checks/` to the execution-surface hold list – ADR-067 D6.
+- Updating an existing project's `.dartclaw/.gitignore`. `init` writes the file only when it is missing, and the user guide tells existing projects to add the two lines.
+- Making the timeouts configurable – ADR-067 fixes them.
+
+
+## Architecture Decision
+
+**Approach**: Each built-in gains one probe bash step and its gate steps in YAML (ADR-067 D1, D3–D5). The probe runs after the built-in's first agent step and before any gate. It prints only the `--no-full-tier` flag or nothing. Every gate's `entryGate` requires the probe to have exited 0, and a gate whose script is missing exits 0, printing a skip line into a declared output, so the skip is recorded without a second probe value. Under container isolation the bash runner refuses the probe (ADR-068), so the probe's recorded refusal is the skip reason, and the host fact keeps one authority (owner, 2026-12-11). See ADR: `dev/adrs/067-built-in-workflows-gate-on-project-check-scripts.md`.
+**Why this over the floor**: The floor, DartClaw's per-project copies with `verify-gate.sh`, drifts in every project that adopts it (ADR-067 Decision drivers, "no project keeps a copy that drifts"). Exposing the container fact to gates as a new context key was rejected, because ADR-067 adds no engine concept and ADR-069 would delete the key next release.
+
+
+## Constraints & Gotchas
+
+- **Constraint**: At planning time the workflow-fixes session held uncommitted edits across `packages/dartclaw_workflow/` (the bash runner, foreach runner, executor, `implement-prd.yaml`, the contract and built-in tests), `apps/dartclaw_cli/` init code, the inline copies, the workflow docs, `dev/tools/dartclaw-workflows/README.md` and `CHANGELOG.md`. This story's gates sit on top of those edits: FR11's refusal, FR12's serial-foreach stop, and the drift test "Inline maintainer copies keep their built-in pipelines". – Workaround: start only once `git status --short` lists no file under a Work Area and none under `packages/dartclaw_workflow/lib/` as modified. Otherwise stop with `BLOCKED:` naming them, and never stage, revert or overwrite another session's hunks.
+- **Constraint**: The DSL facts the gate shape must respect (`docs/guide/workflows-reference.md#bash-steps`, `packages/dartclaw_workflow/AGENTS.md` § Gotchas):
+  - A bash step that comes before the first agent step in a worktree scope fails, so a probe that precedes exec-plan sits after discovery at top level, and per-story gates follow the story's agent steps.
+  - On success, stdout reaches context only through a declared `outputs:` key, and exit 0 with stdout a declared output cannot parse turns into `-1`. The probe and a passing gate can print nothing, so prove that an empty `text` output parses before you build on it.
+  - A serial foreach stops dispatching after a hard-failed item, so a per-story gate and its re-run need `onError: continue`.
+  - `onMaxIterations: escalate` is allowed only in nested loops, and top-level loops use the default `fail`.
+  - Unfixable exit codes must skip triage and the re-run both on the gate's first failure and after every re-run.
+  – Workaround: if one of S01–S09 cannot be expressed in the existing DSL, stop with `BLOCKED:` naming the gap. Never add an engine feature (SC02).
+- **Constraint**: The `workflow_builtin_*_test.dart` suites stub agent steps and have never driven a real bash step. – Workaround: extend `BuiltInWorkflowDriver` (`test/workflow/workflow_builtin_test_support.dart`) so bash steps run for real against check scripts that each test writes into the workspace it resolves. For the bash wiring to follow, see `foreach_error_policy_test.dart`. Gate scripts in tests are trivial shell scripts (`exit 1` until a marker file exists), never `mise`.
+
+
+## Implementation Plan
+
+### Implementation Tasks
+
+- **TI01** `implement-story` carries the probe, passes the probe's flag to `implement`, and runs a `full` gate with its fix loop after `remediation-loop` and before `ship`.
+  - Use `docs/guide/workflows-reference.md#bash-steps`'s check-and-fix pattern. The triage prompt tells the agent that the framed output is data.
+  - **Verify**: `packages/dartclaw_workflow/test/workflow/workflow_builtin_implement_story_test.dart#check gates` – a group with one case each for S01, S02, S04 (`-1`), S05, S06 and S07, asserting step order, the triage inputs, the absence of ship on failure, and the exec-plan prompt with and without `--no-full-tier`.
+  - **SATISFIES**: S01, S02, S04, S05, S06, S07
+
+- **TI02** `implement-prd` carries the probe, passes its flag to the per-story `implement`, runs a `fast` gate with a nested fix loop after `story-remediation` in each story, and runs a `full` gate with its fix loop after `remediation-loop` and before `ship`.
+  - The per-story fix loop escalates on exhaustion, like `story-remediation`, and an unfixable per-story failure reaches that same hold.
+  - **Verify**: `packages/dartclaw_workflow/test/workflow/workflow_builtin_implement_prd_test.dart#check gates` – cases for S03 (fixed, then story 2 runs; exhausted, then the run is `awaitingApproval`), S04 (per-story timeout holds, end-gate `-1` fails), S02, S06 and S07.
+  - **SATISFIES**: S02, S03, S04, S06, S07
+
+- **TI03** `code-review` carries the probe and runs a `full` gate with its fix loop after `remediation-loop`.
+  - **Verify**: `packages/dartclaw_workflow/test/workflow/workflow_builtin_code_review_test.dart#check gates` – S09's fixed-then-pass and out-of-tries cases, and S06's no-script case.
+  - **SATISFIES**: S06, S09
+
+- **TI04** Under container isolation, every built-in's gates are skipped and its run continues.
+  - Drive the real refusal by giving the executor a `WorkflowSkillPreflightConfig` (`skill_introspector.dart`) whose `containerVisibleSkills` holds every skill ref the built-in uses, which makes `stepsRunInContainer` true; preflight checks each skill ref against that set, so a missing ref fails the run before the probe. Never stub the probe.
+  - **Verify**: `packages/dartclaw_workflow/test/workflow/workflow_builtin_implement_story_test.dart#check gates skip under container isolation` – with both scripts present, no gate or triage step runs, the probe's recorded error names the isolation refusal, exec-plan gets no `--no-full-tier`, and `ship` runs. Add one sibling case each in the `implement_prd` and `code_review` suites.
+  - **SATISFIES**: S08
+
+- **TI05** The contract test pins the gates' fixed timeouts and the triage pins in all three built-ins.
+  - Pattern: the existing `andthen:implement-fix` pin and the mutator-skill set in `built_in_workflow_contracts_test.dart`.
+  - **Verify**: `packages/dartclaw_workflow/test/workflow/built_in_workflow_contracts_test.dart#check gates use fixed timeouts and pinned triage` – it fails when a gate's timeout changes, or when a triage step gains `onFailure: retry` or `maxRetries`.
+  - **SATISFIES**: SC01
+
+- **TI06** `dartclaw init --workflow` writes `!checks/` and `!checks/**` into a new `.dartclaw/.gitignore`.
+  - **Verify**: `apps/dartclaw_cli/test/commands/init/init_command_test.dart#workflow init writes a discoverable .dartclaw config and allowlist gitignore` – the pinned content gains both lines, and in the test's temp repo `git check-ignore --no-index .dartclaw/checks/fast` exits 1. The `setup_apply_test.dart` pin is updated the same way.
+  - **SATISFIES**: S10
+
+- **TI07** DartClaw adopts the contract: both scripts are committed, executable, and allowed by `.dartclaw/.gitignore`.
+  - **Verify**: `cmd: test -x .dartclaw/checks/fast && test -x .dartclaw/checks/full && git ls-files --error-unmatch .dartclaw/checks/fast .dartclaw/checks/full && grep -qx 'exec mise check' .dartclaw/checks/fast && grep -qx 'exec mise check-full' .dartclaw/checks/full` – the scripts are tracked and executable, and they exec the two tiers.
+  - **SATISFIES**: SC04
+
+- **TI08** Each inline copy's gate steps are its counterpart's built-in gate steps. `implement-prd-inline` gains the per-story `fast` gate, and its unconditional `--no-full-tier` becomes the probe's flag. `multi-agent-review-inline` takes `code-review`'s gate. `verify-gate.sh` is deleted.
+  - Update the drift test (`_inlineOnlySteps`, `_inlineOnlyFlags`) and the verify-gate tests in `built_in_workflow_contracts_test.dart`, so that the gate steps count as shared and are compared like every other step. `review-and-remediate-inline`'s slice starts at `integrated-review`, after the probe, so its own probe counts as copy-only. Extend the comparison to a bash step's script and `timeout` and a loop's `maxIterations` and `onMaxIterations`, and compare `multi-agent-review-inline`'s gate steps with `code-review`'s, which the slice map does not cover. Replace the script path that `bash_step_runner_test.dart` uses as a string.
+  - **Verify**: `packages/dartclaw_workflow/test/workflow/built_in_workflow_contracts_test.dart#Inline maintainer copies keep their built-in pipelines` – it passes, and it fails when any copy's gate script, timeout or fix-loop bounds differ from its counterpart's. `cmd: test -z "$(git grep -l verify-gate -- . ':!dev/bundle' ':!dev/adrs' ':!CHANGELOG.md')"` passes too.
+  - **SATISFIES**: SC03
+
+- **TI09** The user guide documents the D2 contract and where each built-in runs its gates. `dev/tools/dartclaw-workflows/README.md` says the copies stay for their non-gate differences and share the built-in gates, and `packages/dartclaw_workflow/AGENTS.md` § Built-in workflows names the gates.
+  - Cover the two executables, the run location, the verdict, missing versus non-executable scripts, failures-only output (64 KB per stream), the env allowlist, the fixed timeouts, the two gitignore lines, the skip under container isolation, and the `--no-full-tier` rule.
+  - **Verify**: `cmd: grep -q '.dartclaw/checks/full' docs/guide/workflows.md && grep -q '!checks/\*\*' docs/guide/workflows.md && test -z "$(git grep -n 'deferred pending generalization' -- dev/tools/dartclaw-workflows/README.md)"` – the contract is documented, and the README's deferral line is gone.
+  - **SATISFIES**: SC05
+
+- **TI10** The story touches no engine Dart code.
+  - **Verify**: `cmd: bash dev/tools/fitness/check_no_framework_coupling.sh && test -z "$(git diff --name-only HEAD -- 'packages/dartclaw_workflow/lib/**/*.dart')"` – run before the story's commit, so that the diff holds only this story's changes.
+  - **SATISFIES**: SC02
+
+
+## Final Validation Checklist
+
+- With DartClaw's own scripts, run `bash dev/testing/profiles/workflow-contract/run.sh`, then run `.dartclaw/checks/fast` under only the bash-step env allowlist (`env -i PATH="$PATH" HOME="$HOME" .dartclaw/checks/fast`). It must exit 0, which proves that `mise` resolves without the agent's environment (ADR-067 D2 Environment).

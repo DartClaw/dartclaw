@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "2",
+  "prd": "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md",
+  "overview": {
+    "summary": "Built-in check gates over project scripts (ADR-067, PRD FR17): implement-prd, implement-story and code-review run optional .dartclaw/checks/{fast,full} gates with a bounded triage fix loop, skip them without scripts or under container isolation, and DartClaw's inline copies share the gates in place of verify-gate.sh."
+  },
+  "stories": [
+    {
+      "id": "S01",
+      "name": "Built-in Check Gates",
+      "dependsOn": [],
+      "status": "pending",
+      "fis": "s01-built-in-check-gates.md",
+      "completedTaskIds": [],
+      "scope": "Probe, gate and fix-loop steps in the three built-ins; the two init gitignore lines; DartClaw's own check scripts; the inline copies' gates swapped to the built-in gates and verify-gate.sh deleted; user guide.",
+      "sourceRefs": [
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr17-built-in-check-gates-over-project-scripts-scheduled",
+        "dev/adrs/067-built-in-workflows-gate-on-project-check-scripts.md"
+      ]
+    }
+  ]
+}

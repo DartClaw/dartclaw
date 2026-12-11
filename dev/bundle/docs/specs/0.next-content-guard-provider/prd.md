@@ -2,12 +2,12 @@
 
 > **Source**: ../dartclaw-public/dev/adrs/065-content-classifier-is-a-provider-consumer.md
 > **Context**: [ROADMAP § Content Guard as a Provider Consumer](../../ROADMAP.md) · owner deployment feedback item 11 (2026-12-08)
-> **Related Assets**: public [ADR-065](../../../../dartclaw-public/dev/adrs/065-content-classifier-is-a-provider-consumer.md) (D0–D5, the design) · ADR-066, ADR-067, ADR-068 (Part B) · ADR-054 (one authority per concern) · ADR-053 (credential health) · ADR-037 (ACP gets no DartClaw credential) · ADR-057 (exhaustive alert mapping)
+> **Related Assets**: public [ADR-065](../../../../dartclaw-public/dev/adrs/065-content-classifier-is-a-provider-consumer.md) (D0–D5, the design) · ADR-066, ADR-067, ADR-068, ADR-070 (Part B) · ADR-054 (one authority per concern) · ADR-053 (credential health) · ADR-037 (ACP gets no DartClaw credential) · ADR-057 (exhaustive alert mapping)
 
 PRD written 2026-12-09 from ADR-065, a code survey of `feat/0.29` at `8338b897d`, and an owner interview the same day.
 Patch milestone after 0.29, numbered when work starts. The design lives in ADR-065; this document states what must be
 true when the milestone ships and cites the ADR decision behind each requirement rather than restating it.
-Part B (FR9–FR17, added 2026-12-11) records the workflow and runtime changes 0.29.1 also ships.
+Part B (FR9–FR18, added 2026-12-11) records the workflow and runtime changes 0.29.1 also ships.
 
 
 ## Executive Summary
@@ -39,9 +39,10 @@ Part B – workflow and runtime changes:
 - **FR15: Run Cleanup Leaves the Operator's Checkout Alone** _(Must / P0)_ – cleanup never targets an inline run's checkout or branch.
 - **FR16: Operator-Facing Errors, Logs and Audit** _(Must / P1)_ – one-line config errors, standalone log rendering and terminal level, blocked command in the guard audit, quieter expected notices.
 - **FR17: Built-in Check Gates over Project Scripts** _(Must / P0, scheduled)_ – optional `.dartclaw/checks/{fast,full}` gates (ADR-067).
+- **FR18: Connected Pause Stops In-Flight Agent Tasks** _(Must / P0, scheduled)_ – pause stops the run’s agent work before its checkout can be reused (ADR-070).
 
 ### Scope Highlights
-- **In scope**: provider-consumer classifier for Claude and Codex, locked-down spawn, startup refusals, deletion of the API transport and `classifier` key, failure event, alert, health row, Health page card, docs; Part B workflow and runtime changes (FR9–FR17).
+- **In scope**: provider-consumer classifier for Claude and Codex, locked-down spawn, startup refusals, deletion of the API transport and `classifier` key, failure event, alert, health row, Health page card, docs; Part B workflow and runtime changes (FR9–FR18).
 - **Out of scope**: per-turn provider routing, ACP classification, a canary classification, a configurable timeout, changes to credential health.
 - **MVP boundary**: all of FR1–FR8 together (ADR-065 D5: D0–D4 ship together); only the Codex half of FR1/FR2 may drop out, through FR7. Part B requirements are independent of FR1–FR8 and of each other.
 
@@ -90,7 +91,7 @@ A guarded deployment has one credential and one spawn environment per provider: 
 - Classification-failure event, critical `content_classifier_failure` alert through the existing throttle, content-guard row on `/health`, Health page card, Settings guard summary showing provider and model (D4).
 - Codex latency measurement and gate; `--safe-mode` behaviour check (ADR-065 Implementation Notes).
 - User guides, CHANGELOG, `PROMPT-SURFACES.md` rows, ADR-054 template row, glossary row for the content classifier.
-- Part B: workflow publish and pull request (ADR-066), built-in pipelines, bash steps (ADR-068), foreach failure, turn limits, execution surfaces, run cleanup, operator errors, logs and audit, check gates (ADR-067).
+- Part B: workflow publish and pull request (ADR-066), built-in pipelines, bash steps (ADR-068), foreach failure, turn limits, execution surfaces, run cleanup, operator errors, logs and audit, check gates (ADR-067), and connected operator pause (ADR-070).
 
 ### Out of Scope
 - Per-turn provider routing (ADR-065 Alternative 1).
@@ -99,10 +100,10 @@ A guarded deployment has one credential and one spawn environment per provider: 
 - A configurable classification timeout or a per-family timeout (owner, 2026-12-09: FR7 gates Codex instead).
 - Changes to credential health or the vendor-login exemption (D4).
 - Flipping `/health` top-level status on classifier failure (owner, 2026-12-09).
-- Part B: running bash steps or git inside a container (ADR-068 Alternative 1; the Standing Workflow Container milestone, ADR-069); letting a paused step finish (FR16 documents today's abort instead); a stall limit tied to step-level `turn_timeout`.
+- Part B: running bash steps or git inside a container (ADR-068 Alternative 1; the Standing Workflow Container milestone, ADR-069); finishing and recording an interrupted agent step (ADR-070); a stall limit tied to step-level `turn_timeout`.
 
 ### MVP Boundary
-FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-only classification with Codex refused at startup, and the owner decides the Codex fix separately. FR9–FR16 are implemented on `feat/0.29.1`; FR17 ships with 0.29.1 if it lands before release.
+FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-only classification with Codex refused at startup, and the owner decides the Codex fix separately. FR9–FR16 are implemented on `feat/0.29.1`; FR17 ships with 0.29.1 if it lands before release. FR18 is required for 0.29.1.
 
 
 ## Functional Requirements
@@ -255,7 +256,7 @@ FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-
 
 ### Part B – Workflow and Runtime Changes
 
-0.29.1 also ships the workflow and runtime changes below, from deployment feedback on 0.29.0 (owner, andthen-studio and SecondBrain runs) and the decisions in ADR-066, ADR-067 and ADR-068. They are independent of FR1–FR8 and of each other, carry no stories in `plan.json`, and each is proven by tests that fail without it; `CHANGELOG.md` § 0.29.1 has the user-facing detail. FR9–FR16 are implemented; FR17 is scheduled.
+0.29.1 also ships the workflow and runtime changes below, from deployment feedback on 0.29.0 (owner, andthen-studio and SecondBrain runs) and the decisions in ADR-066, ADR-067, ADR-068 and ADR-070. They are independent of FR1–FR8 and of each other. Each requires tests that fail without it. The classifier plan covers FR1–FR8. FR18 has a [separate plan](../connected-workflow-pause/plan.json). `CHANGELOG.md` § 0.29.1 has the user-facing detail. FR9–FR16 are implemented. FR17 and FR18 are scheduled.
 
 #### FR9: Publish Opens the Pull Request the Workflow Promised
 **Description**: Workflow publish, standalone or connected, opens the pull request `andthen:ship --no-push` hands off, under the project's `pr.strategy` (ADR-066, superseding the 0.16.4 push-only standalone choice).
@@ -338,7 +339,7 @@ FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-
 - [x] When the guard chain blocks a `shell` call, the audit entry shall carry `command`, redacted by the deployment redactor and then cut to 2048 characters, and the block shall log at WARNING; a guard that throws or times out shall still log SEVERE.
 - [x] When a Claude turn calls `Skill`, `ToolSearch` or `StructuredOutput`, the unmapped-name notice shall log at FINE; any other unmapped name shall still warn (ADR-016).
 - [x] When discovery reports an optional `story_specs` item field (`parallel`, `wave`, `phase`, `risk`, `status`, `spec_source`, `spec_confidence`) as null, schema validation shall not warn; a set value shall still be type- and enum-checked.
-- [x] `docs/guide/workflows.md` and `cli-reference.md` shall state that `workflow pause` aborts the step in flight, drops its result and that `resume` re-runs it.
+- [x] `docs/guide/workflows.md` and `cli-reference.md` shall state that standalone `workflow pause` aborts the step in flight, drops its result and that `resume` re-runs it.
 
 **Priority**: Must / P1
 
@@ -354,6 +355,21 @@ FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-
 - [ ] While workflow steps run in containers, the gates shall be skipped and the run shall continue, with the bash runner's FR11 refusal of the probe step recorded as the reason (the same `stepsRunInContainer` fact; no second evaluator).
 - [ ] When `dartclaw init --workflow` writes `.dartclaw/.gitignore`, it shall include `!checks/` and `!checks/**`.
 - [ ] DartClaw shall commit `.dartclaw/checks/fast` (`exec mise check`) and `.dartclaw/checks/full` (`exec mise check-full`); its four `.dartclaw/workflows/custom/*-inline.yaml` copies shall stay, because each differs from its built-in by more than the gate (owner, 2026-12-11), and shall run the built-ins' gate steps, with `verify-gate.sh` deleted.
+
+**Priority**: Must / P0
+
+#### FR18: Connected Pause Stops In-Flight Agent Tasks (scheduled)
+
+A successful connected `workflow pause` gives the operator a checkpoint and a checkout safe to inspect or edit (ADR-070).
+
+**Acceptance Criteria**:
+
+- [ ] When an operator pauses a connected run, the runtime shall hold it at its checkpoint and cancel its queued and running agent tasks, including parallel children, through the existing task lifecycle. Queued tasks shall be prevented from starting, and tasks belonging to other runs shall continue.
+- [ ] When reporting a connected pause as successful or dispatching replacement work on resume, the runtime shall first confirm that every interrupted execution has stopped. A `cancelled` task row alone is insufficient. Verify both inline and shared checkouts by keeping the old execution active after its task row becomes `cancelled` and issuing a concurrent resume.
+- [ ] If the operator requests resume while stop confirmation is outstanding, the runtime shall refuse that request immediately and tell the operator to retry after stop confirmation. Only a new resume request may restart work.
+- [ ] If the runtime cannot confirm a stop, then it shall keep the run `paused` at its checkpoint and report the affected task ID to the operator as a pause failure.
+- [ ] When task completion races with pause, pause shall win. The workflow shall discard results from interrupted tasks so they cannot settle a step or item, publish workflow outputs, or advance the checkpoint.
+- [ ] When the connected run resumes after an operator pause, the workflow shall re-run the interrupted work with fresh task IDs, preserve completed steps and settled items, and retain edits already written to the checkout.
 
 **Priority**: Must / P0
 
@@ -418,7 +434,6 @@ FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-
 
 - Does `codex exec --output-schema` accept a schema whose root is a bare string `enum`, or does it require an object root (for example `{"label": <enum>}`), and does `codex exec` write only the final message to stdout? The kernel story settles it by running codex-cli 0.174.0 and records the answer.
 - Does `claude --print --safe-mode` with a `CLAUDE_CODE_OAUTH_TOKEN` setup-token and no interactive login classify successfully? The kernel story settles it before FR2's Claude flag set is final.
-- FR16: in connected mode `workflow pause` cancels no task, so the server task keeps running and its result is dropped while the resumed step may start a new task in the same inline or shared checkout. Cancel on pause, or let it finish? (Owner decision; not in 0.29.1.)
 
 
 ## Decisions Log
@@ -438,6 +453,7 @@ FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-
 | A promised pull request that is missing fails publish (ADR-066 D3) | An unattended run's exit code is the signal its caller reads | Warn and exit 0 |
 | Under container isolation, bash steps in agent workspaces refuse (owner, 2026-12-10, ADR-068) | A host bash step would run agent-written code outside the boundary | Allow and document; run bash in a container now (ADR-069 later) |
 | Serial foreach stops dispatch on failure; `per-map-item` fan-out keeps running independent items (2026-12-10, from andthen-studio feedback) | Items sharing a checkout would build on a failed item's partial work; isolated worktrees do not. Consequence: `implement-prd` with `MAX_PARALLEL: 1` fails instead of holding for a dependent | Stop dispatch for every foreach |
+| Connected operator pause cancels in-flight agent tasks in 0.29.1 (owner, 2026-12-11, ADR-070, FR18) | The previous attempt must stop before another can write to the same checkout | Keep running and discard the result, refuse resume until natural completion, or finish and record the result |
 | Pause keeps aborting the step in flight; docs corrected (2026-12-10) | Abort-over-completion is the designed task-wait contract; letting it finish needs a new run status | A "pause requested" status |
 | Outstanding background tasks count as work in flight for the stall clock, bounded by `turn_timeout` (owner, 2026-12-11, TD-152) | Measured on Claude 2.1.345: the CLI sends no periodic status during the hold (a 70 s silent gap; `task_progress` comes once per tool start), a background subagent's model output does not stream, and a command it backgrounds reports nothing until it ends. The harness is the one authority on the outstanding set (ADR-054) and reports its count; Codex never holds a turn boundary, so it has no equivalent case. Cost: a hung background subagent holds the turn until `turn_timeout` | Periodic provider task-status progress (none exists); hold only while the boundary is held; a separate longer stall budget for background work |
 | Output ceiling bounds one unterminated line only (2026-12-10) | Completed lines are not retained, so total volume costs no memory | Raise the cumulative cap |

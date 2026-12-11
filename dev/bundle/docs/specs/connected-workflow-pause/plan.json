@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "2",
+  "prd": "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md",
+  "overview": {
+    "summary": "A successful connected operator pause leaves the checkout safe to edit. Resume requires confirmation that every interrupted execution has stopped."
+  },
+  "stories": [
+    {
+      "id": "S01",
+      "name": "Confirmed Stop on Connected Pause",
+      "dependsOn": [],
+      "status": "pending",
+      "fis": "s01-confirmed-stop-on-connected-pause.md",
+      "completedTaskIds": [],
+      "scope": "Cancel this run's queued and running agent tasks, including parallel children, through the task lifecycle. Gate pause success and explicit resume on confirmed execution stop, report unconfirmed task IDs and prove checkpoint, output and edit preservation in inline and shared checkouts.",
+      "sourceRefs": [
+        "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr18-connected-pause-stops-in-flight-agent-tasks-scheduled",
+        "dev/adrs/070-connected-workflow-pause-cancels-in-flight-tasks.md#decision",
+        "dev/adrs/070-connected-workflow-pause-cancels-in-flight-tasks.md#implementation-notes",
+        "dev/state/PRODUCT.md#deciding"
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # ADR-068: Under Container Isolation, Bash Steps Do Not Run in an Agent's Workspace on the Host
 
-**Status:** Accepted – 2026-12-10 (owner decision; implemented in 0.29.1)
+**Status:** Superseded by [ADR-069](069-standing-workflow-container-with-bash-and-git-inside.md) – 2026-12-11 (bash steps run in the standing workflow container; this refusal stays in the code until ADR-069 lands). Accepted 2026-12-10, implemented in 0.29.1.
 **Deciders:** DartClaw team (owner decision, 2026-12-10)
 
 **Related:** [ADR-064](064-container-isolation-opt-in.md) (container isolation is opt-in), [ADR-012](012-per-type-container-isolation.md) (container ownership and lifetime; owner direction to revisit it is in `../state/DECISIONS.md` § Pending), [ADR-067](067-built-in-workflows-gate-on-project-check-scripts.md) (built-in check gates, which skip under isolation), [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md) (one authority per concern).

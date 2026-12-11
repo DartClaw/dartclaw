@@ -1,6 +1,6 @@
 # ADR-067: Built-in Workflows Gate on Project Check Scripts
 
-**Status:** Accepted – 2026-12-10 (owner decision; implemented after 0.29.1)
+**Status:** Accepted – 2026-12-10 (owner decision; scheduled into 0.29.1 on 2026-12-11)
 **Deciders:** DartClaw team (owner decision, 2026-12-10)
 
 **Related:** [ADR-041](041-framework-agnostic-workflow-engine-generic-output-validation.md) (framework semantics live only in built-in YAML and skill payloads), [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md) (no prose scraping; one authority per concern), [ADR-063](063-workflow-git-candidate-approval.md) (execution-surface holds; not extended here), [ADR-068](068-no-host-bash-in-agent-workspaces-under-container-isolation.md) (bash steps under container isolation; the gates skip there). Settled line it builds on, in `../state/DECISIONS.md` § Still Current: "No AndThen-specific filenames in production code".
@@ -80,7 +80,7 @@ The only project-specific part of such a copy is two commands: a fast check per 
 - **Cost:** the fast tier runs twice per story, once inside exec-plan and once as the gate.
 - **Timeouts:** they are fixed, so a project whose full tier exceeds 120 minutes splits it or keeps a custom workflow.
 - **Weakened checks:** an agent can still weaken a check through the tests a script calls. Code review covers that, not a hold.
-- **Container isolation:** the gates are skipped there and exec-plan verifies inside its container ([ADR-068](068-no-host-bash-in-agent-workspaces-under-container-isolation.md)).
+- **Container isolation:** the gates are skipped there and exec-plan verifies inside its container ([ADR-068](068-no-host-bash-in-agent-workspaces-under-container-isolation.md)). Amended 2026-12-11 by [ADR-069](069-standing-workflow-container-with-bash-and-git-inside.md): the gates run in the standing workflow container, and exit codes 126 and 127 are unfixable like −1.
 - **Second opinion:** the oracle reviewer's four contract objections were all accepted and are folded into D2 and D4: the gitignore pattern, the output kept from the start, the narrow environment, and the timeout ceiling with no triage on `-1`.
 
 **Reversal**: one-way door for D2 – other projects commit scripts at this path, so moving or reshaping it needs a migration note and a release of overlap. Two-way for D1 and D3–D6, which are built-in YAML edits.

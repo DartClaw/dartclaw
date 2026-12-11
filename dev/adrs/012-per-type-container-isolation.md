@@ -1,6 +1,6 @@
 # ADR-012: Per-Type Container Isolation
 
-**Status:** Accepted (amended 2026-08-13 — profiles are templates; containers belong to one execution owner and never cross principals; amended 2026-08-27 by [ADR-055](055-container-by-default-posture.md) — an undeclared posture resolves to isolated wherever a container runtime is detected; amended 2026-11-20 by [ADR-064](064-container-isolation-opt-in.md) — isolation is opt-in: an undeclared posture is disabled, and only `container.enabled: true` isolates)
+**Status:** Accepted (amended 2026-08-13 — profiles are templates; containers belong to one execution owner and never cross principals; amended 2026-08-27 by [ADR-055](055-container-by-default-posture.md) — an undeclared posture resolves to isolated wherever a container runtime is detected; amended 2026-11-20 by [ADR-064](064-container-isolation-opt-in.md) — isolation is opt-in: an undeclared posture is disabled, and only `container.enabled: true` isolates; amended 2026-12-11 by [ADR-069](069-standing-workflow-container-with-bash-and-git-inside.md) — under isolation workflows use one standing workspace container per instance, shared across runs, instead of one per step)
 
 ## Context
 

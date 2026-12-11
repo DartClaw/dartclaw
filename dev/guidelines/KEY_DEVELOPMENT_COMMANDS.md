@@ -258,10 +258,10 @@ temporarily change the working directory.
 
 On a fresh checkout, run `mise run setup` to install both locked dependency sets.
 The runtime's controller tests execute the shipped JavaScript with Node.js (22.7+ or 20.19.x).
-The `andthen:exec-plan` tiers run from the workspace root. Both tiers regenerate the embedded assets and run
-`mise run lint` (format check, analyzer, architecture check) first. The fixed fast check then exercises the assembled
-HTTP handlers. A story also runs its own behavior proofs. The full tier runs developer-tool checks and each workspace
-member's default tests, including slow process tests and Dart fitness. The CI-equivalent gate above adds real
+The `andthen:exec-plan` tiers run from the workspace root. Both tiers run `mise run setup` to install the two locked
+dependency sets and regenerate embedded assets, then run `mise run lint` (format check, analyzer, architecture check).
+The fast tier exercises the assembled HTTP handlers. A story also runs its own behavior proofs. The full tier runs
+developer-tool checks and each workspace member's default tests, including slow process tests and Dart fitness. The CI-equivalent gate above adds real
 PostgreSQL and the remaining fitness checks. A live proof needs its own file, prerequisites and explicit selector.
 
 | Tier | Command |

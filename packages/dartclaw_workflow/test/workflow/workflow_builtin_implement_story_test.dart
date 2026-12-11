@@ -52,18 +52,36 @@ fi
 ''');
       final trace = await runChecks(
         respond: (queued) async {
+          if (queued.stepKey == 'integrated-review') {
+            return StubResponse(
+              outputs: reviewReportContext(
+                queued.stepKey,
+                stepArtifactsDir: stepArtifactsDirForTask(queued.task),
+                findingsCount: 1,
+              ),
+            );
+          }
           if (queued.stepKey == 'full-check-triage') {
             order.writeAsStringSync('triage\n', mode: FileMode.append);
             File(p.join(workspace().path, 'fixed')).createSync();
             return const StubResponse(outputs: {});
           }
-          if (queued.stepKey == 'ship') order.writeAsStringSync('ship\n', mode: FileMode.append);
-          return implementStoryCommonStub(queued);
+          if (const {'remediate', 're-review', 'ship'}.contains(queued.stepKey)) {
+            order.writeAsStringSync('${queued.stepKey}\n', mode: FileMode.append);
+          }
+          return implementStoryCommonStub(queued, includeRemediation: true);
         },
       );
 
       expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
-      expect(order.readAsLinesSync(), ['check', 'triage', 'check', 'ship'], reason: '${trace.context.toJson()}');
+      expect(order.readAsLinesSync(), [
+        'remediate',
+        're-review',
+        'check',
+        'triage',
+        'check',
+        'ship',
+      ], reason: '${trace.context.toJson()}');
       expect(trace.context['full-check.exitCode'], 1);
       expect(trace.context['full-check-recheck.exitCode'], 0);
       expect(trace.descriptionsByStep['implement']!.single, contains('--no-full-tier'));

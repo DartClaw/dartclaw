@@ -4,9 +4,8 @@ description: >-
   Claude Code on Fable 5, both at xhigh effort – each running a full
   andthen:review pass with no pinned mode (the skill selects modes from
   TARGET), aggregated into a single report. A bounded remediation loop fixes
-  what the reviews surface, closing with the deterministic CI-equivalent
-  verification gate. Runs inline on the live checkout – no integration branch,
-  no worktree, no merge-back.
+  what the reviews surface, closing with the full project check. Runs inline on the
+  live checkout, without an integration branch, worktree or merge-back.
 variables:
   TARGET:
     required: true

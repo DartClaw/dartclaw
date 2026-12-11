@@ -391,6 +391,8 @@ void main() {
             source.steps.singleWhere((step) => step.id == _checkProbe).toJson(),
             reason: '$file probe',
           );
+          final ids = inline.steps.map((step) => step.id).toList();
+          expect(ids.indexOf(_checkProbe), lessThan(ids.indexOf('full-check')), reason: '$file probe before check');
         }
 
         expect(copied.map((s) => s.id), kept.map((s) => s.id), reason: '$file step ids and order');
@@ -438,6 +440,9 @@ void main() {
     test('multi-agent-review-inline shares code-review’s check steps and loop', () {
       final inline = loadInlineWorkflow('multi-agent-review-inline.yaml');
       final source = loadBuiltInWorkflow('code-review.yaml');
+      final remediation = inline.nodes.whereType<LoopNode>().singleWhere((node) => node.loopId == 'remediation-loop');
+      final fullCheck = inline.nodes.whereType<ActionNode>().singleWhere((node) => node.stepId == 'full-check');
+      expect(inline.nodes.indexOf(remediation), lessThan(inline.nodes.indexOf(fullCheck)));
       expect(
         flattenedSteps(inline).where((step) => _isProjectCheck(step.id)).map((step) => step.toJson()),
         flattenedSteps(source).where((step) => _isProjectCheck(step.id)).map((step) => step.toJson()),
@@ -858,6 +863,13 @@ void main() {
       }
 
       expect(reviewCountKeys, isNotEmpty, reason: 'built-in review steps must declare gating finding counts');
+    });
+
+    test('code-review routes check repair to the existing remediation role', () {
+      final resolved = const WorkflowDefinitionResolver().resolve(loadBuiltInWorkflow('code-review.yaml'));
+      final steps = {for (final step in resolved.steps) step.id: step};
+      expect(steps['full-check-triage']!.provider, steps['remediate']!.provider);
+      expect(steps['full-check-triage']!.model, steps['remediate']!.model);
     });
 
     test('all remediation steps resolve to the executor role', () {

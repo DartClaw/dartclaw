@@ -149,6 +149,32 @@ exec sleep 20
       expect(published, isFalse);
     });
 
+    for (final (tier, expectedStatus) in [
+      ('fast', WorkflowRunStatus.awaitingApproval),
+      ('full', WorkflowRunStatus.failed),
+    ]) {
+      test('an unstartable $tier recheck stops further triage and reruns', () async {
+        final worktree = workspace();
+        driver.writeCheck(worktree, tier, 'exit 1');
+        var published = false;
+        final trace = await runChecks(
+          configureDefinition: (definition) => definition.copyWith(
+            steps: [
+              for (final step in definition.steps)
+                step.id == '$tier-check-recheck' ? step.copyWith(workdir: '../outside-workspace') : step,
+            ],
+          ),
+          onPublish: () => published = true,
+        );
+
+        expect(trace.finalRun?.status, expectedStatus, reason: trace.finalRun?.errorMessage);
+        expect(trace.finalRun?.errorMessage, contains('$tier-check'));
+        expect(trace.count('$tier-check-triage'), 1);
+        expect(trace.count('ship'), 0);
+        expect(published, isFalse);
+      });
+    }
+
     test('an exhausted end gate fails before ship and publish', () async {
       driver.writeCheck(workspace(), 'full', 'exit 1');
       var published = false;

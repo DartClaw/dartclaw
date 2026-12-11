@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -104,6 +105,11 @@ class CodexHarness extends BaseHarness
       'A queued acknowledgement or recommended option is not a user answer.';
 
   final Map<String, ({String threadId, String? instructions})> _threads = {};
+
+  /// The most recent stderr lines, reported only if the process exits unexpectedly: Codex writes routine noise there
+  /// (a skills-directory race between concurrent processes, a user hook's block), so a healthy process logs it at FINE.
+  final _stderrTail = ListQueue<String>();
+  static const _stderrTailLines = 20;
   String? _activeSessionId;
   String? _activeAgentId;
   int _nextRequestId = 0;
@@ -798,9 +804,8 @@ class CodexHarness extends BaseHarness
         emitEvent(ToolUseEvent(toolName: name, toolId: id, input: input));
 
       case proto.ToolResultMessage(:final toolId, :final output, :final isError):
-        if (isError) {
-          _log.warning('Tool error (id=$toolId)');
-        }
+        // A failed tool call (a test run before its fix, say) is routine agent work, not an operator concern.
+        if (isError) _log.fine('Tool error (id=$toolId)');
         emitEvent(ToolResultEvent(toolId: toolId, output: output, isError: isError));
 
       case proto.ProgressMessage(:final text, :final kind):
@@ -1003,7 +1008,9 @@ class CodexHarness extends BaseHarness
 
   @override
   void handleProcessStderrLine(String line) {
-    _log.warning('stderr: $line');
+    _log.fine('stderr: $line');
+    _stderrTail.addLast(line);
+    if (_stderrTail.length > _stderrTailLines) _stderrTail.removeFirst();
   }
 
   @override
@@ -1011,6 +1018,12 @@ class CodexHarness extends BaseHarness
     if (currentState == WorkerState.stopped || isStopping) {
       return;
     }
+    _log.warning(
+      _stderrTail.isEmpty
+          ? 'Codex process exited unexpectedly with code $exitCode'
+          : 'Codex process exited unexpectedly with code $exitCode; last stderr lines:\n${_stderrTail.join('\n')}',
+    );
+    _stderrTail.clear();
     _threads.clear();
     currentState = WorkerState.crashed;
     crashCount++;

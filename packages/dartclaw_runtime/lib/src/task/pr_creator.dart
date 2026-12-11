@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' show Task;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowPullRequest;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowPullRequest, WorkflowPullRequestHandoff;
 import 'package:logging/logging.dart';
 
 import '../project/project_auth_support.dart';
@@ -177,47 +177,19 @@ class PrCreator {
         }
       }
 
-      final warnings = <String>[];
-      if (pullRequest?.handoff case final handoff?) {
-        if (handoff.base != project.defaultBranch) {
-          warnings.add(
-            'pull-request.json names base "${handoff.base}"; the pull request targets "${project.defaultBranch}", '
-            'the project\'s default branch',
-          );
-        }
-        if (handoff.head != branch) {
-          warnings.add(
-            'pull-request.json names head "${handoff.head}"; the pull request is from "$branch", the branch publish '
-            'pushed',
-          );
-        }
-        final pullUri = _apiBaseUri.resolve('/repos/${repo.owner}/${repo.name}/pulls/$issueNumber');
-        warnings.addAll(
-          await uploadPullRequestAttachments(
-            handoff: handoff,
-            body: body,
-            repo: repo,
-            number: issueNumber,
-            token: token,
-            gitHubCli: _gitHubCli,
-            readBody: () async {
-              final response = await _request('GET', pullUri, headers: headers);
-              if (response.statusCode != 200) throw StateError('GitHub returned HTTP ${response.statusCode}');
-              return switch (jsonDecode(response.body)) {
-                {'body': final String current} => current,
-                {'body': null} => '',
-                _ => throw const FormatException('GitHub returned a pull request without a body field'),
-              };
-            },
-            updateBody: (cleaned) async {
-              final response = await _request('PATCH', pullUri, headers: headers, body: jsonEncode({'body': cleaned}));
-              if (response.statusCode != 200) {
-                throw StateError(_extractGitHubMessage(response.body) ?? 'GitHub returned HTTP ${response.statusCode}');
-              }
-            },
-          ),
-        );
-      }
+      final warnings = switch (pullRequest?.handoff) {
+        final handoff? => await _completeHandoff(
+          handoff,
+          project: project,
+          branch: branch,
+          body: body,
+          repo: repo,
+          number: issueNumber,
+          token: token,
+          headers: headers,
+        ),
+        null => const <String>[],
+      };
 
       _log.info('PR created for branch $branch: $url');
       for (final warning in warnings) {
@@ -228,6 +200,55 @@ class PrCreator {
       _log.warning('GitHub PR creation threw: $e');
       return PrCreationFailed(error: 'Failed to call GitHub API', details: e.toString());
     }
+  }
+
+  // Kept out of [create]: inlined there, the Dart 3.14.0 AOT register allocator crashes compiling it
+  // (linearscan.cc "unreachable code" in ResolveControlFlow). Inline it again only once a release build passes.
+  Future<List<String>> _completeHandoff(
+    WorkflowPullRequestHandoff handoff, {
+    required Project project,
+    required String branch,
+    required String body,
+    required GitHubRepositoryRef repo,
+    required int number,
+    required String token,
+    required Map<String, String> headers,
+  }) async {
+    final warnings = <String>[
+      if (handoff.base != project.defaultBranch)
+        'pull-request.json names base "${handoff.base}"; the pull request targets "${project.defaultBranch}", '
+            'the project\'s default branch',
+      if (handoff.head != branch)
+        'pull-request.json names head "${handoff.head}"; the pull request is from "$branch", the branch publish '
+            'pushed',
+    ];
+    final pullUri = _apiBaseUri.resolve('/repos/${repo.owner}/${repo.name}/pulls/$number');
+    warnings.addAll(
+      await uploadPullRequestAttachments(
+        handoff: handoff,
+        body: body,
+        repo: repo,
+        number: number,
+        token: token,
+        gitHubCli: _gitHubCli,
+        readBody: () async {
+          final response = await _request('GET', pullUri, headers: headers);
+          if (response.statusCode != 200) throw StateError('GitHub returned HTTP ${response.statusCode}');
+          return switch (jsonDecode(response.body)) {
+            {'body': final String current} => current,
+            {'body': null} => '',
+            _ => throw const FormatException('GitHub returned a pull request without a body field'),
+          };
+        },
+        updateBody: (cleaned) async {
+          final response = await _request('PATCH', pullUri, headers: headers, body: jsonEncode({'body': cleaned}));
+          if (response.statusCode != 200) {
+            throw StateError(_extractGitHubMessage(response.body) ?? 'GitHub returned HTTP ${response.statusCode}');
+          }
+        },
+      ),
+    );
+    return warnings;
   }
 
   /// Reads the pull request at [url] from GitHub with [project]'s token.

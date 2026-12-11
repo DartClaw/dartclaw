@@ -96,7 +96,7 @@ Future<void> _runWorkflowGitCleanupPlan(
   Set<String> remoteBranchesToDelete = const {},
   String? restoreRef,
 }) async {
-  final cleanupLog = Logger('DartclawRuntime');
+  final cleanupLog = _cleanupLog;
   for (final branch in remoteBranchesToDelete) {
     final result = await _runCleanupGit(
       ['push', 'origin', '--delete', branch],
@@ -120,7 +120,12 @@ Future<void> _runWorkflowGitCleanupPlan(
       cleanupLog.warning('Workflow worktree cleanup for "$worktreePath" failed: ${workflowGitFailureDetail(result)}');
     }
   }
-  final localBranches = cleanupPlan.branches.where((branch) => !branch.startsWith('origin/')).toSet();
+  // The plan names both integration branches whether or not the run created them, and the teardown sweep revisits
+  // runs an earlier cleanup already finished, so only a branch that exists is deleted.
+  final localBranches = <String>{
+    for (final branch in cleanupPlan.branches)
+      if (!branch.startsWith('origin/') && await _localBranchExists(projectDir, branch)) branch,
+  };
   if (localBranches.isNotEmpty) {
     final restoreError = await restoreCheckoutBeforeWorkflowBranchDeletion(
       projectDir: projectDir,
@@ -145,6 +150,22 @@ Future<void> _runWorkflowGitCleanupPlan(
   }
 }
 
+final _cleanupLog = Logger('DartclawRuntime');
+
+Future<bool> _localBranchExists(String projectDir, String branch) async {
+  try {
+    final result = await runWorkflowGitCommand([
+      'show-ref',
+      '--verify',
+      '--quiet',
+      'refs/heads/$branch',
+    ], workingDirectory: projectDir);
+    return result.exitCode == 0;
+  } on ProcessException {
+    return false;
+  }
+}
+
 Future<ProcessResult?> _runCleanupGit(
   List<String> args, {
   required String workingDirectory,
@@ -165,7 +186,8 @@ Future<ProcessResult?> _runCleanupGit(
 /// the process, so a run that reached a terminal status must leave no workflow
 /// worktree or branch behind, and the checkout must be restored before a branch
 /// it is standing on is deleted. A run that is *not* terminal is left alone —
-/// its worktrees and branches are what `workflow resume` picks back up.
+/// its worktrees and branches are what `workflow resume` picks back up, and
+/// neither is a run whose workflow sets `gitStrategy.cleanup.enabled: false`.
 Future<void> cleanupTrackedWorkflowGit({
   required TaskService taskService,
   required WorkflowService workflowService,
@@ -178,7 +200,7 @@ Future<void> cleanupTrackedWorkflowGit({
   final runIds = workflowTasks.map((task) => task.workflowRunId).whereType<String>().toSet();
   for (final runId in runIds) {
     final run = await workflowService.get(runId);
-    if (run != null && !run.status.terminal) continue;
+    if (run != null && (!run.status.terminal || !workflowCleanupEnabledForRun(run, _cleanupLog))) continue;
     final restoreRef = run?.variablesJson['BRANCH']?.trim();
     final runTasks = workflowTasks.where((task) => task.workflowRunId == runId).toList();
     final localTasks = runTasks.where((task) => _isLocalProjectId(task.projectId)).toList();

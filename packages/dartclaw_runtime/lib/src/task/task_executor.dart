@@ -591,7 +591,11 @@ class TaskExecutor {
           }
           task = (await _tasks.updateFields(
             task.id,
-            worktreeJson: {'path': project.localPath, 'branch': inlineBaseRef},
+            worktreeJson: WorktreeInfo(
+              path: project.localPath,
+              branch: inlineBaseRef,
+              createdAt: DateTime.now(),
+            ).toJson(),
           )).copyWith(workflowStepExecution: task.workflowStepExecution);
         }
       }

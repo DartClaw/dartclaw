@@ -42,6 +42,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowRunRepository,
         workflowBlockedOutcomeSummary,
         workflowApprovedCandidate,
+        workflowCleanupEnabledForRun,
         WorkflowServiceOptions,
         WorkflowStartResolution,
         WorkflowTurnAdapter,

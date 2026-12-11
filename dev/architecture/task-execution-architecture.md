@@ -207,7 +207,7 @@ Tasks with `needsWorktree: true` get a git worktree, a structured diff for revie
 
 ### 5.2 TaskFileGuard
 
-`task/task_file_guard.dart` is a registry of `taskId → canonical worktree path` with an `isAllowed(taskId, path)` containment check. `TaskExecutor` registers on worktree creation and `cleanupWorktree` deregisters. Nothing in `lib/` calls `isAllowed` today, so it records worktree ownership but does not enforce a boundary; containment comes from the container mounts and the guard chain ([Security Architecture](security-architecture.md)). Wiring it in or deleting it is TD-148.
+`task/task_file_guard.dart` is a registry of `taskId → canonical worktree path` with an `isAllowed(taskId, path)` containment check. `TaskExecutor` registers on worktree creation and `cleanupWorktree` deregisters. Nothing in `lib/` calls `isAllowed` today, so it records worktree ownership but does not enforce a boundary; containment comes from the container mounts and the guard chain ([Security Architecture](security-architecture.md)). [ADR-017 §4](../adrs/017-multi-project-architecture.md#4-project-visibility-and-task-file-access-amended-2026-12-11) accepts removal and carries the implementation plan.
 
 ### 5.3 DiffGenerator and ArtifactCollector
 

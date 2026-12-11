@@ -9,20 +9,6 @@
 ## High
 <!-- Severity: blocks correctness, security, or critical workflow. Address with priority. -->
 
-### TD-148 – `TaskFileGuard` registers task worktrees but enforces nothing
-
-**Impact**: security – a task's file access is not confined to its worktree by DartClaw
-**Found**: 2026-10-20, architecture-doc verification (security-architecture.md, task-execution-architecture.md)
-**Affects**: `packages/dartclaw_runtime/lib/src/task/task_file_guard.dart`, `task_executor.dart` (register), `worktree_cleanup.dart` (deregister), ADR-017
-
-**Context**: `TaskExecutor` registers each declared worktree and cleanup deregisters it, but `TaskFileGuard.isAllowed` has no production caller, so the registry is bookkeeping only. ADR-017 still says "`TaskFileGuard` enforces per-task scoping at the application layer". Containment today comes from the execution directory being the worktree, provider writable roots, container mounts, `FileGuard` for sensitive paths and `TaskToolFilterGuard`; legacy owner profiles still mount `/projects:ro`, so a task can read every project clone.
-
-**Needs decision**: wire `isAllowed` into the guard chain as a task-scoped file guard (which reads count as escapes, how `/projects:ro` and shared workflow worktrees are treated), or delete the registry and amend ADR-017 to name the boundaries that actually hold.
-
-**Trigger**: any work on task isolation, multi-project mounts or ADR-017.
-
-Last reviewed: 2026-10-20
-
 ### TD-151 – Agents can write the worktree root and the workspace repository's gitdir
 
 **Impact**: security – a racing container process can redirect host Git in a task worktree; workspace git sync is off under containers

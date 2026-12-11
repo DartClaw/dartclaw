@@ -83,6 +83,7 @@ class WorkflowService {
   final WorkflowRunRepository _repository;
   final WorkflowTaskService _taskService;
   final Future<void> Function(Task task)? _stopWorkflowTask;
+  final bool Function(String taskId)? _isWorkflowTaskStopConfirmed;
   final _pausingRuns = <String>{};
   final MessageService _messageService;
   final WorkflowTurnAdapter? _turnAdapter;
@@ -194,6 +195,7 @@ class WorkflowService {
        _repository = repository,
        _taskService = taskService,
        _stopWorkflowTask = options.stopWorkflowTask,
+       _isWorkflowTaskStopConfirmed = options.isWorkflowTaskStopConfirmed,
        _messageService = messageService,
        _turnAdapter = turnAdapter,
        _gitContext = gitContext,
@@ -345,18 +347,19 @@ class WorkflowService {
       await _withRunLock(runId, () => _hold(runId, confirmStop: true));
 
       final stoppingTaskIds = <String>{};
+      final unconfirmedTaskIds = <String>{};
       Future<void> stopKnownTasks() async {
-        final tasks = await _taskService.listByWorkflowRunIds([runId]);
+        final tasks = (await _taskService.listByWorkflowRunIds([runId])).toList()
+          ..sort((first, second) => first.createdAt.compareTo(second.createdAt));
         await Future.wait(
           tasks.where((task) => stoppingTaskIds.add(task.id)).map((task) async {
             try {
               await stopTask(task);
             } catch (error, stackTrace) {
               _log.warning('Could not confirm stop for workflow task ${task.id}', error, stackTrace);
-              throw StateError('Workflow run remains paused. Could not confirm stop for task ${task.id}.');
+              unconfirmedTaskIds.add(task.id);
             }
           }),
-          eagerError: true,
         );
       }
 
@@ -364,24 +367,26 @@ class WorkflowService {
       // Its drain closes the race with a dispatch still inserting a task.
       final stopping = stopKnownTasks();
       final executors = _activeExecutors[runId];
-      if (executors == null) {
-        await stopping;
-      } else {
-        await Future.wait([stopping, Future.wait(executors).then((_) => stopKnownTasks())], eagerError: true);
-      }
+      await Future.wait([
+        stopping,
+        if (executors != null) Future.wait(executors).then((_) => stopKnownTasks()),
+      ], eagerError: true);
       // A stopping task can finish binding its worktree after the hold.
       final paused = await _requireRun(runId);
       if (paused.status != WorkflowRunStatus.paused || !paused.executionStopPending) {
         throw StateError('Workflow status changed before pause stop was recorded: $runId');
       }
-      final confirmed = paused.copyWith(
-        contextJson: {...paused.contextJson}..remove(WorkflowRun.stopPendingKey),
-        updatedAt: DateTime.now(),
-      );
-      if (!await _repository.update(confirmed, expectedStatus: paused.status, expectedUpdatedAt: paused.updatedAt)) {
+      final pendingIds = unconfirmedTaskIds.toList()..sort();
+      final contextJson = {...paused.contextJson}..remove(WorkflowRun.stopPendingKey);
+      if (pendingIds.isNotEmpty) contextJson[WorkflowRun.stopPendingKey] = pendingIds;
+      final settled = paused.copyWith(contextJson: contextJson, updatedAt: DateTime.now());
+      if (!await _repository.update(settled, expectedStatus: paused.status, expectedUpdatedAt: paused.updatedAt)) {
         throw StateError('Workflow status changed before pause stop was recorded: $runId');
       }
-      return confirmed;
+      if (pendingIds.isNotEmpty) {
+        throw StateError('Workflow run remains paused. Could not confirm stop for tasks ${pendingIds.join(', ')}.');
+      }
+      return settled;
     } finally {
       _pausingRuns.remove(runId);
     }
@@ -453,7 +458,12 @@ class WorkflowService {
   }
 
   void _requirePauseConfirmed(String runId, {WorkflowRun? run, bool approvalResolution = false}) {
-    if (!_pausingRuns.contains(runId) && run?.executionStopPending != true) return;
+    if (!_pausingRuns.contains(runId)) {
+      if (run == null || !run.executionStopPending) return;
+      final isConfirmed = _isWorkflowTaskStopConfirmed;
+      final pendingIds = run.unconfirmedStopTaskIds;
+      if (isConfirmed != null && pendingIds.isNotEmpty && pendingIds.every(isConfirmed)) return;
+    }
     const message = 'Workflow is waiting for execution stop confirmation. Retry resume after the stop is confirmed.';
     if (approvalResolution) throw const WorkflowApprovalRefused(WorkflowApprovalRefusal.stopUnconfirmed, message);
     throw StateError(message);
@@ -521,6 +531,7 @@ class WorkflowService {
         run.contextJson,
         context,
         removeFlatKeys: {
+          WorkflowRun.stopPendingKey,
           if (clearFailedStep) '$failingStepId.status',
           if (clearFailedStep) '$failingStepId.error',
           if (clearFailedStep) 'step.$failingStepId.outcome',

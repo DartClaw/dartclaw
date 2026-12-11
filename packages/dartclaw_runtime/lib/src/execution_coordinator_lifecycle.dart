@@ -76,6 +76,7 @@ extension _ExecutionCoordinatorLifecycle on ExecutionCoordinator {
     ExecutionLane lane, {
     required bool quarantined,
   }) {
+    request.onWorkerTeardown?.call(runner, quarantined);
     _emit(quarantined ? ExecutionEventKind.quarantined : ExecutionEventKind.disposed, request, lane, runner: runner);
     runner.setOutcomeObserver(null);
     _runnerIds.remove(runner);

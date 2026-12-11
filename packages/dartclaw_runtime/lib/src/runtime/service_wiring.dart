@@ -805,6 +805,7 @@ class _RuntimeAssembly {
       turns: ctx._serverTurns,
       executions: harness.executions,
       policyResolver: harness.policyResolver,
+      taskContainerStopProof: security.taskContainerStopProof,
     );
     final workflowRoleDefaults = workflowRoleDefaultsFromConfig(config);
     final workflowService = await _wireWorkflowService(ctx, storage, task, project, workflowRoleDefaults);
@@ -1293,6 +1294,7 @@ class _RuntimeAssembly {
       ),
       options: WorkflowServiceOptions(
         stopWorkflowTask: headless ? null : task.taskExecutor.stopWorkflowTask,
+        isWorkflowTaskStopConfirmed: headless ? null : task.taskExecutor.isWorkflowTaskStopConfirmed,
         bashStepEnvAllowlist: config.security.bashStep.envAllowlist,
         bashStepExtraStripPatterns: config.security.bashStep.extraStripPatterns,
         roleDefaults: workflowRoleDefaults,

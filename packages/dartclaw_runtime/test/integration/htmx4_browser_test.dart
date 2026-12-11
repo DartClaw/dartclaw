@@ -9,6 +9,7 @@ import 'dart:isolate';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/api/api_helpers.dart' show errorResponse;
 import 'package:dartclaw_runtime/src/server.dart'
     show ServerCoreDeps, ServerObservabilityDeps, ServerTaskDeps, ServerTurnDeps, ServerWebDeps;
 import 'package:dartclaw_runtime/src/server_composition.dart';
@@ -410,8 +411,16 @@ agent:
     );
     var rejectStreamRequests = false;
     var rejectNextHistoryRestore = false;
+    final pauseRequested = Completer<void>();
+    final replyToPause = Completer<void>();
+    const pauseFailure = 'Workflow run remains paused. Could not confirm stop for task browser-task.';
     final httpServer = await shelf_io.serve(
       (Request request) async {
+        if (request.method == 'POST' && request.url.path == 'api/workflows/runs/browser-run/pause') {
+          pauseRequested.complete();
+          await replyToPause.future;
+          return errorResponse(409, 'INVALID_TRANSITION', pauseFailure);
+        }
         if (rejectStreamRequests && request.url.path.contains('/stream')) {
           return Response(503, body: 'Injected stream refusal');
         }
@@ -1222,6 +1231,42 @@ agent:
       await page.evaluate('document.fonts.ready');
       await Future<void>.delayed(const Duration(milliseconds: 350));
       await page.screenshot(File(p.join(artifactDir.path, 'htmx4-workflow-run-desktop.png')));
+
+      await page.waitFor('''(() => {
+        const detail = document.querySelector('.workflow-detail-page');
+        const controller = window.dartclaw.stimulus.getControllerForElementAndIdentifier(detail, 'dc-workflows');
+        return controller?.workflowEventSource?.readyState === EventSource.OPEN;
+      })()''');
+      try {
+        await page.evaluate('''(() => {
+          window.__pauseButton = document.querySelector('[hx-post="/api/workflows/runs/browser-run/pause"]');
+          window.__pauseButton.click();
+        })()''');
+        await pauseRequested.future.timeout(const Duration(seconds: 10));
+        workflows.getResult = workflows.getResult!.copyWith(status: WorkflowRunStatus.paused);
+        eventBus.fire(
+          WorkflowRunStatusChangedEvent(
+            runId: 'browser-run',
+            definitionName: definition.name,
+            oldStatus: WorkflowRunStatus.running,
+            newStatus: WorkflowRunStatus.paused,
+            timestamp: DateTime.utc(2026, 1, 1),
+          ),
+        );
+        await page.waitFor(
+          "!window.__pauseButton.isConnected && document.querySelector('.workflow-detail-page')?.dataset.runStatus === 'paused'",
+          reason: 'Workflow refresh did not replace the pause button before the response',
+        );
+      } finally {
+        replyToPause.complete();
+      }
+      const errorToasts = "Array.from(document.querySelectorAll('#toast-container .toast-error'))";
+      final pauseToasts =
+          '$errorToasts.filter(toast => toast.textContent.includes(${jsonEncode(pauseFailure)})).length';
+      await page.waitFor('$pauseToasts > 0', reason: 'The delayed pause failure did not display its task ID');
+      expect(await page.evaluate(pauseToasts), 1);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      await page.screenshot(File(p.join(artifactDir.path, 'htmx4-workflow-pause-error-desktop.png')));
 
       await page.evaluate("document.querySelector('.sidebar-nav-item[href=\"/settings\"]').click()");
       await page.waitFor("location.pathname === '/settings' && document.querySelector('#main-content')");

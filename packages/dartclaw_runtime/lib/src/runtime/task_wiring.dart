@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
@@ -126,6 +128,7 @@ class TaskWiring {
   // Only the worktree is mounted into a task container; links to the host skill cache would dangle.
   late final WorkspaceSkillLinker _workspaceSkillLinker = WorkspaceSkillLinker(symlinksEnabled: false);
   late TaskExecutor _taskExecutor;
+  late StreamSubscription<WorkflowRunStatusChangedEvent> _workflowStopEvidenceSubscription;
   late ChannelReviewHandler _reviewHandler;
   bool _postServerWired = false;
   late TaskCancellationSubscriber _taskCancellationSubscriber;
@@ -196,6 +199,7 @@ class TaskWiring {
     required TurnManager turns,
     required ExecutionCoordinator executions,
     required ExecutionPolicyResolver policyResolver,
+    required bool Function()? Function(String taskId) taskContainerStopProof,
   }) async {
     _diffGenerator = DiffGenerator(projectDir: _localRepositoryDir);
     _artifactCollector = ArtifactCollector(
@@ -237,6 +241,7 @@ class TaskWiring {
         kvService: _storage.kvService,
         eventBus: _eventBus,
         policyResolver: policyResolver,
+        taskContainerStopProof: taskContainerStopProof,
       ),
       runners: TaskExecutorRunners(turns: turns),
       limits: TaskExecutorLimits(
@@ -257,6 +262,9 @@ class TaskWiring {
       localRepositoryDir: _localRepositoryDir,
       dataDir: _dataDir,
       workflowOnly: _workflowOnly,
+    );
+    _workflowStopEvidenceSubscription = _eventBus.on<WorkflowRunStatusChangedEvent>().listen(
+      _taskExecutor.onWorkflowRunStatusChanged,
     );
     _postServerWired = true;
     _log.fine('TaskExecutor wired');
@@ -311,6 +319,7 @@ class TaskWiring {
       await _taskCancellationSubscriber.dispose();
       await _containerTaskFailureSubscriber.dispose();
       await _compactionTaskEventSubscriber.dispose();
+      await _workflowStopEvidenceSubscription.cancel();
     }
     _remotePushService.dispose();
   }

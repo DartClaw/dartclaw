@@ -14,7 +14,6 @@ import 'path_safety_policy.dart' show validateArgumentSafePath;
 import 'schema_presets.dart' show outputResolverFor;
 import 'schema_validator.dart';
 import 'workflow_output_contract.dart';
-import 'workflow_run_paths.dart' show workflowStepArtifactsDir;
 import 'workflow_task_config.dart';
 
 typedef StructuredOutputFallbackRecorder = void Function(
@@ -129,7 +128,7 @@ class ContextExtractor {
           // its own session payload, so the bare alias cannot cross-contaminate
           // a sibling step.
           final claimKey = _fileSystemClaimKey(outputKey, step, claimPayload);
-          final resolvedFsOutput = await _resolveFileSystemOutput(
+          final resolvedFsOutput = _resolveFileSystemOutput(
             resolver,
             outputKey: outputKey,
             step: step,
@@ -207,7 +206,7 @@ class ContextExtractor {
     return outputs;
   }
 
-  Future<Object?> _resolveFileSystemOutput(
+  Object? _resolveFileSystemOutput(
     FileSystemOutput resolver, {
     required String outputKey,
     required WorkflowStep step,
@@ -215,10 +214,10 @@ class ContextExtractor {
     required Object? claimedValue,
     required bool hasClaim,
     required Map<String, dynamic> claimPayload,
-  }) async {
+  }) {
     final claimedPaths = _claimedPaths(claimedValue);
     final claimsExplicitlyEmpty = hasClaim && _isExplicitlyEmptyPathClaim(claimedValue);
-    final stepArtifactsDir = await _stepArtifactsDirFor(step, task);
+    final stepArtifactsDir = WorkflowTaskConfig.readStepArtifactsDir(task) ?? '';
     return fs.resolveFileSystemOutput(
       resolver,
       outputKey: outputKey,
@@ -230,30 +229,6 @@ class ContextExtractor {
       claimPayload: claimPayload,
       claimsExplicitlyEmpty: claimsExplicitlyEmpty,
     );
-  }
-
-  /// The host-owned artifacts dir for this step occurrence, empty when the task
-  /// carries no workflow run.
-  Future<String> _stepArtifactsDirFor(WorkflowStep step, Task task) async {
-    final runId = task.workflowRunId?.trim();
-    if (runId == null || runId.isEmpty) return '';
-    return workflowStepArtifactsDir(
-      dataDir: _dataDir,
-      runId: runId,
-      stepId: step.id,
-      mapIterationIndex: await _mapIterationIndexFor(task),
-    );
-  }
-
-  /// The map-iteration index for a map-dispatched task, read from the
-  /// hydrated [WorkflowStepExecution] row (falling back to the repository),
-  /// so parallel iterations resolve their own disjoint step artifacts dirs.
-  Future<int?> _mapIterationIndexFor(Task task) async {
-    final hydrated = task.workflowStepExecution;
-    if (hydrated != null) return hydrated.mapIterationIndex;
-    final repo = _workflowStepExecutionRepository;
-    if (repo == null) return null;
-    return (await repo.getByTaskId(task.id))?.mapIterationIndex;
   }
 
   // Single-value relative `format: path` outputs are interpolated straight into

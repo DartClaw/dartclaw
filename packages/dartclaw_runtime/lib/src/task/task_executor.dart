@@ -63,6 +63,7 @@ class TaskExecutor {
        _eventRecorder = services.eventRecorder,
        _workflowStepExecutionRepository = services.workflowStepExecutionRepository,
        _workflowRunRepository = services.workflowRunRepository,
+       _taskContainerStopProof = services.taskContainerStopProof,
        _onAutoAccept = onAutoAccept,
        _projectService = services.projectService,
        _workspaceRoot = workspaceRoot,
@@ -96,6 +97,7 @@ class TaskExecutor {
   final TaskEventRecorder? _eventRecorder;
   final WorkflowStepExecutionRepository? _workflowStepExecutionRepository;
   final WorkflowRunRepository? _workflowRunRepository;
+  final bool Function()? Function(String taskId)? _taskContainerStopProof;
   final Future<void> Function(String taskId)? _onAutoAccept;
   final ProjectService? _projectService;
   final String? _workspaceRoot;
@@ -150,7 +152,8 @@ class TaskExecutor {
   Future<bool>? _inFlightPoll;
   final Set<Future<void>> _activeExecutionTasks = <Future<void>>{};
   final _activeTaskExecutions = <String, _TaskExecution>{};
-  final _unconfirmedTaskStops = <String>{};
+  final _workflowAdmissions = <String, Completer<void>>{};
+  final _workflowStops = <String, _WorkflowRunStopState>{};
   final Set<String> _providerUnavailableTaskIds = <String>{};
 
   void hydrateWorkflowSharedWorktreeBinding(WorkflowWorktreeBinding binding) {
@@ -198,6 +201,12 @@ class TaskExecutor {
   /// Cancels a child in its normal lifecycle and waits for its leased execution to stop.
   Future<void> stopWorkflowTask(Task child) async {
     final taskId = child.id;
+    final runId = child.workflowRunId;
+    final stopState = runId == null ? null : _workflowStops.putIfAbsent(runId, _WorkflowRunStopState.new);
+    if (stopState != null && !stopState.startedHere) {
+      // Recovered runs can have writers from before this runtime owned admission.
+      stopState.uncontainedTaskId ??= taskId;
+    }
     Task? task = child;
     while (task != null && (task.status == TaskStatus.running || task.status == TaskStatus.queued)) {
       try {
@@ -209,11 +218,43 @@ class TaskExecutor {
         task = await _tasks.get(taskId);
       }
     }
-    final execution = _activeTaskExecutions[taskId];
-    if (execution != null) {
-      await Future.wait([execution.stepTurns!.stop(), execution.released.future], eagerError: true);
+    await _workflowAdmissions[taskId]?.future;
+    final containerStopped = _taskContainerStopProof?.call(taskId);
+    try {
+      final execution = _activeTaskExecutions[taskId];
+      if (execution != null) {
+        await Future.wait([execution.stepTurns!.stop(), execution.released.future], eagerError: true);
+      }
+      if (stopState?.uncontainedTaskId == taskId || (containerStopped != null && !containerStopped())) {
+        throw StateError('Worker termination was not confirmed');
+      }
+    } catch (_) {
+      if (containerStopped != null) stopState?.failedContainerStops[taskId] = containerStopped;
+      rethrow;
     }
-    if (_unconfirmedTaskStops.contains(taskId)) throw StateError('Worker termination was not confirmed');
+  }
+
+  /// Confirms a previously refused task only from this runtime's teardown receipt.
+  bool isWorkflowTaskStopConfirmed(String taskId) {
+    final admissionPending = _workflowAdmissions.containsKey(taskId);
+    if (admissionPending || _activeTaskExecutions.containsKey(taskId)) return false;
+    return _workflowStops.values.any(
+      (state) => state.uncontainedTaskId != taskId && (state.failedContainerStops[taskId]?.call() ?? false),
+    );
+  }
+
+  /// Retires in-memory stop evidence when a run no longer needs it.
+  void onWorkflowRunStatusChanged(WorkflowRunStatusChangedEvent event) {
+    switch (event.newStatus) {
+      case WorkflowRunStatus.completed || WorkflowRunStatus.cancelled:
+        _workflowStops.remove(event.runId);
+      case WorkflowRunStatus.running when event.oldStatus == WorkflowRunStatus.pending:
+        _workflowStops.putIfAbsent(event.runId, _WorkflowRunStopState.new).startedHere = true;
+      case WorkflowRunStatus.running when event.oldStatus == WorkflowRunStatus.paused:
+        _workflowStops[event.runId]?.failedContainerStops.clear();
+      default:
+        break;
+    }
   }
 
   void stopPolling() {
@@ -341,22 +382,15 @@ class TaskExecutor {
       }
       final isWorkflow = _isWorkflowOrchestrated(preparedTask);
       final workflowInputs = isWorkflow ? WorkflowOneShotRunner.constructionInputs(preparedTask) : null;
-      ExecutionLease? lease;
       try {
-        if (isWorkflow) WorkflowOneShotRunner.createArtifactsDirectory(preparedTask);
-        lease = await _executions.acquire(
-          ExecutionRequest(
-            surface: isWorkflow ? ExecutionSurface.workflow : ExecutionSurface.task,
-            providerId: provider,
-            policy: policy,
-            sessionId: preparedTask.sessionId!,
-            admission: ExecutionAdmission.failFast,
-            taskId: preparedTask.id,
-            allowedTools: _allowedTools(preparedTask),
-            artifactsDir: workflowInputs?.artifactsDir,
-            spawnEnvironment: workflowInputs?.spawnEnvironment,
-          ),
+        final started = await _admitQueuedTask(
+          preparedTask,
+          isWorkflow: isWorkflow,
+          provider: provider,
+          policy: policy,
+          workflowInputs: workflowInputs,
         );
+        didWork = didWork || started;
       } on BusyTurnException {
         admissionCapFull = true;
         continue;
@@ -391,15 +425,6 @@ class TaskExecutor {
         }
         continue;
       }
-      if (lease == null) continue;
-      _providerUnavailableTaskIds.remove(preparedTask.id);
-      final runningTask = await _checkout(preparedTask);
-      if (runningTask == null) {
-        await lease.release();
-        continue;
-      }
-      didWork = true;
-      _trackExecutionTask(_runLeasedTask(runningTask, lease));
     }
     return didWork;
   }
@@ -997,4 +1022,11 @@ final class _TaskExecution {
   final String sessionId;
   final StepTurnRunner? stepTurns;
   final released = Completer<void>();
+}
+
+final class _WorkflowRunStopState {
+  bool startedHere = false;
+  // One uncontained worker suffices to refuse a handoff for this run.
+  String? uncontainedTaskId;
+  final failedContainerStops = <String, bool Function()>{};
 }

@@ -49,7 +49,7 @@ abstract final class WorkflowTaskConfig {
   static const String mergeResolveEnv = '_workflowMergeResolveEnv';
 
   /// Task-config key carrying the host-computed step-artifacts environment map
-  /// (`DARTCLAW_STEP_ARTIFACTS_DIR` → `<runtime-artifacts>/steps/<stepId>`), so
+  /// (`DARTCLAW_STEP_ARTIFACTS_DIR` → `<runtime-artifacts>/steps/<taskId>`), so
   /// an agent references the shell var instead of retyping a UUID-bearing
   /// absolute path. Populated for every workflow task at task creation;
   /// survives the strip list like [mergeResolveEnv].

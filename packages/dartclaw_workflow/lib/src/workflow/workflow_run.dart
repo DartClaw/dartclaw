@@ -192,7 +192,13 @@ class WorkflowRun {
   static const stopPendingKey = '_pause.stopPending';
 
   /// Whether a connected pause still lacks confirmation from the task executor.
-  bool get executionStopPending => contextJson[stopPendingKey] == true;
+  bool get executionStopPending => contextJson.containsKey(stopPendingKey);
+
+  /// Task stops awaiting confirmation after a completed pause request.
+  List<String> get unconfirmedStopTaskIds => switch (contextJson[stopPendingKey]) {
+    final List<Object?> ids => ids.cast<String>(),
+    _ => const [],
+  };
 
   /// Unique identifier for this run.
   final String id;

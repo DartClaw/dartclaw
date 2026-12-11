@@ -206,7 +206,8 @@ Per-command `--json` remains local to individual command surfaces.
 ## Common Flows
 
 After a connected pause succeeds, you can edit the inline checkout or shared worktree and send a new resume request.
-If pause fails with an unconfirmed stop, the message names the task and the run stays blocked across server restarts.
+If pause fails with an unconfirmed stop, the message names the affected tasks. Resume requires confirmation that
+they stopped. If the running server later confirms container removal, send a new resume request.
 
 ```bash
 # Run a workflow against the live server

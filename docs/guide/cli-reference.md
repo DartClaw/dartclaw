@@ -681,7 +681,7 @@ dartclaw workflow pause <run-id> --standalone
 
 Connected pause holds the checkpoint, cancels this run's queued and running agent tasks, and waits for every
 interrupted agent execution to stop. After the command succeeds, you can inspect or edit the inline checkout or the run's shared worktree.
-Partial edits stay in place. If DartClaw cannot confirm a stop, pause fails with the affected task ID and the run stays
+Partial edits stay in place. If DartClaw cannot confirm a stop, pause fails with the affected task IDs and the run stays
 paused. A cancelled task row alone gives you no confirmation that the checkout is safe.
 
 With `--standalone`, pause changes the saved run status and interrupts its owner. Wait for the standalone owner process
@@ -698,7 +698,11 @@ dartclaw workflow resume <run-id> --standalone
 
 Resume creates fresh tasks for interrupted work, preserving completed steps, settled items and checkout edits.
 While a connected pause is in progress, resume refuses immediately. Send a new resume request after pause succeeds.
-If pause returns an unconfirmed-stop failure, resume stays blocked, including after a server restart.
+After an unconfirmed-stop failure, a new resume request can proceed once the same server confirms container teardown.
+Restarting the server leaves an unconfirmed hold blocked.
+Connected pause also refuses a checkout handoff for a recovered run with task history from before this server started.
+If teardown quarantined the provider's last worker slot, resume clears the confirmed hold and work waits for a
+server restart to restore capacity.
 
 For a connected execution-surface hold, use `dartclaw workflow status <run-id>` and review the reported Git changes.
 Pass that candidate ID to `resume --candidate`. If the candidate changes, inspect the new hold before approving.

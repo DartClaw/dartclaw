@@ -444,7 +444,7 @@ Use the `context.` prefix when reading another step's output. Without it, the en
 
 Run `totalTokens` and the workflow status displays sum known contributions. When `tokenUsageComplete` is false, that number is an incomplete lower bound. An uncapped workflow can continue with unavailable step usage; later measured steps do not make the earlier gap complete.
 
-Each workflow task also receives `DARTCLAW_STEP_ARTIFACTS_DIR`, an environment variable pointing at a host-created per-step artifacts directory. Built-in review steps pass this to their review skill as `--output-dir` so the host can capture review reports deterministically.
+Each workflow task also receives `DARTCLAW_STEP_ARTIFACTS_DIR`, an environment variable pointing at the artifacts directory the host created for that task attempt. When a path output has no usable claim, fallback capture searches this directory. Built-in review steps pass this to their review skill as `--output-dir` so the host can capture review reports deterministically.
 
 ### Step-Prefixed References
 

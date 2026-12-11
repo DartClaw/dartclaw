@@ -266,12 +266,14 @@ Every executor write is conditional on the run still being `running` (`updateOwn
 `pause` is valid only for `running`. In connected mode the controller saves `paused` and the pending stop together.
 The hold aborts the workflow's task wait and closes task dispatch for that run. The controller asks the task executor
 to stop known agent tasks immediately. It checks again after the old workflow executor relinquishes the checkpoint
-so a task still being inserted is also covered. A Bash sibling keeps its existing lifecycle. Confirmation covers the
-task's turn chain and its worker lease, including container teardown. A managed
-host process exit is insufficient when the harness cannot account for its subprocesses. Pause failure names the
-affected task and preserves the pending stop across server restarts. Resume refuses while stop confirmation is pending,
-so only a new request after a successful pause can restart the run. The worktree remains bound and late results cannot
-advance the checkpoint. Standalone pause changes saved status and the owner exits, ending its in-flight turns.
+so a task still being inserted is also covered. A Bash sibling keeps its existing lifecycle. Confirmation covers
+provider admission, the turn chain and lease release, including losing-claim and container teardown. A managed
+host process exit is insufficient when the harness cannot account for its subprocesses. Pause failure names and saves
+the affected tasks. A subsequent resume can consume positive confirmation from the same runtime's cleanup owner
+even after a failed pause. This clears the workflow hold without returning quarantined capacity to the provider pool
+([ADR-058](../adrs/058-report-quarantined-workers-truthfully.md)). A server restart leaves an unconfirmed hold
+blocked. The worktree remains bound and late results cannot advance the checkpoint. Standalone pause changes saved
+status and the owner exits, ending its in-flight turns.
 
 `resume` accepts `paused` or `awaitingApproval`. At a pending approval it records the approval as approved. It
 keeps completed steps, settled items and checkout edits and creates fresh tasks for interrupted work. `retry` accepts
@@ -506,7 +508,7 @@ An unknown `source` warns and falls back to normal extraction.
 
 **One rule for every `format: path` output.** Roots are probed in this order: the step's artifacts directory, the task worktree (or persisted execution workspace when there is neither worktree nor project), the run's `runtime-artifacts/`, the project data directory (`fileSystemOutputRoots`). An existing, symlink-contained claim wins, whatever its name; no `git diff` is consulted and the claim is taken literally. A value from an engine-owned root (step artifacts, runtime artifacts) reaches context absolute; other roots stay root-relative, because downstream steps pass the value as a workspace-relative skill argument. Where the same relative name exists in two roots the host-owned copy wins. A claim that escapes the workspace is never used. With no usable claim the value is captured from the step artifacts directory: `pathPattern` filters top-level files by basename, `preferPatterns` breaks ties, most recently modified is last. A path output with no `pathPattern` or preset falls back to `**/*`. With neither claim nor capture: a reported clean review gets a diagnostic markdown stub; a step that named a path or reported findings fails with `MissingArtifactFailure`; anything else resolves empty. Argument-safety (`path_safety_policy.dart`) is enforced after resolution.
 
-The engine owns and pre-creates `reviews/`, `merge-resolve/` and each task's `steps/<stepId>[-<i>]/`. Any other subdirectory a custom step writes under `{{workflow.runtime_artifacts_dir}}` must be created by that step.
+The engine owns and pre-creates `reviews/`, `merge-resolve/` and `steps/<taskId>/`. The host persists each task's artifact directory and uses it for fallback capture, so a retry cannot discover its predecessor's unclaimed outputs. Any other subdirectory a custom step writes under `{{workflow.runtime_artifacts_dir}}` must be created by that step.
 
 ### 9.4 Schema presets and validation
 
@@ -610,7 +612,7 @@ Workflow steps do not inherit the interactive workspace's behaviour files. The e
 `<dataDir>/workflows/runs/<runId>/` (`workflow_run_paths.dart`; `runId` must match `^[A-Za-z0-9_-]+$`):
 
 - `context.json`: atomic snapshot of `WorkflowContext`
-- `runtime-artifacts/`: engine-managed files. `reviews/` (the `--output-dir` for review reports), `merge-resolve/`, and `steps/<stepId>[-<i>]/`, a task's host-owned artifacts directory exposed to the agent as `$DARTCLAW_STEP_ARTIFACTS_DIR` (the orchestrator sets such env vars on process spawn; a skill prompt reads them with the bang operator: a literal `` !`cmd` `` runs before the model sees the skill and its stdout replaces it, the command text is fixed at authoring, `$VAR` references expand at runtime, and Claude Code and Codex behave the same)
+- `runtime-artifacts/`: engine-managed files. `reviews/`, `merge-resolve/` and `steps/<taskId>/`. Each task's artifacts directory is exposed to its agent as `$DARTCLAW_STEP_ARTIFACTS_DIR`. The factory persists the directory on the task, and the task runner exports it when spawning the provider.
 
 `WorkflowRuntimeArtifactsPruner` applies the `workflow.runtime_artifacts_retention` policy to completed runs.
 

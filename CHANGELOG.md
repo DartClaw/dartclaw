@@ -38,6 +38,8 @@ loader *currently* tolerates is a live inventory, not history, and lives in *Dep
 
 - A connected `workflow pause` cancels the run's queued and running agent tasks and confirms they stopped before you can edit the inline checkout or shared worktree. An unconfirmed stop names the task, blocks resume, and preserves worktrees if you cancel the run. A successful resume creates fresh tasks for interrupted work and keeps earlier results and checkout edits. ([CLI reference](docs/guide/cli-reference.md#workflow-pause))
 - A skipped parallel member no longer advances the checkpoint past unfinished siblings. A skipped foreach child keeps its outcome in its item context.
+- Connected pause accounts for workers still starting or releasing their checkout access. If container cleanup succeeds later, an explicit resume can consume that confirmation. Each retry gets its own artifact directory, so fallback capture cannot reuse a file from an interrupted attempt.
+- Terminal workflow tasks can be deleted after their run completes or is cancelled. A run that can still resume keeps its task records for pause confirmation.
 
 - An explicit `dartclaw init --auth-codex env` switches a pinned Codex guard provider to `CODEX_API_KEY` even if setup already recognized its literal key as API-key authentication. Quick server setup with `--no-content-guard` preserves existing channel settings.
 - **Retry stops at an exhausted workflow loop.** A top-level loop that fails at its iteration limit requires a fresh run, so retry cannot advance past a failed project check. [Workflow retry](docs/guide/cli-reference.md#workflow-retry)

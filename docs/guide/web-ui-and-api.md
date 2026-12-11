@@ -805,7 +805,7 @@ POST /api/workflows/runs/:id/pause
 
 Holds a running workflow at its checkpoint and cancels its queued and running agent tasks. HTTP 200 returns the
 paused run after its interrupted executions are confirmed stopped. If any stop cannot be confirmed, HTTP 409 names
-the affected task and the run stays paused.
+the affected tasks and the run stays paused.
 
 #### Resume workflow run
 
@@ -816,7 +816,8 @@ POST /api/workflows/runs/:id/resume
 Resumes a paused workflow, including approval-paused runs, and returns the updated run as JSON. The call is not limited to `governance.admin_senders` (the caller is signed in) and is written to the audit log as a `web` resolution (guard `RunApprovalGate`).
 
 While the pause request is in progress, resume returns HTTP 409 with retry guidance. Send a fresh resume request
-after pause succeeds. If pause returns an unconfirmed-stop failure, resume stays blocked across server restarts.
+after pause succeeds. If pause returns an unconfirmed-stop failure, a fresh resume can proceed once the same server
+confirms container teardown. Restarting the server leaves an unconfirmed hold blocked.
 
 For an execution-surface hold, inspect the affected paths and destination in the run detail.
 Pass the `candidate` from the reviewed `contextJson["_workflow.git.execution_surface_hold"]` record as

@@ -23,7 +23,9 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         executionEnvelopeOutputsKey,
         executionEnvelopeVersion,
         WorkflowStep,
+        WorkflowTaskConfig,
         WorkflowTaskType;
+import 'package:dartclaw_workflow/src/workflow/workflow_run_paths.dart' show stepArtifactsDirEnvVar;
 import 'package:path/path.dart' as p;
 
 typedef ReviewProducer = ({String name, String stepId, String? summaryKey, String totalKey, String gatingKey});
@@ -101,6 +103,7 @@ final class ContextExtractorTestHarness {
     String? workflowRunId,
     String? worktreePath,
     String? workflowWorkspaceDir,
+    String? stepArtifactsDataDir,
   }) async {
     final agentExecutionId = workflowWorkspaceDir == null ? null : 'ae-workspace-$id';
     if (agentExecutionId != null) {
@@ -115,6 +118,7 @@ final class ContextExtractorTestHarness {
       agentExecutionId: agentExecutionId,
       projectId: projectId,
       workflowRunId: workflowRunId,
+      configJson: _stepArtifactsConfig(workflowRunId, id, dataDir: stepArtifactsDataDir),
     );
     if (worktreePath != null) {
       await taskService.updateFields(id, worktreeJson: {'path': worktreePath});
@@ -203,6 +207,7 @@ final class ContextExtractorTestHarness {
     String? workflowRunId,
     String? worktreePath,
     String? workflowWorkspaceDir,
+    String? stepArtifactsDataDir,
   }) async {
     final session = await sessionService.getOrCreateMainSession();
     await messageService.insertMessage(sessionId: session.id, role: 'assistant', content: '$prefix$suffix');
@@ -213,6 +218,7 @@ final class ContextExtractorTestHarness {
       workflowRunId: workflowRunId,
       worktreePath: worktreePath,
       workflowWorkspaceDir: workflowWorkspaceDir,
+      stepArtifactsDataDir: stepArtifactsDataDir,
     );
     await seedEnvelopeOutputs(taskId, context, workflowRunId: workflowRunId);
     return task;
@@ -255,6 +261,7 @@ final class ContextExtractorTestHarness {
     String? workflowRunId,
     String? worktreePath,
     String? workflowWorkspaceDir,
+    String? stepArtifactsDataDir,
   }) async {
     final task = await buildTaskWithContext(
       taskId,
@@ -265,6 +272,7 @@ final class ContextExtractorTestHarness {
       workflowRunId: workflowRunId,
       worktreePath: worktreePath,
       workflowWorkspaceDir: workflowWorkspaceDir,
+      stepArtifactsDataDir: stepArtifactsDataDir,
     );
     return extractor.extract(step, task);
   }
@@ -383,6 +391,7 @@ final class ContextExtractorTestHarness {
       agentExecutionId: agentExecutionId,
       workflowRunId: runId,
       projectId: projectId,
+      configJson: _stepArtifactsConfig(workflowRunId, taskId),
     );
     if (sessionId != null) {
       await taskService.updateFields(taskId, sessionId: sessionId);
@@ -432,25 +441,30 @@ final class ContextExtractorTestHarness {
     return path;
   }
 
-  /// The host-owned per-step artifacts dir the extractor captures review
-  /// reports from: `<runtime-artifacts>/steps/<stepId>[-<mapIterationIndex>]`.
-  Directory stepArtifactsDir(String runId, String stepId, {int? mapIterationIndex, String? dataDir}) {
-    final dirName = mapIterationIndex == null ? stepId : '$stepId-$mapIterationIndex';
-    return Directory(p.join(dataDir ?? tempDir.path, 'workflows', 'runs', runId, 'runtime-artifacts', 'steps', dirName))
-      ..createSync(recursive: true);
-  }
+  String _stepArtifactsPath(String runId, String taskId, {String? dataDir}) => p.normalize(
+    p.absolute(dataDir ?? tempDir.path, 'workflows', 'runs', runId, 'runtime-artifacts', 'steps', taskId),
+  );
+
+  Map<String, dynamic> _stepArtifactsConfig(String? runId, String taskId, {String? dataDir}) => {
+    if (runId != null)
+      WorkflowTaskConfig.stepArtifactsEnv: {
+        stepArtifactsDirEnvVar: _stepArtifactsPath(runId, taskId, dataDir: dataDir),
+      },
+  };
+
+  Directory stepArtifactsDir(String runId, String taskId, {String? dataDir}) =>
+      Directory(_stepArtifactsPath(runId, taskId, dataDir: dataDir))..createSync(recursive: true);
 
   /// Writes a review report into the host-owned step artifacts dir and returns
   /// its absolute path — the deterministic capture source.
-  String writeStepReview(
+  String writeStepArtifact(
     String runId,
-    String stepId,
+    String taskId,
     String fileName, {
     String content = '# Council Review\n',
-    int? mapIterationIndex,
     String? dataDir,
   }) {
-    final dir = stepArtifactsDir(runId, stepId, mapIterationIndex: mapIterationIndex, dataDir: dataDir);
+    final dir = stepArtifactsDir(runId, taskId, dataDir: dataDir);
     final path = p.join(dir.path, fileName);
     File(path).writeAsStringSync(content);
     return path;

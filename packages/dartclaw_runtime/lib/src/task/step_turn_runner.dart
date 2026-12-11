@@ -10,10 +10,8 @@ final class StepTurnRunner {
   final TurnRunner _runner;
   ({String sessionId, String turnId})? _execution;
   bool _stopping = false;
-  bool _hasExecuted = false;
 
   bool get isStopping => _stopping;
-  bool get hasExecuted => _hasExecuted;
 
   AgentHarness get harness => _runner.harness;
 
@@ -78,7 +76,6 @@ final class StepTurnRunner {
 
     _execution = (sessionId: sessionId, turnId: turnId);
     try {
-      _hasExecuted = true;
       _runner.executeTurn(sessionId, turnId, messages, source: 'task', agentName: stepAgentName);
       return await _runner.waitForOutcome(sessionId, turnId);
     } catch (_) {

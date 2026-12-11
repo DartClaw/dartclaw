@@ -225,7 +225,7 @@ Common trap: `{{review_report_path}}` is **not** the same as `{{context.review_r
 
 The current workflow system namespace exposes `{{workflow.runtime_artifacts_dir}}`, an absolute path to the run's engine-managed runtime-artifacts directory. The engine creates that root and its `reviews/` subdirectory before the first step renders. `workflow` is reserved alongside `map` and `context`.
 
-Separately, every workflow task also receives a per-step artifacts directory via the spawn environment variable **`DARTCLAW_STEP_ARTIFACTS_DIR`** (= `<runtime-artifacts>/steps/<stepId>`, host-created before the first turn). This is the mechanism review steps use: built-in review steps pass `--output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"` so the skill writes its report into a host-owned directory the engine then captures deterministically — no path round-trips through the model. Custom workflows can reference the same shell variable in a `prompt:` to write review reports (or any per-step artifact) into a directory the host both owns and cleans up. Because the value is exported into the process environment rather than interpolated into prompt text, an operator-supplied variable that happens to contain a `--output-dir` flag can never influence where reports land.
+The host creates a directory for each workflow task attempt at `<runtime-artifacts>/steps/<taskId>` before its first turn and exposes it as **`DARTCLAW_STEP_ARTIFACTS_DIR`**. Retries, loop occurrences and foreach items each get their own directory, so fallback capture cannot pick up a file left by an interrupted attempt. Built-in review steps pass `--output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"` to their skill so the engine can capture the report directly. Custom workflows can reference the same variable in `prompt:` to write artifacts into a directory the host cleans up with the run's other runtime artifacts. The host sets this path in the process environment and prompt text cannot change it.
 
 The full reference grammar – indexed lookups, field access on map items – lives in [Template References](workflows-reference.md#template-references).
 
@@ -775,9 +775,10 @@ A task that ends `cancelled` (run teardown) is treated as interrupted, not faile
 
 Connected `workflow pause` holds the checkpoint and cancels this run's queued and running agent tasks. Pause success
 confirms those executions have stopped, so you can edit the inline checkout or shared worktree. A failed pause names
-the task whose stop DartClaw could not confirm and keeps resume blocked across server restarts. This includes host
-providers whose helpers can outlive the managed process and whose stop cannot be verified. If resume is refused while
-pause is still in progress, send a new request after pause succeeds. Resume preserves the checkout, completed steps
+the tasks whose stops DartClaw could not confirm. This includes host providers whose helpers can outlive the managed
+process. Send a fresh resume request after pause succeeds or the same server confirms a later container teardown.
+Restarting the server leaves an unconfirmed hold blocked. A recovered run with task history cannot establish a
+connected checkout handoff. Resume preserves the checkout, completed steps
 and settled items, and starts only interrupted work with fresh task IDs. In standalone mode, wait for the owner
 process to exit before editing.
 

@@ -121,6 +121,7 @@ final class TaskExecutorTestHarness {
     Future<void> Function(String taskId)? onAutoAccept,
     TaskExecutorLimits limits = const TaskExecutorLimits(),
     ExecutionPolicyResolver? policyResolver,
+    bool Function()? Function(String taskId)? taskContainerStopProof,
     Duration pollInterval = const Duration(milliseconds: 10),
     String? currentDirectory,
   }) {
@@ -140,6 +141,7 @@ final class TaskExecutorTestHarness {
         kvService: kvService,
         eventBus: eventBus,
         policyResolver: policyResolver,
+        taskContainerStopProof: taskContainerStopProof,
       ),
       runners: TaskExecutorRunners(turns: selectedTurns),
       limits: limits,

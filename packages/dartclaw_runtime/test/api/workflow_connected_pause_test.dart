@@ -93,6 +93,119 @@ void main() {
     expect((await fixture.tasks(run.id)).map((task) => task.stepIndex), [0, 0]);
   });
 
+  test('pause waits for a worker starting before its task is claimed', () async {
+    final fixture = await _ConnectedFixture.setUp();
+    final startup = _Block();
+    final teardown = _Block();
+    addTearDown(startup.release);
+    addTearDown(teardown.release);
+    final run = await fixture.start('starting', steps: [_agent('edit')]);
+    await _until(() async => (await fixture.tasks(run.id)).isNotEmpty);
+    final nextWorker = fixture.workers.length;
+    fixture.workerBlocks[nextWorker] = (startup: startup, teardown: teardown);
+    final dispatch = fixture.runtime.taskExecutor!.pollOnce();
+    await startup.reached.future.timeout(_deadline);
+    final pause = fixture.control(run.id, 'pause');
+    pause.ignore();
+    await _until(() async => (await fixture.tasks(run.id)).single.status == TaskStatus.cancelled);
+    await pumpEventQueue();
+    final pendingDuringStartup = (await fixture.read(run.id))!.executionStopPending;
+    startup.release();
+    await teardown.reached.future.timeout(_deadline);
+    final pendingDuringTeardown = (await fixture.read(run.id))!.executionStopPending;
+    teardown.release();
+    await dispatch;
+
+    expect(pendingDuringStartup, isTrue);
+    expect(pendingDuringTeardown, isTrue);
+    expect((await pause).statusCode, 200);
+    expect(fixture.workers[nextWorker].lastSessionId, isNull);
+  });
+
+  test('pause reports an uncontained host worker released before checkpoint ownership settles', () async {
+    final fixture = await _ConnectedFixture.setUp(contained: false);
+    final run = await fixture.start('released', steps: [_agent('edit', output: 'answer')]);
+    final worker = await fixture.workerFor(run.id, 0);
+    final checkpointWrite = _Block();
+    fixture.repository.beforeAdvance[run.id] = checkpointWrite;
+    addTearDown(checkpointWrite.release);
+    await worker.beginFinalizer();
+    worker.finish({'answer': 'old'});
+    await checkpointWrite.reached.future.timeout(_deadline);
+    await fixture.runtime.taskExecutor!.drain();
+    expect(worker.isRootProcessTerminationConfirmed, isTrue);
+    final settled = (await fixture.tasks(run.id)).single;
+    expect(settled.status, TaskStatus.accepted);
+    final taskId = settled.id;
+    final deletion = await fixture.runtime.server!.handler(
+      Request(
+        'DELETE',
+        Uri.parse('http://localhost/api/tasks/$taskId'),
+        headers: {'host': 'localhost'},
+        context: {'shelf.io.connection_info': FakeConnectionInfo('127.0.0.1')},
+      ),
+    );
+    expect(deletion.statusCode, 409);
+    expect((await fixture.tasks(run.id)).single.id, taskId);
+
+    final pause = fixture.control(run.id, 'pause');
+    await fixture.waitForStatus(run.id, WorkflowRunStatus.paused);
+    checkpointWrite.release();
+    final response = await pause;
+    expect(response.statusCode, 409);
+    expect(await response.readAsString(), contains(taskId));
+    expect((await fixture.control(run.id, 'resume')).statusCode, 409);
+    expect((await fixture.tasks(run.id)).map((task) => task.id), [taskId]);
+  });
+
+  test('pause refuses checkout handoff after recovering a run with a prior terminal task', () async {
+    final runs = _RunRepository();
+    final tasks = _TaskRepository();
+    const runId = 'inherited-run';
+    const previousTaskId = 'settled-before-restart';
+    final startedAt = DateTime.utc(2026, 12, 10);
+    final definition = WorkflowDefinition(
+      name: 'recovered',
+      description: 'Recover a saved workflow',
+      steps: [_agent('first'), _agent('second')],
+    );
+    await runs.insert(
+      WorkflowRun(
+        id: runId,
+        definitionName: definition.name,
+        definitionJson: definition.toJson(),
+        status: WorkflowRunStatus.running,
+        currentStepIndex: 1,
+        startedAt: startedAt,
+        updatedAt: startedAt,
+      ),
+    );
+    await tasks.insert(
+      Task(
+        id: previousTaskId,
+        title: 'Prior attempt',
+        description: 'Completed in the previous runtime',
+        createdAt: startedAt,
+        completedAt: startedAt,
+        status: TaskStatus.accepted,
+        workflowRunId: runId,
+        stepIndex: 0,
+      ),
+    );
+
+    final fixture = await _ConnectedFixture.setUp(repository: runs, taskRepository: tasks);
+    final worker = await fixture.replacement(runId, excluding: {previousTaskId});
+    final pause = fixture.control(runId, 'pause');
+    await _expectCancellation(pause, worker);
+    worker.finish();
+    final refusal = await pause;
+    expect(refusal.statusCode, 409);
+    expect(await refusal.readAsString(), contains(previousTaskId));
+    expect((await fixture.control(runId, 'resume')).statusCode, 409);
+    expect((await fixture.read(runId))!.currentStepIndex, 1);
+    expect((await fixture.tasks(runId)).map((task) => task.status), [TaskStatus.cancelled, TaskStatus.accepted]);
+  });
+
   test('a held foreach keeps nested entry-gate outcomes out of run context', () async {
     final fixture = await _ConnectedFixture.setUp();
     final run = await fixture.start('foreach-with-skip', steps: _foreachSteps(1, skipFirst: true));
@@ -455,13 +568,14 @@ Future<void> _expectCancellation(Future<Response> pause, _ControlledHarness work
 }
 
 final class _ConnectedFixture {
-  new(this.runtime, this.repository, this.taskRepository, this.workers, this.project, this.data);
+  new(this.runtime, this.repository, this.taskRepository, this.workers, this.workerBlocks, this.project, this.data);
 
   final DartclawRuntime runtime;
   final _RunRepository repository;
   final _TaskRepository taskRepository;
   final Directory data;
   final List<_ControlledHarness> workers;
+  final Map<int, ({_Block startup, _Block teardown})> workerBlocks;
   final Directory project;
 
   static Future<_ConnectedFixture> setUp({
@@ -474,9 +588,11 @@ final class _ConnectedFixture {
     addTearDown(() => data.deleteSync(recursive: true));
     final project = HeadlessRuntimeFixture(data).seedGitRepo('project');
     final workers = <_ControlledHarness>[];
+    final workerBlocks = <int, ({_Block startup, _Block teardown})>{};
     final factory = HarnessFactory()
       ..register('claude', (_) {
-        final harness = _ControlledHarness(contained);
+        final blocks = workerBlocks.remove(workers.length);
+        final harness = _ControlledHarness(contained, startup: blocks?.startup, teardown: blocks?.teardown);
         workers.add(harness);
         return harness;
       });
@@ -528,7 +644,7 @@ final class _ConnectedFixture {
       }
       await runtime.shutdown();
     });
-    return _ConnectedFixture(runtime, runs, tasks, workers, project, data);
+    return _ConnectedFixture(runtime, runs, tasks, workers, workerBlocks, project, data);
   }
 
   Future<WorkflowRun> start(
@@ -636,11 +752,16 @@ Future<void> _until(Future<bool> Function() ready) async {
 }
 
 final class _ControlledHarness extends FakeAgentHarness {
-  new(this.ownsAllExecutionProcesses) : super(supportsSessionContinuity: true, supportsStructuredOutput: true);
+  new(this.ownsAllExecutionProcesses, {_Block? startup, _Block? teardown})
+    : _startup = startup,
+      _teardown = teardown,
+      super(supportsSessionContinuity: true, supportsStructuredOutput: true);
 
   @override
   final bool ownsAllExecutionProcesses;
 
+  final _Block? _startup;
+  final _Block? _teardown;
   final cancellation = Completer<void>();
   final stopAcknowledged = Completer<void>();
   final _stopGate = Completer<void>();
@@ -653,7 +774,14 @@ final class _ControlledHarness extends FakeAgentHarness {
   }
 
   @override
+  Future<void> start() async {
+    await _startup?.wait();
+    await super.start();
+  }
+
+  @override
   Future<void> stop() async {
+    if (_teardown case final teardown? when !teardown.reached.isCompleted) await teardown.wait();
     await super.stop();
     if (!stopAcknowledged.isCompleted) stopAcknowledged.complete();
   }

@@ -103,8 +103,10 @@ Set once by `WorkflowService.start` when the run is created.
 
 ### `_pause.stopPending`
 
-The connected pause controller sets this marker in the same update as `paused` and clears it after the task executor
-confirms every interrupted execution stopped. Resume refuses while it is present, including after server restart.
+Connected pause saves `true` with `paused` while it drains dispatch and stops agent tasks. When the sweep finishes,
+it removes the marker on success or replaces it with the list of task IDs whose stops remain unconfirmed. A later
+explicit resume clears the list with the transition to `running` if the task executor can confirm every named stop.
+A server restart does not supply that confirmation.
 
 ### `_approval.pending.*`
 

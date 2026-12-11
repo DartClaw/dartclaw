@@ -189,6 +189,9 @@ class SecurityWiring implements Reconfigurable {
   @visibleForTesting
   CredentialRefusalSink get credentialRefusalSink => _reportCredentialRefusal;
 
+  /// Captures a stop receipt for the task's currently owned container authorities.
+  bool Function()? taskContainerStopProof(String taskId) => _containerAuthorities.taskStopProof(taskId);
+
   /// The sink the mediated Codex credential source reports refresh outcomes
   /// through. Exposed for the same reason: the source is private to its adapter.
   @visibleForTesting
@@ -242,6 +245,7 @@ class SecurityWiring implements Reconfigurable {
         monitor: _containerHealthMonitor,
         onReleased: () => _authorityLeases.remove(authority.id),
       ),
+      taskId: principal.taskId,
     );
     _authorityLeases[authority.id] = lease;
     try {

@@ -478,7 +478,8 @@ fi
     },
   );
 
-  String stepReport(String stepId) => '/runtime-artifacts/steps/$stepId/$stepId-codex-2026-04-29.md';
+  String stepReport(QueuedTaskRecord task) =>
+      '/runtime-artifacts/steps/${task.taskId}/${task.stepKey}-codex-2026-04-29.md';
 
   test('implement-story runs both reviews and skips the remediation loop when neither gates', () async {
     final trace = await runRemediation(integratedFindings: [0], architectureFindings: [0]);
@@ -499,7 +500,10 @@ fi
     expect(trace.count('remediate-architecture'), 0);
     expect(trace.count('re-review'), 1);
     expect(trace.count('re-architecture-review'), 1);
-    expect(trace.descriptionsByStep['remediate']!.single, contains(stepReport('integrated-review')));
+    expect(
+      trace.descriptionsByStep['remediate']!.single,
+      contains(stepReport(trace.tasksForStep('integrated-review').single)),
+    );
     expectReviewOutputDir(trace.tasksForStep('re-review').single);
   });
 
@@ -509,7 +513,10 @@ fi
     expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
     expect(trace.count('remediate'), 0);
     expect(trace.count('remediate-architecture'), 1);
-    expect(trace.descriptionsByStep['remediate-architecture']!.single, contains(stepReport('architecture-review')));
+    expect(
+      trace.descriptionsByStep['remediate-architecture']!.single,
+      contains(stepReport(trace.tasksForStep('architecture-review').single)),
+    );
     expectReviewOutputDir(trace.tasksForStep('re-architecture-review').single);
   });
 
@@ -521,8 +528,8 @@ fi
     expect(trace.count('remediate'), 2);
     expect(trace.count('remediate-architecture'), 1, reason: 'the architecture re-review cleared after pass 1');
     final remediations = trace.descriptionsByStep['remediate']!;
-    expect(remediations[0], contains(stepReport('integrated-review')));
-    expect(remediations[1], contains(stepReport('re-review')));
+    expect(remediations[0], contains(stepReport(trace.tasksForStep('integrated-review').single)));
+    expect(remediations[1], contains(stepReport(trace.tasksForStep('re-review').first)));
   });
 
   test('implement-story commits generated artifacts to a local-path workflow branch and publishes to origin', () async {

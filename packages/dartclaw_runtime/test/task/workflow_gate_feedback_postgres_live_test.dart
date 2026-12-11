@@ -70,7 +70,9 @@ void main() {
       final running = (await runs.getById(runId))!;
       final held = running.copyWith(
         status: WorkflowRunStatus.paused,
-        contextJson: {WorkflowRun.stopPendingKey: true},
+        contextJson: {
+          WorkflowRun.stopPendingKey: ['unconfirmed-task'],
+        },
         updatedAt: DateTime.now(),
       );
       expect(await runs.update(held, expectedStatus: running.status, expectedUpdatedAt: running.updatedAt), isTrue);
@@ -81,6 +83,7 @@ void main() {
       final saved = (await runtime.workflowService.get(runId))!;
       expect(saved.status, WorkflowRunStatus.paused);
       expect(saved.executionStopPending, isTrue);
+      expect(saved.unconfirmedStopTaskIds, ['unconfirmed-task']);
       expect(saved.currentStepIndex, held.currentStepIndex);
       expect(await runtime.taskService.listByWorkflowRunIds([runId]), isEmpty);
     });

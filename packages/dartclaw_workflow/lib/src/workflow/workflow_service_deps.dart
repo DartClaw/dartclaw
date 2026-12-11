@@ -57,6 +57,9 @@ final class WorkflowServiceOptions {
   /// Cancels a connected workflow child through its task lifecycle and confirms its execution stopped.
   final Future<void> Function(Task task)? stopWorkflowTask;
 
+  /// Confirms a previously unconfirmed stop without waiting or dispatching work.
+  final bool Function(String taskId)? isWorkflowTaskStopConfirmed;
+
   const new({
     this.roleDefaults = const WorkflowRoleDefaults(),
     this.approvalPolicyDefault = WorkflowApprovalPolicy.manual,
@@ -69,5 +72,6 @@ final class WorkflowServiceOptions {
     this.bashStepExtraStripPatterns,
     this.uuid,
     this.stopWorkflowTask,
+    this.isWorkflowTaskStopConfirmed,
   });
 }

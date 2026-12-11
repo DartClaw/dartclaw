@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:meta/meta.dart';
 
+import 'content_classifier.dart';
 import 'content_scan.dart';
 import 'guard.dart';
 import 'guard_verdict.dart';
@@ -37,8 +38,9 @@ class ContentGuard extends Guard {
   Duration get evaluationBudget => _scan.timeout + const Duration(seconds: 1);
 
   @override
-  GuardVerdict onEvaluationTimeout(GuardContext context) =>
-      _scan.failOpen ? GuardVerdict.pass() : GuardVerdict.block('Content classification failed (fail-closed)');
+  GuardVerdict onEvaluationTimeout(GuardContext context) => _scan.failOpen
+      ? GuardVerdict.pass()
+      : GuardVerdict.block('Content classification failed — ${ContentClassifierFailureReason.timeout.wireName}');
 
   @override
   Future<GuardVerdict> evaluate(GuardContext context) async {
@@ -54,7 +56,9 @@ class ContentGuard extends Guard {
     if (!verdict.blocked) return GuardVerdict.pass();
     final classification = verdict.classification;
     return GuardVerdict.block(
-      classification != null ? 'Content classified as $classification' : 'Content classification failed (fail-closed)',
+      classification != null
+          ? 'Content classified as $classification'
+          : 'Content classification failed — ${verdict.failureReason}',
     );
   }
 }

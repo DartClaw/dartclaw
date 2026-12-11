@@ -32,15 +32,8 @@ Map<String, ProviderEntry> firstClaimProviderEntries(List<HarnessRegistration> r
 /// Why [providerId] cannot present the credential selected for it, or `null`
 /// when it can — the credential half of every execution-admission verdict.
 ///
-/// [CredentialUnavailableReason.noneConfigured] is not a refusal: nothing was
-/// selected, DartClaw presents nothing, and the vendor CLI's own login stays
-/// admissible. Every other reason means the operator forced a credential this
-/// deployment cannot present, and spawning anyway would authenticate the turn on
-/// the ambient login they ruled out — not injecting one is not the same as
-/// refusing one. A provider that declares it supplies its own credentials is
-/// left alone, matching the startup gate; so is a registrar-owned provider,
-/// which is credential-isolated and therefore has no first-party selection to
-/// fail.
+/// A provider that supplies its own credentials stays exempt, matching the
+/// startup gate. A registrar-owned provider has no first-party selection.
 String? _credentialRefusalFor(
   DartclawConfig config,
   CredentialRegistry registry,
@@ -49,13 +42,10 @@ String? _credentialRefusalFor(
 ) {
   final target = resolveProviderTarget(config, providerId, registeredProviders: registeredProviders);
   if (target.options['credentials_required'] == false || target.isRegistered) return null;
-  final family = target.family;
-  final reason = registry.resolve(providerId, family: family).reason;
-  if (reason == null || reason == CredentialUnavailableReason.noneConfigured) return null;
-  return credentialRemediationFor(
-    reason,
+  return selectedCredentialRefusal(
+    registry.resolve(providerId, family: target.family),
     providerId: providerId,
-    family: family,
+    family: target.family,
     credentialsDir: config.credentialsDir,
   );
 }

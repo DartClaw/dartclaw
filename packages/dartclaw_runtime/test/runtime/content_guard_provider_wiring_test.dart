@@ -52,6 +52,7 @@ void main() {
   late Directory tempDir;
   late String dataDir;
   late String binDir;
+  late String shadowBinDir;
   late String homeDir;
   late List<LogRecord> severe;
   late StreamSubscription<LogRecord> logs;
@@ -60,6 +61,7 @@ void main() {
     tempDir = Directory.systemTemp.createTempSync('dartclaw_content_guard_provider_');
     dataDir = (Directory(p.join(tempDir.path, 'data'))..createSync()).path;
     binDir = (Directory(p.join(tempDir.path, 'bin'))..createSync()).path;
+    shadowBinDir = (Directory(p.join(tempDir.path, 'shadow-bin'))..createSync()).path;
     homeDir = (Directory(p.join(tempDir.path, 'home'))..createSync()).path;
     severe = [];
     logs = Logger.root.onRecord.where((record) => record.level >= Level.SEVERE).listen(severe.add);
@@ -70,15 +72,19 @@ void main() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 
-  Map<String, String> environment() => {'PATH': '$binDir:/usr/bin:/bin', 'HOME': homeDir, 'USER': 'operator'};
+  Map<String, String> environment() => {
+    'PATH': '$shadowBinDir:$binDir:/usr/bin:/bin',
+    'HOME': homeDir,
+    'USER': 'operator',
+    'CODEX_HOME': p.join(homeDir, 'operator-codex'),
+  };
 
   String recordPath(String name) => p.join(tempDir.path, '$name.record');
 
   /// Writes a stand-in named [name] that records each spawn and prints [answer], and returns its absolute path.
   ///
-  /// Configs name it by that path: `Process.start` resolves a bare name on the
-  /// test process's own PATH, which holds the developer's real CLIs, not on the
-  /// spawn environment's.
+  /// Tests use the absolute path when provider-status probes also need to
+  /// spawn the stand-in. On macOS those probes look up bare names on the host PATH.
   String standIn(String name, {String answer = 'safe'}) {
     final script = File(p.join(binDir, name))
       ..writeAsStringSync('''
@@ -206,6 +212,25 @@ echo '$answer'
   });
 
   group('classification spawns the content-guard provider with its own credential', () {
+    for (final shadowed in [false, true]) {
+      final scenario = shadowed ? 'skips a non-executable path candidate' : 'uses the path found at classifier startup';
+      test('a bare executable $scenario', () async {
+        final name = 'claude-guard-path-test-$pid';
+        standIn(name);
+        if (shadowed) File(p.join(shadowBinDir, name)).writeAsStringSync('#!/bin/sh\necho safe\n');
+        final cfg = config(
+          claudeExecutable: standIn('claude'),
+          guardProvider: 'claude-guard',
+          providers: {'claude-guard': ProviderEntry(executable: name)},
+        );
+        store(cfg).storeClaudeSetupToken('sk-ant-oat01-test');
+        final runtime = await build(cfg);
+
+        expect((await runtime.contentScan!.evaluate('tool result')).blocked, isFalse);
+        expect(spawns(name), hasLength(1));
+      });
+    }
+
     test('a Claude deployment with no providers section presents the setup-token stored at each classification, '
         'on haiku', () async {
       final cfg = config(claudeExecutable: standIn('claude'));
@@ -280,6 +305,27 @@ echo '$answer'
       expect(spawn.env['CODEX_HOME'], store(cfg).codexHome);
     });
   });
+
+  for (final auth in [ProviderAuth.subscription, ProviderAuth.apiKey]) {
+    test('a Claude provider missing its forced ${auth.name} credential never spawns', () async {
+      final cfg = config(
+        agentProvider: 'codex',
+        guardProvider: 'claude-guard',
+        providers: {
+          'codex': ProviderEntry(executable: standIn('codex')),
+          'claude-guard': ProviderEntry(executable: standIn('claude-guard'), auth: auth),
+        },
+      );
+      storeCodexSubscription(cfg);
+      final runtime = await build(cfg);
+
+      final verdict = await runtime.contentScan!.evaluate('tool result');
+
+      expect(verdict.failureReason, 'environment');
+      expect(verdict.blocked, isTrue);
+      expect(spawns('claude-guard'), isEmpty);
+    });
+  }
 
   test('an unpresentable credential blocks with reason environment', () async {
     final cfg = config(

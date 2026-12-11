@@ -177,6 +177,10 @@ Map<String, String> buildProviderSpawnEnvironment({
   if (target.isRegistered) {
     return registrarOverlay?.call(target.providerId, environment) ?? environment;
   }
+  if (target.family == ProviderIdentity.claude) {
+    // A Claude process has no use for the path to the host's Codex login.
+    environment.removeWhere((key, _) => key.toUpperCase() == 'CODEX_HOME');
+  }
   // Family-aware key + env-var resolution is shared with the workflow auth
   // preflight (CredentialRegistry) so the preflight's "key present → skip CLI
   // probe" decision can never disagree with which key gets injected here.
@@ -186,6 +190,21 @@ Map<String, String> buildProviderSpawnEnvironment({
     target: target,
     subscriptionHome: subscriptionHome,
   );
+}
+
+/// Returns the remediation for a selected credential that cannot be presented.
+///
+/// With no selection, a vendor login remains admissible. A forced selection
+/// cannot silently fall back to that login.
+String? selectedCredentialRefusal(
+  CredentialResolution resolution, {
+  required String providerId,
+  String? family,
+  String? credentialsDir,
+}) {
+  final reason = resolution.reason;
+  if (reason == null || reason == CredentialUnavailableReason.noneConfigured) return null;
+  return credentialRemediationFor(reason, providerId: providerId, family: family, credentialsDir: credentialsDir);
 }
 
 /// Builds the spawn environment for a provider *probe* run directly by runtime
@@ -198,9 +217,9 @@ Map<String, String> buildProviderSpawnEnvironment({
 /// skill-introspection error. Retained `TaskWiring` compatibility spawns instead
 /// use [buildProviderSpawnEnvironment] and its `subscriptionHomeResolver`.
 ///
-/// Throws the refusal [prepareCodexSubscriptionHome] raises when a selected
-/// credential cannot be presented: probing on the credential the operator ruled
-/// out is exactly what must not happen.
+/// Throws when a selected first-party credential cannot be presented. Leaving
+/// the credential out would let the vendor CLI use an ambient login the
+/// operator ruled out.
 ///
 /// [onCredentialHealth] carries that refusal to the deployment's
 /// credential-health writer. Runtime service wiring supplies its probe-health
@@ -217,6 +236,17 @@ Future<ProviderProbeEnvironment> buildProviderProbeEnvironment({
   CodexCredentialHealthSink? onCredentialHealth,
   Map<String, String>? Function(String providerId, Map<String, String> environment)? registrarOverlay,
 }) async {
+  if (target.family == ProviderIdentity.claude &&
+      !target.isRegistered &&
+      target.options['credentials_required'] != false) {
+    final refusal = selectedCredentialRefusal(
+      registry.resolve(target.providerId, family: target.family),
+      providerId: target.providerId,
+      family: target.family,
+      credentialsDir: credentialsDir,
+    );
+    if (refusal != null) throw StateError(refusal);
+  }
   // A registrar-owned provider has no first-party selection to satisfy, so the
   // Codex store gate — refusal included — must not run for it.
   final subscriptionHome = target.family == ProviderIdentity.codex && !target.isRegistered
@@ -355,18 +385,14 @@ Future<String?> prepareCodexSubscriptionHome({
   }
 
   final resolution = registry.resolve(providerId, family: family);
-  final reason = resolution.reason;
-  if (reason != null && reason != CredentialUnavailableReason.noneConfigured) {
-    refuse(
-      state: CredentialHealthState.reauthRequired,
-      detail: _refusedDetail,
-      remediation: credentialRemediationFor(
-        reason,
-        providerId: providerId,
-        family: family,
-        credentialsDir: credentialsDir,
-      ),
-    );
+  final remediation = selectedCredentialRefusal(
+    resolution,
+    providerId: providerId,
+    family: family,
+    credentialsDir: credentialsDir,
+  );
+  if (remediation != null) {
+    refuse(state: CredentialHealthState.reauthRequired, detail: _refusedDetail, remediation: remediation);
   }
   if (resolution.mode != CredentialMode.subscription) return null;
   return authority.prepareHostSpawn(

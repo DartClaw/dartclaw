@@ -373,7 +373,7 @@ final class OutboundMcpPool {
     final classification = verdict.classification;
     return classification != null
         ? 'Content blocked: classified as $classification'
-        : 'Content classification failed (fail-closed)';
+        : 'Content classification failed — ${verdict.failureReason}';
   }
 
   Future<OutboundMcpCallResult> _denyWithAudit(

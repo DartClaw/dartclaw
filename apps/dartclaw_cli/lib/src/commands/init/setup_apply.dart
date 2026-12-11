@@ -116,21 +116,35 @@ class SetupApply {
     _set(editor, ['governance', 'turn_limits', 'stall_timeout'], '300s');
     _set(editor, ['governance', 'turn_limits', 'stall_action'], 'cancel');
     _set(editor, ['governance', 'turn_limits', 'turn_timeout'], '1800s');
+    final guardProvider = state.contentGuardProvider;
+    final implicitExecutable = guardProvider?.implicitExecutable;
+    if (guardProvider != null && implicitExecutable != null) {
+      // Only the primary agent provider can satisfy a guard reference without an entry.
+      _set(editor, ['providers', guardProvider.id, 'executable'], implicitExecutable);
+    }
     for (final providerId in const ['claude', 'codex']) {
       final selected = state.providers.contains(providerId);
       if (!selected) {
+        // An alias can inherit its family's authentication setting and credential.
+        if (providerId == guardProvider?.id || providerId == guardProvider?.family) continue;
         _remove(editor, ['providers', providerId]);
         _remove(editor, ['credentials', _credentialNameFor(providerId)]);
         continue;
       }
 
-      _set(editor, ['providers', providerId, 'executable'], defaultProviderExecutable(providerId));
+      final guardedFamily = providerId == guardProvider?.family ? guardProvider : null;
+      if (guardProvider?.retainedExecutables.contains(providerId) != true) {
+        _set(editor, ['providers', providerId, 'executable'], defaultProviderExecutable(providerId));
+      }
 
+      final authUpdate = guardedFamily?.authUpdate ?? GuardProviderAuthUpdate.methodAndCredential;
       final authMethod = state.providerAuthMethods[providerId];
-      if (authMethod != null && authMethod.isNotEmpty) {
-        _set(editor, ['providers', providerId, 'auth_method'], authMethod);
-      } else {
-        _remove(editor, ['providers', providerId, 'auth_method']);
+      if (authUpdate != GuardProviderAuthUpdate.preserve) {
+        if (authMethod != null && authMethod.isNotEmpty) {
+          _set(editor, ['providers', providerId, 'auth_method'], authMethod);
+        } else {
+          _remove(editor, ['providers', providerId, 'auth_method']);
+        }
       }
 
       final model = state.providerModels[providerId];
@@ -140,6 +154,7 @@ class SetupApply {
         _remove(editor, ['providers', providerId, 'model']);
       }
 
+      if (authUpdate != GuardProviderAuthUpdate.methodAndCredential) continue;
       if (authMethod == 'env') {
         final envVar = providerId == 'codex' ? 'CODEX_API_KEY' : 'ANTHROPIC_API_KEY';
         _set(editor, ['credentials', _credentialNameFor(providerId), 'api_key'], '\${$envVar}');
@@ -217,10 +232,12 @@ class SetupApply {
         // switch an operator's `enabled: true` off, as an absent section is `false`.
         case null:
       }
-
-      if (state.contentGuardEnabled != null) {
-        _set(editor, ['guards', 'content', 'enabled'], state.contentGuardEnabled!);
-      }
+    }
+    if (state.contentGuardEnabled case final enabled?) {
+      _set(editor, ['guards', 'content', 'enabled'], enabled);
+    }
+    if (state.contentGuardModel case final model?) {
+      _set(editor, ['guards', 'content', 'model'], model);
     }
 
     // Atomic write: tmp file + rename

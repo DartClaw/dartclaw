@@ -202,6 +202,19 @@ void main() {
     expect(environment['USER'], 'tobias', reason: 'the keychain-OAuth invariant must survive the probe overlay');
   });
 
+  test('a Claude probe can use the vendor login when no credential was selected', () async {
+    final probe = await probeEnvironment(
+      providerId: 'claude',
+      providerFamily: ProviderIdentity.claude,
+      credentials: registry(),
+    );
+    addTearDown(probe.dispose);
+
+    expect(probe.environment['USER'], 'tobias');
+    expect(probe.environment.containsKey('ANTHROPIC_API_KEY'), isFalse);
+    expect(probe.environment.containsKey('CLAUDE_CODE_OAUTH_TOKEN'), isFalse);
+  });
+
   test('an isolated Codex probe uses the worker home lifecycle and cleans it up', () async {
     final operatorHome = Directory(p.join(tempDir.path, 'isolated-operator'))..createSync();
     final defaultCodexHome = Directory(p.join(operatorHome.path, '.codex'))..createSync();

@@ -11,6 +11,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         PostgresProvisioning,
         postgresAdminUrlEnvVar;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show resolveProviderTarget;
 import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
 
@@ -43,7 +44,6 @@ typedef _SetupDefaults = ({
   String? googleChatAudience,
   bool? containerEnabled,
   String? containerImage,
-  bool contentGuardEnabled,
 });
 
 /// Creates the runtime role, database and schema through a one-time
@@ -204,7 +204,8 @@ abstract class _InitImpl extends Command<void> {
       ..addOption('google-chat-audience', help: 'Google Chat JWT audience value', valueHelp: 'value')
       ..addFlag('container', help: 'Enable Docker container isolation (Full track)')
       ..addOption('container-image', help: 'Docker image for isolated agent execution', valueHelp: 'image')
-      ..addFlag('no-content-guard', help: 'Disable content guard (Full track; not recommended)', negatable: false)
+      ..addFlag('no-content-guard', help: 'Disable content guard', negatable: false)
+      ..addOption('content-guard-model', help: 'Model for an enabled Codex content guard')
       ..addFlag(
         'provision-database',
         hide: workflowOnly,
@@ -684,12 +685,10 @@ abstract class _InitImpl extends Command<void> {
     final models = <String, String>{};
     final missing = <String>[];
     final strictNonInteractive = argResults!['non-interactive'] as bool;
+    final legacyAuthOption = providers.length == 1 ? argResults!['auth-method'] as String? : null;
 
     for (final provider in providers) {
-      final authMethod =
-          _providerAuthOption(provider) ??
-          (providers.length == 1 ? argResults!['auth-method'] as String? : null) ??
-          defaults.authMethods[provider];
+      final authMethod = _providerAuthOption(provider) ?? legacyAuthOption ?? defaults.authMethods[provider];
       if (authMethod == null || authMethod.isEmpty) {
         if (strictNonInteractive) {
           missing.add('--auth-$provider');
@@ -759,6 +758,9 @@ abstract class _InitImpl extends Command<void> {
 
     final gowaPortArg = argResults!['gowa-port'] as String?;
     final gowaPort = gowaPortArg != null ? int.tryParse(gowaPortArg) : defaults.gowaPort;
+    final guardConfig = _guardConfigForSetup(existingConfig, instanceDir);
+    final disableContentGuard = argResults!['no-content-guard'] as bool;
+    final contentGuardEnabled = !disableContentGuard && (guardConfig?.security.contentGuardEnabled ?? true);
 
     return SetupState(
       instanceName: instanceName,
@@ -807,7 +809,13 @@ abstract class _InitImpl extends Command<void> {
       containerImage: argResults!.wasParsed('container-image')
           ? argResults!['container-image'] as String?
           : defaults.containerImage,
-      contentGuardEnabled: argResults!.wasParsed('no-content-guard') ? false : defaults.contentGuardEnabled,
+      contentGuardEnabled: disableContentGuard || (!workflowTrack && manageAdvancedSettings)
+          ? contentGuardEnabled
+          : null,
+      contentGuardModel: contentGuardEnabled ? _resolveGuardModel(guardConfig, primaryProvider) : null,
+      contentGuardProvider: contentGuardEnabled
+          ? _configuredGuardProvider(guardConfig, authMethods, legacyAuthOption: legacyAuthOption)
+          : null,
     );
   }
 
@@ -913,7 +921,10 @@ abstract class _InitImpl extends Command<void> {
     );
     _writeLine('');
 
+    final guardConfig = _guardConfigForSetup(existingConfig, instanceDir);
     if (track == 'quick') {
+      final disableContentGuard = argResults!['no-content-guard'] as bool;
+      final contentGuardEnabled = !disableContentGuard && (guardConfig?.security.contentGuardEnabled ?? true);
       return SetupState(
         instanceName: instanceName,
         instanceDir: instanceDir,
@@ -926,6 +937,13 @@ abstract class _InitImpl extends Command<void> {
         providerModels: models,
         port: port,
         gatewayAuthMode: gatewayAuthMode,
+        contentGuardEnabled: disableContentGuard ? false : null,
+        contentGuardModel: contentGuardEnabled
+            ? _resolveGuardModel(guardConfig, primaryProvider, interactive: true)
+            : null,
+        contentGuardProvider: contentGuardEnabled
+            ? _configuredGuardProvider(guardConfig, authMethods, wizardDefaults: defaults)
+            : null,
       );
     }
 
@@ -940,6 +958,7 @@ abstract class _InitImpl extends Command<void> {
       gatewayAuthMode: gatewayAuthMode,
       configPath: explicitConfigPath,
       defaults: defaults,
+      guardConfig: guardConfig,
     );
   }
 
@@ -989,6 +1008,9 @@ abstract class _InitImpl extends Command<void> {
     );
     _writeLine('');
 
+    final guardConfig = _guardConfigForSetup(existingConfig, instanceDir);
+    final disableContentGuard = argResults!['no-content-guard'] as bool;
+    final contentGuardEnabled = !disableContentGuard && (guardConfig?.security.contentGuardEnabled ?? true);
     return SetupState(
       instanceName: defaults.instanceName,
       instanceDir: instanceDir,
@@ -1002,6 +1024,11 @@ abstract class _InitImpl extends Command<void> {
       port: defaults.port,
       gatewayAuthMode: defaults.gatewayAuthMode,
       workflowTrack: true,
+      contentGuardEnabled: disableContentGuard ? false : null,
+      contentGuardModel: contentGuardEnabled ? _resolveGuardModel(guardConfig, provider, interactive: true) : null,
+      contentGuardProvider: contentGuardEnabled
+          ? _configuredGuardProvider(guardConfig, {provider: authMethod}, wizardDefaults: defaults)
+          : null,
     );
   }
 
@@ -1016,6 +1043,7 @@ abstract class _InitImpl extends Command<void> {
     required int port,
     required String gatewayAuthMode,
     required _SetupDefaults defaults,
+    required DartclawConfig? guardConfig,
   }) async {
     _writeLine('Full-track setup — channels and advanced options.');
     _writeLine('Press Enter to accept defaults. Pairing and linking steps are deferred until after setup.');
@@ -1100,7 +1128,7 @@ abstract class _InitImpl extends Command<void> {
     }
 
     final contentGuardEnabled = !(argResults!['no-content-guard'] as bool)
-        ? _logger.confirm('Enable content guard?', defaultValue: defaults.contentGuardEnabled)
+        ? _logger.confirm('Enable content guard?', defaultValue: guardConfig?.security.contentGuardEnabled ?? true)
         : false;
     if (!contentGuardEnabled) {
       _logger.warn('Content guard disabled — not recommended for channel deployments.');
@@ -1134,7 +1162,71 @@ abstract class _InitImpl extends Command<void> {
       containerEnabled: containerEnabled,
       containerImage: containerImage,
       contentGuardEnabled: contentGuardEnabled,
+      contentGuardModel: contentGuardEnabled
+          ? _resolveGuardModel(guardConfig, primaryProvider, interactive: true)
+          : null,
+      contentGuardProvider: contentGuardEnabled
+          ? _configuredGuardProvider(guardConfig, authMethods, wizardDefaults: defaults)
+          : null,
     );
+  }
+
+  DartclawConfig? _guardConfigForSetup(DartclawConfig? existingConfig, String instanceDir) =>
+      _globalConfigPath() != null ? existingConfig : _loadExistingConfig(p.join(instanceDir, 'dartclaw.yaml'));
+
+  SetupGuardProvider? _configuredGuardProvider(
+    DartclawConfig? config,
+    Map<String, String> authMethods, {
+    _SetupDefaults? wizardDefaults,
+    String? legacyAuthOption,
+  }) {
+    if (config == null) return null;
+    final id = config.security.contentGuardProvider;
+    if (id == null) return null;
+    final target = resolveProviderTarget(config, id);
+    final family = target.family;
+    final guardEntry = config.providers[id];
+    final implicitExecutable = id == config.agent.provider && guardEntry == null ? target.executable : null;
+    final familyEntry = config.providers[family];
+    final authOption = _providerAuthOption(family) ?? legacyAuthOption;
+    final authMethod = authMethods[family];
+    final choseAuth =
+        authOption != null || (wizardDefaults != null && authMethod != (wizardDefaults.authMethods[family] ?? 'oauth'));
+    var authUpdate = GuardProviderAuthUpdate.preserve;
+    if (choseAuth && authMethod != null && authMethod != _configuredProviderAuthMethod(config, family)) {
+      // The legacy OAuth choice cannot remove a key still required by typed auth.
+      final keepCredential =
+          authMethod == 'oauth' &&
+          (guardEntry?.auth == ProviderAuth.apiKey || familyEntry?.auth == ProviderAuth.apiKey);
+      authUpdate = keepCredential ? GuardProviderAuthUpdate.methodOnly : GuardProviderAuthUpdate.methodAndCredential;
+    }
+    return (
+      id: id,
+      family: family,
+      implicitExecutable: implicitExecutable,
+      retainedExecutables: {if (guardEntry != null || implicitExecutable != null) id, if (familyEntry != null) family},
+      authUpdate: authUpdate,
+    );
+  }
+
+  String? _resolveGuardModel(DartclawConfig? config, String primaryProvider, {bool interactive = false}) {
+    final provider = config?.security.contentGuardProvider ?? primaryProvider;
+    final family = config == null ? ProviderIdentity.family(provider) : resolveProviderTarget(config, provider).family;
+    if (family != ProviderIdentity.codex) {
+      return null;
+    }
+
+    final requested = argResults!['content-guard-model'] as String?;
+    if (requested == null && (config?.security.contentGuardModel?.trim().isNotEmpty ?? false)) return null;
+    final model = (requested ?? (interactive ? _logger.prompt('Codex content guard model (e.g. gpt-6-luna)') : ''))
+        .trim();
+    if (model.isEmpty) {
+      throw UsageException(
+        'The Codex content guard requires guards.content.model. Supply --content-guard-model or --no-content-guard.',
+        usage,
+      );
+    }
+    return model;
   }
 
   Future<int> _promptPort({required int initial}) async {
@@ -1170,14 +1262,9 @@ abstract class _InitImpl extends Command<void> {
 
     for (final provider in providers) {
       final entry = existingConfig?.providers[provider];
-      final optionAuth = entry?.options['auth_method'];
       final optionModel = entry?.options['model'];
 
-      if (optionAuth is String && optionAuth.isNotEmpty) {
-        authMethods[provider] = optionAuth;
-      } else {
-        authMethods[provider] = _defaultAuthMethodFor(existingConfig, provider);
-      }
+      authMethods[provider] = _configuredProviderAuthMethod(existingConfig, provider);
 
       if (provider == (existingConfig?.agent.provider ?? primaryProvider)) {
         final primaryModel = existingConfig?.agent.model;
@@ -1216,7 +1303,6 @@ abstract class _InitImpl extends Command<void> {
       googleChatAudience: googleChatAudience is Map ? googleChatAudience['value'] as String? : null,
       containerEnabled: existingConfig?.container.enabled,
       containerImage: existingConfig?.container.image,
-      contentGuardEnabled: existingConfig?.security.contentGuardEnabled ?? true,
     );
   }
 
@@ -1243,11 +1329,12 @@ abstract class _InitImpl extends Command<void> {
       googleChatAudience: base.googleChatAudience,
       containerEnabled: null,
       containerImage: base.containerImage,
-      contentGuardEnabled: base.contentGuardEnabled,
     );
   }
 
-  String _defaultAuthMethodFor(DartclawConfig? config, String provider) {
+  String _configuredProviderAuthMethod(DartclawConfig? config, String provider) {
+    final option = config?.providers[provider]?.options['auth_method'];
+    if (option is String && option.isNotEmpty) return option;
     final credentialName = provider == 'codex' ? 'openai' : 'anthropic';
     final credential = config?.credentials[credentialName];
     return credential != null && credential.isPresent ? 'env' : 'oauth';

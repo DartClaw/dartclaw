@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
@@ -74,6 +75,7 @@ final class CliContentClassifier implements ContentClassifier {
   // A child that exited can leave its pipes open through a descendant; reading
   // them must not stall the classification past its timeout for long.
   static const _outputDrainGrace = Duration(seconds: 2);
+  static const _exitConfirmationGrace = Duration(seconds: 1);
 
   /// Provider family, [ProviderIdentity.claude] or [ProviderIdentity.codex].
   final String family;
@@ -150,34 +152,62 @@ final class CliContentClassifier implements ContentClassifier {
     // The prompt is an argument; an open stdin makes the CLI wait for piped
     // input and print a warning that masks the real failure.
     process.stdin.close().ignore();
-    final stdout = process.stdout.transform(utf8.decoder).join();
-    final stderr = process.stderr.transform(utf8.decoder).join();
-
-    final int exitCode;
+    final stdout = StreamIterator(process.stdout);
+    final stderr = StreamIterator(process.stderr);
     try {
-      exitCode = await process.exitCode.timeout(timeout);
+      return await _readVerdict(process, timeout, _readOutput(stdout), _readOutput(stderr));
+    } finally {
+      // A pipe can remain open after its child exits, so dropping the read
+      // futures alone would keep collecting bytes after classification ends.
+      await Future.wait([stdout.cancel(), stderr.cancel()]);
+    }
+  }
+
+  Future<String> _readVerdict(
+    Process process,
+    Duration timeout,
+    Future<(List<int>, Object?)> stdout,
+    Future<(List<int>, Object?)> stderr,
+  ) async {
+    final int exitCode;
+    final exit = process.exitCode;
+    try {
+      exitCode = await exit.timeout(timeout);
     } on TimeoutException {
-      process.kill(ProcessSignal.sigkill);
-      stdout.ignore();
-      stderr.ignore();
-      throw ContentClassifierFailure(
-        ContentClassifierFailureReason.timeout,
-        '$executable gave no answer within ${timeout.inMilliseconds} ms',
-      );
+      final accepted = process.kill(ProcessSignal.sigkill);
+      final detail = '$executable gave no answer within ${timeout.inMilliseconds} ms';
+      try {
+        await exit.timeout(_exitConfirmationGrace);
+      } on Object catch (error) {
+        throw ContentClassifierFailure(
+          ContentClassifierFailureReason.timeout,
+          '$detail; child exit unconfirmed (SIGKILL accepted: $accepted): $error',
+        );
+      }
+      throw ContentClassifierFailure(ContentClassifierFailureReason.timeout, detail);
     }
 
     final output = await _drain(stdout);
     if (exitCode != 0) {
       final errors = await _drain(stderr);
       // The CLIs report auth and API failures on stdout, so stdout leads.
-      final detail = [output, errors].map((text) => text.trim()).where((text) => text.isNotEmpty).join(' | ');
+      final detail = [output, errors].map(_diagnostic).where((text) => text.isNotEmpty).join(' | ');
       throw ContentClassifierFailure(
         ContentClassifierFailureReason.exitNonzero,
         '$executable exited with code $exitCode: $detail',
       );
     }
-    stderr.ignore();
-    return _isCodex ? _codexLabel(output) : _claudeLabel(output);
+    final String answer;
+    try {
+      if (output case (_, final Object error)) throw error;
+      answer = utf8.decode(output.$1);
+    } on Object catch (error) {
+      throw ContentClassifierFailure(
+        ContentClassifierFailureReason.invalidLabel,
+        'cannot read classifier answer: $error',
+      );
+    }
+    return _isCodex ? _codexLabel(answer) : _claudeLabel(answer);
   }
 
   Future<void> _prepareWorkingDirectory() async {
@@ -253,5 +283,26 @@ final class CliContentClassifier implements ContentClassifier {
     );
   }
 
-  static Future<String> _drain(Future<String> output) => output.timeout(_outputDrainGrace, onTimeout: () => '');
+  // Capture pipe errors while waiting for process exit so neither stream can
+  // report an unhandled asynchronous error before its output is needed.
+  static Future<(List<int>, Object?)> _readOutput(StreamIterator<List<int>> stream) async {
+    final bytes = BytesBuilder(copy: false);
+    try {
+      while (await stream.moveNext()) {
+        bytes.add(stream.current);
+      }
+      return (bytes.takeBytes(), null);
+    } on Object catch (error) {
+      return (bytes.takeBytes(), error);
+    }
+  }
+
+  static Future<(List<int>, Object?)> _drain(Future<(List<int>, Object?)> output) =>
+      output.timeout(_outputDrainGrace, onTimeout: () => (const <int>[], null));
+
+  static String _diagnostic((List<int>, Object?) output) {
+    final (bytes, error) = output;
+    final text = utf8.decode(bytes, allowMalformed: true).trim();
+    return [if (text.isNotEmpty) text, if (error != null) 'output read failed: $error'].join(' ');
+  }
 }

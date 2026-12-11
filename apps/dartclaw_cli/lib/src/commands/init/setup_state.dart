@@ -1,5 +1,15 @@
 import 'package:path/path.dart' as p;
 
+enum GuardProviderAuthUpdate { preserve, methodOnly, methodAndCredential }
+
+typedef SetupGuardProvider = ({
+  String id,
+  String family,
+  String? implicitExecutable,
+  Set<String> retainedExecutables,
+  GuardProviderAuthUpdate authUpdate,
+});
+
 /// Resolved setup inputs shared by interactive and non-interactive modes.
 ///
 /// All prompts (Quick-track or non-interactive flags) produce a [SetupState]
@@ -28,7 +38,7 @@ class SetupState {
   /// Model selection for the primary provider.
   final String? model;
 
-  /// All configured providers for this instance.
+  /// Providers selected for agent execution during setup.
   final List<String> providers;
 
   /// Per-provider auth methods keyed by provider ID.
@@ -110,11 +120,17 @@ class SetupState {
   final String? containerImage;
 
   // -------------------------------------------------------------------------
-  // Full-track: Security / guards
+  // Security / guards
   // -------------------------------------------------------------------------
 
-  /// Whether the content guard is enabled (Full track only; default: true).
+  /// Whether to write a content guard enablement choice. Null leaves it untouched.
   final bool? contentGuardEnabled;
+
+  /// Newly selected content guard model. Null leaves an existing model untouched.
+  final String? contentGuardModel;
+
+  /// Explicitly configured provider retained for the enabled content guard.
+  final SetupGuardProvider? contentGuardProvider;
 
   new({
     required this.instanceName,
@@ -143,6 +159,8 @@ class SetupState {
     this.containerEnabled,
     this.containerImage,
     this.contentGuardEnabled,
+    this.contentGuardModel,
+    this.contentGuardProvider,
   }) : instanceDir = p.normalize(p.absolute(instanceDir)),
        configPath = p.normalize(p.absolute(configPath ?? p.join(instanceDir, 'dartclaw.yaml'))),
        providers = List.unmodifiable(_normalizeProviders(provider, providers)),

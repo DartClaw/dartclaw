@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
-/// The handoff file `andthen:ship --no-push` writes into its output folder.
+/// File name for a workflow step's pull request handoff.
 const pullRequestHandoffFileName = 'pull-request.json';
 
 /// The most attachments one handoff may carry: GitHub's per-command `gh --attach` limit.
@@ -31,7 +31,7 @@ class WorkflowPullRequest {
   const new({required this.title, required this.body, this.handoff});
 }
 
-/// What `andthen:ship --no-push` handed off besides the title and body, validated by [readPullRequestHandoff].
+/// Handoff metadata validated by [readPullRequestHandoff].
 class WorkflowPullRequestHandoff {
   /// The handoff folder, symlinks resolved; attachment paths are relative to it.
   final String directory;

@@ -70,7 +70,7 @@ void main() {
       classifier.shouldThrow = true;
       final verdict = await guard.evaluate(boundary('Some content'));
       expect(verdict.isBlock, isTrue);
-      expect(verdict.message, contains('fail-closed'));
+      expect(verdict.message, 'Content classification failed — unexpected');
     });
 
     test('classification error passes when failOpen is true', () async {
@@ -96,6 +96,7 @@ void main() {
         async.elapse(const Duration(milliseconds: 5));
         async.flushMicrotasks();
         expect(closedVerdict?.isBlock, isTrue);
+        expect(closedVerdict?.message, 'Content classification failed — timeout');
 
         GuardVerdict? openedVerdict;
         opened.evaluateBeforeAgentSend('content').then((value) => openedVerdict = value);

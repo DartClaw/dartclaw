@@ -14,7 +14,8 @@ only an empty application schema. See [PostgreSQL](postgresql.md#provision-the-d
 
 ### Quick track (default)
 
-Collects the core options: instance name, instance directory, provider selection, per-provider auth, per-provider model, primary provider, port, and gateway auth. Completes in seconds.
+Collects the instance name, instance directory, providers, auth, models, port, and gateway auth. Setup also asks
+for a model when the enabled content guard uses Codex and has no model configured.
 
 ```bash
 # Interactive Quick-track wizard
@@ -35,6 +36,7 @@ dartclaw init --non-interactive \
   --auth-codex env \
   --model-claude sonnet \
   --model-codex gpt-5.6-sol \
+  --content-guard-model gpt-6-luna \
   --primary-provider codex
 ```
 
@@ -83,13 +85,16 @@ Some channel features require the server to be running before they can complete.
 
 #### Security defaults
 
-Full track does not change security defaults. Guards remain enabled unless you explicitly pass `--no-content-guard`. That flag is available but not recommended for channel deployments.
+The content guard defaults to enabled in server and standalone workflow setup. Use `--no-content-guard` to disable it.
 
 The content guard classifies on `agent.provider` unless `guards.content.provider` names another provider entry, and
-only on Claude or Codex. With a Codex provider, set `guards.content.model` (for example `gpt-6-luna`) before running
-`dartclaw serve`, because `init` does not write it. While the guard is on, startup stops on a Codex provider with no
-model, an ACP provider, a `guards.content.provider` naming no entry, or a provider executable that resolves on no
-`PATH` entry; see [Security § Content Classifier](security.md#content-classifier). Every failed classification raises a
+only on Claude or Codex. For an enabled Codex guard, non-interactive setup requires `--content-guard-model` or an
+existing `guards.content.model`. A supplied model is saved as `guards.content.model`. When you change the primary
+agent, setup retains the provider and credential of an enabled guard with an explicit provider pin. If the pin
+relied on the former primary provider's default executable, setup writes a provider entry for it.
+With the guard enabled, startup stops on a Codex guard provider with no model, an ACP guard provider, a separate
+guard provider with no configuration entry, or a guard executable that cannot be resolved.
+See [Security § Content Classifier](security.md#content-classifier). Every failed classification raises a
 critical `content_classifier_failure` alert where an alert target is configured, and the `content_guard` row on
 `/health` and the Health page's Content Guard card show the classifier's state either way; see
 [Security § Failure alert and health row](security.md#failure-alert-and-health-row).

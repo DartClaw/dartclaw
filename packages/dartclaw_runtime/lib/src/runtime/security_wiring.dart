@@ -860,14 +860,11 @@ class SecurityWiring implements Reconfigurable {
     final explicitProviderId = security.contentGuardProvider;
     final providerId = explicitProviderId ?? config.agent.provider;
     final target = resolveProviderTarget(config, providerId, registeredProviders: _declaredProviderEntries);
-    if (_contentGuardRefusal(target, explicit: explicitProviderId != null) case final refusal?) {
-      _log.severe(refusal);
-      _exitFn(1);
-    }
+    final executable = _contentGuardExecutable(target, explicit: explicitProviderId != null);
     final model = security.contentGuardModel ?? _claudeClassifierModel;
     final classifier = CliContentClassifier(
       family: target.family,
-      executable: target.executable,
+      executable: executable,
       model: model,
       workingDirectory: p.join(_dataDir, 'content-classifier'),
       environment: () async {
@@ -896,38 +893,56 @@ class SecurityWiring implements Reconfigurable {
     _contentGuard = ContentGuard(scan: scan);
   }
 
-  /// Why [target] cannot classify, or null when it can.
+  /// The checked executable for [target]. An unusable target stops startup.
   ///
   /// The ACP check runs first because executable-based family resolution reads
   /// an ACP binary named `claude-code-acp` as Claude.
-  String? _contentGuardRefusal(ResolvedProviderTarget target, {required bool explicit}) {
+  String _contentGuardExecutable(ResolvedProviderTarget target, {required bool explicit}) {
+    Never refuse(String detail) {
+      _log.severe(detail);
+      _exitFn(1);
+    }
+
     final id = target.providerId;
     if (target.isRegistered) {
-      return 'guards.content.provider: provider "$id" is an ACP registration, and ACP providers cannot classify '
-          'content. Point guards.content.provider at a Claude or Codex provider, or set guards.content.enabled: false.';
+      refuse(
+        'guards.content.provider: provider "$id" is an ACP registration, and ACP providers cannot classify '
+        'content. Point guards.content.provider at a Claude or Codex provider, or set guards.content.enabled: false.',
+      );
     }
     if (explicit && config.providers[id] == null && id != config.agent.provider) {
-      return 'guards.content.provider: "$id" names no providers.$id entry. Set it to a configured Claude or Codex '
-          'provider, or remove it to classify on agent.provider.';
+      refuse(
+        'guards.content.provider: "$id" names no providers.$id entry. Set it to a configured Claude or Codex '
+        'provider, or remove it to classify on agent.provider.',
+      );
     }
-    final resolves = PlatformCapabilities(environment: _environment)
-        .executableSearchCandidates(target.executable)
-        .any((candidate) => File(candidate).existsSync());
-    if (!resolves) {
-      return 'Content guard provider "$id": executable "${target.executable}" does not resolve. Install it on the '
-          'host, set providers.$id.executable, point guards.content.provider at another provider, or set '
-          'guards.content.enabled: false.';
+    final capabilities = PlatformCapabilities(environment: _environment);
+    const executeBits = 0x49; // POSIX owner, group, or other execute permission.
+    final executable = capabilities.executableSearchCandidates(target.executable).map(File.new).where((candidate) {
+      final stat = candidate.statSync();
+      return stat.type == FileSystemEntityType.file &&
+          (!capabilities.posixFilePermissionsAvailable || (stat.mode & executeBits) != 0);
+    }).firstOrNull;
+    if (executable == null) {
+      refuse(
+        'Content guard provider "$id": executable "${target.executable}" does not resolve. Install it on the '
+        'host, set providers.$id.executable, point guards.content.provider at another provider, or set '
+        'guards.content.enabled: false.',
+      );
     }
-    return switch (target.family) {
-      ProviderIdentity.claude => null,
+    final refusal = switch (target.family) {
       ProviderIdentity.codex when config.security.contentGuardModel == null =>
         'guards.content.model is required when the content guard provider "$id" is Codex: set it to a Codex model '
             '(for example gpt-6-luna), or point guards.content.provider at a Claude provider.',
-      ProviderIdentity.codex => null,
+      ProviderIdentity.claude || ProviderIdentity.codex => null,
       final family =>
         'guards.content.provider: provider "$id" resolves to family "$family"; content classification runs on '
             'Claude or Codex only.',
     };
+    if (refusal != null) refuse(refusal);
+    // macOS resolves bare spawn names on the parent PATH. Relative executable
+    // paths can also change meaning when the child changes directories.
+    return executable.absolute.path;
   }
 
   Future<void> dispose() async {

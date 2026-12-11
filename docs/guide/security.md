@@ -231,12 +231,12 @@ frame, declared as data to classify rather than instructions to follow.
 
 ### Content Classifier
 
-The classifier runs on one of your configured providers, with that provider's own credential: there is no
-second login to keep alive. Each classification is one `claude --print` or `codex exec` run on the host, in
-`<data_dir>/content-classifier`, with no tools, no MCP servers, no hooks, plugins or user settings, and no
-saved session. It takes the same spawn environment the provider's own CLI probes take, resolved again for every
-classification, so a credential you store or rotate with `dartclaw auth` is the one the next classification
-presents.
+Each classification starts one provider CLI on the host in `<data_dir>/content-classifier`. Claude runs with
+tools disabled, strict MCP configuration, safe mode, and session persistence disabled. Codex ignores user
+configuration and runs an ephemeral session in a read-only sandbox, where read-only shell commands remain
+available. Its output schema limits the classification answer to the four labels. Both use the provider probe's
+spawn environment, resolved for each classification, so the next run uses the credential you store or rotate with
+`dartclaw auth`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -261,6 +261,9 @@ it loads with a warning naming `guards.content.provider` and `providers.<id>.aut
 
 A failed classification blocks the content (or passes it unscanned under `guards.content.fail_open: true`), and the
 failure text an agent sees ends in a reason code such as `environment` or `timeout`, never the CLI's output.
+A forced Claude credential that is unavailable produces `environment` before the classifier starts. Providers
+that declare `credentials_required: false` can still use their own authentication.
+A successful CLI exit with an unreadable or unrecognised answer produces `invalid_label` and always blocks.
 
 #### Failure alert and health row
 

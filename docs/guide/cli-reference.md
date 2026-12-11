@@ -765,6 +765,8 @@ Key flags:
 | `--personalize` | Re-seed first-run personalization without rerunning full setup. Reruns write `USER.md.draft` and `SOUL.md.draft` so curated behavior files are not overwritten; review them in web chat. |
 | `--apply-drafts` | Apply reviewed `USER.md.draft` / `SOUL.md.draft` from onboarding. Prompts before replacing `SOUL.md` in an interactive terminal. |
 | `--non-interactive` (`-n`) | Run without prompts; required inputs must come from flags or existing config. |
+| `--content-guard-model <model>` | Save the classifier model for an enabled Codex content guard. Non-interactive setup requires this flag or an existing `guards.content.model` for that guard. |
+| `--no-content-guard` | Disable the content guard during server or standalone workflow setup. |
 | `--[no-]provision-database` | Create the restricted `dartclaw` PostgreSQL role, database and schema through a one-time administrator connection, store the runtime URL as the named credential `dartclaw-postgres`, and bootstrap the schema. Default: only when no database reference is configured and `DARTCLAW_DATABASE_URL` is unset. The administrator connection is `DARTCLAW_DATABASE_ADMIN_URL` or the local Unix socket as the OS user (`PGHOST`/`PGPORT`/`PGUSER` honoured); it is never stored. See [PostgreSQL § Provision the Database](postgresql.md#provision-the-database). |
 | `--reset-database-password` | Give an existing `dartclaw` role a new password and store it; needed when the role exists but the instance lost its stored connection. Implies `--provision-database`. |
 

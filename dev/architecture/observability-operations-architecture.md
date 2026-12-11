@@ -99,7 +99,7 @@ Sources: `packages/dartclaw_runtime/lib/src/alerts/` (`alert_classifier.dart`, `
 | `pubsub`, `slack` | `PubSubHealthReporter` (`dartclaw_google_chat`), `SlackHealthReporter` (`dartclaw_slack`), when the channel is configured |
 | `content_guard` | `ContentGuardMonitor` (`health/content_guard_monitor.dart`), while `guards.content.enabled`: `provider`, `last_pass_at`, `last_failure_at`, `consecutive_failures`, `last_failure_reason`; the dashboard renders it as the Content Guard card |
 
-`/health` is unauthenticated, so reporters expose counters, timestamps and reason codes only, never IDs, secrets or message content. `PubSubHealthReporter` always returns a map (`status: disabled` when unconfigured) so the dashboard can render "Not configured".
+`/health` is unauthenticated. Reporter fields are operational status, counters, timestamps and reason codes, plus the content guard's configured provider ID. Reporters exclude secrets, session and message IDs, and message content. `PubSubHealthReporter` always returns a map (`status: disabled` when unconfigured) so the dashboard can render "Not configured".
 
 `healthStatusForWorkerState` is the only worker-state to health-string mapping in the workspace. Every `WorkerState` is named so a new state fails to compile instead of reading as healthy.
 

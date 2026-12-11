@@ -13,32 +13,18 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-Future<List<DiagnosticRow>> _databaseReady(
-  DartclawConfig _, {
-  required bool bootstrap,
-  required Map<String, String> environment,
-}) async => const [];
-
-/// The manual path: a database URL is already exported, so `init` must not
-/// provision. Tests on the provisioning path pass their own environment.
-const _manualDatabaseEnvironment = {'DARTCLAW_DATABASE_URL': 'postgresql://dartclaw@127.0.0.1/dartclaw'};
-
-Future<PostgresProvisioning> _failIfProvisioned({
-  String? adminUrl,
-  String? storedRuntimeDsn,
-  bool resetPassword = false,
-  required Map<String, String> environment,
-}) async => fail('init provisioned PostgreSQL on the manual path');
+import 'init_test_support.dart';
 
 class _SetupPromptLogger extends Logger {
   final prompts = <String?>[];
+  final Map<String, String> answers;
 
-  new() : super(level: Level.quiet);
+  new({this.answers = const {}}) : super(level: Level.quiet);
 
   @override
   String prompt(String? message, {Object? defaultValue, bool hidden = false}) {
     prompts.add(message);
-    return defaultValue?.toString() ?? '';
+    return answers[message] ?? defaultValue?.toString() ?? '';
   }
 
   @override
@@ -59,17 +45,8 @@ class _SetupPromptLogger extends Logger {
   }
 }
 
-SetupChecks _passingChecks() => SetupChecks(
-  databaseReadiness: _databaseReady,
-  probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
-  configParseable: (_) async => true,
-  writeProbeFile: (_) {},
-  portFree: (_, _) async => true,
-  providerVerified: (_, _, _, {required hostExecution}) async => null,
-);
-
 SetupChecks _preflightFailureChecks() => SetupChecks(
-  databaseReadiness: _databaseReady,
+  databaseReadiness: readyInitDatabase,
   probeBinary: (_) async => (outcome: BinaryProbeOutcome.notFound, version: null),
   configParseable: (_) async => true,
   writeProbeFile: (_) {},
@@ -81,7 +58,7 @@ SetupChecks _preflightFailureChecks() => SetupChecks(
 /// touching preflight. An executable-keyed `probeBinary` would isolate the same
 /// way; `portFree` and `writeProbeFile` would fail preflight first.
 SetupChecks _postWriteFailureChecks() => SetupChecks(
-  databaseReadiness: _databaseReady,
+  databaseReadiness: readyInitDatabase,
   probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
   configParseable: (_) async => false,
   writeProbeFile: (_) {},
@@ -90,7 +67,7 @@ SetupChecks _postWriteFailureChecks() => SetupChecks(
 );
 
 SetupChecks _unverifiedChecks() => SetupChecks(
-  databaseReadiness: _databaseReady,
+  databaseReadiness: readyInitDatabase,
   probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
   configParseable: (_) async => true,
   writeProbeFile: (_) {},
@@ -108,11 +85,11 @@ InitCommand _nonInteractiveCmd({
   DartclawConfig? Function(String? configPath)? loadConfig,
 }) {
   return InitCommand(
-    environment: _manualDatabaseEnvironment,
-    provisionDatabase: _failIfProvisioned,
+    environment: manualInitDatabaseEnvironment,
+    provisionDatabase: failIfInitProvisionsDatabase,
     workflowOnly: workflowOnly,
     hasTerminal: () => false,
-    setupChecks: setupChecks ?? _passingChecks(),
+    setupChecks: setupChecks ?? passingInitChecks(),
     applySetup: (state, {databaseCredential}) async {
       captureInto?.add(state);
       return [state.configPath];
@@ -137,7 +114,7 @@ class _RecordingChecks extends SetupChecks {
 
   new({ProviderCredentialCheck? providerVerified})
     : super(
-        databaseReadiness: _databaseReady,
+        databaseReadiness: readyInitDatabase,
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
         configParseable: (_) async => true,
         writeProbeFile: (_) {},
@@ -370,12 +347,12 @@ void main() {
         final logger = _SetupPromptLogger();
         final states = <SetupState>[];
         final command = InitCommand(
-          environment: _manualDatabaseEnvironment,
-          provisionDatabase: _failIfProvisioned,
+          environment: manualInitDatabaseEnvironment,
+          provisionDatabase: failIfInitProvisionsDatabase,
           workflowOnly: workflowOnly,
           hasTerminal: () => true,
           logger: logger,
-          setupChecks: _passingChecks(),
+          setupChecks: passingInitChecks(),
           loadConfig: (_) => null,
           writeLine: (_) {},
           applySetup: (state, {databaseCredential}) async {
@@ -405,11 +382,11 @@ void main() {
         final logger = _SetupPromptLogger();
         final states = <SetupState>[];
         final command = InitCommand(
-          environment: _manualDatabaseEnvironment,
-          provisionDatabase: _failIfProvisioned,
+          environment: manualInitDatabaseEnvironment,
+          provisionDatabase: failIfInitProvisionsDatabase,
           hasTerminal: () => true,
           logger: logger,
-          setupChecks: _passingChecks(),
+          setupChecks: passingInitChecks(),
           loadConfig: (_) => existing == null ? null : DartclawConfig(container: ContainerConfig(enabled: existing)),
           writeLine: (_) {},
           applySetup: (state, {databaseCredential}) async {
@@ -430,12 +407,12 @@ void main() {
       final logger = _SetupPromptLogger();
       final states = <SetupState>[];
       final command = InitCommand(
-        environment: _manualDatabaseEnvironment,
-        provisionDatabase: _failIfProvisioned,
+        environment: manualInitDatabaseEnvironment,
+        provisionDatabase: failIfInitProvisionsDatabase,
         hasTerminal: () => true,
         logger: logger,
         setupChecks: SetupChecks(
-          databaseReadiness: _databaseReady,
+          databaseReadiness: readyInitDatabase,
           probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
           configParseable: (_) async => true,
           writeProbeFile: (_) {},
@@ -466,10 +443,10 @@ void main() {
       Directory.current = tempDir;
       final output = <String>[];
       final cmd = InitCommand(
-        environment: _manualDatabaseEnvironment,
-        provisionDatabase: _failIfProvisioned,
+        environment: manualInitDatabaseEnvironment,
+        provisionDatabase: failIfInitProvisionsDatabase,
         hasTerminal: () => false,
-        setupChecks: _passingChecks(),
+        setupChecks: passingInitChecks(),
         writeLine: output.add,
         loadConfig: (_) => null,
       );
@@ -568,6 +545,76 @@ void main() {
       expect(state.gatewayAuthMode, 'none');
     });
 
+    for (final (label, workflowOnly, args) in [
+      ('server', false, <String>[]),
+      ('workflow', false, ['--workflow']),
+      ('workflow executable', true, <String>[]),
+    ]) {
+      test('$label Codex setup without a guard model stops before preflight or apply', () async {
+        final states = <SetupState>[];
+        final checks = _RecordingChecks();
+        final runner = CommandRunner<void>('dartclaw', 'test')
+          ..addCommand(_nonInteractiveCmd(workflowOnly: workflowOnly, captureInto: states, setupChecks: checks));
+        await expectLater(
+          runner.run([
+            'init',
+            ...args,
+            '--non-interactive',
+            '--provider',
+            'codex',
+            '--auth-codex',
+            'oauth',
+            '--model-codex',
+            'gpt-5',
+          ]),
+          throwsA(isA<UsageException>().having((error) => error.message, 'message', contains('--content-guard-model'))),
+        );
+        expect(checks.preflightCalls, isEmpty);
+        expect(states, isEmpty);
+      });
+    }
+
+    for (final (track, args) in [
+      ('quick', ['--track', 'quick']),
+      ('full', ['--track', 'full']),
+      ('workflow', ['--workflow']),
+    ]) {
+      test('interactive $track Codex setup prompts for a separate guard model and writes it', () async {
+        final directory = Directory.systemTemp.createTempSync('init_guard_model_');
+        addTearDown(() => directory.deleteSync(recursive: true));
+        final logger = _SetupPromptLogger(answers: {'Codex content guard model (e.g. gpt-6-luna)': 'guard-model'});
+        final runner = CommandRunner<void>('dartclaw', 'test')
+          ..addCommand(
+            InitCommand(
+              environment: manualInitDatabaseEnvironment,
+              provisionDatabase: failIfInitProvisionsDatabase,
+              hasTerminal: () => true,
+              setupChecks: passingInitChecks(),
+              logger: logger,
+              loadConfig: (_) => null,
+              writeLine: (_) {},
+            ),
+          );
+        await runner.run([
+          'init',
+          '--provider',
+          'codex',
+          '--model-codex',
+          'agent-model',
+          ...args,
+          '--instance-dir',
+          directory.path,
+          '--launch',
+          'skip',
+        ]);
+        final config = File(p.join(directory.path, 'dartclaw.yaml')).readAsStringSync();
+        expect(config, contains('model: agent-model'));
+        expect(config, contains('guards:\n  content:\n'));
+        expect(config, contains('    model: guard-model'));
+        expect(logger.prompts, contains('Codex content guard model (e.g. gpt-6-luna)'));
+      });
+    }
+
     test('non-interactive multi-provider flow requires primary provider and captures per-provider config', () async {
       final captured = <SetupState>[];
       final cmd = _nonInteractiveCmd(captureInto: captured);
@@ -590,6 +637,8 @@ void main() {
         'gpt-5',
         '--primary-provider',
         'codex',
+        '--content-guard-model',
+        ' guard-model ',
       ]);
 
       final state = captured.single;
@@ -599,6 +648,61 @@ void main() {
       expect(state.providerAuthMethods['codex'], 'env');
       expect(state.providerModels['claude'], 'haiku');
       expect(state.providerModels['codex'], 'gpt-5');
+      expect(state.contentGuardModel, 'guard-model');
+    });
+
+    test('non-interactive Codex setup can explicitly disable content guarding', () async {
+      final states = <SetupState>[];
+      final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(_nonInteractiveCmd(captureInto: states));
+      await runner.run([
+        'init',
+        '--provider',
+        'codex',
+        '--auth-codex',
+        'oauth',
+        '--model-codex',
+        'gpt-5',
+        '--no-content-guard',
+      ]);
+      expect(states.single.contentGuardEnabled, isFalse);
+      expect(states.single.contentGuardModel, isNull);
+    });
+
+    test('a new instance directory needs its own Codex guard model', () async {
+      final directory = Directory.systemTemp.createTempSync('init_new_guard_config_');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final otherFile = DartclawConfig(
+        server: ServerConfig(dataDir: directory.path),
+        security: const SecurityConfig(contentGuardModel: 'model-from-other-file'),
+      );
+      final runner = CommandRunner<void>('dartclaw', 'test')
+        ..addCommand(_nonInteractiveCmd(loadConfig: (path) => path == null ? otherFile : null));
+      await expectLater(
+        runner.run([
+          'init',
+          '--provider',
+          'codex',
+          '--auth-codex',
+          'oauth',
+          '--model-codex',
+          'gpt-5',
+          '--instance-dir',
+          directory.path,
+        ]),
+        throwsA(isA<UsageException>().having((error) => error.message, 'message', contains('--content-guard-model'))),
+      );
+    });
+
+    test('an enabled guard on a configured Codex alias needs a model even with a Claude agent', () async {
+      final config = DartclawConfig(
+        security: const SecurityConfig(contentGuardProvider: 'classifier'),
+        providers: const ProvidersConfig(entries: {'classifier': ProviderEntry(executable: '/opt/bin/codex')}),
+      );
+      final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(_nonInteractiveCmd(loadConfig: (_) => config));
+      await expectLater(
+        runner.run(['init', '--provider', 'claude', '--auth-claude', 'oauth', '--model-claude', 'sonnet']),
+        throwsA(isA<UsageException>().having((error) => error.message, 'message', contains('--content-guard-model'))),
+      );
     });
 
     test('missing required non-interactive inputs are reported precisely', () async {
@@ -627,6 +731,7 @@ void main() {
         server: const ServerConfig(name: 'Existing', dataDir: '/tmp/existing', port: 4444),
         agent: const AgentConfig(provider: 'codex', model: 'gpt-5'),
         gateway: const GatewayConfig(authMode: 'none'),
+        security: const SecurityConfig(contentGuardModel: 'existing-guard-model'),
         providers: const ProvidersConfig(
           entries: {
             'codex': ProviderEntry(executable: 'codex', options: {'auth_method': 'oauth', 'model': 'gpt-5'}),
@@ -653,6 +758,7 @@ void main() {
       expect(state.provider, 'codex');
       expect(state.model, 'gpt-5');
       expect(state.gatewayAuthMode, 'none');
+      expect(state.contentGuardModel, isNull, reason: 'setup leaves the existing guard model in place');
     });
 
     test('explicit-config rerun preserves selected config target through apply and verify', () async {
@@ -662,6 +768,7 @@ void main() {
         server: const ServerConfig(name: 'Existing', dataDir: '/tmp/existing', port: 4444),
         agent: const AgentConfig(provider: 'codex', model: 'gpt-5'),
         gateway: const GatewayConfig(authMode: 'none'),
+        security: const SecurityConfig(contentGuardModel: 'existing-guard-model'),
         providers: const ProvidersConfig(
           entries: {
             'codex': ProviderEntry(executable: 'codex', options: {'auth_method': 'oauth', 'model': 'gpt-5'}),
@@ -682,8 +789,8 @@ void main() {
     test('preflight failure stops before apply', () async {
       var applyCalled = false;
       final cmd = InitCommand(
-        environment: _manualDatabaseEnvironment,
-        provisionDatabase: _failIfProvisioned,
+        environment: manualInitDatabaseEnvironment,
+        provisionDatabase: failIfInitProvisionsDatabase,
         hasTerminal: () => false,
         setupChecks: _preflightFailureChecks(),
         applySetup: (_, {databaseCredential}) async {
@@ -953,6 +1060,7 @@ void main() {
         server: const ServerConfig(name: 'Existing', dataDir: '/tmp/existing', port: 4444),
         agent: const AgentConfig(provider: 'codex', model: 'gpt-5'),
         gateway: const GatewayConfig(authMode: 'none'),
+        security: const SecurityConfig(contentGuardModel: 'existing-guard-model'),
         providers: const ProvidersConfig(
           entries: {
             'codex': ProviderEntry(executable: 'codex', options: {'auth_method': 'oauth', 'model': 'gpt-5'}),
@@ -1075,7 +1183,7 @@ void main() {
     });
 
     test('an exported DARTCLAW_DATABASE_URL keeps the manual path', () async {
-      await run(command(environment: _manualDatabaseEnvironment));
+      await run(command(environment: manualInitDatabaseEnvironment));
 
       expect(provisioner.calls, isEmpty);
       expect(appliedCredentials, [null]);

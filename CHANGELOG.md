@@ -49,6 +49,10 @@ loader *currently* tolerates is a live inventory, not history, and lives in *Dep
 - **Run cleanup no longer targets an inline run's project checkout or branch** – an inline step records the checkout and the branch checked out there (often the user's own, such as `feat/0.5`), and cleanup on completion, cancel or failure collected both, running `git worktree remove --force` on the checkout and `git branch --delete --force` on that branch. Only git's own refusals (main working tree, branch checked out) stopped it; cleanup now leaves both out and still deletes the run's integration branches ([Workflows](docs/guide/workflows.md)).
 - A failed workflow publish keeps `publish.status`, `publish.branch`, `publish.remote` and `publish.error` in the run's context; the run's failure used to overwrite them with the context from before publish.
 
+- Server and standalone workflow setup ask for a model when an enabled Codex content guard has none and save it in `guards.content.model`. Non-interactive setup accepts `--content-guard-model`, reuses the configured model on reruns, or stops before provisioning or writing files. Setup preserves the enabled guard's explicit provider and its credential when selecting a different agent provider, including when the guard previously used the old primary provider's default executable. `--no-content-guard` explicitly disables the guard.
+
+- The content guard starts the CLI executable checked during startup. First-party Claude spawns drop the host's Codex login path, and Claude probes refuse an unavailable forced credential before starting. A classifier that exits successfully with unreadable output blocks the scan even with `guards.content.fail_open` enabled. Timeout handling waits up to one second for the child to exit after sending SIGKILL and reports when exit cannot be confirmed. Classifier cleanup releases both output pipes.
+
 ## [0.29.0] - 2026-12-09
 
 ### Added

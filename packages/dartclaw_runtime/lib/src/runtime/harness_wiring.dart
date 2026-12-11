@@ -15,7 +15,7 @@ import '../mcp/mcp_server.dart'
 import 'model_catalogue_discovery.dart';
 import 'storage_wiring.dart';
 import 'security_wiring.dart';
-import 'provider_resolution.dart' show sanitizeProviderRequestEnvironment;
+import 'provider_resolution.dart' show sanitizeProviderRequestEnvironment, selectedCredentialRefusal;
 
 part 'harness_wiring_guards.dart';
 part 'harness_wiring_memory.dart';

@@ -8,6 +8,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowGitIntegrationBranchResult,
         WorkflowGitPublishResult,
         WorkflowPublishStatus,
+        WorkflowStepCompletedEvent,
         TaskStatus,
         workflowFollowUp;
 import 'package:path/path.dart' as p;
@@ -173,6 +174,12 @@ fi
 
     test('an unstartable recheck stops further triage', () async {
       driver.writeCheck(workspace(), 'full', 'exit 1');
+      final rechecks = <WorkflowStepCompletedEvent>[];
+      final subscription = driver.harness.eventBus
+          .on<WorkflowStepCompletedEvent>()
+          .where((event) => event.stepId == 'full-check-recheck')
+          .listen(rechecks.add);
+      addTearDown(subscription.cancel);
       final trace = await runChecks(
         configureDefinition: (definition) => definition.copyWith(
           steps: [
@@ -187,6 +194,7 @@ fi
       expect(trace.finalRun?.status, WorkflowRunStatus.failed);
       expect(trace.context['full-check-recheck.exitCode'], -1);
       expect(trace.count('full-check-triage'), 1);
+      expect(rechecks, hasLength(1));
       expect(trace.count('ship'), 0);
     });
 

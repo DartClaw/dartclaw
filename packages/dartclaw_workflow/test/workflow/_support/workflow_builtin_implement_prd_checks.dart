@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show WorkflowRunStatus;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowDefinition;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowDefinition, WorkflowStepCompletedEvent;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -154,6 +154,12 @@ exec sleep 20
       test('an unstartable $tier recheck stops further triage and reruns', () async {
         final worktree = workspace();
         driver.writeCheck(worktree, tier, 'exit 1');
+        final rechecks = <WorkflowStepCompletedEvent>[];
+        final subscription = driver.harness.eventBus
+            .on<WorkflowStepCompletedEvent>()
+            .where((event) => event.stepId == '$tier-check-recheck')
+            .listen(rechecks.add);
+        addTearDown(subscription.cancel);
         var published = false;
         final trace = await runChecks(
           configureDefinition: (definition) => definition.copyWith(
@@ -168,6 +174,7 @@ exec sleep 20
         expect(trace.finalRun?.status, expectedStatus, reason: trace.finalRun?.errorMessage);
         expect(trace.finalRun?.errorMessage, contains('$tier-check'));
         expect(trace.count('$tier-check-triage'), 1);
+        expect(rechecks, hasLength(1));
         expect(trace.count('ship'), 0);
         expect(published, isFalse);
       });

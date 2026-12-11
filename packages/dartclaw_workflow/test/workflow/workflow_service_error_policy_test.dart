@@ -3,10 +3,17 @@ library;
 
 import 'dart:io';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
+import 'package:dartclaw_core/dartclaw_core.dart' show FileExecutionStore, RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowDefinition, WorkflowDefinitionParser, WorkflowStep, WorkflowTaskType, workflowCanRetry;
+    show
+        FileWorkflowRunRepository,
+        WorkflowDefinition,
+        WorkflowDefinitionParser,
+        WorkflowExecutionCursorNodeType,
+        WorkflowStep,
+        WorkflowTaskType,
+        workflowCanRetry;
 import 'package:dartclaw_workflow/src/workflow/workflow_view_helpers.dart' show stepStatusFromTask;
 import 'package:test/test.dart';
 
@@ -95,9 +102,31 @@ steps:
     final checkDir = Directory('${h.tempDir.path}/check');
     final blockedWorkdir = File(checkDir.path)..createSync();
     final definition = checkWorkflow(checkDir, onError: 'continue');
-    final run = await h.workflowService.start(definition, {}, origin: RunOrigin.unknown);
-    await h.waitForRunStatus(run.id, WorkflowRunStatus.failed);
-    final failed = (await h.workflowService.get(run.id))!;
+    final checkpointPath = '${h.tempDir.path}/execution.json';
+    final store = await FileExecutionStore.open(checkpointPath);
+    h.repository = FileWorkflowRunRepository(store);
+    final producer = h.newService();
+    late final String runId;
+    try {
+      final run = await producer.start(definition, {}, origin: RunOrigin.unknown);
+      runId = run.id;
+      await h.waitForRunStatus(runId, WorkflowRunStatus.failed);
+    } finally {
+      await producer.dispose();
+      await store.close();
+    }
+
+    final reopenedStore = await FileExecutionStore.open(checkpointPath);
+    addTearDown(reopenedStore.close);
+    h.repository = FileWorkflowRunRepository(reopenedStore);
+    final service = h.newService();
+    addTearDown(service.dispose);
+    final failed = (await service.get(runId))!;
+    expect(failed.status, WorkflowRunStatus.failed);
+    final cursor = failed.executionCursor!;
+    expect(cursor.nodeType, WorkflowExecutionCursorNodeType.loop);
+    expect(cursor.nodeId, 'verify');
+    expect(cursor.iteration, definition.loops.single.maxIterations + 1);
     expect(failed.errorMessage, contains("Loop 'verify' reached max iterations"));
     final context = failed.contextJson['data'] as Map;
     expect(context['check.exitCode'], -1);
@@ -105,14 +134,14 @@ steps:
     expect(File('${h.tempDir.path}/published').existsSync(), isFalse);
 
     await expectLater(
-      h.workflowService.retry(run.id),
+      service.retry(runId),
       throwsA(isA<StateError>().having((error) => error.message, 'message', contains('start a new run'))),
     );
-    expect((await h.workflowService.get(run.id))?.status, WorkflowRunStatus.failed);
+    expect((await service.get(runId))?.status, WorkflowRunStatus.failed);
     expect(File('${h.tempDir.path}/published').existsSync(), isFalse);
 
     blockedWorkdir.deleteSync();
-    final fresh = await h.workflowService.start(definition, {}, origin: RunOrigin.unknown);
+    final fresh = await service.start(definition, {}, origin: RunOrigin.unknown);
     await h.waitForRunStatus(fresh.id, WorkflowRunStatus.completed);
     expect(File('${checkDir.path}/verified').existsSync(), isTrue);
     expect(File('${checkDir.path}/followup').existsSync(), isTrue);

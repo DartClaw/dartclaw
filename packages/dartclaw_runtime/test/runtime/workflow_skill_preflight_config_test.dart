@@ -89,9 +89,10 @@ void main() {
 
       final failed = (await runs.getById(name))!;
       expect(failed.status, WorkflowRunStatus.failed, reason: name);
-      expect(failed.errorMessage, contains('Missing skills for provider'), reason: name);
       expect(failed.errorMessage, contains('andthen:triage'), reason: name);
-      expect(failed.errorMessage, contains('tasks.execution: host'), reason: name);
+      final displayedError = scrubAgentReportedText(failed.errorMessage!);
+      expect(displayedError, contains('Missing skills for provider'), reason: name);
+      expect(displayedError, contains('tasks.execution: host'), reason: name);
       expect(context['check-gate-probe.exitCode'], isNull, reason: name);
     }
     expect(await tasks.list(), isEmpty);

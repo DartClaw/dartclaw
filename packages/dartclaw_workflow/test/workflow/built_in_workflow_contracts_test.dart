@@ -174,6 +174,9 @@ void main() {
           expect(steps['$tier-check']?.timeoutSeconds, seconds, reason: '$file $tier check');
           expect(steps['$tier-check-recheck']?.timeoutSeconds, seconds, reason: '$file $tier recheck');
           expect(steps['$tier-check-triage']?.skill, 'andthen:triage', reason: '$file $tier triage');
+          final repairGate = '$tier-check.exitCode != -1 && $tier-check-recheck.exitCode != -1';
+          expect(steps['$tier-check-triage']?.entryGate, repairGate, reason: '$file $tier triage guard');
+          expect(steps['$tier-check-recheck']?.entryGate, repairGate, reason: '$file $tier recheck guard');
         }
         for (final step in steps.values.where((step) => step.skill == 'andthen:triage')) {
           expect(step.onFailure, OnFailurePolicy.fail, reason: '$file ${step.id} retry policy');

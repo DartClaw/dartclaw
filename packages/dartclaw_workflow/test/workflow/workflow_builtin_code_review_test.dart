@@ -18,33 +18,31 @@ void main() {
   const gateProject = 'check-gates';
   Directory workspace() => driver.projectDirectory(gateProject);
 
-  Future<ExecutionTrace> runChecks({void Function(QueuedStep)? observe, bool containerIsolation = false}) =>
-      driver.executeBuiltInWorkflow(
-        workflowFileName: 'code-review.yaml',
-        variables: {
-          'TARGET': 'feature branch',
-          'PROJECT': gateProject,
-          'BRANCH': 'main',
-          'PR_NUMBER': '',
-          'BASE_BRANCH': 'main',
-        },
-        containerIsolation: containerIsolation,
-        responseForStep: (queued) async {
-          observe?.call(queued);
-          return switch (queued.stepKey) {
-            'review-code' || 're-review' => StubResponse(
-              outputs: reviewReportContext(
-                queued.stepKey,
-                stepArtifactsDir: stepArtifactsDirForTask(queued.task),
-                findingsCount: queued.stepKey == 'review-code' ? 1 : 0,
-              ),
-            ),
-            'remediate' => const StubResponse(outputs: {'remediation_summary': 'Review finding fixed'}),
-            'full-check-triage' => const StubResponse(outputs: {}),
-            _ => throw StateError('Unexpected step: ${queued.stepKey}'),
-          };
-        },
-      );
+  Future<ExecutionTrace> runChecks({void Function(QueuedStep)? observe}) => driver.executeBuiltInWorkflow(
+    workflowFileName: 'code-review.yaml',
+    variables: {
+      'TARGET': 'feature branch',
+      'PROJECT': gateProject,
+      'BRANCH': 'main',
+      'PR_NUMBER': '',
+      'BASE_BRANCH': 'main',
+    },
+    responseForStep: (queued) async {
+      observe?.call(queued);
+      return switch (queued.stepKey) {
+        'review-code' || 're-review' => StubResponse(
+          outputs: reviewReportContext(
+            queued.stepKey,
+            stepArtifactsDir: stepArtifactsDirForTask(queued.task),
+            findingsCount: queued.stepKey == 'review-code' ? 1 : 0,
+          ),
+        ),
+        'remediate' => const StubResponse(outputs: {'remediation_summary': 'Review finding fixed'}),
+        'full-check-triage' => const StubResponse(outputs: {}),
+        _ => throw StateError('Unexpected step: ${queued.stepKey}'),
+      };
+    },
+  );
 
   group('check gates', () {
     test('runs full check after review remediation and reruns it after triage', () async {
@@ -81,18 +79,6 @@ printf 'full\n' >> check-order
       expect(trace.queuedStepOrder, ['review-code', 'remediate', 're-review']);
       expect(trace.context['full_check_result'], contains('missing .dartclaw/checks/full'));
     });
-  });
-
-  test('check gates skip under container isolation', () async {
-    driver.writeCheck(workspace(), 'fast', 'exit 1');
-    driver.writeCheck(workspace(), 'full', 'exit 1');
-    final trace = await runChecks(containerIsolation: true);
-
-    expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
-    expect(trace.context['check-gate-probe.error'], contains('refused under container isolation'));
-    expect(trace.context['full-check.exitCode'], isNull);
-    expect(trace.context['full-check-recheck.exitCode'], isNull);
-    expect(trace.queuedStepOrder, ['review-code', 'remediate', 're-review']);
   });
 
   test('code-review integration binds project-aware steps to the workflow PROJECT', () async {

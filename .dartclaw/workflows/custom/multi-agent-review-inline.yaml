@@ -78,18 +78,6 @@ steps:
       claude-review.findings_count: findings_count
       claude-review.gating_findings_count: gating_findings_count
 
-  - id: check-gate-probe
-    name: Probe Project Check Scripts
-    type: bash
-    onError: continue
-    script: |
-      if [ -x .dartclaw/checks/full ]; then
-        printf '%s' --no-full-tier
-      fi
-    outputs:
-      check_full_tier:
-        format: text
-
   - id: review-aggregate
     name: Aggregate Review Findings
     type: aggregate-reviews
@@ -143,7 +131,6 @@ steps:
   - id: full-check
     name: Run Full Project Check
     type: bash
-    entryGate: "check-gate-probe.status == success"
     timeout: 7200
     onError: continue
     script: |

@@ -182,6 +182,13 @@ void main() {
       }
     });
 
+    test('implementation check probes fail the workflow on errors', () {
+      for (final file in const ['implement-story.yaml', 'implement-prd.yaml']) {
+        final probe = loadBuiltInWorkflow(file).steps.singleWhere((step) => step.id == _checkProbe);
+        expect(probe.onError ?? OnErrorPolicy.fail, OnErrorPolicy.fail, reason: '$file probe failure');
+      }
+    });
+
     test('built-in workflows do not include a separate update-state step', () {
       for (final file in builtInWorkflows) {
         final def = loadBuiltInWorkflow(file);
@@ -384,16 +391,7 @@ void main() {
             .skip(from == null ? 0 : sourceSteps.indexWhere((s) => s.id == from))
             .where((s) => !_builtInOnlySteps.contains(s.id))
             .toList();
-        final copied = flattenedSteps(inline).where((s) => from == null || s.id != _checkProbe).toList();
-        if (from != null) {
-          expect(
-            inline.steps.singleWhere((step) => step.id == _checkProbe).toJson(),
-            source.steps.singleWhere((step) => step.id == _checkProbe).toJson(),
-            reason: '$file probe',
-          );
-          final ids = inline.steps.map((step) => step.id).toList();
-          expect(ids.indexOf(_checkProbe), lessThan(ids.indexOf('full-check')), reason: '$file probe before check');
-        }
+        final copied = flattenedSteps(inline).toList();
 
         expect(copied.map((s) => s.id), kept.map((s) => s.id), reason: '$file step ids and order');
         for (final (i, copy) in copied.indexed) {

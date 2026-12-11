@@ -332,7 +332,7 @@ Workflow runs now distinguish three operator-visible non-success states:
 - `Awaiting approval`: blocked on an explicit approval step or a step that emitted `needsInput` without `onFailure: continue`. A `foreach`-nested remediation loop that exhausts with `onMaxIterations: escalate` also lands here – always, regardless of whether any story depends on the blocked one (a leaf or single-story plan pauses too), so an escalated residual is never shipped in a completed run.
 - `Failed`: a step, gate, or runtime failure stopped execution.
 
-Only `Failed` shows the **Retry** action in the workflow detail UI and via `dartclaw workflow retry <runId>`. An error-policy `Paused` run uses `dartclaw workflow resume <runId>`; it keeps the error reason and retries the failed unit. `Awaiting approval` also uses `resume`, which resolves its pending decision. A step with `onError: continue` stays failed in the step list even if independent work completes the run; a success-gated dependent step does not treat it as success.
+Use **Retry** in the workflow detail UI or `dartclaw workflow retry <runId>` to resume a failed run from its checkpoint. If a top-level loop reached its iteration limit and failed, correct the failure and start a fresh run. An error-policy `Paused` run uses `dartclaw workflow resume <runId>`; it keeps the error reason and retries the failed unit. `Awaiting approval` also uses `resume`, which resolves its pending decision. A step with `onError: continue` stays failed in the step list even if independent work completes the run; a success-gated dependent step does not treat it as success.
 
 `onFailure` handles model-declared failure, failed/rejected tasks and post-task validation, including its bounded retry. `onError` handles non-zero/unstartable bash and task creation/wait errors: omission/`fail` stops the run, `pause` holds it for resume, and `continue` records the failed step and goes on to the next step of the owning unit (the run, a loop body, or a `foreach` item). Resume retains earlier successful linear/loop steps and settled parallel/foreach work, including outputs and accounted usage. It cannot undo side effects from the failed attempt.
 
@@ -763,7 +763,7 @@ Execution follows authored order: `analyze -> remediation-loop`.
 
 `onMaxIterations` controls what happens when the loop reaches its hard cap before `exitGate` passes:
 
-- `fail` (default): fail the loop. For a nested `foreach` loop this fails that item.
+- `fail` (default): fail the loop. For a top-level loop, correct the failure and start a fresh run. For a nested `foreach` loop this fails that item.
 - `continue`: top-level loops only. The workflow advances to the next step, commonly a deterministic verification gate.
 - `escalate`: `foreach`/`map`-nested loops only. The item records `needsInput`/blocked and the foreach controller **always** pauses the run for review – both when a still-open dependent needs the blocked item and, topology-independently, when the blocked story is a leaf or the plan has a single story (no dependent anywhere). An escalated exhaustion is an explicit "a human must look" signal, so it never advances-and-digests. The pause reason names the blocked story and reports the residual gating-finding count and the review report path when the loop context carries them.
 
@@ -1087,7 +1087,11 @@ Have scripts print failures only. The Bash runner keeps the first 64 KB of stdou
 
 On failure, `andthen:triage --auto` receives stdout and stderr as untrusted data and the workflow reruns the script. Each rerun requires an executable script and exit 0. The workflow attempts up to three repairs. A story check that still fails holds for approval. A failing end check stops the run before publishing. A timeout or runner error (`exitCode: -1`) goes directly to the applicable hold or failure.
 
-When steps run under container isolation, the Bash probe records the host-Bash refusal and the built-ins skip the project gates. `implement-story` and `implement-prd` pass `--no-full-tier` to `andthen:exec-plan` only when the probe can see an executable full check.
+These built-ins require host task execution. When tasks resolve to container execution, skill preflight rejects their AndThen skill references before any step runs. To run these workflows on a deployment with isolation enabled, set `tasks.execution: host`. See [AndThen skill availability](andthen-skills.md#user-scope-plugins).
+
+`implement-story` and `implement-prd` pass `--no-full-tier` to `andthen:exec-plan` only when the Bash probe sees an executable full check. A probe that cannot run fails the workflow.
+
+Each run keeps the workflow definition it started with. If an older run skipped verification unexpectedly, start a fresh run to use the current check-gate definition.
 
 `dartclaw init --workflow` includes the following entries in a new `.dartclaw/.gitignore`. Add both to an existing allowlist before committing the scripts so Git carries them into new worktrees.
 

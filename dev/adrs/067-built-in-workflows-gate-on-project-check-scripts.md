@@ -3,7 +3,7 @@
 **Status:** Accepted – 2026-12-10 (owner decision; scheduled into 0.29.1 on 2026-12-11)
 **Deciders:** DartClaw team (owner decision, 2026-12-10)
 
-**Related:** [ADR-041](041-framework-agnostic-workflow-engine-generic-output-validation.md) (framework semantics live only in built-in YAML and skill payloads), [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md) (no prose scraping; one authority per concern), [ADR-063](063-workflow-git-candidate-approval.md) (execution-surface holds; not extended here), [ADR-068](068-no-host-bash-in-agent-workspaces-under-container-isolation.md) (bash steps under container isolation; the gates skip there). Settled line it builds on, in `../state/DECISIONS.md` § Still Current: "No AndThen-specific filenames in production code".
+**Related:** [ADR-041](041-framework-agnostic-workflow-engine-generic-output-validation.md) (framework semantics live only in built-in YAML and skill payloads), [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md) (no prose scraping; one authority per concern), [ADR-063](063-workflow-git-candidate-approval.md) (execution-surface holds; not extended here), [ADR-068](068-no-host-bash-in-agent-workspaces-under-container-isolation.md) (host Bash refusal for agent workspaces under isolation). Settled line it builds on, in `../state/DECISIONS.md` § Still Current: "No AndThen-specific filenames in production code".
 
 ---
 
@@ -34,7 +34,7 @@ The only project-specific part of such a copy is two commands: a fast check per 
 
 ## Decision
 
-**The built-in workflows run optional deterministic gates over check scripts the project commits at a fixed path, with a bounded fix loop. A project without the scripts sees no change.**
+**The AndThen built-in workflows run optional deterministic gates over check scripts the project commits at a fixed path, with a bounded fix loop.**
 
 ### D1 – Gates in the built-ins, not in per-project copies
 
@@ -65,11 +65,11 @@ The only project-specific part of such a copy is two commands: a fast check per 
 
 ### D5 – `--no-full-tier` only when a full script exists
 
-`implement-prd` and `implement-story` pass `--no-full-tier` to `andthen:exec-plan` only when `.dartclaw/checks/full` is executable. A bash probe step prints the flag or nothing, and the exec-plan prompt interpolates its output. This drops one full-tier run per story. A project without a full script keeps exec-plan's own full tier.
+`implement-prd` and `implement-story` pass `--no-full-tier` to `andthen:exec-plan` only when `.dartclaw/checks/full` is executable. The implementation workflow's bash probe prints the flag or nothing, and the exec-plan prompt interpolates its output. A probe execution error fails the run. This drops one full-tier run per story. A project without a full script keeps exec-plan's own full tier.
 
 ### D6 – No execution-surface hold for the scripts
 
-`.dartclaw/checks/` does not join the execution-surface list (`execution_surface.dart`, ADR-063). An agent that edits a check script weakens verification but crosses no security boundary: in host mode the agent already has a shell, and under isolation the gates do not run (ADR-068). Holds stay reserved for serious risks.
+`.dartclaw/checks/` does not join the execution-surface list (`execution_surface.dart`, ADR-063). An agent that edits a check script weakens verification but crosses no security boundary: in host mode the agent already has a shell, and container task execution refuses these AndThen workflows during skill preflight. Holds stay reserved for serious risks.
 
 ## Consequences
 
@@ -80,7 +80,7 @@ The only project-specific part of such a copy is two commands: a fast check per 
 - **Cost:** the fast tier runs twice per story, once inside exec-plan and once as the gate.
 - **Timeouts:** they are fixed, so a project whose full tier exceeds 120 minutes splits it or keeps a custom workflow.
 - **Weakened checks:** an agent can still weaken a check through the tests a script calls. Code review covers that, not a hold.
-- **Container isolation:** the gates are skipped there and exec-plan verifies inside its container ([ADR-068](068-no-host-bash-in-agent-workspaces-under-container-isolation.md)). Amended 2026-12-11 by [ADR-069](069-standing-workflow-container-with-bash-and-git-inside.md): the gates run in the standing workflow container, and exit codes 126 and 127 are unfixable like −1.
+- **Container isolation (0.29.1 clarification):** these AndThen built-ins require host task execution. The original decision assumed they could reach a check-gate skip under isolation. The bundled container skill inventory rejects their AndThen references at preflight, before any step dispatch. [ADR-069](069-standing-workflow-container-with-bash-and-git-inside.md) schedules in-container gates and treats exit codes 126 and 127 as unfixable like −1.
 - **Second opinion:** the oracle reviewer's four contract objections were all accepted and are folded into D2 and D4: the gitignore pattern, the output kept from the start, the narrow environment, and the timeout ceiling with no triage on `-1`.
 
 **Reversal**: one-way door for D2 – other projects commit scripts at this path, so moving or reshaping it needs a migration note and a release of overlap. Two-way for D1 and D3–D6, which are built-in YAML edits.
@@ -100,8 +100,8 @@ The only project-specific part of such a copy is two commands: a fast check per 
 
 ## Implementation Notes
 
-- **Sequencing:** after ADR-068's 0.29.1 refusal. The gates' skip under isolation reads the same host fact, `WorkflowSkillPreflightConfig.stepsRunInContainer` (`skill_introspector.dart`), never a second evaluator.
-- **`dartclaw_workflow`:** add the probe, gate and fix-loop steps to the three built-ins. Contract tests pin the timeouts, the triage `onFailure: fail` and the `-1` path. `docs/guide/workflows.md` documents the D2 contract.
+- **Sequencing:** after ADR-068's 0.29.1 refusal. The runtime supplies the bundled container skill inventory through `WorkflowSkillPreflightConfig`. Preflight and the host Bash refusal continue to use that same execution placement.
+- **`dartclaw_workflow`:** add the gates and fix loops to all three built-ins, with probes for the two implementation workflows. Contract tests pin the timeouts, the triage `onFailure: fail` and the `-1` path. `docs/guide/workflows.md` documents the D2 contract.
 - **`apps/dartclaw_cli`:** add the two gitignore lines `init --workflow` writes. This is the cross-package seam.
 - **DartClaw's own adoption:** commit `.dartclaw/checks/{fast,full}` and the `.dartclaw/.gitignore` lines, delete the covered inline copies, and update `dev/tools/dartclaw-workflows/README.md`.
 - **CHANGELOG:** one entry.

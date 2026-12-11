@@ -3,8 +3,10 @@ library;
 
 import 'dart:io';
 
+import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowStep, WorkflowTaskType;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart'
+    show WorkflowDefinition, WorkflowDefinitionParser, WorkflowStep, WorkflowTaskType, workflowCanRetry;
 import 'package:dartclaw_workflow/src/workflow/workflow_view_helpers.dart' show stepStatusFromTask;
 import 'package:test/test.dart';
 
@@ -52,6 +54,119 @@ void main() {
     expect(data['ok.status'], 'success');
     expect(data['bad.status'], 'success');
     expect(data['after.status'], 'success');
+  });
+
+  WorkflowDefinition checkWorkflow(Directory checkDir, {required String onError}) =>
+      WorkflowDefinitionParser().parse('''
+name: recover-exhausted-loop
+description: Failed checks prevent publication
+steps:
+  - id: verify
+    name: Verify
+    type: loop
+    maxIterations: 1
+    exitGate: 'check.status == success'
+    steps:
+      - id: prepare
+        name: Prepare
+        type: bash
+        workdir: ${h.tempDir.path}
+        script: 'printf . >> prepared'
+      - id: check
+        name: Check
+        type: bash
+        onError: $onError
+        workdir: ${checkDir.path}
+        script: 'touch verified'
+      - id: followup
+        name: Follow-up
+        type: bash
+        entryGate: 'check.status == success'
+        workdir: ${checkDir.path}
+        script: 'touch followup'
+  - id: publish
+    name: Publish
+    type: bash
+    workdir: ${h.tempDir.path}
+    script: 'touch published'
+''');
+
+  test('an exhausted loop requires a fresh run before the next step can execute', () async {
+    final checkDir = Directory('${h.tempDir.path}/check');
+    final blockedWorkdir = File(checkDir.path)..createSync();
+    final definition = checkWorkflow(checkDir, onError: 'continue');
+    final run = await h.workflowService.start(definition, {}, origin: RunOrigin.unknown);
+    await h.waitForRunStatus(run.id, WorkflowRunStatus.failed);
+    final failed = (await h.workflowService.get(run.id))!;
+    expect(failed.errorMessage, contains("Loop 'verify' reached max iterations"));
+    final context = failed.contextJson['data'] as Map;
+    expect(context['check.exitCode'], -1);
+    expect(workflowCanRetry(failed), isFalse);
+    expect(File('${h.tempDir.path}/published').existsSync(), isFalse);
+
+    await expectLater(
+      h.workflowService.retry(run.id),
+      throwsA(isA<StateError>().having((error) => error.message, 'message', contains('start a new run'))),
+    );
+    expect((await h.workflowService.get(run.id))?.status, WorkflowRunStatus.failed);
+    expect(File('${h.tempDir.path}/published').existsSync(), isFalse);
+
+    blockedWorkdir.deleteSync();
+    final fresh = await h.workflowService.start(definition, {}, origin: RunOrigin.unknown);
+    await h.waitForRunStatus(fresh.id, WorkflowRunStatus.completed);
+    expect(File('${checkDir.path}/verified').existsSync(), isTrue);
+    expect(File('${checkDir.path}/followup').existsSync(), isTrue);
+    expect(File('${h.tempDir.path}/published').existsSync(), isTrue);
+  });
+
+  test('retry refuses a legacy exhausted loop even when its saved index points to publish', () async {
+    final definition = checkWorkflow(Directory('${h.tempDir.path}/check'), onError: 'continue');
+    final run = await h.insertRun(
+      id: 'legacy-exhausted-loop',
+      definition: definition,
+      status: WorkflowRunStatus.failed,
+      currentStepIndex: definition.steps.indexWhere((step) => step.id == 'publish'),
+      errorMessage: "Loop 'verify' reached max iterations (1). Exit condition not met: check.status == success",
+    );
+    expect(workflowCanRetry(run), isFalse);
+    await expectLater(
+      h.workflowService.retry(run.id),
+      throwsA(isA<StateError>().having((error) => error.message, 'message', contains('start a new run'))),
+    );
+    expect((await h.workflowService.get(run.id))?.status, WorkflowRunStatus.failed);
+    expect(File('${h.tempDir.path}/published').existsSync(), isFalse);
+  });
+
+  test('retry re-runs an ordinary failed loop step at its checkpoint', () async {
+    final checkDir = Directory('${h.tempDir.path}/check');
+    final blockedWorkdir = File(checkDir.path)..createSync();
+    final definition = checkWorkflow(checkDir, onError: 'fail');
+    final run = await h.workflowService.start(definition, {}, origin: RunOrigin.unknown);
+    await h.waitForRunStatus(run.id, WorkflowRunStatus.failed);
+    final failed = (await h.workflowService.get(run.id))!;
+    expect(failed.executionCursor?.stepId, 'check');
+    expect(workflowCanRetry(failed), isTrue);
+    expect(File('${h.tempDir.path}/published').existsSync(), isFalse);
+
+    blockedWorkdir.deleteSync();
+    await h.workflowService.retry(run.id);
+    await h.waitForRunStatus(run.id, WorkflowRunStatus.completed);
+    expect(File('${h.tempDir.path}/prepared').readAsStringSync(), '.');
+    expect(File('${checkDir.path}/verified').existsSync(), isTrue);
+    expect(File('${h.tempDir.path}/published').existsSync(), isTrue);
+  });
+
+  test('failed runs with missing or malformed definition snapshots cannot retry', () async {
+    final definition = h.makeDefinition();
+    final run = await h.insertRun(id: 'invalid-snapshot', definition: definition, status: WorkflowRunStatus.failed);
+    expect(workflowCanRetry(run), isTrue);
+    for (final snapshot in [
+      <String, dynamic>{},
+      {...definition.toJson(), 'steps': 'broken'},
+      {...definition.toJson(), 'loops': 'broken'},
+    ]) {
+      expect(workflowCanRetry(run.copyWith(definitionJson: snapshot)), isFalse, reason: '$snapshot');
+    }
   });
 
   test('resume projects the retried bash step as running', () async {

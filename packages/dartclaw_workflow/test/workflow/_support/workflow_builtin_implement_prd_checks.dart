@@ -27,7 +27,6 @@ void implementPrdCheckGateTests(BuiltInWorkflowDriver driver) {
   Future<ExecutionTrace> runChecks({
     void Function(QueuedStep)? observe,
     WorkflowDefinition Function(WorkflowDefinition)? configureDefinition,
-    bool containerIsolation = false,
     void Function()? onPublish,
   }) async {
     final worktree = workspace();
@@ -35,7 +34,6 @@ void implementPrdCheckGateTests(BuiltInWorkflowDriver driver) {
       workflowFileName: 'implement-prd.yaml',
       variables: {'FEATURE': 'dev/specs/prd.md', 'PROJECT': gateProject, 'BRANCH': 'main', 'MAX_PARALLEL': '1'},
       configureDefinition: configureDefinition,
-      containerIsolation: containerIsolation,
       turnAdapter: driver.defaultTurnAdapter(onPublish: onPublish),
       responseForStep: (queued) async {
         observe?.call(queued);
@@ -202,25 +200,5 @@ exec sleep 20
       expect(trace.count('full-check-triage'), 0);
       expect(trace.count('ship'), 1);
     });
-  });
-
-  test('check gates skip under container isolation', () async {
-    final worktree = workspace();
-    driver.writeCheck(worktree, 'fast', 'exit 1');
-    driver.writeCheck(worktree, 'full', 'exit 1');
-    final trace = await runChecks(containerIsolation: true);
-
-    expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
-    expect(trace.context['check-gate-probe.error'], contains('refused under container isolation'));
-    expect(trace.context['full-check.exitCode'], isNull);
-    final results = trace.context['story_results'] as List<Object?>;
-    expect(results, hasLength(2));
-    for (final result in results.cast<Map<String, Object?>>()) {
-      expect(result, isNot(contains('fast-check')));
-    }
-    expect(trace.count('fast-check-triage'), 0);
-    expect(trace.count('full-check-triage'), 0);
-    expect(trace.descriptionsByStep['implement'], everyElement(isNot(contains('--no-full-tier'))));
-    expect(trace.count('ship'), 1);
   });
 }

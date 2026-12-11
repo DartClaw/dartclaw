@@ -1,3 +1,28 @@
+import 'workflow_definition.dart';
+import 'workflow_run.dart';
+
+String workflowLoopExhaustionMessage(WorkflowLoop loop) =>
+    "Loop '${loop.id}' reached max iterations (${loop.maxIterations}). Exit condition not met: ${loop.exitGate}";
+
+/// The top-level loop whose exhausted budget requires a fresh run.
+WorkflowLoop? workflowExhaustedLoop(WorkflowRun run, WorkflowDefinition definition) {
+  final cursor = run.executionCursor;
+  if (cursor != null && cursor.nodeType != WorkflowExecutionCursorNodeType.loop) return null;
+
+  final topLevelLoopIds = definition.nodes.whereType<LoopNode>().map((node) => node.loopId).toSet();
+  for (final loop in definition.loops) {
+    if (!topLevelLoopIds.contains(loop.id) || loop.onMaxIterations != WorkflowLoop.onMaxIterationsFail) continue;
+    if (cursor != null) {
+      if (cursor.nodeId == loop.id && cursor.iteration == loop.maxIterations + 1) return loop;
+    } else if (run.errorMessage == workflowLoopExhaustionMessage(loop)) {
+      // Older exhausted runs cleared their cursor and could persist the next
+      // node's index. Drop this compatibility read once those runs are retired.
+      return loop;
+    }
+  }
+  return null;
+}
+
 /// Typed reason a workflow iteration, foreach aggregate or promotion attempt
 /// failed.
 ///

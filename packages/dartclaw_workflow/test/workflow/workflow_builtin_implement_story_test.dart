@@ -129,6 +129,28 @@ fi
       expect(published, isFalse);
     });
 
+    test('a host check probe failure stops before implementation and ship', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 1');
+      var published = false;
+      final trace = await runChecks(
+        configureDefinition: (definition) => definition.copyWith(
+          steps: [
+            for (final step in definition.steps)
+              step.id == 'check-gate-probe' ? step.copyWith(workdir: '../outside-workspace') : step,
+          ],
+        ),
+        onPublish: () => published = true,
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.finalRun?.errorMessage, contains('check-gate-probe'));
+      expect(trace.context['check-gate-probe.exitCode'], -1);
+      expect(trace.context['full-check.exitCode'], isNull);
+      expect(trace.count('implement'), 0);
+      expect(trace.count('ship'), 0);
+      expect(published, isFalse);
+    });
+
     test('an unstartable full check fails without triage or rerun', () async {
       driver.writeCheck(workspace(), 'full', 'exit 0');
       final trace = await runChecks(
@@ -223,18 +245,15 @@ fi
     });
   });
 
-  test('check gates skip under container isolation', () async {
-    driver.writeCheck(workspace(), 'fast', 'exit 1');
+  test('an admitted isolated workflow fails when host Bash refuses the probe', () async {
     driver.writeCheck(workspace(), 'full', 'exit 1');
     final trace = await runChecks(containerIsolation: true);
 
-    expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
-    expect(trace.context['check-gate-probe.error'], contains('refused under container isolation'));
+    expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+    expect(trace.finalRun?.errorMessage, contains('refused under container isolation'));
     expect(trace.context['full-check.exitCode'], isNull);
-    expect(trace.context['full-check-recheck.exitCode'], isNull);
-    expect(trace.count('full-check-triage'), 0);
-    expect(trace.descriptionsByStep['implement']!.single, isNot(contains('--no-full-tier')));
-    expect(trace.count('ship'), 1);
+    expect(trace.count('implement'), 0);
+    expect(trace.count('ship'), 0);
   });
 
   test('implement-story integration preserves the step context chain when validation passes', () async {

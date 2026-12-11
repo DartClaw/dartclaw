@@ -1,7 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' show Task, humanizeSpan;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowDefinition, WorkflowExecutionSurfaceHold, WorkflowRun, stepStatusFromTask;
+    show WorkflowDefinition, WorkflowExecutionSurfaceHold, WorkflowRun, stepStatusFromTask, workflowCanRetry;
 
 import 'live_status_line.dart';
 import 'standalone_execution_surface_recovery.dart';
@@ -172,22 +172,18 @@ WorkflowRunDigest buildWorkflowRunDigest({
     totalTokens: run.totalTokens,
     tokenUsageComplete: run.tokenUsageComplete,
     rows: rows,
-    nextActions: executionSurfaceHold == null ? _nextActions(commandPrefix, run.id, run.status) : const [],
+    nextActions: executionSurfaceHold == null ? _nextActions(commandPrefix, run) : const [],
     executionSurfaceHold: executionSurfaceHold,
   );
 }
 
-List<String> _nextActions(String commandPrefix, String runId, WorkflowRunStatus status) => switch (status) {
-  WorkflowRunStatus.completed => const [],
+List<String> _nextActions(String commandPrefix, WorkflowRun run) => switch (run.status) {
   WorkflowRunStatus.paused || WorkflowRunStatus.awaitingApproval => [
-    '$commandPrefix resume $runId --standalone',
-    '$commandPrefix cancel $runId --standalone',
+    '$commandPrefix resume ${run.id} --standalone',
+    '$commandPrefix cancel ${run.id} --standalone',
   ],
-  WorkflowRunStatus.failed => ['$commandPrefix retry $runId --standalone'],
-  // The service rejects retry for anything but failed, and the frozen
-  // definition snapshot makes a fresh run the real path – suggest nothing.
-  WorkflowRunStatus.cancelled => const [],
-  WorkflowRunStatus.pending || WorkflowRunStatus.running => const [],
+  WorkflowRunStatus.failed when workflowCanRetry(run) => ['$commandPrefix retry ${run.id} --standalone'],
+  _ => const [],
 };
 
 /// Renders the [digest] as human-readable lines for the live console. When

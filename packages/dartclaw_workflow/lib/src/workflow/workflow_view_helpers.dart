@@ -3,6 +3,7 @@ import 'package:dartclaw_core/dartclaw_core.dart' show Task, TaskStatus;
 
 import 'workflow_definition.dart' show WorkflowDefinition, WorkflowStep;
 import 'workflow_execution_surface_hold.dart' show WorkflowExecutionSurfaceHold;
+import 'workflow_failure.dart' show workflowExhaustedLoop;
 import 'workflow_run.dart' show WorkflowRun;
 
 /// Maps a task's status (or absence) to a workflow step status string.
@@ -125,7 +126,16 @@ String workflowStatusBadgeClass(WorkflowRunStatus status) => switch (status) {
   _ => 'status-badge-${status.name}',
 };
 
-bool workflowCanRetry(WorkflowRun run) => run.status == WorkflowRunStatus.failed;
+bool workflowCanRetry(WorkflowRun run) {
+  if (run.status != WorkflowRunStatus.failed) return false;
+  try {
+    return workflowExhaustedLoop(run, WorkflowDefinition.fromJson(run.definitionJson)) == null;
+  } on FormatException {
+    return false;
+  } on TypeError {
+    return false;
+  }
+}
 
 bool workflowCanResume(WorkflowRun run) => run.status == WorkflowRunStatus.paused;
 

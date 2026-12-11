@@ -44,6 +44,7 @@ import 'step_config_resolver.dart';
 import 'workflow_executor.dart';
 import 'workflow_context_persistence.dart';
 import 'workflow_gate_feedback.dart';
+import 'workflow_failure.dart' show workflowExhaustedLoop;
 import 'workflow_run_paths.dart';
 import 'workflow_service_deps.dart';
 import 'workflow_view_helpers.dart' show WorkflowRevisionState, workflowRevisionState;
@@ -104,8 +105,8 @@ class WorkflowService {
   // Cancellation tokens per run ID.
   final _cancelFlags = <String, bool>{};
 
-  // Active executor futures per run ID.
-  final Map<String, Future<void>> _activeExecutors;
+  // A run can resume while the previous executor is still closing its status watcher.
+  final Map<String, Set<Future<void>>> _activeExecutors;
 
   // Approval timeout timers keyed by "<runId>:<stepId>".
   final _approvalTimeoutTimers = <String, Timer>{};
@@ -187,7 +188,7 @@ class WorkflowService {
     // awaits it before returning.
     Map<String, Future<void>>? debugSeedActiveExecutors,
     BashProcessOwner? debugBashProcessOwner,
-  }) : _activeExecutors = {...?debugSeedActiveExecutors},
+  }) : _activeExecutors = debugSeedActiveExecutors?.map((runId, future) => MapEntry(runId, {future})) ?? {},
        _repository = repository,
        _taskService = taskService,
        _messageService = messageService,
@@ -509,6 +510,11 @@ class WorkflowService {
     }
 
     final definition = WorkflowDefinition.fromJson(run.definitionJson);
+    if (workflowExhaustedLoop(run, definition) case final exhausted?) {
+      throw StateError(
+        'Cannot retry after loop "${exhausted.id}" reached its iteration limit. Correct the failure and start a new run.',
+      );
+    }
     _ensureTaskPersistenceAvailable(_persistencePorts, definition);
     final executionCursor = _resumeCursor(run, definition);
     final context = await _loadResumeContext(run, executionCursor);
@@ -1054,7 +1060,7 @@ class WorkflowService {
     }
 
     // Wait for active executors to finish.
-    await Future.wait(_activeExecutors.values);
+    await Future.wait(_activeExecutors.values.expand((executors) => executors));
     await retryOwnedBashProcesses(_bashProcessOwner, PlatformCapabilities());
     _activeExecutors.clear();
     _cancelFlags.clear();
@@ -1238,12 +1244,16 @@ class WorkflowService {
       } finally {
         await externalStatus?.cancel();
         executor.dispose();
-        _activeExecutors.remove(run.id); // ignore: unawaited_futures
       }
     }
 
-    final future = executeFn();
-    _activeExecutors[run.id] = future;
+    final executors = _activeExecutors.putIfAbsent(run.id, () => {});
+    late final Future<void> future;
+    future = executeFn().whenComplete(() {
+      executors.remove(future);
+      if (executors.isEmpty) _activeExecutors.remove(run.id);
+    });
+    executors.add(future);
   }
 
   Future<WorkflowRun> _requireRun(String runId) async {

@@ -47,10 +47,35 @@ Every `type: bash` step runs in the container through `docker exec`, with the st
 - The host never runs git on a tree the container can write. It imports a run's refs with `git -c protocol.ext.allow=always fetch 'ext::docker exec -i <container> %S <clone>' <ref>:<host-ref>`. Upload-pack, the server side of the fetch, runs inside the container as the unprivileged user, which is the arrangement the git manual's SECURITY section names as safest.
 - Holds (ADR-063), push and pull-request creation run on the host-owned objects, with the host's credential. A workflow can open a pull request in both modes.
 - Container agents are no longer told not to run git.
+- The explicit `--inline` override means direct edits to the checked-out branch. Standalone and connected host runs keep it. An isolated run refuses that override before creating the run, with guidance to omit the flag. Workflow definitions may still select inline work inside the run clone. This preserves manual checkout semantics without a copy-back step.
 
 ### D5 – Toolchains come from the operator's image
 
 The operator extends `container.image` using the recipes in `docs/guide/security.md`. A missing tool fails its gate. ADR-067's gates treat exit codes 126 and 127 like −1: unfixable, with no triage attempt.
+
+### D6 – Workspace and task mounts (TD-151, for 0.31)
+
+The standing container and the task containers use one layout decision. Today the owner profile binds the workspace read-write, and the task manager creates linked worktrees under its `.dartclaw/worktrees`. A check in `runHostWorktreeGit` precedes each requested worktree command. It cannot establish exclusive access while a container still has a writable path to that tree.
+
+| Host resource | Container access |
+|---|---|
+| Project checkout | Read-only input to the standing container. Each workflow run owns a writable clone and story worktrees in container work storage. They survive as needed for holds, retry and publish recovery. |
+| Host-managed task worktrees root | Host-owned, outside writable workspace binds. Expose read-only wherever the root is visible. This also applies to standalone's local fallback root. No writable alias through the owner workspace, a project mount or another bind. |
+| One non-workflow task's linked worktree | Bind that task's directory as its own writable mountpoint for that task alone. Bind its host-owned `.git` pointer file read-only. Other tasks' trees are absent or read-only. The standing container has no writable mount of any host-managed task tree. |
+| Owner workspace | Ordinary workspace files, including memory and wiki, remain writable. Keep the canonical workspace backup gitdir in a host-only location under the data directory. Mask workspace `.git` from containers, including aliases to its backing directory. Host Git discovery may use a protected pointer to that location. Host skill materialization and cleanup may update `info/exclude` only at a host-owned destination established independently of the workspace. Skip that edit if no trusted destination exists, including for named-agent workspaces at startup. |
+
+Preserve existing task records and pending edits when changing mount sources. Host Git for a non-workflow task may operate on its worktree only after its writable container access has ended. The existing checks for worktree identity and nested repositories still apply. The per-run clones of concurrent workflows share the standing container's trust boundary under D1. They are distinct from these host-managed task worktrees.
+
+#### Scheduled workspace Git backup
+
+The existing host `git-sync` job owns the schedule, local backup history, destination and optional push in both modes. Keep its interval, live toggles and Git ignore behavior. Host mode can stage the workspace directly. Under isolation the live workspace is agent-writable, so only the operation that builds the backup commit moves into the container:
+
+1. On the first enabled tick, use the same lazy instance workspace container as primary development, including when workflows use per-run lifetime. Backup works before the first workflow or agent turn and needs no provider call or lease. Reuse the container across ticks.
+2. Keep a disposable Git index and gitdir in container-local storage. Seed their tracked state from the host-selected backup tip using Git objects and refs only. Stage the owner workspace and form the candidate commit there, preserving additions, edits, deletions and ignores. A nested repository is a Git boundary: keep its gitlink where applicable, do not traverse its contents. Report a path that cannot be represented. Ordinary concurrent edits can be picked up on the next tick.
+3. Reuse D4's fetch into host-owned history. The host selects the backup branch, verifies the candidate extends the expected tip by one commit (or is the initial root), and advances the ref only if its tip still matches. A capture or import failure leaves the last good ref intact. An unchanged tree creates no commit. A push failure keeps the new local commit. Report the failed stage and retry an outstanding push on a later tick even if the workspace is clean. Only the host uses the configured origin and credentials.
+4. Keep one local history across restarts and isolation changes. Migrate existing history and preserve pending workspace files. Retain independently trusted origin/upstream settings. If past ownership cannot be established or an older container could write the old gitdir, import history as objects through the isolated Git path. Tell the operator how to set the verified origin in the host-owned backup repository before resuming push. The current isolation setting cannot establish prior ownership. Keep executable Git configuration and hooks from that source out of the host backup repository. Local backups continue meanwhile. Document how to find the local history and restore a revision.
+
+Running every Git command on the host would require a separate, race-safe way to copy a writable workspace into a trusted snapshot while preserving Git's file and ignore semantics. Moving only the gitdir would still let host Git traverse live, agent-writable content. The container already has Git and the workflow already needs D4's object transfer.
 
 ## Consequences
 
@@ -77,7 +102,7 @@ The operator extends `container.image` using the recipes in `docs/guide/security
 
 ## Implementation Notes
 
-Its own milestone (`0.next-workflow-container`), planned with `andthen:plan` after ADR-067 ships in 0.29.1. Planning needs to resolve how required AndThen skills become visible to the standing container's preflight so the built-ins can reach their gates.
+Its own milestone (0.31), planned with `andthen:plan` after ADR-067 ships in 0.29.1. Planning needs to resolve how required AndThen skills become visible to the standing container's preflight so the built-ins can reach their gates.
 
 - **`dartclaw_runtime`, container and gateway:**
   - Container owner keyed by instance, or by run in the optional mode.
@@ -94,7 +119,8 @@ Its own milestone (`0.next-workflow-container`), planned with `andthen:plan` aft
   - Path translation between host and container.
   - Narrow the prompt that tells container agents not to run git (Prompt Surfaces).
 - **Standalone:** call `selectContainerRuntime`.
-- **Spike first:** the fetch import is proven in a container from `dartclaw-agent:latest` (no network, read-only root, uid 1000). A planted `filter.*.clean` and `uploadpack.packObjectsHook` did not run. Measure the commit and merge rework before sizing the stories.
+- **Spike first:** the fetch import is proven in a container from `dartclaw-agent:latest` (no network, read-only root, uid 1000). A planted `filter.*.clean` and `uploadpack.packObjectsHook` did not run. The first story measures commit, merge and retry-cleanup rework before sizing the remaining implementation stories.
+- **Mount story:** implement D6 for owner, task and standing containers, including the skill linker's host-write destination. Verify effective mounts in a running container and recover a scheduled workspace backup locally and from a test remote in both postures, then remove TD-151 when this story lands.
 - **Docs:** `docs/guide/security.md` (git and bash under isolation), `workflows-reference.md` § `bash` Steps, `dev/architecture/security-architecture.md`, and a CHANGELOG entry.
 
 ## Project Compliance

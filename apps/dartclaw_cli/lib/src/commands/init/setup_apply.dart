@@ -25,7 +25,7 @@ class SetupApply {
       '#   dartclaw workflow run --standalone <name>\n'
       '# Drop custom workflow YAMLs in ./.dartclaw/workflows/custom/ to run them by name.\n';
 
-  // Commit the config and any custom workflow YAMLs; ignore runtime state
+  // Commit the config, project checks, and any custom workflow YAMLs; ignore runtime state
   // (execution checkpoints, sessions, logs, worktrees) and materialized built-in workflows.
   // built-in/ is regenerated on every run and runs/ holds per-run execution
   // state, so both stay ignored even though the surrounding workflows/ tree is
@@ -34,6 +34,8 @@ class SetupApply {
       '*\n'
       '!.gitignore\n'
       '!dartclaw.yaml\n'
+      '!checks/\n'
+      '!checks/**\n'
       '!workflows/\n'
       '!workflows/**\n'
       'workflows/**/.DS_Store\n'

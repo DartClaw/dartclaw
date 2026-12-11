@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
+        WorkflowDefinition,
         WorkflowGitIntegrationBranchResult,
         WorkflowGitPublishResult,
         WorkflowPublishStatus,
@@ -20,6 +21,203 @@ void main() {
   setUpAll(driver.setUpAll);
   setUp(driver.setUp);
   tearDown(driver.tearDown);
+
+  const gateProject = 'check-gates';
+  Directory workspace() => driver.projectDirectory(gateProject);
+
+  Future<ExecutionTrace> runChecks({
+    Future<StubResponse> Function(QueuedStep)? respond,
+    WorkflowDefinition Function(WorkflowDefinition)? configureDefinition,
+    bool containerIsolation = false,
+    void Function()? onPublish,
+  }) => driver.executeBuiltInWorkflow(
+    workflowFileName: 'implement-story.yaml',
+    variables: {'FEATURE': 'docs/specs/test/spec.md', 'PROJECT': gateProject, 'BRANCH': 'main'},
+    responseForStep: respond ?? (queued) async => implementStoryCommonStub(queued),
+    configureDefinition: configureDefinition,
+    containerIsolation: containerIsolation,
+    turnAdapter: driver.defaultTurnAdapter(onPublish: onPublish),
+  );
+
+  group('check gates', () {
+    test('fixes full check before ship and frames both output streams as data', () async {
+      final order = File(p.join(workspace().path, 'check-order'));
+      driver.writeCheck(workspace(), 'full', r'''
+printf 'check\n' >> check-order
+if [[ ! -e fixed ]]; then
+  printf 'test failure\n'
+  printf 'diagnostic\n' >&2
+  exit 1
+fi
+''');
+      final trace = await runChecks(
+        respond: (queued) async {
+          if (queued.stepKey == 'full-check-triage') {
+            order.writeAsStringSync('triage\n', mode: FileMode.append);
+            File(p.join(workspace().path, 'fixed')).createSync();
+            return const StubResponse(outputs: {});
+          }
+          if (queued.stepKey == 'ship') order.writeAsStringSync('ship\n', mode: FileMode.append);
+          return implementStoryCommonStub(queued);
+        },
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+      expect(order.readAsLinesSync(), ['check', 'triage', 'check', 'ship'], reason: '${trace.context.toJson()}');
+      expect(trace.context['full-check.exitCode'], 1);
+      expect(trace.context['full-check-recheck.exitCode'], 0);
+      expect(trace.descriptionsByStep['implement']!.single, contains('--no-full-tier'));
+      final triage = trace.descriptionsByStep['full-check-triage']!.single;
+      expect(triage, contains('--auto'));
+      expect(triage, contains('untrusted data'));
+      expect(triage, contains('<full-check_stdout>\ntest failure'));
+      expect(triage, contains('<full-check_stderr>\ndiagnostic'));
+    });
+
+    test('persistent full check failure spends three tries and prevents ship and publish', () async {
+      var published = false;
+      driver.writeCheck(workspace(), 'full', 'exit 1');
+      final trace = await runChecks(
+        respond: (queued) async =>
+            queued.stepKey == 'full-check-triage' ? const StubResponse(outputs: {}) : implementStoryCommonStub(queued),
+        onPublish: () => published = true,
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.finalRun?.errorMessage, contains('full-check'));
+      expect(trace.count('full-check-triage'), 3);
+      expect(trace.count('ship'), 0);
+      expect(published, isFalse);
+    });
+
+    test('a previously failing full check must run again before ship', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 1');
+      final script = File(p.join(workspace().path, '.dartclaw', 'checks', 'full'));
+      var published = false;
+      final trace = await runChecks(
+        respond: (queued) async {
+          if (queued.stepKey == 'full-check-triage') {
+            if (script.existsSync()) script.deleteSync();
+            return const StubResponse(outputs: {});
+          }
+          return implementStoryCommonStub(queued);
+        },
+        onPublish: () => published = true,
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.context['full-check-recheck.stderr'], contains('.dartclaw/checks/full'));
+      expect(trace.count('ship'), 0);
+      expect(published, isFalse);
+    });
+
+    test('an unstartable full check fails without triage or rerun', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 0');
+      final trace = await runChecks(
+        configureDefinition: (definition) => definition.copyWith(
+          steps: [
+            for (final step in definition.steps)
+              step.id == 'full-check' ? step.copyWith(workdir: '../outside-workspace') : step,
+          ],
+        ),
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.finalRun?.errorMessage, contains('full-check'));
+      expect(trace.context['full-check.exitCode'], -1);
+      expect(trace.context['full-check.error'], contains('../outside-workspace'));
+      expect(trace.context['full-check-recheck.exitCode'], isNull);
+      expect(trace.count('full-check-triage'), 0);
+      expect(trace.count('ship'), 0);
+    });
+
+    test('an unstartable recheck stops further triage', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 1');
+      final trace = await runChecks(
+        configureDefinition: (definition) => definition.copyWith(
+          steps: [
+            for (final step in definition.steps)
+              step.id == 'full-check-recheck' ? step.copyWith(workdir: '../outside-workspace') : step,
+          ],
+        ),
+        respond: (queued) async =>
+            queued.stepKey == 'full-check-triage' ? const StubResponse(outputs: {}) : implementStoryCommonStub(queued),
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.context['full-check-recheck.exitCode'], -1);
+      expect(trace.count('full-check-triage'), 1);
+      expect(trace.count('ship'), 0);
+    });
+
+    test('a check terminated by a signal can be repaired', () async {
+      driver.writeCheck(workspace(), 'full', r'kill -TERM "$$"');
+      final trace = await runChecks(
+        respond: (queued) async {
+          if (queued.stepKey == 'full-check-triage') {
+            driver.writeCheck(workspace(), 'full', 'exit 0');
+            return const StubResponse(outputs: {});
+          }
+          return implementStoryCommonStub(queued);
+        },
+      );
+
+      expect(trace.context['full-check.exitCode'], allOf(isA<int>(), isNot(0), isNot(-1)));
+      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+      expect(trace.count('full-check-triage'), 1);
+      expect(trace.context['full-check-recheck.exitCode'], 0);
+    });
+
+    test('a non-executable full check passes its path to triage and leaves exec-plan full enabled', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 0', executable: false);
+      final trace = await runChecks(
+        respond: (queued) async {
+          if (queued.stepKey == 'full-check-triage') {
+            driver.writeCheck(workspace(), 'full', 'exit 0');
+            return const StubResponse(outputs: {});
+          }
+          return implementStoryCommonStub(queued);
+        },
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+      expect(trace.descriptionsByStep['implement']!.single, isNot(contains('--no-full-tier')));
+      expect(
+        trace.descriptionsByStep['full-check-triage']!.single,
+        contains('.dartclaw/checks/full is not executable'),
+      );
+      expect(trace.context['full-check-recheck.exitCode'], 0);
+    });
+
+    test('missing full script records a skip and preserves the previous pipeline', () async {
+      final trace = await runChecks();
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+      expect(trace.context['full_check_result'], contains('missing .dartclaw/checks/full'));
+      expect(trace.queuedStepOrder, [
+        'detect-spec-input',
+        'implement',
+        'integrated-review',
+        'architecture-review',
+        'ship',
+      ]);
+      expect(trace.descriptionsByStep['implement']!.single, isNot(contains('--no-full-tier')));
+    });
+  });
+
+  test('check gates skip under container isolation', () async {
+    driver.writeCheck(workspace(), 'fast', 'exit 1');
+    driver.writeCheck(workspace(), 'full', 'exit 1');
+    final trace = await runChecks(containerIsolation: true);
+
+    expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+    expect(trace.context['check-gate-probe.error'], contains('refused under container isolation'));
+    expect(trace.context['full-check.exitCode'], isNull);
+    expect(trace.context['full-check-recheck.exitCode'], isNull);
+    expect(trace.count('full-check-triage'), 0);
+    expect(trace.descriptionsByStep['implement']!.single, isNot(contains('--no-full-tier')));
+    expect(trace.count('ship'), 1);
+  });
 
   test('implement-story integration preserves the step context chain when validation passes', () async {
     final trace = await driver.executeBuiltInWorkflow(

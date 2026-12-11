@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show Task, TaskStatus, workflowFollowUp;
 import 'package:dartclaw_workflow/src/workflow/follow_up_draft.dart' show createFollowUpDraft, workflowFollowUpTaskId;
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'workflow_builtin_test_support.dart';
@@ -11,6 +14,86 @@ void main() {
   setUpAll(driver.setUpAll);
   setUp(driver.setUp);
   tearDown(driver.tearDown);
+
+  const gateProject = 'check-gates';
+  Directory workspace() => driver.projectDirectory(gateProject);
+
+  Future<ExecutionTrace> runChecks({void Function(QueuedStep)? observe, bool containerIsolation = false}) =>
+      driver.executeBuiltInWorkflow(
+        workflowFileName: 'code-review.yaml',
+        variables: {
+          'TARGET': 'feature branch',
+          'PROJECT': gateProject,
+          'BRANCH': 'main',
+          'PR_NUMBER': '',
+          'BASE_BRANCH': 'main',
+        },
+        containerIsolation: containerIsolation,
+        responseForStep: (queued) async {
+          observe?.call(queued);
+          return switch (queued.stepKey) {
+            'review-code' || 're-review' => StubResponse(
+              outputs: reviewReportContext(
+                queued.stepKey,
+                stepArtifactsDir: stepArtifactsDirForTask(queued.task),
+                findingsCount: queued.stepKey == 'review-code' ? 1 : 0,
+              ),
+            ),
+            'remediate' => const StubResponse(outputs: {'remediation_summary': 'Review finding fixed'}),
+            'full-check-triage' => const StubResponse(outputs: {}),
+            _ => throw StateError('Unexpected step: ${queued.stepKey}'),
+          };
+        },
+      );
+
+  group('check gates', () {
+    test('runs full check after review remediation and reruns it after triage', () async {
+      final order = File(p.join(workspace().path, 'check-order'));
+      driver.writeCheck(workspace(), 'full', r'''
+printf 'full\n' >> check-order
+[[ -e fixed ]] || exit 1
+''');
+      final trace = await runChecks(
+        observe: (queued) {
+          order.writeAsStringSync('${queued.stepKey}\n', mode: FileMode.append);
+          if (queued.stepKey == 'full-check-triage') File(p.join(workspace().path, 'fixed')).createSync();
+        },
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+      expect(order.readAsLinesSync(), ['review-code', 'remediate', 're-review', 'full', 'full-check-triage', 'full']);
+      expect(trace.context['full-check-recheck.exitCode'], 0);
+    });
+
+    test('fails after three attempts if the full check still fails', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 1');
+      final trace = await runChecks();
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.finalRun?.errorMessage, contains('full-check'));
+      expect(trace.count('full-check-triage'), 3);
+    });
+
+    test('records an absent script and still completes review and remediation', () async {
+      final trace = await runChecks();
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+      expect(trace.queuedStepOrder, ['review-code', 'remediate', 're-review']);
+      expect(trace.context['full_check_result'], contains('missing .dartclaw/checks/full'));
+    });
+  });
+
+  test('check gates skip under container isolation', () async {
+    driver.writeCheck(workspace(), 'fast', 'exit 1');
+    driver.writeCheck(workspace(), 'full', 'exit 1');
+    final trace = await runChecks(containerIsolation: true);
+
+    expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+    expect(trace.context['check-gate-probe.error'], contains('refused under container isolation'));
+    expect(trace.context['full-check.exitCode'], isNull);
+    expect(trace.context['full-check-recheck.exitCode'], isNull);
+    expect(trace.queuedStepOrder, ['review-code', 'remediate', 're-review']);
+  });
 
   test('code-review integration binds project-aware steps to the workflow PROJECT', () async {
     final trace = await driver.executeBuiltInWorkflow(

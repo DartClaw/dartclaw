@@ -473,8 +473,16 @@ void main() {
       expect(Directory(p.join(tempDir.path, 'dartclaw')).existsSync(), isFalse);
       expect(
         File(p.join(tempDir.path, '.dartclaw', '.gitignore')).readAsStringSync(),
-        '*\n!.gitignore\n!dartclaw.yaml\n!workflows/\n!workflows/**\nworkflows/**/.DS_Store\nworkflows/built-in/\nworkflows/runs/\n',
+        '*\n!.gitignore\n!dartclaw.yaml\n!checks/\n!checks/**\n!workflows/\n!workflows/**\nworkflows/**/.DS_Store\nworkflows/built-in/\nworkflows/runs/\n',
       );
+      final init = await Process.run('git', ['init', '-q'], workingDirectory: tempDir.path);
+      expect(init.exitCode, 0, reason: '${init.stderr}');
+      final ignored = await Process.run('git', [
+        'check-ignore',
+        '--no-index',
+        '.dartclaw/checks/fast',
+      ], workingDirectory: tempDir.path);
+      expect(ignored.exitCode, 1, reason: '${ignored.stdout}${ignored.stderr}');
       expect(output, contains('Run a workflow: dartclaw workflow run --standalone code-review'));
       expect(output.any((line) => line.contains('--config')), isFalse);
     });

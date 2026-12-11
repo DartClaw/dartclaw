@@ -651,7 +651,7 @@ New preference
       expect(yaml['gateway'], isNull);
       expect(
         File(p.join(tempDir.path, '.gitignore')).readAsStringSync(),
-        '*\n!.gitignore\n!dartclaw.yaml\n!workflows/\n!workflows/**\nworkflows/**/.DS_Store\nworkflows/built-in/\nworkflows/runs/\n',
+        '*\n!.gitignore\n!dartclaw.yaml\n!checks/\n!checks/**\n!workflows/\n!workflows/**\nworkflows/**/.DS_Store\nworkflows/built-in/\nworkflows/runs/\n',
       );
       expect(Directory(p.join(tempDir.path, 'workspace')).existsSync(), isFalse);
       expect(File(p.join(tempDir.path, 'workspace', 'ONBOARDING.md')).existsSync(), isFalse);

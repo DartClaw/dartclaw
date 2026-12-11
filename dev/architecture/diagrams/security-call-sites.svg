@@ -198,9 +198,8 @@
     <text class="sub" x="558" y="361">one instance, built by</text>
     <text class="sub" x="558" y="377">SecurityWiring from</text>
     <text class="sub" x="558" y="393">guards.content.*; scans</text>
-    <text class="sub" x="558" y="409">max_bytes (50 KiB), 15 s</text>
-    <text class="sub" x="558" y="425">timeout; fail_open is</text>
-    <text class="sub" x="558" y="441">the only fail policy</text>
+    <text class="sub" x="558" y="409">max_bytes (50 KiB);</text>
+    <text class="sub" x="558" y="425">applies fail_open</text>
     <g class="d"><text class="p1" x="36" y="774"><tspan class="b">ContentScan</tspan> · returns a verdict as data (blocked, label, failure reason, scanned span); empty input skips the classifier</text><text class="p2" x="36" y="794">Every outcome goes to ContentGuardMonitor: the /health content_guard row and a critical content_classifier_failure alert. content_scan.dart.</text></g>
   </g></a>
   <a href="../security-architecture.md#content-classification-and-redaction"><g class="n tint k-ext" id="clf">
@@ -208,6 +207,7 @@
     <text class="name" x="828" y="343">ContentClassifier</text>
     <text class="sub" x="828" y="361">claude or codex CLI on</text>
     <text class="sub" x="828" y="377">guards.content.provider</text>
+    <text class="sub" x="828" y="393">15 s process-exit budget</text>
     <g class="chip k-neu"><rect x="828" y="400" width="107" height="16" rx="8"/><text x="835" y="412">throws on error</text></g>
     <g class="d"><text class="p1" x="36" y="774"><tspan class="b">ContentClassifier</tspan> · returns safe, prompt_injection, harmful_content or exfiltration_attempt</text><text class="p2" x="36" y="794">One locked-down spawn per classification on the provider's own credential, outside the guard chain. cli_content_classifier.dart.</text></g>
   </g></a>

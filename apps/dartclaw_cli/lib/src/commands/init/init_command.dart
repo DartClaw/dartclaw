@@ -753,7 +753,6 @@ abstract class _InitImpl extends Command<void> {
           'google-chat-audience',
           'container',
           'container-image',
-          'no-content-guard',
         ].any(argResults!.wasParsed);
 
     final gowaPortArg = argResults!['gowa-port'] as String?;
@@ -1193,7 +1192,9 @@ abstract class _InitImpl extends Command<void> {
     final choseAuth =
         authOption != null || (wizardDefaults != null && authMethod != (wizardDefaults.authMethods[family] ?? 'oauth'));
     var authUpdate = GuardProviderAuthUpdate.preserve;
-    if (choseAuth && authMethod != null && authMethod != _configuredProviderAuthMethod(config, family)) {
+    if (choseAuth &&
+        authMethod != null &&
+        (authMethod == 'env' || authMethod != _configuredProviderAuthMethod(config, family))) {
       // The legacy OAuth choice cannot remove a key still required by typed auth.
       final keepCredential =
           authMethod == 'oauth' &&

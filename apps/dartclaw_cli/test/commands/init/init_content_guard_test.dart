@@ -130,6 +130,8 @@ guards:
     ('env', null, 'guard-fixture-key', 'retains existing auth', false),
     ('env', 'oauth', 'guard-fixture-key', 'keeps the required key after an OAuth choice', false),
     ('oauth', 'env', 'environment-fixture-key', 'switches the key source on an explicit env choice', false),
+    ('env', 'env', 'environment-fixture-key', 'replaces a literal key with the explicitly requested env key', false),
+    (null, 'env', 'environment-fixture-key', 'replaces a literal key when env auth was inferred', false),
     ('oauth', 'env', 'environment-fixture-key', 'switches the key source with a subscription guard alias', true),
   ]) {
     test('server init with Codex selected as secondary keeps the guard executable and $description', () async {
@@ -140,6 +142,7 @@ guards:
       final aliasEntry = subscriptionAlias
           ? '  classifier:\n    executable: /opt/guard/codex\n    auth: subscription\n'
           : '';
+      final authEntry = originalAuth == null ? '' : '    auth_method: $originalAuth\n';
       File(path).writeAsStringSync('''
 agent:
   provider: codex
@@ -148,8 +151,7 @@ providers:
   codex:
     executable: /opt/bin/codex
     auth: api_key
-    auth_method: $originalAuth
-${aliasEntry}credentials:
+$authEntry${aliasEntry}credentials:
   openai:
     api_key: guard-fixture-key
 guards:
@@ -209,6 +211,56 @@ guards:
       );
     });
   }
+
+  test('quick server init can disable the content guard while retaining channel settings', () async {
+    final directory = Directory.systemTemp.createTempSync('init_guard_optout_');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final path = p.join(directory.path, 'existing.yaml');
+    File(path).writeAsStringSync('''
+agent:
+  provider: claude
+channels:
+  signal:
+    enabled: false
+    phone_number: "+10000000000"
+guards:
+  content:
+    enabled: true
+''');
+    DartclawConfig readConfig() => DartclawConfig.load(configPath: path, env: {'HOME': directory.path});
+    final runner = CommandRunner<void>('dartclaw', 'test')
+      ..argParser.addOption('config')
+      ..addCommand(
+        InitCommand(
+          environment: manualInitDatabaseEnvironment,
+          provisionDatabase: failIfInitProvisionsDatabase,
+          hasTerminal: () => false,
+          setupChecks: passingInitChecks(),
+          loadConfig: (configPath) => configPath == path ? readConfig() : null,
+          writeLine: (_) {},
+        ),
+      );
+
+    await runner.run([
+      '--config',
+      path,
+      'init',
+      '--non-interactive',
+      '--provider',
+      'claude',
+      '--auth-claude',
+      'oauth',
+      '--model-claude',
+      'sonnet',
+      '--instance-dir',
+      directory.path,
+      '--no-content-guard',
+    ]);
+
+    final config = readConfig();
+    expect(config.security.contentGuardEnabled, isFalse);
+    expect(config.channels.channelConfigs['signal']?['phone_number'], '+10000000000');
+  });
 
   for (final (defined, description) in [
     (true, 'preserves the guard executable when its family differs from its ID'),

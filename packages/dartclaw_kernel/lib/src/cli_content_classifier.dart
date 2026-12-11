@@ -44,13 +44,13 @@ final class ClassifierEnvironment {
 /// [ContentClassifier] that runs one locked-down `claude` or `codex` CLI spawn per classification.
 ///
 /// It presents only the credential its [ClassifierEnvironmentProvider] puts in
-/// the environment, and the spawn holds no capability beyond its answer:
+/// the environment. The controls depend on the provider:
 ///
 /// - Claude: `--print --safe-mode --tools "" --strict-mcp-config --no-session-persistence --model MODEL`,
 ///   so no tools, MCP servers, CLAUDE.md, skills, plugins, hooks or session
 ///   files load.
 /// - Codex: `exec --ephemeral --sandbox read-only --skip-git-repo-check --ignore-user-config -m MODEL --output-schema FILE`,
-///   the schema
+///   the sandbox allows read-only shell commands, and the schema
 ///   ([ContentClassificationContract.codexOutputSchema]) bounding the answer to
 ///   the four labels.
 ///

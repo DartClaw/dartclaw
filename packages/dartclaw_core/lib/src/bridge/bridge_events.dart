@@ -174,6 +174,28 @@ final class ProviderProgressBridgeEvent extends BridgeEvent {
   String toString() => 'ProviderProgressBridgeEvent(kind: $kind, text: $text)';
 }
 
+/// The number of background tasks the provider runs beside the turn and the
+/// turn still waits for, re-reported on every change.
+///
+/// While [count] is above zero the turn has work in flight even when its
+/// stream is silent: a background subagent's model output does not stream, and
+/// its own backgrounded commands report nothing until they end.
+final class BackgroundTasksOutstandingEvent extends BridgeEvent {
+  final int count;
+
+  new({required this.count});
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || other is BackgroundTasksOutstandingEvent && other.count == count;
+
+  @override
+  int get hashCode => count.hashCode;
+
+  @override
+  String toString() => 'BackgroundTasksOutstandingEvent(count: $count)';
+}
+
 /// Initialization metadata from the agent subprocess.
 final class SystemInitEvent extends BridgeEvent {
   /// Maximum context window reported by the runtime.

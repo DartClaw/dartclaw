@@ -160,6 +160,7 @@ class ClaudeCodeHarness extends BaseHarness
   /// A task can leave the process inventory before its notification turn starts.
   List<proto.BackgroundTaskRef> _backgroundTasks = const [];
   final Set<String> _owedBackgroundNotifications = {};
+  int _reportedOutstandingBackgroundTasks = 0;
 
   /// Usage of the `result` lines the current turn held open, folded into the
   /// result that finally completes it.
@@ -519,6 +520,7 @@ class ClaudeCodeHarness extends BaseHarness
     _conversationSessionId = null;
     _backgroundTasks = const [];
     _owedBackgroundNotifications.clear();
+    _reportOutstandingBackgroundTasks();
     final cm = containerManager;
     if (cm == null) {
       ProcessResult? claudeResult;
@@ -805,6 +807,20 @@ class ClaudeCodeHarness extends BaseHarness
   Iterable<proto.BackgroundTaskRef> get _awaitedBackgroundTasks =>
       _backgroundTasks.where((task) => task.type != 'local_bash');
 
+  /// Awaited tasks still listed, plus those that left the list before their
+  /// notification turn started.
+  Set<String> get _outstandingBackgroundTaskIds => {
+    ..._awaitedBackgroundTasks.map((task) => task.id),
+    ..._owedBackgroundNotifications,
+  };
+
+  void _reportOutstandingBackgroundTasks() {
+    final count = _outstandingBackgroundTaskIds.length;
+    if (count == _reportedOutstandingBackgroundTasks) return;
+    _reportedOutstandingBackgroundTasks = count;
+    emitEvent(BackgroundTasksOutstandingEvent(count: count));
+  }
+
   bool get _nativePermissionsSkipped {
     final permissionMode = _nativePermissionMode;
     if (permissionMode != null) {
@@ -1052,6 +1068,7 @@ class ClaudeCodeHarness extends BaseHarness
           'Background tasks: ${tasks.length} listed, ${_awaitedBackgroundTasks.length} active and '
           '${_owedBackgroundNotifications.length} notification(s) owed at the turn boundary',
         );
+        _reportOutstandingBackgroundTasks();
 
       case proto.ControlRequest(:final requestId, :final subtype, :final data):
         unawaited(_handleControlRequest(requestId, subtype, data));
@@ -1069,7 +1086,7 @@ class ClaudeCodeHarness extends BaseHarness
       ):
         if (_turnCompleter != null && !_turnCompleter!.isCompleted) {
           final isError = stopReason == 'error';
-          final outstandingIds = {..._awaitedBackgroundTasks.map((task) => task.id), ..._owedBackgroundNotifications};
+          final outstandingIds = _outstandingBackgroundTaskIds;
           if (!isError && outstandingIds.isNotEmpty) {
             // The CLI ends the model's turn while its background subagents are
             // still running and, once they report, runs a notification turn
@@ -1136,6 +1153,7 @@ class ClaudeCodeHarness extends BaseHarness
 
       case proto.SystemInit(:final sessionId, :final toolCount, :final contextWindow):
         _owedBackgroundNotifications.clear();
+        _reportOutstandingBackgroundTasks();
         _sessionId = sessionId;
         _log.info('Session init: id=$sessionId, tools=$toolCount, contextWindow=$contextWindow');
         if (contextWindow != null) {

@@ -129,6 +129,7 @@ export 'src/bridge/bridge_events.dart'
         ToolApprovalWaitEvent,
         ToolApprovalResolvedEvent,
         ProviderProgressBridgeEvent,
+        BackgroundTasksOutstandingEvent,
         SystemInitEvent,
         CompactionStartingBridgeEvent,
         CompactionCompletedBridgeEvent;

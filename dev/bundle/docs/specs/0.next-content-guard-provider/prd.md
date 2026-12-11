@@ -34,7 +34,7 @@ Part B – workflow and runtime changes:
 - **FR10: Built-in Pipelines Match AndThen 1.5.0** _(Must / P0)_ – `ship --auto --no-push`, full-lens feature reviews, the architecture review back beside the code review.
 - **FR11: Bash Steps Run Where the Story Changed the Tree** _(Must / P0)_ – step workspace as working directory, real exit code and output on failure, load-time shape check, refusal in agent workspaces under container isolation (ADR-068).
 - **FR12: Foreach Failure Semantics** _(Must / P0)_ – `onError: continue` runs the item's next child; a serial foreach stops starting items after one fails.
-- **FR13: Long Agent Turns Are Not Cut Short** _(Must / P0)_ – an in-flight tool call holds the stall clock; the output ceiling bounds one line, not the turn's total.
+- **FR13: Long Agent Turns Are Not Cut Short** _(Must / P0)_ – an in-flight tool call or an outstanding background subagent holds the stall clock; the output ceiling bounds one line, not the turn's total.
 - **FR14: Workflow Definitions Are Execution Surfaces** _(Must / P0)_ – changes under `workflows/` and `.dartclaw/workflows/` are held for review.
 - **FR15: Run Cleanup Leaves the Operator's Checkout Alone** _(Must / P0)_ – cleanup never targets an inline run's checkout or branch.
 - **FR16: Operator-Facing Errors, Logs and Audit** _(Must / P1)_ – one-line config errors, standalone log rendering and terminal level, blocked command in the guard audit, quieter expected notices.
@@ -303,10 +303,11 @@ FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-
 **Priority**: Must / P0
 
 #### FR13: Long Agent Turns Are Not Cut Short
-**Description**: Turn limits bound a turn by what it holds and how long it runs, not by tool calls it is still waiting on or how much it has written.
+**Description**: Turn limits bound a turn by what it holds and how long it runs, not by tool calls or background subagents it is still waiting on or how much it has written.
 
 **Acceptance Criteria**:
 - [x] While a tool call has started and not completed (Claude `tool_use`/`tool_result`, Codex `item/started`/`item/completed`), `governance.turn_limits.stall_timeout` shall not fire; the stall clock shall restart when the last in-flight call completes, and `turn_timeout` shall still end the turn.
+- [x] While the Claude harness reports a background task outstanding (a non-`local_bash` task still listed, or one whose notification turn has not started), `stall_timeout` shall not fire; the stall clock shall restart when none remains, and `turn_timeout` shall still end the turn.
 - [x] The 16 MiB provider output ceiling shall bound only the bytes held in one unterminated line; a turn whose completed lines total more than 16 MiB shall complete.
 
 **Priority**: Must / P0
@@ -417,7 +418,6 @@ FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-
 
 - Does `codex exec --output-schema` accept a schema whose root is a bare string `enum`, or does it require an object root (for example `{"label": <enum>}`), and does `codex exec` write only the final message to stdout? The kernel story settles it by running codex-cli 0.174.0 and records the answer.
 - Does `claude --print --safe-mode` with a `CLAUDE_CODE_OAUTH_TOKEN` setup-token and no interactive login classify successfully? The kernel story settles it before FR2's Claude flag set is final.
-- FR13: a Claude subagent run in the background returns its tool call at once, and the turn's later wait for it carries no progress events, so the stall clock can still fire there. Should outstanding background tasks count as work in flight? (Owner decision; not in 0.29.1.)
 - FR16: in connected mode `workflow pause` cancels no task, so the server task keeps running and its result is dropped while the resumed step may start a new task in the same inline or shared checkout. Cancel on pause, or let it finish? (Owner decision; not in 0.29.1.)
 
 
@@ -439,6 +439,7 @@ FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-
 | Under container isolation, bash steps in agent workspaces refuse (owner, 2026-12-10, ADR-068) | A host bash step would run agent-written code outside the boundary | Allow and document; run bash in a container now (ADR-069 later) |
 | Serial foreach stops dispatch on failure; `per-map-item` fan-out keeps running independent items (2026-12-10, from andthen-studio feedback) | Items sharing a checkout would build on a failed item's partial work; isolated worktrees do not. Consequence: `implement-prd` with `MAX_PARALLEL: 1` fails instead of holding for a dependent | Stop dispatch for every foreach |
 | Pause keeps aborting the step in flight; docs corrected (2026-12-10) | Abort-over-completion is the designed task-wait contract; letting it finish needs a new run status | A "pause requested" status |
+| Outstanding background tasks count as work in flight for the stall clock, bounded by `turn_timeout` (owner, 2026-12-11, TD-152) | Measured on Claude 2.1.345: the CLI sends no periodic status during the hold (a 70 s silent gap; `task_progress` comes once per tool start), a background subagent's model output does not stream, and a command it backgrounds reports nothing until it ends. The harness is the one authority on the outstanding set (ADR-054) and reports its count; Codex never holds a turn boundary, so it has no equivalent case. Cost: a hung background subagent holds the turn until `turn_timeout` | Periodic provider task-status progress (none exists); hold only while the boundary is held; a separate longer stall budget for background work |
 | Output ceiling bounds one unterminated line only (2026-12-10) | Completed lines are not retained, so total volume costs no memory | Raise the cumulative cap |
 | Guard block logs at WARNING (2026-12-11) | A block is the guard working; no recorded decision for SEVERE; alerts already rate it a warning; guard failures still log SEVERE | Keep SEVERE |
 | Improvement proposals targeting workflow YAML become patch drafts (2026-12-11) | One execution-surface list (ADR-054); a proposal-only exception would be a second authority | Keep opening pull requests |

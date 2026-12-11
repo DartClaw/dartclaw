@@ -104,7 +104,7 @@ class CodexHarness extends BaseHarness
       'If clarification is necessary, ask in your final reply so the user can answer in a subsequent turn. '
       'A queued acknowledgement or recommended option is not a user answer.';
 
-  final Map<String, ({String threadId, String? instructions})> _threads = {};
+  final Map<String, ({String threadId, String? instructions, bool durable})> _threads = {};
 
   /// The most recent stderr lines, reported only if the process exits unexpectedly: Codex writes routine noise there
   /// (a skills-directory race between concurrent processes, a user hook's block), so a healthy process logs it at FINE.
@@ -453,8 +453,11 @@ class CodexHarness extends BaseHarness
       final scopedInstructions = systemPrompt.trim().isEmpty
           ? _userInputGuidance
           : '$systemPrompt\n\n$_userInputGuidance';
+      final durable = providerSessionId != null || requestProviderSessionResume;
       var thread = _threads[sessionId];
       thread = providerSessionId != null && thread?.threadId != providerSessionId ? null : thread;
+      // An ephemeral thread has no rollout, so a turn that must be resumable later needs a durable one.
+      thread = durable && thread?.durable == false ? null : thread;
       if (providerSessionId == null && thread != null && thread.instructions != scopedInstructions) {
         _threads.remove(sessionId);
         thread = null;
@@ -462,12 +465,12 @@ class CodexHarness extends BaseHarness
       final threadId =
           thread?.threadId ??
           await _withinTurnDeadline(
-            _openThread(sessionId, scopedInstructions, providerSessionId),
+            _openThread(sessionId, scopedInstructions, providerSessionId, durable: durable),
             deadline,
             onTimeout: () => _stopAfterTurnTimeout<String>(effectiveTimeout),
           );
       _activeThreadId = threadId;
-      if (providerSessionId != null || requestProviderSessionResume) _activeProviderSessionId = threadId;
+      if (durable) _activeProviderSessionId = threadId;
 
       final previousMessages = messages.length > 1
           ? messages.sublist(0, messages.length - 1)
@@ -756,7 +759,15 @@ class CodexHarness extends BaseHarness
     ];
   }
 
-  Future<String> _openThread(String sessionId, String? developerInstructions, String? providerSessionId) async {
+  /// Opens a thread that writes no rollout unless [durable]: Codex lists every
+  /// rollout in `CODEX_HOME` as a user session, and DartClaw resumes only the
+  /// threads a turn asked to keep.
+  Future<String> _openThread(
+    String sessionId,
+    String? developerInstructions,
+    String? providerSessionId, {
+    required bool durable,
+  }) async {
     final id = ++_nextRequestId;
     final completer = Completer<String>();
     final method = providerSessionId == null ? 'thread/start' : 'thread/resume';
@@ -764,7 +775,7 @@ class CodexHarness extends BaseHarness
     if (providerSessionId != null) {
       _writeLine(adapter.buildThreadResumeRequest(id: id, threadId: providerSessionId));
     } else {
-      final params = <String, dynamic>{'thread_id': '$sessionId-thread-$id'};
+      final params = <String, dynamic>{'thread_id': '$sessionId-thread-$id', if (!durable) 'ephemeral': true};
       if (developerInstructions != null) params['developerInstructions'] = developerInstructions;
       final sandbox = _effectiveSandbox;
       if (sandbox != null) params['sandbox'] = sandbox;
@@ -776,7 +787,7 @@ class CodexHarness extends BaseHarness
     if (providerSessionId != null && threadId != providerSessionId) {
       throw StateError('Codex thread/resume returned $threadId, requested $providerSessionId');
     }
-    _threads[sessionId] = (threadId: threadId, instructions: developerInstructions);
+    _threads[sessionId] = (threadId: threadId, instructions: developerInstructions, durable: durable);
     return threadId;
   }
 

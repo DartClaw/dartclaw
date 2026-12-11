@@ -86,12 +86,64 @@ void registerCodexProviderSessionResumeTests() {
     );
     await waitForSentMessage(fake, 'thread/start');
     final threadStart = fake.sentMessages.singleWhere((message) => message['method'] == 'thread/start');
+    expect((threadStart['params'] as Map<String, dynamic>).containsKey('ephemeral'), isFalse);
     fake.emitThreadStartResponse(id: threadStart['id']! as Object, threadId: 'thread-bootstrap');
     await waitForSentMessage(fake, 'turn/start');
     final methods = fake.sentMessages.map((message) => message['method']).toList();
     expect(methods.indexOf('thread/start'), lessThan(methods.indexOf('turn/start')));
     fake.emitTurnCompleted(inputTokens: 2, outputTokens: 3);
     expect((await turnFuture).providerSessionId, 'thread-bootstrap');
+  });
+
+  test('opens an ephemeral thread when no resume is requested, so Codex keeps no session', () async {
+    final (:harness, :fake) = await _startedHarness();
+    final turnFuture = harness.turn(
+      sessionId: 'workflow-step',
+      messages: const [
+        {'role': 'user', 'content': 'implement'},
+      ],
+      systemPrompt: '',
+    );
+    await waitForSentMessage(fake, 'thread/start');
+    final threadStart = fake.sentMessages.singleWhere((message) => message['method'] == 'thread/start');
+    expect((threadStart['params'] as Map<String, dynamic>)['ephemeral'], isTrue);
+    fake.emitThreadStartResponse(id: threadStart['id']! as Object, threadId: 'thread-ephemeral');
+    await waitForSentMessage(fake, 'turn/start');
+    fake.emitTurnCompleted(inputTokens: 2, outputTokens: 3);
+    expect((await turnFuture).providerSessionId, isNull);
+  });
+
+  test('replaces a cached ephemeral thread with a durable one when resume is requested', () async {
+    final (:harness, :fake) = await _startedHarness();
+    final firstTurn = harness.turn(
+      sessionId: 'shared-session',
+      messages: const [
+        {'role': 'user', 'content': 'first'},
+      ],
+      systemPrompt: '',
+    );
+    await respondToLatestThreadStart(fake, threadId: 'thread-ephemeral');
+    await waitForSentMessage(fake, 'turn/start');
+    fake.emitTurnCompleted(inputTokens: 2, outputTokens: 3);
+    await firstTurn;
+
+    final secondTurn = harness.turn(
+      sessionId: 'shared-session',
+      messages: const [
+        {'role': 'user', 'content': 'first'},
+        {'role': 'user', 'content': 'second'},
+      ],
+      systemPrompt: '',
+      requestProviderSessionResume: true,
+    );
+    await pumpEventLoop();
+    final threadStarts = fake.sentMessages.where((message) => message['method'] == 'thread/start').toList();
+    expect(threadStarts, hasLength(2));
+    expect((threadStarts.last['params'] as Map<String, dynamic>).containsKey('ephemeral'), isFalse);
+    fake.emitThreadStartResponse(id: threadStarts.last['id']! as Object, threadId: 'thread-durable');
+    await pumpEventLoop();
+    fake.emitTurnCompleted(inputTokens: 2, outputTokens: 3);
+    expect((await secondTurn).providerSessionId, 'thread-durable');
   });
 
   test('refuses durable-session requests on an isolated Codex home', () async {

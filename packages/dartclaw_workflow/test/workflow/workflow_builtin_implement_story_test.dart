@@ -109,6 +109,27 @@ fi
       expect(published, isFalse);
     });
 
+    test('removing the probed full check during implementation blocks ship and publish', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 0');
+      final script = File(p.join(workspace().path, '.dartclaw', 'checks', 'full'));
+      var published = false;
+      final trace = await runChecks(
+        respond: (queued) async {
+          if (queued.stepKey == 'implement') script.deleteSync();
+          if (queued.stepKey == 'full-check-triage') return const StubResponse(outputs: {});
+          return implementStoryCommonStub(queued);
+        },
+        onPublish: () => published = true,
+      );
+
+      expect(trace.descriptionsByStep['implement']!.single, contains('--no-full-tier'));
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.context['full-check.stderr'], contains('Missing required .dartclaw/checks/full'));
+      expect(trace.count('full-check-triage'), 3);
+      expect(trace.count('ship'), 0);
+      expect(published, isFalse);
+    });
+
     test('a previously failing full check must run again before ship', () async {
       driver.writeCheck(workspace(), 'full', 'exit 1');
       final script = File(p.join(workspace().path, '.dartclaw', 'checks', 'full'));

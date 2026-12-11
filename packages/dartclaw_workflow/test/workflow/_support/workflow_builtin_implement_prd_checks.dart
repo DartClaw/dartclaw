@@ -180,6 +180,27 @@ exec sleep 20
       });
     }
 
+    test('removing the probed full check during plan review blocks ship and publish', () async {
+      final worktree = workspace();
+      driver.writeCheck(worktree, 'full', 'exit 0');
+      final script = File(p.join(worktree.path, '.dartclaw', 'checks', 'full'));
+      var published = false;
+      final trace = await runChecks(
+        observe: (queued) {
+          if (queued.stepKey == 'plan-review') script.deleteSync();
+        },
+        onPublish: () => published = true,
+      );
+
+      expect(trace.descriptionsByStep['implement'], hasLength(2));
+      expect(trace.descriptionsByStep['implement'], everyElement(contains('--no-full-tier')));
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.context['full-check.stderr'], contains('Missing required .dartclaw/checks/full'));
+      expect(trace.count('full-check-triage'), 3);
+      expect(trace.count('ship'), 0);
+      expect(published, isFalse);
+    });
+
     test('an exhausted end gate fails before ship and publish', () async {
       driver.writeCheck(workspace(), 'full', 'exit 1');
       var published = false;

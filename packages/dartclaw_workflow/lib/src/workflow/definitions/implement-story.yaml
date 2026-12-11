@@ -226,6 +226,10 @@ steps:
     script: |
       check=.dartclaw/checks/full
       if [ ! -e "$check" ]; then
+        if [ {{context.check_full_tier}} = --no-full-tier ]; then
+          printf 'Missing required %s after the check probe\n' "$check" >&2
+          exit 1
+        fi
         printf 'Skipped: missing %s\n' "$check"
         exit 0
       fi

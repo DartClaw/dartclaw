@@ -2,7 +2,7 @@
   "schemaVersion": "2",
   "prd": "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md",
   "overview": {
-    "summary": "Built-in check gates over project scripts (ADR-067, PRD FR17): implement-prd, implement-story and code-review run optional .dartclaw/checks/{fast,full} gates with a bounded triage fix loop, skip missing scripts on the host and fail stock container skill preflight before dispatch, and DartClaw's inline copies share the gates in place of verify-gate.sh."
+    "summary": "Built-in check gates over project scripts (ADR-067, PRD FR17). The implementation workflows require a passing full check if their probe selected it. Missing optional scripts record a skip, exhausted end checks fail before shipping, and stock container skill preflight refuses admission."
   },
   "stories": [
     {
@@ -13,10 +13,10 @@
       "fis": "s01-built-in-check-gates.md",
       "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08", "TI09", "TI10"],
       "verified": {
-        "at": "2026-12-11T09:22Z",
-        "summary": "The workflow contract profile passed 263 tests. The stock container skill-preflight suite passed all 3 tests."
+        "at": "2026-12-11T11:20Z",
+        "summary": "bash dev/testing/profiles/workflow-contract/run.sh -> exit=0, +265: All tests passed!"
       },
-      "scope": "Two implementation workflows probe for the full check. All three built-ins run project check gates and bounded fix loops on the host. The story covers the init gitignore rules, DartClaw's check scripts, inline gate parity, removal of verify-gate.sh, stock container preflight coverage and the user guide.",
+      "scope": "Two implementation workflows probe for the full check and fail the end gate if the selected script disappears. All three built-ins use bounded fix loops on the host. The story covers init gitignore rules, DartClaw's check scripts, inline gate parity, removal of verify-gate.sh, stock container skill preflight, terminal retry and the user guide.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr17-built-in-check-gates-over-project-scripts-scheduled",
         "dev/adrs/067-built-in-workflows-gate-on-project-check-scripts.md"

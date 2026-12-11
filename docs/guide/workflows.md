@@ -1075,7 +1075,7 @@ To wire it up end-to-end, expose the server publicly (or via a tunnel for local 
 
 ### Project Check Gates
 
-Commit executable scripts at `.dartclaw/checks/fast` and `.dartclaw/checks/full` to opt in to either tier. The built-ins run each script from the step's workspace root, which is the project checkout or a workflow worktree. Exit 0 passes. A missing script records a skip, and a script without execute permission fails with its path in the error.
+Commit executable scripts at `.dartclaw/checks/fast` and `.dartclaw/checks/full` to opt in to either tier. The built-ins run each script from the step's workspace root, which is the project checkout or a workflow worktree. Exit 0 passes. A missing script records a skip unless the implementation workflow has already taken over the full tier. A script without execute permission fails with its path in the error.
 
 Have scripts print failures only. The Bash runner keeps the first 64 KB of stdout and of stderr. Scripts must set any variables they need beyond `security.bash_step.env_allowlist`. The built-ins allow 30 minutes for `fast` and 120 minutes for `full`.
 
@@ -1089,7 +1089,7 @@ On failure, `andthen:triage --auto` receives stdout and stderr as untrusted data
 
 These built-ins require host task execution. When tasks resolve to container execution, skill preflight rejects their AndThen skill references before any step runs. To run these workflows on a deployment with isolation enabled, set `tasks.execution: host`. See [AndThen skill availability](andthen-skills.md#user-scope-plugins).
 
-`implement-story` and `implement-prd` pass `--no-full-tier` to `andthen:exec-plan` only when the Bash probe sees an executable full check. A probe that cannot run fails the workflow.
+`implement-story` and `implement-prd` pass `--no-full-tier` to `andthen:exec-plan` only when the Bash probe sees an executable full check. If the script the probe found is missing at the end gate, the gate fails and triage can restore it. These runs require a successful full check before shipping. A probe that cannot run fails the workflow.
 
 Each run keeps the workflow definition it started with. If an older run skipped verification unexpectedly, start a fresh run to use the current check-gate definition.
 

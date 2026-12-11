@@ -45,7 +45,7 @@ The only project-specific part of such a copy is two commands: a fast check per 
 - **Two executables:** `.dartclaw/checks/fast` and `.dartclaw/checks/full`. The names follow AndThen's two tiers (`plugin/references/verification-evidence.md`).
 - **Where they run:** from the step's workspace root, which is the project checkout or the story's worktree.
 - **Verdict:** exit 0 passes. A non-zero exit fails, and the gate hands stdout and stderr to the fix step.
-- **Missing or not executable:** a missing script skips its gate, and the run records the skip. A script that exists but is not executable fails the gate, naming the path.
+- **Missing or not executable:** a missing script records a skip unless the implementation probe selected the full check. If that script is missing at the end gate, the gate fails and enters the repair loop. A script that exists without execute permission also fails. Both errors name the path.
 - **Output:** scripts print failures only, because a bash step keeps only the first 64 KB of each stream (`bash_output_collector.dart`).
 - **Environment:** scripts set any variables they need beyond `security.bash_step.env_allowlist`, because bash steps receive only that allowlist while agent steps do not.
 - **Timeouts:** fixed in the built-ins, 30 minutes for `fast` and 120 minutes for `full`.
@@ -65,7 +65,7 @@ The only project-specific part of such a copy is two commands: a fast check per 
 
 ### D5 – `--no-full-tier` only when a full script exists
 
-`implement-prd` and `implement-story` pass `--no-full-tier` to `andthen:exec-plan` only when `.dartclaw/checks/full` is executable. The implementation workflow's bash probe prints the flag or nothing, and the exec-plan prompt interpolates its output. A probe execution error fails the run. This drops one full-tier run per story. A project without a full script keeps exec-plan's own full tier.
+`implement-prd` and `implement-story` pass `--no-full-tier` to `andthen:exec-plan` only when `.dartclaw/checks/full` is executable. The Bash probe prints the flag or nothing. The exec-plan prompt and the end gate use the same result, so a workflow that takes over verification requires a successful full check before shipping. A probe execution error fails the run. A project without a full script keeps exec-plan's own full tier.
 
 ### D6 – No execution-surface hold for the scripts
 
@@ -103,7 +103,7 @@ The only project-specific part of such a copy is two commands: a fast check per 
 - **Sequencing:** after ADR-068's 0.29.1 refusal. The runtime supplies the bundled container skill inventory through `WorkflowSkillPreflightConfig`. Preflight and the host Bash refusal continue to use that same execution placement.
 - **`dartclaw_workflow`:** add the gates and fix loops to all three built-ins, with probes for the two implementation workflows. Contract tests pin the timeouts, the triage `onFailure: fail` and the `-1` path. `docs/guide/workflows.md` documents the D2 contract.
 - **`apps/dartclaw_cli`:** add the two gitignore lines `init --workflow` writes. This is the cross-package seam.
-- **DartClaw's own adoption:** commit `.dartclaw/checks/{fast,full}` and the `.dartclaw/.gitignore` lines, delete the covered inline copies, and update `dev/tools/dartclaw-workflows/README.md`.
+- **DartClaw's own adoption:** commit `.dartclaw/checks/{fast,full}` and the `.dartclaw/.gitignore` lines, keep the four inline copies for their non-gate differences, remove `verify-gate.sh`, and update `dev/tools/dartclaw-workflows/README.md`.
 - **CHANGELOG:** one entry.
 
 ## Project Compliance

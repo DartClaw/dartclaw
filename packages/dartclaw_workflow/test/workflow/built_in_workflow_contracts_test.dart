@@ -398,7 +398,10 @@ void main() {
 
         expect(copied.map((s) => s.id), kept.map((s) => s.id), reason: '$file step ids and order');
         for (final (i, copy) in copied.indexed) {
-          final original = kept[i];
+          // A review-only workflow never takes over exec-plan's full tier.
+          final original = from != null && copy.id == 'full-check'
+              ? flattenedSteps(loadBuiltInWorkflow('code-review.yaml')).singleWhere((step) => step.id == copy.id)
+              : kept[i];
           final at = '$file → ${copy.id}';
           if (_isProjectCheck(copy.id)) {
             expect(copy.toJson(), original.toJson(), reason: '$at check definition');

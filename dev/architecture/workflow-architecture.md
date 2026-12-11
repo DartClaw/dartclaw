@@ -323,6 +323,8 @@ An `ActionNode` runs one step. If its `entryGate` evaluates false, the executor 
 
 ### 6.2 Parallel groups
 
+An entry-gate skip keeps the checkpoint at the group start until the group settles. If every member is skipped, the executor advances past the group.
+
 Adjacent `parallel: true` steps run concurrently via `Future.wait` after all prior steps settled, and their results merge into context in step order. A member failure is classified per step: accounting stops, cancellation, approval holds and `onError` other than `continue` block the group. Blocking failures persist the merged context plus `_parallel.failed.stepIds`, then the run fails (`onError: fail`) or pauses (`onError: pause`); an interrupted member pauses the run; an approval-needing member moves it to `awaitingApproval`. Pause or cancel while the group runs keeps its operator-driven status instead of being converted to `failed`. `parallel` is ignored (with a warning) on a step inside a loop.
 
 ### 6.3 Foreach sub-pipelines

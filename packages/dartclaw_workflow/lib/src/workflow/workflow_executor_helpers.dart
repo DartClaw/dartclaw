@@ -60,6 +60,7 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     int stepIndex,
     WorkflowContext context, {
     WorkflowContext? runContext,
+    int? checkpointStepIndex,
   }) async {
     final expr = step.entryGate;
     if (expr == null || expr.trim().isEmpty) return null;
@@ -78,12 +79,12 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     return _checkpointLock.withLock(() async {
       final latest = await _repository.getById(run.id) ?? run;
       final liveRunContext = runContext ?? context;
-      final checkpoint =
-          WorkflowContext.fromJson(latest.contextJson['data'] is Map ? latest.contextJson : liveRunContext.toJson())
-            ..mergeSystemVariables(liveRunContext.systemVariables)
-            ..merge(skipped);
+      final checkpoint = WorkflowContext.fromJson(
+        latest.contextJson['data'] is Map ? latest.contextJson : liveRunContext.toJson(),
+      )..mergeSystemVariables(liveRunContext.systemVariables);
+      if (runContext == null) checkpoint.merge(skipped);
       final updated = latest.copyWith(
-        currentStepIndex: stepIndex + 1,
+        currentStepIndex: checkpointStepIndex ?? stepIndex + 1,
         contextJson: {...latest.contextJson, ...checkpoint.toJson(), ...skipped},
         updatedAt: DateTime.now(),
       );

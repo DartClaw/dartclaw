@@ -66,6 +66,50 @@ void main() {
     expect((await pause).statusCode, 200);
   });
 
+  test('resume retries an interrupted parallel member before a skipped sibling', () async {
+    final fixture = await _ConnectedFixture.setUp();
+    final run = await fixture.start(
+      'parallel-with-skip',
+      parallel: true,
+      steps: [
+        _agent('edit'),
+        const WorkflowStep(id: 'skip', name: 'Skip', prompts: ['Skip'], entryGate: 'missing == true'),
+      ],
+    );
+    final old = await fixture.workerFor(run.id, 0);
+    final oldId = (await fixture.tasks(run.id)).single.id;
+    final pause = fixture.control(run.id, 'pause');
+    await _expectCancellation(pause, old);
+    old.finish();
+    expect((await pause).statusCode, 200);
+    final held = (await fixture.read(run.id))!;
+    expect(held.currentStepIndex, 0);
+    expect(workflowContextValue(held, 'step.skip.outcome'), 'skipped');
+
+    expect((await fixture.control(run.id, 'resume')).statusCode, 200);
+    final fresh = await fixture.replacement(run.id, excluding: {oldId});
+    fresh.completeSuccess();
+    await fixture.waitForStatus(run.id, WorkflowRunStatus.completed);
+    expect((await fixture.tasks(run.id)).map((task) => task.stepIndex), [0, 0]);
+  });
+
+  test('a held foreach keeps nested entry-gate outcomes out of run context', () async {
+    final fixture = await _ConnectedFixture.setUp();
+    final run = await fixture.start('foreach-with-skip', steps: _foreachSteps(1, skipFirst: true));
+    await fixture.prepareItems(run.id);
+    final worker = await fixture.foreachWorker(run.id, 0);
+    final pause = fixture.control(run.id, 'pause');
+    await _expectCancellation(pause, worker);
+    worker.finish();
+    expect((await pause).statusCode, 200);
+
+    final held = (await fixture.read(run.id))!;
+    expect(held.contextJson['step.skip.outcome'], 'skipped');
+    expect(held.contextJson['data'], isNot(contains('step.skip.outcome')));
+    final mirror = File(p.join(fixture.data.path, 'workflows', 'runs', run.id, 'context.json'));
+    expect(mirror.readAsStringSync(), isNot(contains('step.skip.outcome')));
+  });
+
   test('pause cancels a foreach task whose insert was in flight at the hold', () async {
     final fixture = await _ConnectedFixture.setUp(poolSize: 2);
     final insert = _Block();
@@ -372,7 +416,7 @@ void main() {
 WorkflowStep _agent(String id, {String? output}) =>
     WorkflowStep(id: id, name: id, prompts: [id], outputs: output == null ? null : {output: const OutputConfig()});
 
-List<WorkflowStep> _foreachSteps(int maxParallel) => [
+List<WorkflowStep> _foreachSteps(int maxParallel, {bool skipFirst = false}) => [
   const WorkflowStep(
     id: 'prepare',
     name: 'Prepare',
@@ -393,9 +437,10 @@ List<WorkflowStep> _foreachSteps(int maxParallel) => [
     taskType: WorkflowTaskType.foreach,
     mapOver: 'items',
     maxParallel: maxParallel,
-    foreachSteps: const ['edit'],
+    foreachSteps: [if (skipFirst) 'skip', 'edit'],
     outputs: const {'results': OutputConfig()},
   ),
+  if (skipFirst) const WorkflowStep(id: 'skip', name: 'Skip', prompts: ['Skip'], entryGate: 'missing == true'),
   const WorkflowStep(id: 'edit', name: 'Edit', prompts: ['Edit {{map.item}}'], outputs: {'answer': OutputConfig()}),
 ];
 

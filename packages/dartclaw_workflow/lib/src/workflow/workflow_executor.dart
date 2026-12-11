@@ -314,7 +314,13 @@ class WorkflowExecutor {
                 await _failRun(run, 'Normalized parallel group references missing step "${groupStep.id}".');
                 return;
               }
-              final skippedRun = await _skipDueToEntryGate(run, groupStep, groupStepIndex, context);
+              final skippedRun = await _skipDueToEntryGate(
+                run,
+                groupStep,
+                groupStepIndex,
+                context,
+                checkpointStepIndex: groupStartStepIndex,
+              );
               if (skippedRun != null) {
                 run = skippedRun;
                 continue;
@@ -323,6 +329,8 @@ class WorkflowExecutor {
             }
             group = filteredGroup;
             if (group.isEmpty) {
+              run = run.copyWith(currentStepIndex: groupStartStepIndex + fullGroup.length, updatedAt: DateTime.now());
+              await _persistRunAndContext(run);
               nodeIndex++;
               continue;
             }

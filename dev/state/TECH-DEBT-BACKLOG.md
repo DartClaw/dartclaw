@@ -37,6 +37,20 @@ Last reviewed: 2026-10-20
 
 Last reviewed: 2026-11-20
 
+### TD-152 – The stall clock can cancel a turn while its background subagents still work
+
+**Impact**: correctness – a long agentic step (`andthen:exec-plan` with background subagents) is cancelled mid-work and its work is lost
+**Found**: 2026-12-11, 0.29.1 deployment feedback (andthen-studio standalone run, `implement[S01]` stalled at `stall_timeout` 300s) and the 0.29.1 stall fix's follow-up note (private PRD § Open Questions, FR13)
+**Affects**: `packages/dartclaw_runtime/lib/src/turn_liveness_tracker.dart`, `turn_runner_execution_loop.dart`, `turn_guard_evaluator.dart` (pending tool calls), `packages/dartclaw_core/lib/src/harness/claude_code_harness.dart` (turn-boundary hold for background tasks)
+
+**Context**: since 0.29.1 a started, unfinished tool call holds the stall clock. A Claude subagent started in the background returns its tool call at once, so nothing is in flight while it works. When the CLI then ends the model's turn, `ClaudeCodeHarness` holds the turn boundary until the background tasks' notification turn and emits one `background_tasks` progress event; whether anything else reaches the stall clock during that wait is unverified (the `background-subagent` live canary in `dev/testing/profiles/workflow-live/run.sh` is the place to measure it). If nothing does, a turn whose subagents work longer than `governance.turn_limits.stall_timeout` is cancelled as stalled while `turn_timeout` would still allow it.
+
+**Needs decision**: what counts as work in flight for the stall clock – outstanding background tasks held by the harness (bounded by `turn_timeout` like a tool call), periodic progress from the provider's task-status messages, or a per-step stall budget – and whether Codex has an equivalent case.
+
+**Trigger**: the next stall cancel of a step with background subagents, or any work on turn liveness.
+
+Last reviewed: 2026-12-11
+
 ## Medium
 <!-- Severity: maintainability, clarity, or non-critical correctness. Schedule deliberately. -->
 

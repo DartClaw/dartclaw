@@ -446,3 +446,5 @@ export 'src/turn/turn_status.dart' show TurnStatus;
 export 'src/auth/google_jwt_verifier.dart' show GoogleJwtVerifier;
 export 'src/auth/webhook_http.dart'
     show maxWebhookPayloadBytes, publishFailedAuthEvent, readBoundedBytes, resolveRemoteKey;
+
+export 'src/harness/agent_harness.dart' show HarnessProcessContainment;

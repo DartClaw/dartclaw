@@ -508,7 +508,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
               contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
               updatedAt: DateTime.now(),
             );
-            await _persistContextThenRun(run, context);
+            await _persistRunAndContext(run, context);
             onRunUpdated(run);
             _fireStepCompletedEvent(
               run: run,
@@ -569,7 +569,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
               contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
               updatedAt: DateTime.now(),
             );
-            await _persistContextThenRun(run, context);
+            await _persistRunAndContext(run, context);
             onRunUpdated(run);
           } else {
             await nested.persist();
@@ -651,12 +651,11 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
       _fireLoopIterationCompletedEvent(run, loop, iteration: iteration, gateResult: false);
 
       if (nested == null) {
-        await _persistContext(run.id, context);
         run = run.copyWith(
           contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
           updatedAt: DateTime.now(),
         );
-        await _repository.updateOwned(run);
+        await _persistRunAndContext(run, context);
         onRunUpdated(run);
       } else {
         // Advance the checkpoint to the next iteration's first step; the
@@ -692,8 +691,8 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
           },
           updatedAt: DateTime.now(),
         );
-        if (fallThroughOnExhaustion) await _persistContext(run.id, context);
         await _repository.updateOwned(run);
+        if (fallThroughOnExhaustion) await _persistContext(run.id, context);
         onRunUpdated(run);
       }
 
@@ -770,8 +769,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
       },
       updatedAt: DateTime.now(),
     );
-    await _persistContext(run.id, context);
-    await _repository.updateOwned(updatedRun);
+    await _persistRunAndContext(updatedRun, context);
     return updatedRun;
   }
 

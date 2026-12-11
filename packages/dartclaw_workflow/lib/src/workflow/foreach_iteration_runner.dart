@@ -1226,11 +1226,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
       },
       updatedAt: DateTime.now(),
     );
-    // Inverse flush order to map (context before run row) is intentional and
-    // crash-recovery-safe: resume rehydrates from the same run cursor + context
-    // snapshot regardless of which write lands first.
-    await _persistContext(run.id, context);
-    await _repository.updateOwned(updatedRun);
+    await _persistRunAndContext(updatedRun, context);
   }
 }
 

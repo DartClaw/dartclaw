@@ -55,5 +55,7 @@ class TaskCancellationSubscriber {
   }
 
   bool _shouldCancelTurn(TaskStatusChangedEvent event) =>
-      event.oldStatus == TaskStatus.running && event.newStatus == TaskStatus.cancelled;
+      event.oldStatus == TaskStatus.running &&
+      event.newStatus == TaskStatus.cancelled &&
+      event.trigger != WorkflowTaskService.connectedPauseTrigger;
 }

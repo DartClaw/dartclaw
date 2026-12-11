@@ -212,6 +212,7 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
               ),
             );
           }
+          if (_externallyCompletedTurns.contains(turnId)) return;
           final providerResult = await _worker.turn(
             sessionId: sessionId,
             agentId: TurnRunner._harnessAgentId(turnCtx?.agentName),

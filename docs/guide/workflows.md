@@ -773,6 +773,13 @@ Execution follows authored order: `analyze -> remediation-loop`.
 
 A task that ends `cancelled` (run teardown) is treated as interrupted, not failed, at every scope while the run is still running: a plain step or top-level loop body pauses the run at its checkpoint, a `foreach`-nested loop or direct foreach child leaves its iteration unsettled and pauses after in-flight siblings drain, a `map` item settles in no index set, and a parallel-group member pauses the run even when sibling branches genuinely failed (their restart state is kept). The run does not transition to `failed` and worktrees are not cleaned up for a teardown. `dartclaw workflow resume` re-runs the interrupted step from its persisted checkpoint (loop cursor, completed-sub-step set, or unsettled item). `onFailure: retry|continue` and `onError: continue` never act on a teardown-cancelled task – retrying or continuing would dispatch new work mid-teardown.
 
+Connected `workflow pause` holds the checkpoint and cancels this run's queued and running agent tasks. Pause success
+confirms those executions have stopped, so you can edit the inline checkout or shared worktree. A failed pause names
+the task whose stop DartClaw could not confirm and leaves the run paused. This includes host providers whose helpers
+can outlive the managed process and whose stop cannot be verified. Resume requests are refused until stop confirmation.
+Send a new request after pause succeeds. Resume preserves the checkout, completed steps and settled items, and starts
+only interrupted work with fresh task IDs. In standalone mode, wait for the owner process to exit before editing.
+
 ### Skill-Aware Steps
 
 Add `skill:` when a step should lean on a provider-visible native skill.

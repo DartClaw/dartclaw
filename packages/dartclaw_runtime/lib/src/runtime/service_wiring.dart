@@ -1292,6 +1292,7 @@ class _RuntimeAssembly {
         hydrateBinding: task.taskExecutor.hydrateWorkflowSharedWorktreeBinding,
       ),
       options: WorkflowServiceOptions(
+        stopWorkflowTask: headless ? null : task.taskExecutor.stopWorkflowTask,
         bashStepEnvAllowlist: config.security.bashStep.envAllowlist,
         bashStepExtraStripPatterns: config.security.bashStep.extraStripPatterns,
         roleDefaults: workflowRoleDefaults,

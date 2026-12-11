@@ -324,6 +324,7 @@ final class WorkflowRunControl {
       await audit(allowed: false, reason: refusal.reason.name);
       final web = source == WorkflowApprovalSource.web;
       return switch (refusal.reason) {
+        WorkflowApprovalRefusal.stopUnconfirmed => RunControlRefused(RunControlRefusal.notPending, refusal.message),
         WorkflowApprovalRefusal.personRequired => RunControlRefused(RunControlRefusal.personRequired, refusal.message),
         WorkflowApprovalRefusal.invalidNonce => RunControlRefused(
           RunControlRefusal.invalid,

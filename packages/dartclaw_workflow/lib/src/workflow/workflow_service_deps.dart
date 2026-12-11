@@ -1,7 +1,7 @@
 import 'dart:async' show FutureOr;
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show ProjectService, ReviewFeedbackRepository, TaskRepository;
+import 'package:dartclaw_core/dartclaw_core.dart' show ProjectService, ReviewFeedbackRepository, Task, TaskRepository;
 import 'package:uuid/uuid.dart';
 
 import '../skills/provider_auth_preflight.dart';
@@ -54,6 +54,9 @@ final class WorkflowServiceOptions {
   final List<String>? bashStepExtraStripPatterns;
   final Uuid? uuid;
 
+  /// Cancels a connected workflow child through its task lifecycle and confirms its execution stopped.
+  final Future<void> Function(Task task)? stopWorkflowTask;
+
   const new({
     this.roleDefaults = const WorkflowRoleDefaults(),
     this.approvalPolicyDefault = WorkflowApprovalPolicy.manual,
@@ -65,5 +68,6 @@ final class WorkflowServiceOptions {
     this.bashStepEnvAllowlist,
     this.bashStepExtraStripPatterns,
     this.uuid,
+    this.stopWorkflowTask,
   });
 }

@@ -1,4 +1,4 @@
-import 'package:dartclaw_core/dartclaw_core.dart' show TurnOutcome, TurnProvenance;
+import 'package:dartclaw_core/dartclaw_core.dart' show AgentHarness, TurnOutcome, TurnProvenance, TurnStatus;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import '../turn_runner.dart';
@@ -8,6 +8,29 @@ final class StepTurnRunner {
   static const stepAgentName = 'workflow-step';
 
   final TurnRunner _runner;
+  ({String sessionId, String turnId})? _execution;
+  bool _stopping = false;
+  bool _hasExecuted = false;
+
+  bool get isStopping => _stopping;
+  bool get hasExecuted => _hasExecuted;
+
+  AgentHarness get harness => _runner.harness;
+
+  static TurnOutcome cancelledOutcome(String sessionId) => TurnOutcome(
+    turnId: 'workflow-oneshot-cancelled',
+    sessionId: sessionId,
+    status: TurnStatus.cancelled,
+    completedAt: DateTime.now(),
+  );
+
+  Future<void> stop() async {
+    _stopping = true;
+    final execution = _execution;
+    if (execution != null) {
+      await _runner.stopTaskTurn(execution.sessionId, execution.turnId);
+    }
+  }
 
   new(this._runner);
 
@@ -27,6 +50,7 @@ final class StepTurnRunner {
     Duration? turnTimeout,
     TurnProvenance? provenance,
   }) async {
+    if (_stopping) return cancelledOutcome(sessionId);
     final turnId = await _runner.reserveAdmittedTurn(
       sessionId,
       agentName: stepAgentName,
@@ -46,12 +70,26 @@ final class StepTurnRunner {
       provenance: provenance,
     );
 
+    if (_stopping) {
+      _runner.waitForOutcome(sessionId, turnId).ignore();
+      _runner.releaseTurn(sessionId, turnId);
+      return cancelledOutcome(sessionId);
+    }
+
+    _execution = (sessionId: sessionId, turnId: turnId);
     try {
+      _hasExecuted = true;
       _runner.executeTurn(sessionId, turnId, messages, source: 'task', agentName: stepAgentName);
       return await _runner.waitForOutcome(sessionId, turnId);
     } catch (_) {
       if (_runner.isActiveTurn(sessionId, turnId)) _runner.releaseTurn(sessionId, turnId);
       rethrow;
+    } finally {
+      try {
+        await _runner.waitForExecutionSettled(sessionId, turnId);
+      } finally {
+        _execution = null;
+      }
     }
   }
 }

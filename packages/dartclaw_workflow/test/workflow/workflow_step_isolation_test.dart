@@ -21,6 +21,7 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory, HarnessFactoryConfig, TurnOutcome, TurnStatus;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show BehaviorFileService, TaskService, TurnRunner;
+import 'package:dartclaw_runtime/src/task/step_turn_runner.dart' show StepTurnRunner;
 import 'package:dartclaw_runtime/src/task/task_budget_policy.dart' show TaskBudgetPolicy;
 import 'package:dartclaw_runtime/src/task/workflow_one_shot_runner.dart' show WorkflowOneShotRunner;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
@@ -497,15 +498,17 @@ void main() {
       await harness.start();
       outcome = await oneShotRunner.execute(
         seededTask,
-        runner: TurnRunner(
-          turnLimits: TurnLimitsConfig(stallTimeout: Duration.zero, turnTimeout: stepTimeout),
-          harness: harness,
-          messages: messageService,
-          behavior: BehaviorFileService(workspaceDir: fixtureDir),
-          sessions: sessionService,
-          providerId: 'claude',
-          guardChain: guardChain,
-          taskToolFilterGuard: taskToolFilter,
+        stepRunner: StepTurnRunner(
+          TurnRunner(
+            turnLimits: TurnLimitsConfig(stallTimeout: Duration.zero, turnTimeout: stepTimeout),
+            harness: harness,
+            messages: messageService,
+            behavior: BehaviorFileService(workspaceDir: fixtureDir),
+            sessions: sessionService,
+            providerId: 'claude',
+            guardChain: guardChain,
+            taskToolFilterGuard: taskToolFilter,
+          ),
         ),
         sessionId: session.id,
         pendingMessage: prompt,

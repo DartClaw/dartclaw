@@ -20,6 +20,7 @@ import 'artifact_collector.dart';
 import 'delegated_turn_provenance.dart';
 import 'goal_service.dart';
 import 'host_worktree_git.dart' show TamperedWorktreeException;
+import 'step_turn_runner.dart';
 import 'task_budget_policy.dart';
 import 'task_config_view.dart';
 import 'task_event_recorder.dart';
@@ -148,7 +149,8 @@ class TaskExecutor {
   Timer? _timer;
   Future<bool>? _inFlightPoll;
   final Set<Future<void>> _activeExecutionTasks = <Future<void>>{};
-  final Map<String, ({TurnRunner runner, String sessionId})> _activeTaskTurns = {};
+  final _activeTaskExecutions = <String, _TaskExecution>{};
+  final _unconfirmedTaskStops = <String>{};
   final Set<String> _providerUnavailableTaskIds = <String>{};
 
   void hydrateWorkflowSharedWorktreeBinding(WorkflowWorktreeBinding binding) {
@@ -171,7 +173,7 @@ class TaskExecutor {
 
   Future<void> cancelActive() async {
     await _inFlightPoll;
-    final activeTasks = Map<String, ({TurnRunner runner, String sessionId})>.of(_activeTaskTurns);
+    final activeTasks = Map.of(_activeTaskExecutions);
     await Future.wait(
       activeTasks.entries.map((entry) async {
         try {
@@ -191,6 +193,27 @@ class TaskExecutor {
       }),
       eagerError: false,
     );
+  }
+
+  /// Cancels a child in its normal lifecycle and waits for its leased execution to stop.
+  Future<void> stopWorkflowTask(Task child) async {
+    final taskId = child.id;
+    Task? task = child;
+    while (task != null && (task.status == TaskStatus.running || task.status == TaskStatus.queued)) {
+      try {
+        await _tasks.transition(taskId, TaskStatus.cancelled, trigger: WorkflowTaskService.connectedPauseTrigger);
+        break;
+      } on StateError {
+        task = await _tasks.get(taskId);
+      } on VersionConflictException {
+        task = await _tasks.get(taskId);
+      }
+    }
+    final execution = _activeTaskExecutions[taskId];
+    if (execution != null) {
+      await Future.wait([execution.stepTurns!.stop(), execution.released.future], eagerError: true);
+    }
+    if (_unconfirmedTaskStops.contains(taskId)) throw StateError('Worker termination was not confirmed');
   }
 
   void stopPolling() {
@@ -418,7 +441,7 @@ class TaskExecutor {
   /// Shared task execution logic for coordinated and single-harness paths.
   Future<void> _executeCore(
     Task runningTask, {
-    required TurnRunner runner,
+    required StepTurnRunner? stepTurns,
     required int runnerIndex,
     String? provider,
     ExecutionPolicy? runnerPolicy,
@@ -661,7 +684,7 @@ class TaskExecutor {
         try {
           outcome = await _workflowOneShotRunner.execute(
             task,
-            runner: runner,
+            stepRunner: stepTurns!,
             sessionId: session.id,
             pendingMessage: pendingMessage,
             provider: workflowProvider,
@@ -686,6 +709,7 @@ class TaskExecutor {
             },
           );
         } on StateError catch (error, stackTrace) {
+          if (stepTurns!.isStopping) return;
           // A workflow turn failure must win even when dispose
           // already raced this task to cancelled. Scope the cancelled->failed
           // correction to this workflow surface so generic cancellation (below,
@@ -965,3 +989,12 @@ class TaskExecutor {
 }
 
 enum _QueuedTaskDisposition { ready, waiting, handled }
+
+final class _TaskExecution {
+  new(this.runner, this.sessionId, this.stepTurns);
+
+  final TurnRunner runner;
+  final String sessionId;
+  final StepTurnRunner? stepTurns;
+  final released = Completer<void>();
+}

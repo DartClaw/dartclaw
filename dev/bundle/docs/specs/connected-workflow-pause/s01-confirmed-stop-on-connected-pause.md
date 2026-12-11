@@ -96,3 +96,27 @@
   - Correct the pause descriptions in the Work Areas, including the diagram's “in-flight tasks keep running” caption. Distinguish the existing standalone behavior.
   - **Verify**: `inspect: docs/guide/cli-reference.md:682` — follow the connected instructions through success, refusal and a failure naming a task. Cross-check the corresponding workflow guide and architecture text and diagram against those outcomes.
   - **SATISFIES**: SC01
+
+## Discovered Requirements
+
+- **Write-capable subprocesses**. A managed root process exit does not confirm a checkout is free of writers if provider helpers can outlive that root.
+  - **Rationale**: The host harness contract confirms root termination only. The execution coordinator can confirm teardown of a task-scoped container.
+  - **Interpretation**: A pause may succeed for an interrupted execution with confirmed containment, including a processless harness. An interrupted host provider without that guarantee reports the task ID as unconfirmed. Keep the pending stop with the checkpoint so reopening the server does not clear it.
+  - **Traced from**: TI02, TI03, ADR-070, and the Control Protocol’s process termination contract.
+  - **Date**: 2026-12-11.
+  - **Proof**: The connected control tests cover refused host confirmation and persisted refusal in addition to the cancellable, processless provider.
+
+## Implementation Observations
+
+- OC01. S01 and S02 exercise TI01 and TI02 through connected control and the dispatcher. The hold wins a queued claim, stops both of its running children, and leaves the other run free to finish. Both checkout modes stay held through the last write and execution settlement.
+- OC02. S02 and S03 exercise TI02 and TI03. A premature resume returns HTTP 409 with retry guidance, a failed stop reports the task ID, and reopening the server preserves the stop guard.
+- OC03. S04 and S05 exercise TI04. An accepted task whose checkpoint write loses to pause leaves its declared output out of the saved run and `context.json`. Resume preserves earlier outputs and edits while giving the interrupted item a fresh task ID.
+- SC01. TI05 inspection at `docs/guide/cli-reference.md:682` agrees with the workflow guide, architecture and run-status diagram. Chrome displayed the pause caption and connected arrows in light and dark themes. `xmllint --noout dev/architecture/diagrams/workflow-run-status.svg` exited 0.
+- Reviewed: Independent code and specification review fixed a stale run version after late shared-worktree binding and a delay in requesting agent cancellation while a sibling Bash step was running. The two regressions reproduced HTTP 409 and a missing cancellation acknowledgement, then passed after the repair.
+- Simplification: Shared the cancelled turn outcome across the workflow turn runner and its caller. The task executor names active work by the life of its lease.
+- Tidy: The workflow checkpoint update now precedes its context file mirror, using the existing helper across agent controllers. The changelog drops the superseded pause description.
+- Verification artifact: `.agent_temp/connected-workflow-pause/final-proofs.log` records the seven exact selectors and their exit codes. TI01–TI04 and all three additional cases each exited 0 with `+1: All tests passed!`.
+- Full tier: `mise check-full` exited 0 after review. The analyzer reported no issues, architecture passed 18/18, and 14,190 tests passed with 75 default skips. The selected connected pause tests used a controllable provider and the assembled HTTP runtime.
+- Fitness: `bash dev/tools/fitness/run_all.sh` exited 0 and its Dart suite reported `+122: All tests passed!`.
+- Product scope check: ADR-070 sets the operator contract. The workflow service owns the saved hold, the task executor owns cancellation and turn settlement, and the coordinator owns worker teardown. They reuse the existing paused state, task lifecycle and lease. The persisted marker prevents restart from clearing an unconfirmed stop. The final scope pass limits the dispatcher guard to that marker and the task's own status. The connected pause, workflow one-shot executor and turn cancellation settlement suites then exited 0 with `+46: All tests passed!`.
+- PostgreSQL: `bash dev/tools/postgres_contract.sh` initially timed out at the 30-second test timeout in the 1,000-run CLI metrics case using Docker for the plain lane. The exact case passed on disposable native PostgreSQL 16. The complete contract then exited 0 with 213 passes using the documented supplied plain endpoint and the pinned PostgreSQL 14 pgvector image.

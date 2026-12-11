@@ -78,15 +78,15 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
       contextJson: {...run.contextJson, outcomeKey: 'skipped', reasonKey: expr, '${step.id}.tokenCount': 0},
       updatedAt: now,
     );
-    await _persistContextThenRun(updated, context);
+    await _persistRunAndContext(updated, context);
     return updated;
   }
 
   // ── Shared helpers ──────────────────────────────────────────────────────────
 
-  Future<void> _persistContextThenRun(WorkflowRun run, WorkflowContext context) async {
-    await _persistContext(run.id, context);
+  Future<void> _persistRunAndContext(WorkflowRun run, WorkflowContext context) async {
     await _repository.updateOwned(run);
+    await _persistContext(run.id, context);
   }
 
   Future<void> _createWorkflowTaskTriple({
@@ -451,7 +451,7 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
       contextJson: contextJson,
       updatedAt: DateTime.now(),
     );
-    await _persistContextThenRun(updated, context);
+    await _persistRunAndContext(updated, context);
     return updated;
   }
 

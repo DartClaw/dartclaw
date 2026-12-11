@@ -216,6 +216,9 @@ enum WorkflowApprovalRefusal {
   /// Execution-surface holds require an explicit person resolution.
   personRequired,
 
+  /// A connected pause has yet to confirm every interrupted execution stopped.
+  stopUnconfirmed,
+
   /// The run is not waiting at that approval.
   notPending,
 

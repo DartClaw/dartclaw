@@ -11,14 +11,44 @@ extension _TaskExecutorHelpers on TaskExecutor {
   }
 
   Future<void> _runLeasedTask(Task runningTask, ExecutionLease lease) async {
+    final runner = lease.runner;
+    final stepTurns = _isWorkflowOrchestrated(runningTask) ? StepTurnRunner(runner) : null;
+    final execution = _TaskExecution(runner, runningTask.sessionId!, stepTurns);
+    _activeTaskExecutions[runningTask.id] = execution;
     try {
-      final runner = lease.runner;
-      _activeTaskTurns[runningTask.id] = (runner: runner, sessionId: runningTask.sessionId!);
-      await _executeWithRunner(runningTask, runner, runnerIndex: lease.runnerId);
+      final runId = runningTask.workflowRunId;
+      if (!_workflowOnly && runId != null && _workflowRunRepository != null) {
+        final run = await _workflowRunRepository.getById(runId);
+        if (run?.executionStopPending == true || (await _tasks.get(runningTask.id))?.status != TaskStatus.running) {
+          return;
+        }
+      }
+      await _executeWithRunner(runningTask, execution, runnerIndex: lease.runnerId);
     } finally {
-      _activeTaskTurns.remove(runningTask.id);
-      await lease.release();
+      try {
+        await lease.release();
+        if (stepTurns != null &&
+            (lease.isQuarantined || !await _workflowStopWasContained(runningTask, stepTurns, runner))) {
+          _unconfirmedTaskStops.add(runningTask.id);
+        }
+      } catch (_) {
+        if (stepTurns != null) _unconfirmedTaskStops.add(runningTask.id);
+        rethrow;
+      } finally {
+        execution.released.complete();
+        _activeTaskExecutions.remove(runningTask.id);
+      }
     }
+  }
+
+  Future<bool> _workflowStopWasContained(Task task, StepTurnRunner turns, TurnRunner runner) async {
+    if (!turns.hasExecuted || runner.executionPolicy.isContainer) return true;
+    if (turns.harness case HarnessProcessContainment(ownsAllExecutionProcesses: true)) return true;
+    if (turns.isStopping) return false;
+    final runId = task.workflowRunId;
+    if (runId == null) return true;
+    // A provider can return between the hold and its stop request.
+    return (await _workflowRunRepository?.getById(runId))?.executionStopPending != true;
   }
 
   Future<Task?> _checkout(Task queuedTask) async {
@@ -26,6 +56,8 @@ extension _TaskExecutorHelpers on TaskExecutor {
       final running = await _tasks.transition(queuedTask.id, TaskStatus.running, trigger: 'system');
       return running.copyWith(workflowStepExecution: queuedTask.workflowStepExecution);
     } on StateError {
+      return null;
+    } on VersionConflictException {
       return null;
     }
   }
@@ -96,10 +128,11 @@ extension _TaskExecutorHelpers on TaskExecutor {
     return _QueuedTaskDisposition.ready;
   }
 
-  Future<void> _executeWithRunner(Task runningTask, TurnRunner runner, {required int runnerIndex}) {
+  Future<void> _executeWithRunner(Task runningTask, _TaskExecution execution, {required int runnerIndex}) {
+    final runner = execution.runner;
     return _executeCore(
       runningTask,
-      runner: runner,
+      stepTurns: execution.stepTurns,
       runnerIndex: runnerIndex,
       provider: runner.providerId,
       runnerPolicy: runner.executionPolicy,

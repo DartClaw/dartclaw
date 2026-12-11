@@ -5,6 +5,9 @@ import 'task_status.dart';
 
 /// Minimal task service contract required by workflow execution.
 abstract interface class WorkflowTaskService {
+  /// Cancellation whose execution stop is owned by the connected pause request.
+  static const connectedPauseTrigger = 'workflow-pause';
+
   /// Returns the task with [id], or null when missing.
   Future<Task?> get(String id);
 

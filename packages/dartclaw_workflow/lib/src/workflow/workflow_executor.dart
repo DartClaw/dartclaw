@@ -426,8 +426,7 @@ class WorkflowExecutor {
                 },
                 updatedAt: DateTime.now(),
               );
-              await _persistContext(run.id, context);
-              await _repository.updateOwned(run);
+              await _persistRunAndContext(run, context);
               fireParallelStepCompletedEvents(results);
               fireParallelGroupCompletedEvent(results);
 
@@ -500,8 +499,7 @@ class WorkflowExecutor {
                   },
                   updatedAt: DateTime.now(),
                 );
-                await _persistContext(run.id, context);
-                await _repository.updateOwned(run);
+                await _persistRunAndContext(run, context);
                 final eventResults = [
                   for (final eventResult in results)
                     eventResult.step.id == result.step.id
@@ -536,8 +534,7 @@ class WorkflowExecutor {
               },
               updatedAt: DateTime.now(),
             );
-            await _persistContext(run.id, context);
-            await _repository.updateOwned(run);
+            await _persistRunAndContext(run, context);
             // Events are intentionally emitted after the run row has the same
             // context that sequential step consumers observe.
             if (failedSteps.isEmpty) {
@@ -655,8 +652,7 @@ class WorkflowExecutor {
                   },
                   updatedAt: DateTime.now(),
                 );
-                await _persistContext(run.id, context);
-                await _repository.updateOwned(run);
+                await _persistRunAndContext(run, context);
                 _fireStepCompletedEvent(
                   run: run,
                   step: foreachStep,
@@ -687,8 +683,7 @@ class WorkflowExecutor {
                 },
                 updatedAt: DateTime.now(),
               );
-              await _persistContext(run.id, context);
-              await _repository.updateOwned(run);
+              await _persistRunAndContext(run, context);
               if (foreachFailure is WorkflowSerializeRemainingSettleTimeout) {
                 await _failRunAndCancelActiveTasks(run, msg, taskCancelTrigger: 'serialize-remaining-settle-timeout');
               } else {
@@ -713,8 +708,7 @@ class WorkflowExecutor {
               },
               updatedAt: DateTime.now(),
             );
-            await _persistContext(run.id, context);
-            await _repository.updateOwned(run);
+            await _persistRunAndContext(run, context);
             _fireStepCompletedEvent(
               run: run,
               step: foreachStep,
@@ -793,7 +787,7 @@ class WorkflowExecutor {
                   contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
                   updatedAt: DateTime.now(),
                 );
-                await _persistContextThenRun(run, context);
+                await _persistRunAndContext(run, context);
                 fireFailedStepCompletedEvent();
                 await _pauseRun(
                   run,
@@ -817,7 +811,7 @@ class WorkflowExecutor {
                   },
                   updatedAt: DateTime.now(),
                 );
-                await _persistContextThenRun(run, context);
+                await _persistRunAndContext(run, context);
                 fireFailedStepCompletedEvent();
                 await _failRun(run, result.error ?? 'Workflow accounting unavailable');
                 return;
@@ -831,7 +825,7 @@ class WorkflowExecutor {
                   contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
                   updatedAt: DateTime.now(),
                 );
-                await _persistContextThenRun(run, context);
+                await _persistRunAndContext(run, context);
                 fireFailedStepCompletedEvent();
                 if (result.accountingStop) {
                   await _failRun(run, result.error ?? 'Workflow accounting unavailable');
@@ -848,7 +842,7 @@ class WorkflowExecutor {
                 contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
                 updatedAt: DateTime.now(),
               );
-              await _persistContextThenRun(run, context);
+              await _persistRunAndContext(run, context);
               fireFailedStepCompletedEvent();
               if (result.accountingStop) {
                 await _failRun(run, result.error ?? 'Workflow accounting unavailable');
@@ -890,7 +884,7 @@ class WorkflowExecutor {
                 contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
                 updatedAt: DateTime.now(),
               );
-              await _persistContextThenRun(run, context);
+              await _persistRunAndContext(run, context);
               _fireStepCompletedEvent(
                 run: run,
                 step: step,
@@ -911,7 +905,7 @@ class WorkflowExecutor {
               contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
               updatedAt: DateTime.now(),
             );
-            await _persistContextThenRun(run, context);
+            await _persistRunAndContext(run, context);
             _fireStepCompletedEvent(
               run: run,
               step: step,

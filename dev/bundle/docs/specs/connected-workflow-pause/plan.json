@@ -9,16 +9,26 @@
       "id": "S01",
       "name": "Confirmed Stop on Connected Pause",
       "dependsOn": [],
-      "status": "pending",
+      "status": "done",
       "fis": "s01-confirmed-stop-on-connected-pause.md",
-      "completedTaskIds": [],
+      "completedTaskIds": [
+        "TI01",
+        "TI02",
+        "TI03",
+        "TI04",
+        "TI05"
+      ],
       "scope": "Cancel this run's queued and running agent tasks, including parallel children, through the task lifecycle. Gate pause success and explicit resume on confirmed execution stop, report unconfirmed task IDs and prove checkpoint, output and edit preservation in inline and shared checkouts.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr18-connected-pause-stops-in-flight-agent-tasks-scheduled",
         "dev/adrs/070-connected-workflow-pause-cancels-in-flight-tasks.md#decision",
         "dev/adrs/070-connected-workflow-pause-cancels-in-flight-tasks.md#implementation-notes",
         "dev/state/PRODUCT.md#deciding"
-      ]
+      ],
+      "verified": {
+        "at": "2026-12-11T09:59Z",
+        "summary": "dart test --reporter=failures-only packages/dartclaw_runtime/test/api/workflow_connected_pause_test.dart --plain-name \"confirmed stop gates pause and resume in both checkouts\" -> exit=0, +1: All tests passed!"
+      }
     }
   ]
 }

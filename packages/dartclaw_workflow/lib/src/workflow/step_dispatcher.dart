@@ -296,6 +296,7 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
         );
       },
       dispatchAttempt: (attemptIndex) async {
+        if ((await _repository.getById(run.id))?.executionStopPending == true) return null;
         if (attemptIndex > 0 && definition.maxTokens != null && !tokenUsageComplete) {
           return null;
         }
@@ -431,6 +432,7 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
             '${validationFailure.reason}',
           );
         }
+        if ((await _repository.getById(run.id))?.executionStopPending == true) return null;
         final retryFailure = _stepRetryFailure(
           outcome: effectiveOutcome,
           reason: effectiveReason,

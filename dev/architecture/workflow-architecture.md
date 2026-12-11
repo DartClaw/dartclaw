@@ -259,11 +259,27 @@ Every server-managed trigger surface resolves a `WorkflowDefinition` and calls `
 
 [![Run execution flow](diagrams/workflow-run-flow.svg)](diagrams/workflow-run-flow.svg)
 
-Every executor write is conditional on the run still being `running` (`updateOwned`). If pause, cancel or another process changed the status, the next write throws `WorkflowRunOwnershipLost` and the executor stops. A pause or cancel also aborts the executor's wait on an in-flight task. Cancel additionally cancels the run's non-terminal child tasks; pause does not.
+Every executor write is conditional on the run still being `running` (`updateOwned`). If pause, cancel or another process changed the status, the next write throws `WorkflowRunOwnershipLost` and the executor stops. A pause or cancel also aborts the executor's wait on an in-flight task. Connected operator pause and run cancellation both cancel queued and running children.
 
 ### 5.4 Pause, resume, retry, cancel
 
-`pause` is valid only for `running`. It does not wait for the step in flight: the run leaving `running` aborts the executor's task wait (the abort wins over a simultaneous completion), later executor writes are refused, and `resume` re-runs that step with a new task. Pause cancels no task; a standalone owner exits on it, ending its in-flight turns. `resume` accepts `paused` or `awaitingApproval`; at a pending approval it records the approval as approved. `retry` accepts `failed` and clears the failed step's `status`, `error` and outcome keys. `cancel` records a pending approval as rejected (optional `feedback`), transitions to `cancelled`, cancels child tasks and invokes git cleanup. Resume and retry rebuild the executor from the stored `definitionJson` snapshot, never from the registry, so editing a YAML file does not change an in-flight run. `WorkflowService` serializes all resolutions of one run (resume, cancel, request changes, approval issue and bind, timeout expiry) in a per-run in-process section. That section does not reach other processes (the standalone CLI's pause and cancel run in their own); the persisted guard is the repository's conditional update on expected status and `updatedAt`, and a lost update leaves the approval record unconsumed.
+`pause` is valid only for `running`. In connected mode the controller saves `paused` and the pending stop together.
+The hold aborts the workflow's task wait and closes task dispatch for that run. The controller asks the task executor
+to stop known agent tasks immediately. It checks again after the old workflow executor relinquishes the checkpoint
+so a task still being inserted is also covered. A Bash sibling keeps its existing lifecycle. Confirmation covers the
+task's turn chain and its worker lease, including container teardown. A managed
+host process exit is insufficient when the harness cannot account for its subprocesses. Pause failure names the
+affected task and preserves the pending stop across server restarts. Resume refuses while stop confirmation is pending,
+so only a new request after a successful pause can restart the run. The worktree remains bound and late results cannot
+advance the checkpoint. Standalone pause changes saved status and the owner exits, ending its in-flight turns.
+
+`resume` accepts `paused` or `awaitingApproval`. At a pending approval it records the approval as approved. It
+keeps completed steps, settled items and checkout edits and creates fresh tasks for interrupted work. `retry` accepts
+`failed` and clears the failed step's `status`, `error` and outcome keys. `cancel` records a pending approval as rejected
+(optional `feedback`), transitions to `cancelled`, cancels child tasks and invokes git cleanup. Resume and retry rebuild
+the executor from the stored `definitionJson` snapshot, so editing a YAML file does not change an in-flight run.
+`WorkflowService` serializes lifecycle transitions in a per-run section. Separate standalone processes coordinate
+through conditional repository updates on status and, where progress is replaced, `updatedAt`.
 
 ### 5.5 Crash recovery
 

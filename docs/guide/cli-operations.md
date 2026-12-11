@@ -205,6 +205,9 @@ Per-command `--json` remains local to individual command surfaces.
 
 ## Common Flows
 
+After a connected pause succeeds, you can edit the inline checkout or shared worktree. If pause reports an unconfirmed
+stop, the message names the task and resume is blocked. Send a new resume request after pause succeeds.
+
 ```bash
 # Run a workflow against the live server
 dartclaw workflow run implement-story --var FEATURE="Add project commands"

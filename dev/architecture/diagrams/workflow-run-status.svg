@@ -137,7 +137,7 @@
     <text class="name mono-name" x="142" y="383">paused</text>
     <text class="sub" x="142" y="401">operator pause, or</text>
     <text class="sub" x="142" y="417">onError: pause hold</text>
-    <g class="d"><text class="p1" x="36" y="622"><tspan class="b">paused</tspan> · operator pause, an onError: pause hold, or a step whose task was cancelled while the run was running</text><text class="p2" x="36" y="642">Pause sets the cancel flag and aborts the executor's wait; in-flight tasks keep running. Resume re-enters running at the cursor.</text></g>
+    <g class="d"><text class="p1" x="36" y="622"><tspan class="b">paused</tspan> · operator pause, an onError: pause hold, or a step whose task was cancelled while the run was running</text><text class="p2" x="36" y="642">Connected pause confirms agent stop before success. Resume re-enters running at the cursor after confirmation.</text></g>
   </g></a>
   <a href="../workflow-architecture.md#82-approval"><g class="n tint k-ext" id="awaiting">
     <rect class="box" x="480" y="360" width="260" height="72" rx="9"/>

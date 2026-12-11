@@ -101,6 +101,11 @@ Set once by `WorkflowService.start` when the run is created.
 |-----|------|-----------|
 | `_workflow.approvals` | `String` | Effective approval-resolution policy for this run: `manual`, `auto-on-stall`, or `auto`. Persisted so resume uses the same policy instead of re-reading process config or invocation flags |
 
+### `_pause.stopPending`
+
+The connected pause controller sets this marker in the same update as `paused` and clears it after the task executor
+confirms every interrupted execution stopped. Resume refuses while it is present, including after server restart.
+
 ### `_approval.pending.*`
 
 Set by `_transitionStepAwaitingApproval` in `parallel_group_and_step_outcome_runner.dart`.

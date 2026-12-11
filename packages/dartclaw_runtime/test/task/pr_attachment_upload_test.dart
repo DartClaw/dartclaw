@@ -11,7 +11,13 @@ import 'package:test/test.dart';
 import '../helpers/factories.dart';
 
 typedef _ApiCall = ({String method, Uri uri, String? body});
-typedef _GhCall = ({List<String> arguments, String workingDirectory, Map<String, String> environment});
+typedef _GhCall = ({
+  List<String> arguments,
+  String workingDirectory,
+  Map<String, String> environment,
+  String? body,
+  Map<String, List<int>> files,
+});
 
 const _token = 'ghp_handoff_token';
 const _created = (statusCode: 201, body: '{"html_url":"https://github.com/u/my-app/pull/7","number":7}');
@@ -23,21 +29,31 @@ void main() {
   setUp(() => handoff = Directory.systemTemp.createTempSync('pr_attachment_upload_'));
   tearDown(() => handoff.deleteSync(recursive: true));
 
-  Future<WorkflowPullRequest> writeHandoff({String base = 'main', String head = 'dartclaw/workflow/run-1'}) async {
-    File(p.join(handoff.path, 'login.png')).writeAsBytesSync([1, 2, 3]);
+  Future<WorkflowPullRequest> writeHandoff({
+    String base = 'main',
+    String head = 'dartclaw/workflow/run-1',
+    String imagePath = 'login.png',
+    bool includeImageAlias = false,
+  }) async {
+    File(p.join(handoff.path, imagePath))
+      ..parent.createSync(recursive: true)
+      ..writeAsBytesSync([1, 2, 3]);
     File(p.join(handoff.path, 'login-flow.mp4')).writeAsBytesSync([4, 5, 6]);
     final file = File(p.join(handoff.path, 'pull-request.json'))
       ..writeAsStringSync(
         jsonEncode({
-          'schemaVersion': '1',
+          'schemaVersion': '2',
           'base': base,
           'head': head,
+          'headSha': 'a' * 40,
           'title': 'Show the login error',
           'body':
-              'Why.\n\n![The login error state](login.png)\n\nThe login flow.\n![login-flow.mp4](login-flow.mp4)'
+              'Why.\n\n![The login error state]($imagePath)\n\nThe login flow.\n![login-flow.mp4](login-flow.mp4)'
+              '${includeImageAlias ? '\n\n![Same image](./$imagePath)' : ''}'
               '\n\n## Ship summary\n\nPRD: -',
           'attachments': [
-            {'path': 'login.png', 'alt': 'The login error state'},
+            {'path': imagePath, 'alt': 'The login error state'},
+            if (includeImageAlias) {'path': './$imagePath', 'alt': 'Same image'},
             {'path': 'login-flow.mp4', 'alt': null},
           ],
         }),
@@ -62,7 +78,18 @@ void main() {
           return responses[index++];
         },
         gitHubCli: (arguments, {required workingDirectory, required environment}) async {
-          ghCalls.add((arguments: arguments, workingDirectory: workingDirectory, environment: environment));
+          final bodyIndex = arguments.indexOf('--body-file');
+          ghCalls.add((
+            arguments: arguments,
+            workingDirectory: workingDirectory,
+            environment: environment,
+            body: bodyIndex < 0 ? null : File(arguments[bodyIndex + 1]).readAsStringSync(),
+            files: {
+              for (var i = 0; i < arguments.length - 1; i++)
+                if (arguments[i] == '--attach')
+                  arguments[i + 1]: File(p.join(workingDirectory, arguments[i + 1].split('#').first)).readAsBytesSync(),
+            },
+          ));
           return gh(arguments);
         },
       ),
@@ -104,15 +131,21 @@ void main() {
   });
 
   test('uploads the attachments with gh pr edit, the token in the environment only', () async {
-    final fixture = creator(responses: [_created], gh: modernGh);
-    final pullRequest = await writeHandoff();
+    final fixture = creator(responses: [_created, _created], gh: modernGh);
+    final pullRequest = await writeHandoff(imagePath: 'screens/login.png');
     final directory = pullRequest.handoff!.directory;
+    final originalBody = File(p.join(directory, pullRequestBodyFileName))..writeAsStringSync('Keep this file');
 
-    final result = await create(fixture.creator, pullRequest);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final result = await create(fixture.creator, pullRequest);
+      expect(result, isA<PrCreated>().having((r) => r.warnings, 'warnings', isEmpty));
+    }
 
-    expect(result, isA<PrCreated>().having((r) => r.warnings, 'warnings', isEmpty));
-    final edit = fixture.gh.last;
-    final bodyFile = p.join(directory, pullRequestBodyFileName);
+    final edits = fixture.gh.where((call) => call.arguments.first == 'pr').toList();
+    expect(edits.map((call) => call.workingDirectory).toSet(), hasLength(2));
+    expect(originalBody.readAsStringSync(), 'Keep this file');
+    final edit = edits.last;
+    final bodyFile = p.join(edit.workingDirectory, pullRequestBodyFileName);
     expect(edit.arguments, [
       'pr',
       'edit',
@@ -122,19 +155,38 @@ void main() {
       '--body-file',
       bodyFile,
       '--attach',
-      'login.png#The login error state',
+      'screens/login.png#The login error state',
       '--attach',
       'login-flow.mp4',
     ]);
-    expect(edit.workingDirectory, directory);
+    for (final call in edits) {
+      expect(call.workingDirectory, isNot(directory));
+      expect(Directory(call.workingDirectory).existsSync(), isFalse);
+      expect(call.files, {
+        'screens/login.png#The login error state': [1, 2, 3],
+        'login-flow.mp4': [4, 5, 6],
+      });
+    }
     expect(edit.environment, containsPair('GH_TOKEN', _token));
     expect(edit.environment, containsPair('GH_HOST', 'github.com'));
     expect(edit.environment, containsPair('GH_PROMPT_DISABLED', '1'));
     for (final call in fixture.gh) {
       expect(call.arguments.join(' '), isNot(contains(_token)));
     }
-    expect(File(bodyFile).readAsStringSync(), sentBody(fixture.api, 0));
-    expect(fixture.api.map((c) => c.method), ['POST'], reason: 'a full upload needs no body repair');
+    expect(edit.body, sentBody(fixture.api, 0));
+    expect(fixture.api.map((c) => c.method), ['POST', 'POST'], reason: 'a full upload needs no body repair');
+  });
+
+  test('two relative attachment paths to the same file keep both references', () async {
+    final fixture = creator(responses: [_created, _patched], gh: modernGh);
+    final pullRequest = await writeHandoff(includeImageAlias: true);
+
+    final result = await create(fixture.creator, pullRequest) as PrCreated;
+
+    expect(result.warnings, isEmpty);
+    expect(fixture.gh.last.body, contains('![Same image](./login.png)'));
+    expect(fixture.gh.last.files, containsPair('./login.png#Same image', [1, 2, 3]));
+    expect(fixture.api.map((call) => call.method), ['POST']);
   });
 
   test('gh missing: the pull request stays, every reference is removed and each file is a warning', () async {
@@ -204,7 +256,7 @@ void main() {
 
     expect(result.warnings, ['login-flow.mp4 was not uploaded: it changed after publish validated the handoff']);
     expect(fixture.gh.last.arguments, isNot(contains('login-flow.mp4')));
-    final uploadedBody = File(p.join(pullRequest.handoff!.directory, pullRequestBodyFileName)).readAsStringSync();
+    final uploadedBody = fixture.gh.last.body;
     expect(uploadedBody, isNot(contains('](login-flow.mp4)')));
     expect(uploadedBody, contains('](login.png)'));
   });

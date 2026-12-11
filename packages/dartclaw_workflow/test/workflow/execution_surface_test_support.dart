@@ -1,11 +1,13 @@
 import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolver, ReviewResolverKind;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'component/workflow_git_test_support.dart';
@@ -399,4 +401,78 @@ void executionSurfacePublishTests() {
       );
     }
   }
+
+  test('connected approval cannot publish a stale persisted handoff', () async {
+    final h = WorkflowExecutorHarness();
+    await h.setUp();
+    addTearDown(h.tearDown);
+    final fixture = await WorkflowGitFixture.create();
+    addTearDown(fixture.dispose);
+    final branch = fixture.integrationBranch;
+    fixture.writeUncommittedIntegrationFiles({'.mcp.json': '{}'});
+    await fixture.commitAll(worktreePath: fixture.projectDir, message: 'Prepare handoff');
+    final prepared = await fixture.branchSha(branch);
+    final handoff = File(p.join(fixture.tempRoot.path, 'pull-request.json'))
+      ..writeAsStringSync(
+        jsonEncode({
+          'schemaVersion': '2',
+          'base': 'main',
+          'head': branch,
+          'headSha': prepared,
+          'title': 'Ship changes',
+          'body': '## Ship summary',
+          'attachments': [],
+        }),
+      );
+    final pushed = <String>[];
+    final adapter = standardTurnAdapter(
+      publishWorkflowBranch: ({required runId, required projectId, required branch, pullRequest}) async =>
+          publishWorkflowBranchWithRemotePush(
+            projectDir: fixture.projectDir,
+            branch: branch,
+            baseRef: 'main',
+            approvedCandidate: workflowApprovedCandidate((await h.repository.getById(runId))!.contextJson),
+            handoff: pullRequest?.handoff,
+            pushBranch: (revision) async {
+              pushed.add(revision);
+              return const PushSuccess();
+            },
+          ),
+    );
+    const definition = WorkflowDefinition(
+      name: 'surface-handoff',
+      description: 'Publish an approved commit',
+      gitStrategy: WorkflowGitStrategy(publish: true, publishPullRequest: 'pull_request'),
+      steps: [
+        WorkflowStep(id: 'prepare', name: 'Prepare', taskType: WorkflowTaskType.bash, prompts: ['true']),
+      ],
+    );
+    final context = WorkflowContext(
+      variables: {'PROJECT': 'project', 'BRANCH': branch},
+      data: {'pull_request': handoff.path},
+    );
+    final run = h
+        .makeRun(definition)
+        .copyWith(
+          contextJson: {'_workflow.approvals': 'manual', ...context.toJson()},
+          variablesJson: context.variables,
+        );
+    await h.repository.insert(run);
+    await h.makeExecutor(turnAdapter: adapter).execute(run, definition, context);
+    final held = (await h.repository.getById(run.id))!;
+    expect(held.status, WorkflowRunStatus.awaitingApproval, reason: held.errorMessage);
+    expect(held.contextJson['data'], containsPair('pull_request', handoff.path));
+    expect(pushed, isEmpty);
+
+    fixture.writeUncommittedIntegrationFiles({'README.md': 'Changed after ship'});
+    await fixture.commitAll(worktreePath: fixture.projectDir, message: 'Advance the branch');
+    final service = executionSurfaceService(h, adapter);
+    addTearDown(service.dispose);
+    await _resumeReviewedCandidate(service, held);
+
+    await waitForExecutionSurfaceStatus(h, WorkflowRunStatus.failed);
+    final refused = (await h.repository.getById(run.id))!;
+    expect(refused.errorMessage, contains('regenerate the pull-request handoff'));
+    expect(pushed, isEmpty);
+  });
 }

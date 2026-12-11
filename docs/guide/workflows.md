@@ -623,27 +623,31 @@ Key runtime behavior:
 The built-in `implement-story` and `implement-prd` end on a `ship` step that runs
 `andthen:ship --auto --no-push --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"` (AndThen 1.5.0 or later). Ship commits the
 close-out, pushes nothing and opens no pull request. It writes a handoff into the step's artifacts dir:
-`pull-request.json` (`schemaVersion`, `base`, `head`, `title`, `body`, `attachments`) and each screenshot, recording and
-SVG it captured, which the body references as `![alt](path)`. The step's `pull_request` output is that file's absolute
-path, and `gitStrategy.publish.pullRequest: pull_request` hands it to publish.
+`pull-request.json` (`schemaVersion`, `base`, `head`, `headSha`, `title`, `body`, `attachments`) and each screenshot,
+recording and SVG it captured, which the body references as `![alt](path)`. The step's `pull_request` output is that
+file's absolute path, and `gitStrategy.publish.pullRequest: pull_request` hands it to publish.
 
 Publish reads and validates the handoff before anything leaves the machine, and fails the run with a message naming the
 field when it is invalid:
 
-- `schemaVersion` is `"1"`; `base`, `head`, `title` and `body` are non-blank strings;
+- `schemaVersion` is `"2"`; `base`, `head`, `title` and `body` are non-blank strings;
+- `headSha` is the full lowercase commit ID ship prepared; regenerate older handoffs using AndThen 1.5.0 or later;
 - `attachments` is a list of at most 50 `{path, alt}` entries, `alt` a non-blank string or `null` for a recording;
 - each `path` is relative, has no `..` segment, space or `#`, ends in `.png`, `.gif`, `.jpg`, `.jpeg`, `.svg`, `.mp4`,
-  `.mov` or `.webm`, and resolves, symlinks resolved, to a regular file of at most 10 MiB inside the handoff folder.
-  10 MiB is GitHub's smallest per-file upload limit (images, and videos on free plans).
+  `.mov` or `.webm`, and resolves to a regular file inside the handoff folder. DartClaw limits each file to 10 MiB.
 
-Publish then pushes the reviewed candidate and opens the pull request as for any workflow: DartClaw's header and any
-**Unresolved items** first, ship's body last, its `![alt](path)` references intact. The pull request's base is the
+Publish requires the branch and its pending changes to match the prepared commit on every attempt. A mismatch stops
+before push. Review the current branch, regenerate the handoff at the retained `pull-request.json` path and retry the
+workflow, or start a fresh run. Publish pushes the exact commit and opens the pull request with DartClaw's header
+and any **Unresolved items** first, then ship's body with its `![alt](path)` references intact. The pull request's base is the
 project's default branch and its head the branch publish pushed; when the handoff's `base` or `head` names another
 branch, DartClaw's choice stands and the difference is a warning.
 
-Once the pull request exists, publish writes the final body to `pull-request-body.md` in the handoff folder and runs
+Once the pull request exists, publish stages the final body and digest-matched copies of the attachments in a fresh
+host temp directory. There it runs
 `gh pr edit <number> --repo github.com/<owner>/<repo> --body-file <that file> --attach <path>#<alt>` (`--attach <path>`
-for a recording) in that folder, which uploads each file and rewrites its reference to the uploaded asset.
+for a recording), which uploads each file and rewrites its reference to the uploaded asset. Publish removes the temp
+directory after the upload attempt.
 `gh` runs with the project's `github-token` credential in `GH_TOKEN`, never on the command line, and needs to be on
 `PATH` at version 2.99 or later, the first with `--attach`. An attachment failure never fails delivery: when `gh` is
 missing or older, fails, or a file changed after validation, the pull request stays, publish removes the reference to

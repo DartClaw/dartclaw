@@ -11,7 +11,8 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowGitPromotionHeld,
         WorkflowGitPromotionError,
         WorkflowGitPublishResult,
-        WorkflowPublishStatus;
+        WorkflowPublishStatus,
+        WorkflowPullRequestHandoff;
 import 'package:test/test.dart';
 
 import '../task/host_worktree_tamper_fixture.dart';
@@ -565,7 +566,12 @@ void main() {
     addTearDown(() => repo.deleteSync(recursive: true));
     expect((await _git(repo.path, ['switch', '-c', 'publish'])).exitCode, 0);
     File(p.join(repo.path, '.envrc')).writeAsStringSync('fixture\n');
-    var pushes = 0;
+    expect((await _git(repo.path, ['add', '.envrc'])).exitCode, 0);
+    expect((await _git(repo.path, ['commit', '-m', 'prepare handoff'])).exitCode, 0);
+    final prepared = await _git(repo.path, ['rev-parse', 'HEAD']);
+    expect(prepared.exitCode, 0);
+    final headSha = (prepared.stdout as String).trim();
+    final pushed = <String>[];
 
     Future<WorkflowGitPublishResult> publish(String handoffDigest, [String? approved]) =>
         publishWorkflowBranchWithRemotePush(
@@ -573,9 +579,16 @@ void main() {
           branch: 'publish',
           baseRef: 'main',
           approvedCandidate: approved,
-          handoffDigest: handoffDigest,
-          pushBranch: (_) async {
-            pushes++;
+          handoff: WorkflowPullRequestHandoff(
+            directory: repo.path,
+            base: 'main',
+            head: 'publish',
+            headSha: headSha,
+            attachments: const [],
+            digest: handoffDigest,
+          ),
+          pushBranch: (revision) async {
+            pushed.add(revision);
             return const PushSuccess();
           },
         );
@@ -585,10 +598,10 @@ void main() {
     final changedHandoff = await publish('handoff-b', held.heldCandidate);
     expect(changedHandoff.status, WorkflowPublishStatus.held, reason: changedHandoff.error);
     expect(changedHandoff.heldCandidate, isNot(held.heldCandidate));
-    expect(pushes, 0);
+    expect(pushed, isEmpty);
     final released = await publish('handoff-b', changedHandoff.heldCandidate);
     expect(released.status, WorkflowPublishStatus.success, reason: released.error);
-    expect(pushes, 1);
+    expect(pushed, [headSha]);
   });
 
   Future<({Directory repo, Future<WorkflowGitPublishResult> Function([String?]) publish, bool Function() pushed})>

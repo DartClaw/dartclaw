@@ -526,7 +526,7 @@ void main() {
       setUp(() => handoff = Directory.systemTemp.createTempSync('publish_handoff_'));
       tearDown(() => handoff.deleteSync(recursive: true));
 
-      String writeHandoff({Object? schemaVersion = '1'}) {
+      String writeHandoff({Object? schemaVersion = '2'}) {
         File(p.join(handoff.path, 'login.png')).writeAsBytesSync([1, 2, 3]);
         final file = File(p.join(handoff.path, 'pull-request.json'))
           ..writeAsStringSync(
@@ -534,6 +534,7 @@ void main() {
               'schemaVersion': schemaVersion,
               'base': 'main',
               'head': 'feature/test',
+              'headSha': 'a' * 40,
               'title': 'Ship feature X',
               'body': '![Login](login.png)\n\n## Ship summary\n\nPRD: -',
               'attachments': [
@@ -560,7 +561,7 @@ void main() {
       });
 
       test('fails the run without publishing when the handoff is invalid, naming the field', () async {
-        final (finalRun, received) = await runWith({'pull_request': writeHandoff(schemaVersion: '2')});
+        final (finalRun, received) = await runWith({'pull_request': writeHandoff(schemaVersion: '1')});
 
         expect(finalRun?.status, WorkflowRunStatus.failed);
         expect(finalRun?.errorMessage, allOf(contains('"pull_request"'), contains('schemaVersion')));

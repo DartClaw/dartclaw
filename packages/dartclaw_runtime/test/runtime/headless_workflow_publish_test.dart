@@ -150,7 +150,7 @@ void main() {
     return runtime;
   }
 
-  WorkflowDefinition definition({bool approvalGate = false}) => WorkflowDefinition(
+  WorkflowDefinition definition({bool approvalGate = false, String? handoffPath}) => WorkflowDefinition(
     name: 'ship-pr',
     description: 'Publishes the pull request a step hands off',
     variables: const {'PROJECT': WorkflowVariable(required: true, description: 'Target project')},
@@ -170,9 +170,12 @@ void main() {
         name: 'Ship',
         taskType: WorkflowTaskType.bash,
         prompts: [
-          "printf '%s' '${jsonEncode({'title': _shipTitle, 'body': _shipBody})}'",
+          if (handoffPath == null)
+            "printf '%s' '${jsonEncode({'title': _shipTitle, 'body': _shipBody})}'"
+          else
+            "printf '%s' '$handoffPath'",
         ],
-        outputs: const {'pull_request': OutputConfig(format: OutputFormat.json)},
+        outputs: {'pull_request': OutputConfig(format: handoffPath == null ? OutputFormat.json : OutputFormat.path)},
       ),
       if (approvalGate)
         const WorkflowStep(id: 'gate', name: 'Gate', taskType: WorkflowTaskType.approval, prompts: ['Ship it?']),
@@ -256,6 +259,50 @@ void main() {
     await resumed.workflowService.resume(run.id);
 
     expectShipPullRequest(await finished(run.id));
+  });
+
+  test('a fresh standalone process rejects a stale handoff and retries the regenerated file', () async {
+    final config = configFor(strategy: PrStrategy.githubPr);
+    final file = File(p.join(tempDir.path, 'pull-request.json'));
+    void writeHandoff(String branch, String sha) => file.writeAsStringSync(
+      jsonEncode({
+        'schemaVersion': '2',
+        'base': 'main',
+        'head': branch,
+        'headSha': sha,
+        'title': _shipTitle,
+        'body': _shipBody,
+        'attachments': [],
+      }),
+    );
+    final prepared = (runGitSync(checkout, ['rev-parse', 'main']).stdout as String).trim();
+    writeHandoff('main', prepared);
+    final first = await standaloneProcess(config);
+    final run = await start(first, definition(approvalGate: true, handoffPath: file.path));
+    final held = await settled(run.id, {WorkflowRunStatus.awaitingApproval});
+    await first.shutdown();
+    final branch = dataOf(held)['_workflow.git.integration_branch'] as String;
+    final next =
+        (runGitSync(checkout, ['commit-tree', '$prepared^{tree}', '-p', prepared, '-m', 'Advance branch']).stdout
+                as String)
+            .trim();
+    runGitSync(checkout, ['update-ref', 'refs/heads/$branch', next, prepared]);
+
+    final resumed = await standaloneProcess(config);
+    await resumed.workflowService.resume(run.id);
+
+    final refused = await finished(run.id);
+    expect(refused.status, WorkflowRunStatus.failed);
+    expect(refused.errorMessage, contains('regenerate the pull-request handoff'));
+    expect(dataOf(refused)['pull_request'], file.path);
+    expect(pushService.pushedBranches, isEmpty);
+    expect(pullRequestCreations(gitHub), isEmpty);
+
+    writeHandoff(branch, next);
+    await resumed.workflowService.retry(run.id);
+
+    expectShipPullRequest(await finished(run.id));
+    expect((runGitSync(bareRepo, ['rev-parse', 'refs/heads/$branch']).stdout as String).trim(), next);
   });
 }
 

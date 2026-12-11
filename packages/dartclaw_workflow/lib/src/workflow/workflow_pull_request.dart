@@ -42,6 +42,9 @@ class WorkflowPullRequestHandoff {
   /// The branch ship committed on. Publish opens the pull request from the branch it pushed.
   final String head;
 
+  /// The full commit ID prepared by the handoff producer.
+  final String headSha;
+
   /// The files to upload into the pull request body, in handoff order.
   final List<WorkflowPullRequestAttachment> attachments;
 
@@ -52,6 +55,7 @@ class WorkflowPullRequestHandoff {
     required this.directory,
     required this.base,
     required this.head,
+    required this.headSha,
     required this.attachments,
     required this.digest,
   });
@@ -102,8 +106,8 @@ Future<WorkflowPullRequest> workflowPullRequestFrom(Object? value) async {
 
 /// Reads and validates the `pull-request.json` handoff at [path] before anything leaves the machine.
 ///
-/// [path] is absolute. The handoff carries `schemaVersion` `"1"`, non-blank `base`, `head`, `title` and `body`
-/// strings, and at most [pullRequestAttachmentMaxCount] `attachments`, each a `{path, alt}` object whose `path` is
+/// [path] is absolute. The handoff carries `schemaVersion` `"2"`, non-blank `base`, `head`, `title` and `body`
+/// strings, a full lowercase commit ID in `headSha`, and at most [pullRequestAttachmentMaxCount] `attachments`, each a `{path, alt}` object whose `path` is
 /// relative, has no `..` segment, space or `#`, ends in one of [pullRequestAttachmentExtensions] and resolves,
 /// symlinks resolved, to a regular file inside the handoff folder of at most [pullRequestAttachmentMaxBytes], and
 /// whose `alt` is a non-blank string or null. Throws [FormatException] whose message starts with the offending
@@ -123,12 +127,18 @@ Future<WorkflowPullRequest> readPullRequestHandoff(String path) async {
     throw FormatException('$pullRequestHandoffFileName: not valid JSON (${error.message})');
   }
   if (decoded is! Map<String, Object?>) throw const FormatException('$pullRequestHandoffFileName: expected an object');
-  if (decoded['schemaVersion'] != '1') {
-    throw FormatException('schemaVersion: expected "1", got ${jsonEncode(decoded['schemaVersion'])}');
+  if (decoded['schemaVersion'] != '2') {
+    throw FormatException(
+      'schemaVersion: expected "2", got ${jsonEncode(decoded['schemaVersion'])}; regenerate the pull-request handoff',
+    );
   }
   final [base, head, title, body] = [
     for (final key in ['base', 'head', 'title', 'body']) _nonBlank(decoded, key),
   ];
+  final headSha = _nonBlank(decoded, 'headSha');
+  if (!RegExp(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$').hasMatch(headSha)) {
+    throw const FormatException('headSha: expected a full lowercase commit ID');
+  }
   final rawAttachments = decoded['attachments'];
   if (rawAttachments is! List) throw const FormatException('attachments: expected a list');
   if (rawAttachments.length > pullRequestAttachmentMaxCount) {
@@ -161,6 +171,7 @@ Future<WorkflowPullRequest> readPullRequestHandoff(String path) async {
       directory: directory,
       base: base,
       head: head,
+      headSha: headSha,
       attachments: List.unmodifiable(attachments),
       digest: digest,
     ),

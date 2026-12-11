@@ -16,9 +16,10 @@ void main() {
   tearDown(() => root.deleteSync(recursive: true));
 
   Map<String, Object?> validJson({List<Object?>? attachments}) => {
-    'schemaVersion': '1',
+    'schemaVersion': '2',
     'base': 'main',
     'head': 'feat/login',
+    'headSha': 'a' * 40,
     'title': 'Show the login error',
     'body': 'Why.\n\n![The login error state](shots/login.png)\n\n## Ship summary\n\nPRD: -',
     'attachments':
@@ -58,7 +59,7 @@ void main() {
       expect(pullRequest.body, endsWith('## Ship summary\n\nPRD: -'));
       final read = pullRequest.handoff!;
       expect(read.directory, handoff.resolveSymbolicLinksSync());
-      expect((read.base, read.head), ('main', 'feat/login'));
+      expect((read.base, read.head, read.headSha), ('main', 'feat/login', 'a' * 40));
       expect(
         [for (final a in read.attachments) (a.path, a.alt)],
         [('shots/login.png', 'The login error state'), ('login-flow.mp4', null)],
@@ -81,12 +82,16 @@ void main() {
     });
 
     final badFields = <String, (Map<String, Object?> Function(Map<String, Object?>), String)>{
-      'schemaVersion': ((json) => {...json, 'schemaVersion': 1}, 'schemaVersion:'),
+      'schemaVersion': ((json) => {...json, 'schemaVersion': 2}, 'schemaVersion:'),
+      'legacy schemaVersion': ((json) => {...json, 'schemaVersion': '1'}..remove('headSha'), 'schemaVersion:'),
       'missing schemaVersion': ((json) => {...json}..remove('schemaVersion'), 'schemaVersion:'),
       'title': ((json) => {...json, 'title': '  '}, 'title:'),
       'body': ((json) => {...json, 'body': 7}, 'body:'),
       'base': ((json) => {...json}..remove('base'), 'base:'),
       'head': ((json) => {...json, 'head': ''}, 'head:'),
+      'missing headSha': ((json) => {...json}..remove('headSha'), 'headSha:'),
+      'abbreviated headSha': ((json) => {...json, 'headSha': 'a' * 7}, 'headSha:'),
+      'invalid headSha': ((json) => {...json, 'headSha': 'x' * 40}, 'headSha:'),
       'attachments': ((json) => {...json, 'attachments': 'none'}, 'attachments:'),
       'attachment entry': (
         (json) => {

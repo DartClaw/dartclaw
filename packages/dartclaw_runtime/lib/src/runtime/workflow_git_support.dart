@@ -29,7 +29,8 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowGitPromotionResult,
         WorkflowGitPromotionSuccess,
         WorkflowPublishStatus,
-        WorkflowGitPublishResult;
+        WorkflowGitPublishResult,
+        WorkflowPullRequestHandoff;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
@@ -623,14 +624,13 @@ Future<void> deleteWorkflowLocalBranch({required String projectDir, required Str
       await _readGit(projectDir, ['branch', '--delete', '--force', safeBranch]);
     });
 
-/// [handoffDigest], the digest of the pull-request handoff the publish delivers, joins the candidate identity, so an
-/// approval covers that handoff and a changed one needs a fresh review.
+/// With a [handoff], publish sends its prepared commit and binds approval to the handoff's digest.
 Future<WorkflowGitPublishResult> publishWorkflowBranchLocally({
   required String projectDir,
   required String branch,
   required String baseRef,
   String? approvedCandidate,
-  String? handoffDigest,
+  WorkflowPullRequestHandoff? handoff,
   String remote = 'origin',
 }) {
   return _workflowGitRepoLock.acquire(_repoLockKey(projectDir), () async {
@@ -649,7 +649,7 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchLocally({
       remote: safeRemote,
       destination: destination,
       approvedCandidate: approvedCandidate,
-      handoffDigest: handoffDigest,
+      handoff: handoff,
       pushBranch: (revision) async {
         final reviewedDestination = destination;
         if (reviewedDestination == null) return PushError('Remote "$safeRemote" has no push URL.');
@@ -684,13 +684,13 @@ WorkflowGitPublishResult _publishFailure(String branch, String remote, String er
 typedef WorkflowBranchPush = Future<PushResult> Function(String revision);
 typedef WorkflowRemoteTrackingRefFetch = Future<ProcessResult> Function();
 
-/// [handoffDigest] binds the pull-request handoff into the candidate, as in [publishWorkflowBranchLocally].
+/// [handoff] binds publish to its prepared commit, as in [publishWorkflowBranchLocally].
 Future<WorkflowGitPublishResult> publishWorkflowBranchWithRemotePush({
   required String projectDir,
   required String branch,
   required String baseRef,
   String? approvedCandidate,
-  String? handoffDigest,
+  WorkflowPullRequestHandoff? handoff,
   String? destination,
   required WorkflowBranchPush pushBranch,
   WorkflowRemoteTrackingRefFetch? fetchRemoteTrackingRef,
@@ -702,7 +702,7 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchWithRemotePush({
       branch: gitBranchName(branch),
       baseRef: baseRef,
       approvedCandidate: approvedCandidate,
-      handoffDigest: handoffDigest,
+      handoff: handoff,
       destination: destination,
       remote: normalizeGitRefOperand(remote, label: 'workflow remote'),
       pushBranch: pushBranch,
@@ -716,7 +716,7 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchUnlocked({
   required String branch,
   required String baseRef,
   required String? approvedCandidate,
-  required String? handoffDigest,
+  required WorkflowPullRequestHandoff? handoff,
   required String? destination,
   required String remote,
   required WorkflowBranchPush pushBranch,
@@ -730,8 +730,17 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchUnlocked({
       projectDir: projectDir,
       branch: branch,
       baseRef: safeBaseRef,
-      operation: ['publish', remote, destination, ?handoffDigest],
+      operation: ['publish', remote, destination, ?handoff?.digest],
     );
+    if (handoff != null &&
+        (candidate.source.revision != handoff.headSha ||
+            candidate.source.tree != await _readGit(projectDir, ['rev-parse', '${handoff.headSha}^{tree}']))) {
+      return _publishFailure(
+        branch,
+        remote,
+        'Workflow branch "$branch" differs from the prepared commit; regenerate the pull-request handoff.',
+      );
+    }
   } catch (error) {
     return _publishFailure(branch, remote, 'Failed to inspect execution surface: $error');
   }
@@ -749,12 +758,14 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchUnlocked({
   }
   final String revision;
   try {
-    revision = await _sweepCandidateTree(
-      projectDir: projectDir,
-      branch: branch,
-      candidate: candidate.source,
-      commitMessage: 'workflow: prepare publish',
-    );
+    revision =
+        handoff?.headSha ??
+        await _sweepCandidateTree(
+          projectDir: projectDir,
+          branch: branch,
+          candidate: candidate.source,
+          commitMessage: 'workflow: prepare publish',
+        );
     if (gitBranchName(safeBaseRef) != branch &&
         await _resolveCommit(projectDir, safeBaseRef) != candidate.base.revision) {
       throw StateError('Workflow base "$safeBaseRef" changed after inspection. Retry to review its current changes.');

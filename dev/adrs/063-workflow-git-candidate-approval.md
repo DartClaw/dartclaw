@@ -36,3 +36,13 @@ covers the title, body and attachments it would deliver; a changed handoff yield
 candidate touches an execution surface it needs a fresh hold. The hold lists the attachments. Publish reads the title
 and body from the bytes it digested and re-hashes each attachment before upload, skipping one that changed. A candidate
 without execution-surface changes still needs no hold, and a `{title, body}` pull request adds nothing to the identity.
+
+## Amendment (2026-12-11) – publish requires the prepared commit
+
+Version 2 supersedes the branch-only handoff. It requires the prepared commit ID as `headSha`. Publish checks that
+the branch and projected worktree match this commit before considering approval and pushes that exact commit on every
+attempt. A failed publish keeps the handoff path for regeneration and retry. The workflow still chooses the published
+branch and PR base.
+
+Attachment upload runs in a fresh host temp directory. Publish copies each attachment there at its relative path and
+checks the copied bytes against the digest before invoking `gh`, so the producer's directory stays read-only.

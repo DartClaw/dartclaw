@@ -116,9 +116,10 @@ StubResponse shipStub(QueuedStep queued) {
   final handoff = File(p.join(dir.path, 'pull-request.json'))
     ..writeAsStringSync(
       jsonEncode({
-        'schemaVersion': '1',
+        'schemaVersion': '2',
         'base': 'main',
         'head': 'feature',
+        'headSha': 'a' * 40,
         'title': 'Ship the feature',
         'body': 'Intent.\n\n## Ship summary\n\nPRD: -\n\nUndo: revert',
         'attachments': <Object?>[],

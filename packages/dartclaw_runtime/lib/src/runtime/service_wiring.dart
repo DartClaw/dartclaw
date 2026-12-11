@@ -37,6 +37,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowGitPublishResult,
         WorkflowPublishStatus,
         WorkflowPullRequest,
+        WorkflowPullRequestHandoff,
         WorkflowRun,
         WorkflowRunRepository,
         workflowBlockedOutcomeSummary,

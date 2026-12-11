@@ -81,16 +81,19 @@ void main() {
       expect(storyPipeline.onFailure, OnFailurePolicy.fail);
     });
 
-    test('only inline plan execution requests the reduced verification tier', () {
-      for (final file in const ['implement-prd.yaml', 'implement-prd-inline.yaml']) {
+    test('implementation prompts take the verification tier flag from the probe', () {
+      for (final (file, spec) in const [
+        ('implement-prd.yaml', '{{map.item.spec_path}}'),
+        ('implement-prd-inline.yaml', '{{map.item.spec_path}}'),
+        ('implement-story.yaml', '{{context.spec_path}}'),
+        ('implement-story-inline.yaml', '{{context.spec_path}}'),
+      ]) {
         final def = file.endsWith('-inline.yaml') ? loadInlineWorkflow(file) : loadBuiltInWorkflow(file);
         final implement = flattenedSteps(def).singleWhere((step) => step.id == 'implement');
         expect(implement.skill, 'andthen:exec-plan', reason: file);
         expect(
           allPromptText(implement).trim(),
-          file.endsWith('-inline.yaml')
-              ? '--auto --no-full-tier {{map.item.spec_path}}'
-              : '--auto {{map.item.spec_path}}',
+          '--auto {{context.check_full_tier}} $spec',
           reason: '$file preserves the FIS argument and its verification scope',
         );
       }

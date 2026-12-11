@@ -332,7 +332,7 @@ steps:
 
       // implement-story / implement-prd run a code review and an architecture
       // review, each under its own keys; the loop runs while either gates.
-      final specRemLoop = implementStory.loops.single;
+      final specRemLoop = implementStory.loops.singleWhere((loop) => loop.id == 'remediation-loop');
       expect(
         specRemLoop.entryGate,
         'integrated-review.gating_findings_count > 0 || architecture-review.gating_findings_count > 0',
@@ -342,7 +342,7 @@ steps:
         'integrated-review.gating_findings_count == 0 && architecture-review.gating_findings_count == 0',
       );
 
-      // implement-prd has two loops: the whole-plan remediation loop and the
+      // implement-prd has two review remediation loops: the whole-plan loop and the
       // per-story (foreach-nested) story-remediation loop.
       final planRemLoop = implementPrd.loops.firstWhere((l) => l.id == 'remediation-loop');
       expect(

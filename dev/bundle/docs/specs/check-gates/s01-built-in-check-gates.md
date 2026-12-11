@@ -175,3 +175,32 @@
 ## Final Validation Checklist
 
 - With DartClaw's own scripts, run `bash dev/testing/profiles/workflow-contract/run.sh`, then run `.dartclaw/checks/fast` under only the bash-step env allowlist (`env -i PATH="$PATH" HOME="$HOME" .dartclaw/checks/fast`). It must exit 0, which proves that `mise` resolves without the agent's environment (ADR-067 D2 Environment).
+
+## Implementation Observations
+
+- [OC01] TI01–TI06 cover S01–S05, S07, S09 and S10 through real check processes, bounded triage, a story hold or end-gate failure, publish suppression, and the init allowlist.
+- [OC02] TI01–TI04 cover S06–S08 by proving recorded skips, preserved workflow progression, and the probe-controlled exec-plan flag with missing, non-executable and executable scripts and under container isolation.
+- [OC03] TI07–TI10 prove executable project scripts, inline gate parity, removal of the old helper and its live references, project-check documentation, and YAML-only gate implementation. SC03–SC05 provide the adoption proofs.
+- ASSUMPTION: An absent script skips the first check. Once a check fails, its rerun requires the script and exit 0. An amendment to ADR-067 D4 allowing a repair attempt to retire the check would change this.
+- The gate YAML uses POSIX shell syntax and Bash runner status for success. Dash rejected the original `[[` syntax and passed 48 cases after the POSIX change. The signal regression went red with a positive-only exit check and green when the loop treated only the runner’s `-1` as unfixable.
+- Test tidies kept synthetic worktree paths under the driver’s temp directory, scoped file-backed run state to executor-driven tests, split PRD check cases into the suite’s support directory, and updated existing contracts to recognize Bash metadata, named remediation loops, and the probe flag.
+- Reviewed: Independent quick review fixed one finding across the built-ins and their inline copies. Reruns execute the script directly after a failure, and the regression proves a removed script blocks ship and publish. No open findings.
+
+### Verification evidence
+
+- Full tier — `mise check-full` → exit=0, 14,160 tests passed across 16 suites, 75 default skips. Formatter changed 0 files, analyzer reported no issues, architecture passed 18/18.
+- TI01 — `dart test --reporter=failures-only packages/dartclaw_workflow/test/workflow/workflow_builtin_implement_story_test.dart --plain-name 'check gates'` → exit=0, +9: All tests passed!
+- TI02 — `dart test --reporter=failures-only packages/dartclaw_workflow/test/workflow/workflow_builtin_implement_prd_test.dart --plain-name 'check gates'` → exit=0, +7: All tests passed!
+- TI03 — `dart test --reporter=failures-only packages/dartclaw_workflow/test/workflow/workflow_builtin_code_review_test.dart --plain-name 'check gates'` → exit=0, +4: All tests passed!
+- TI04 — `dart test --reporter=failures-only packages/dartclaw_workflow/test/workflow/workflow_builtin_implement_story_test.dart packages/dartclaw_workflow/test/workflow/workflow_builtin_implement_prd_test.dart packages/dartclaw_workflow/test/workflow/workflow_builtin_code_review_test.dart --plain-name 'check gates skip under container isolation'` → exit=0, +3: All tests passed!
+- TI05 — `dart test --reporter=failures-only packages/dartclaw_workflow/test/workflow/built_in_workflow_contracts_test.dart --plain-name 'check gates use fixed timeouts and pinned triage'` → exit=0, +1: All tests passed!
+- TI06 — `dart test --reporter=failures-only apps/dartclaw_cli/test/commands/init/init_command_test.dart --plain-name 'workflow init writes a discoverable .dartclaw config and allowlist gitignore'` → exit=0, +1: All tests passed!
+- TI06.setup — `dart test --reporter=failures-only apps/dartclaw_cli/test/commands/init/setup_apply_test.dart --plain-name 'workflow track writes minimal config and skips server scaffold'` → exit=0, +1: All tests passed!
+- TI07 — `test -x .dartclaw/checks/fast && test -x .dartclaw/checks/full && git ls-files --error-unmatch .dartclaw/checks/fast .dartclaw/checks/full && grep -qx 'exec mise check' .dartclaw/checks/fast && grep -qx 'exec mise check-full' .dartclaw/checks/full` → exit=0, .dartclaw/checks/fast, .dartclaw/checks/full
+- TI08 — `dart test --reporter=failures-only packages/dartclaw_workflow/test/workflow/built_in_workflow_contracts_test.dart --plain-name 'Inline maintainer copies keep their built-in pipelines'` → exit=0, +4: All tests passed!
+- TI08.references — `test -z "$(git grep -l verify-gate -- . ':!dev/bundle' ':!dev/adrs' ':!CHANGELOG.md')"` → exit=0, no live helper references
+- TI09 — `grep -q '.dartclaw/checks/full' docs/guide/workflows.md && grep -q '!checks/\*\*' docs/guide/workflows.md && test -z "$(git grep -n 'deferred pending generalization' -- dev/tools/dartclaw-workflows/README.md)"` → exit=0, guide checks matched and stale deferral absent
+- TI10 — `bash dev/tools/fitness/check_no_framework_coupling.sh && test -z "$(git diff --name-only HEAD -- 'packages/dartclaw_workflow/lib/**/*.dart')"` → exit=0, Fitness function passed: no framework-coupling literals in workflow engine source (excluding definitions/*.yaml and generated assets), and no framework-specific scoring concepts in scoring-path files.
+- Final checklist — `bash dev/testing/profiles/workflow-contract/run.sh` → exit=0, +260: All tests passed!
+- Final checklist — `env -i PATH="$PATH" HOME="$HOME" .dartclaw/checks/fast` → exit=0, +31: All tests passed!
+- Additional checks — Plain and pgvector PostgreSQL contract gates passed (213 tests), fitness passed (122 Dart tests), and the architecture check passed 18/18. Seven contract mutations were rejected, covering the script, timeout, loop bound, exhaustion policy and triage retry pins.

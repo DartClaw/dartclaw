@@ -51,10 +51,9 @@ const _inlineCopies = {
   'review-and-remediate-inline.yaml': (builtIn: 'implement-story.yaml', from: 'integrated-review'),
 };
 
-/// What only the inline copies run: the deterministic verification gate, and `--no-full-tier` deferring the full
-/// suite to it.
-const _inlineOnlySteps = {'verify-all', 'verify-fix-loop', 'fix-verification', 'verify-recheck'};
-const _inlineOnlyFlags = {'--no-full-tier'};
+const _checkProbe = 'check-gate-probe';
+
+bool _isProjectCheck(String id) => id == _checkProbe || id.startsWith('fast-check') || id.startsWith('full-check');
 
 /// What the inline copies leave out with the git strategy: `ship` commits and hands publish its pull request, while an
 /// inline run leaves the commit to the operator; `MAX_PARALLEL` needs per-story worktrees.
@@ -159,6 +158,26 @@ void main() {
             lessThanOrEqualTo(10),
             reason: '$file → loop "${loop.id}" maxIterations should stay bounded; tighten if larger',
           );
+        }
+      }
+    });
+
+    test('check gates use fixed timeouts and pinned triage', () {
+      for (final (file, tiers) in const [
+        ('implement-story.yaml', {'full': 7200}),
+        ('implement-prd.yaml', {'fast': 1800, 'full': 7200}),
+        ('code-review.yaml', {'full': 7200}),
+      ]) {
+        final definition = loadBuiltInWorkflow(file);
+        final steps = {for (final step in flattenedSteps(definition)) step.id: step};
+        for (final MapEntry(key: tier, value: seconds) in tiers.entries) {
+          expect(steps['$tier-check']?.timeoutSeconds, seconds, reason: '$file $tier check');
+          expect(steps['$tier-check-recheck']?.timeoutSeconds, seconds, reason: '$file $tier recheck');
+          expect(steps['$tier-check-triage']?.skill, 'andthen:triage', reason: '$file $tier triage');
+        }
+        for (final step in steps.values.where((step) => step.skill == 'andthen:triage')) {
+          expect(step.onFailure, OnFailurePolicy.fail, reason: '$file ${step.id} retry policy');
+          expect(step.maxRetries, isNull, reason: '$file ${step.id} retry budget');
         }
       }
     });
@@ -351,64 +370,6 @@ void main() {
       final loopController = flattenedSteps(def).singleWhere((step) => step.id == 'story-remediation');
       expect(loopController.outputKeys, isEmpty);
     });
-
-    test('inline workflows run the full deterministic verification gate', () {
-      for (final file in const [
-        'implement-story-inline.yaml',
-        'implement-prd-inline.yaml',
-        'review-and-remediate-inline.yaml',
-      ]) {
-        final def = loadInlineWorkflow(file);
-        expect(
-          flattenedSteps(def)
-              .where((step) => const {'verify-format', 'verify-analyze', 'verify-tests'}.contains(step.id)),
-          isEmpty,
-          reason: '$file should not keep the old split verification gates',
-        );
-        final verifyAll = def.steps.singleWhere((step) => step.id == 'verify-all');
-        expect(allPromptText(verifyAll), contains('verify-gate.sh all'), reason: '$file initial gate');
-
-        final loop = def.loops.singleWhere((candidate) => candidate.id == 'verify-fix-loop');
-        expect(loop.entryGate, 'verify-all.result == fail', reason: '$file fix-loop entry gate');
-        final loopNode = def.nodes.whereType<LoopNode>().singleWhere((node) => node.loopId == 'verify-fix-loop');
-        expect(loopNode.stepIds, contains('verify-recheck'), reason: '$file fix-loop recheck step');
-
-        final recheck = flattenedSteps(def).singleWhere((step) => step.id == 'verify-recheck');
-        expect(allPromptText(recheck), contains('verify-gate.sh all'), reason: '$file recheck gate');
-      }
-    });
-
-    test('inline remediation-loop opts into onMaxIterations: continue; verify-fix-loop stays fail (TI05)', () {
-      for (final file in const [
-        'implement-story-inline.yaml',
-        'implement-prd-inline.yaml',
-        'review-and-remediate-inline.yaml',
-      ]) {
-        final def = loadInlineWorkflow(file);
-        final remediation = def.loops.singleWhere((loop) => loop.id == 'remediation-loop');
-        expect(
-          remediation.onMaxIterations,
-          'continue',
-          reason: '$file remediation-loop must fall through to the verify gate on exhaustion',
-        );
-        final verifyFix = def.loops.singleWhere((loop) => loop.id == 'verify-fix-loop');
-        expect(
-          verifyFix.onMaxIterations,
-          'fail',
-          reason: '$file verify-fix-loop is the genuine gate and must keep fail-on-exhaustion',
-        );
-      }
-    });
-
-    test('inline verification all gate does not require a clean working tree', () {
-      final dir = findAncestorDir(['.dartclaw/workflows/custom']);
-      final script = File(p.join(dir, 'scripts/verify-gate.sh')).readAsStringSync();
-      final allCase = RegExp(r'all\)\n([\s\S]*?)\n    ;;').firstMatch(script)!.group(1)!;
-
-      expect(allCase, contains('run_gate whitespace'));
-      expect(allCase, isNot(contains('run_gate status')));
-      expect(script, contains('gate_status()'), reason: 'status remains available as an explicit operator gate');
-    });
   });
 
   group('Inline maintainer copies keep their built-in pipelines', () {
@@ -423,12 +384,23 @@ void main() {
             .skip(from == null ? 0 : sourceSteps.indexWhere((s) => s.id == from))
             .where((s) => !_builtInOnlySteps.contains(s.id))
             .toList();
-        final copied = flattenedSteps(inline).where((s) => !_inlineOnlySteps.contains(s.id)).toList();
+        final copied = flattenedSteps(inline).where((s) => from == null || s.id != _checkProbe).toList();
+        if (from != null) {
+          expect(
+            inline.steps.singleWhere((step) => step.id == _checkProbe).toJson(),
+            source.steps.singleWhere((step) => step.id == _checkProbe).toJson(),
+            reason: '$file probe',
+          );
+        }
 
         expect(copied.map((s) => s.id), kept.map((s) => s.id), reason: '$file step ids and order');
         for (final (i, copy) in copied.indexed) {
           final original = kept[i];
           final at = '$file → ${copy.id}';
+          if (_isProjectCheck(copy.id)) {
+            expect(copy.toJson(), original.toJson(), reason: '$at check definition');
+            continue;
+          }
           expect(copy.skill, original.skill, reason: '$at skill');
           expect(copy.taskType, original.taskType, reason: '$at type');
           expect(copy.parallel, original.parallel, reason: '$at parallel');
@@ -437,12 +409,21 @@ void main() {
           expect(copy.maxRetries, original.maxRetries, reason: '$at maxRetries');
           expect(copy.outputKeys.toSet(), original.outputKeys.toSet(), reason: '$at output keys');
           expect(_promptMode(copy), _promptMode(original), reason: '$at --mode');
-          expect(_promptFlags(copy).difference(_inlineOnlyFlags), _promptFlags(original), reason: '$at flags');
+          expect(_promptFlags(copy), _promptFlags(original), reason: '$at flags');
+          if (copy.skill == 'andthen:exec-plan') {
+            expect(allPromptText(copy), allPromptText(original), reason: '$at exec-plan invocation');
+          }
         }
         final sourceLoops = {for (final loop in source.loops) loop.id: loop};
-        for (final loop in inline.loops.where((l) => !_inlineOnlySteps.contains(l.id))) {
-          expect(loop.entryGate, sourceLoops[loop.id]!.entryGate, reason: '$file → ${loop.id} entryGate');
-          expect(loop.exitGate, sourceLoops[loop.id]!.exitGate, reason: '$file → ${loop.id} exitGate');
+        for (final loop in inline.loops) {
+          final original = sourceLoops[loop.id]!;
+          final at = '$file → ${loop.id}';
+          expect(loop.entryGate, original.entryGate, reason: '$at entryGate');
+          expect(loop.exitGate, original.exitGate, reason: '$at exitGate');
+          expect(loop.steps, original.steps, reason: '$at body');
+          final remediation = loop.id == 'remediation-loop';
+          expect(loop.maxIterations, remediation ? 5 : original.maxIterations, reason: '$at iteration limit');
+          expect(loop.onMaxIterations, remediation ? 'continue' : original.onMaxIterations, reason: '$at exhaustion');
         }
         if (from == null) {
           expect(
@@ -453,6 +434,20 @@ void main() {
         }
       });
     }
+
+    test('multi-agent-review-inline shares code-review’s check steps and loop', () {
+      final inline = loadInlineWorkflow('multi-agent-review-inline.yaml');
+      final source = loadBuiltInWorkflow('code-review.yaml');
+      expect(
+        flattenedSteps(inline).where((step) => _isProjectCheck(step.id)).map((step) => step.toJson()),
+        flattenedSteps(source).where((step) => _isProjectCheck(step.id)).map((step) => step.toJson()),
+      );
+      expect(
+        inline.loops.singleWhere((loop) => loop.id == 'full-check-fix-loop').toJson(),
+        source.loops.singleWhere((loop) => loop.id == 'full-check-fix-loop').toJson(),
+      );
+      expect(inline.loops.singleWhere((loop) => loop.id == 'remediation-loop').onMaxIterations, 'continue');
+    });
   });
 
   group('propose-improvements is propose-only by construction', () {

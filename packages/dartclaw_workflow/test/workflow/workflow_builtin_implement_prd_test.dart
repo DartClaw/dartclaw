@@ -15,6 +15,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         workflowFollowUp;
 import 'package:test/test.dart';
 
+import '_support/workflow_builtin_implement_prd_checks.dart';
 import 'workflow_builtin_test_support.dart';
 
 const _web = WorkflowApprovalResolver(
@@ -27,6 +28,8 @@ void main() {
   setUpAll(driver.setUpAll);
   setUp(driver.setUp);
   tearDown(driver.tearDown);
+
+  implementPrdCheckGateTests(driver);
 
   test('implement-prd integration runs per-story foreach pipeline after merged plan step', () async {
     final trace = await driver.executeBuiltInWorkflow(
@@ -97,7 +100,7 @@ void main() {
             queued,
             storyResult: 'STORY_RESULT_${queued.mapIndex == 0 ? 'ALPHA' : 'BETA'}',
             branch: queued.mapIndex == 0 ? 'story-alpha' : 'story-beta',
-            worktreePath: '/tmp/worktrees/${queued.mapIndex == 0 ? 'alpha' : 'beta'}',
+            worktreePath: '${driver.tempDir.path}/worktrees/${queued.mapIndex == 0 ? 'alpha' : 'beta'}',
             remediationSummary: 'No batch remediation needed',
             diffSummary: 'batch clean',
           ),
@@ -424,7 +427,7 @@ void main() {
             queued,
             storyResult: 'PROJECT_BOUND_RESULT',
             branch: 'project-bound-story',
-            worktreePath: '/tmp/worktrees/project-bound-story',
+            worktreePath: '${driver.tempDir.path}/worktrees/project-bound-story',
           ),
         };
       },
@@ -490,7 +493,7 @@ void main() {
             _ => implementPrdCommonStub(
               queued,
               branch: 'story-branch-${queued.mapIndex}',
-              worktreePath: '/tmp/worktrees/story-${queued.mapIndex}',
+              worktreePath: '${driver.tempDir.path}/worktrees/story-${queued.mapIndex}',
             ),
           };
         },
@@ -733,7 +736,7 @@ void main() {
               outputs: {'story_result': 'LOOP_RESULT_${queued.mapIndex == 0 ? 'ALPHA' : 'BETA'}'},
               worktreeJson: {
                 'branch': queued.mapIndex == 0 ? 'loop-alpha' : 'loop-beta',
-                'path': '/tmp/worktrees/${queued.mapIndex == 0 ? 'loop-alpha' : 'loop-beta'}',
+                'path': '${driver.tempDir.path}/worktrees/${queued.mapIndex == 0 ? 'loop-alpha' : 'loop-beta'}',
                 'createdAt': DateTime.now().toIso8601String(),
               },
             ),
@@ -856,7 +859,7 @@ void main() {
           _ => implementPrdCommonStub(
             queued,
             branch: 'story-branch-${queued.mapIndex}',
-            worktreePath: '/tmp/worktrees/story-${queued.mapIndex}',
+            worktreePath: '${driver.tempDir.path}/worktrees/story-${queued.mapIndex}',
           ),
         };
       },
@@ -914,7 +917,7 @@ void main() {
               _ => implementPrdCommonStub(
                 queued,
                 branch: 'story-${queued.mapIndex}',
-                worktreePath: '/tmp/worktrees/story-${queued.mapIndex}',
+                worktreePath: '${driver.tempDir.path}/worktrees/story-${queued.mapIndex}',
               ),
             };
           },
@@ -992,7 +995,7 @@ void main() {
                 return implementPrdCommonStub(
                   queued,
                   branch: 'matrix-story',
-                  worktreePath: '/tmp/worktrees/matrix-story',
+                  worktreePath: '${driver.tempDir.path}/worktrees/matrix-story',
                   remediationSummary: 'Fixed the reused-plan issue',
                   diffSummary: 'UPDATED_DIFF',
                 );

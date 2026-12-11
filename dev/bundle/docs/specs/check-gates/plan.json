@@ -9,9 +9,13 @@
       "id": "S01",
       "name": "Built-in Check Gates",
       "dependsOn": [],
-      "status": "pending",
+      "status": "done",
       "fis": "s01-built-in-check-gates.md",
-      "completedTaskIds": [],
+      "completedTaskIds": ["TI01", "TI02", "TI03", "TI04", "TI05", "TI06", "TI07", "TI08", "TI09", "TI10"],
+      "verified": {
+        "at": "2026-12-11T08:07Z",
+        "summary": "bash dev/testing/profiles/workflow-contract/run.sh -> exit=0, +260: All tests passed!"
+      },
       "scope": "Probe, gate and fix-loop steps in the three built-ins; the two init gitignore lines; DartClaw's own check scripts; the inline copies' gates swapped to the built-in gates and verify-gate.sh deleted; user guide.",
       "sourceRefs": [
         "dev/bundle/docs/specs/0.next-content-guard-provider/prd.md#fr17-built-in-check-gates-over-project-scripts-scheduled",

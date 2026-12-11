@@ -23,6 +23,7 @@ library;
 import 'dart:io';
 
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
+import 'package:dartclaw_workflow/src/workflow/bash_step_runner.dart' show bashStepMetadataKeys;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -90,6 +91,7 @@ void main() {
       final all = <String>{};
       for (final step in def.steps) {
         all.addAll(step.outputKeys);
+        if (step.taskType == WorkflowTaskType.bash) all.addAll(bashStepMetadataKeys(step.id));
         // Scoped dotted forms are always referenced under the dotted name in
         // gate expressions (`stepId.key > 0`). Record both the full dotted
         // name and the last segment to match both reference styles.
@@ -103,7 +105,7 @@ void main() {
     }
 
     for (final entry in declaredOutputsByWorkflow.entries) {
-      test('${entry.key} — every step.inputs entry matches a declared contextOutput in the same workflow', () {
+      test('${entry.key} — every input reads a declared output or Bash metadata in the same workflow', () {
         final def = _load(entry.key);
         final declared = entry.value;
         for (final step in def.steps) {
@@ -117,7 +119,7 @@ void main() {
               contains(input),
               reason:
                   'Step "${step.id}" in ${entry.key} reads context key '
-                  '"$input" but no step declares it as an output. Declared '
+                  '"$input" but no step produces it. Available '
                   'keys: $declared',
             );
           }

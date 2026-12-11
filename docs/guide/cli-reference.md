@@ -710,6 +710,9 @@ dartclaw workflow retry <run-id>
 dartclaw workflow retry <run-id> --standalone
 ```
 
+Retry resumes a failed run from its checkpoint. If a top-level loop exhausted its iteration limit and failed,
+correct the failure and start a new workflow run.
+
 ### `workflow cancel`
 
 ```bash

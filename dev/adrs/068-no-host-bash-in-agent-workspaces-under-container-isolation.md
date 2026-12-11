@@ -3,7 +3,7 @@
 **Status:** Superseded by [ADR-069](069-standing-workflow-container-with-bash-and-git-inside.md) – 2026-12-11 (bash steps run in the standing workflow container; this refusal stays in the code until ADR-069 lands). Accepted 2026-12-10, implemented in 0.29.1.
 **Deciders:** DartClaw team (owner decision, 2026-12-10)
 
-**Related:** [ADR-064](064-container-isolation-opt-in.md) (container isolation is opt-in), [ADR-012](012-per-type-container-isolation.md) (container ownership and lifetime; owner direction to revisit it is in `../state/DECISIONS.md` § Pending), [ADR-067](067-built-in-workflows-gate-on-project-check-scripts.md) (built-in check gates, which skip under isolation), [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md) (one authority per concern).
+**Related:** [ADR-064](064-container-isolation-opt-in.md) (container isolation is opt-in), [ADR-012](012-per-type-container-isolation.md) (container ownership and lifetime; owner direction to revisit it is in `../state/DECISIONS.md` § Pending), [ADR-067](067-built-in-workflows-gate-on-project-check-scripts.md) (built-in project check gates), [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md) (one authority per concern).
 
 ---
 
@@ -27,14 +27,14 @@ Running bash steps inside a container is not available today, for four reasons:
 **While workflow steps run in containers, the host refuses a bash step whose working directory is an agent's checkout or worktree, with an error naming the cause.**
 
 - **Steps outside agent workspaces still run.** A bash step that runs outside any project workspace, in `<data_dir>/workspace`, is unaffected.
-- **Built-in check gates skip instead of failing.** ADR-067's gates are skipped, and the run records the reason, so the built-ins keep working under isolation while exec-plan verifies inside its container.
+- **AndThen built-ins require host task execution (0.29.1 clarification).** The original gate-skip proposal assumed AndThen was available under isolation. Stock container preflight checks the bundled DartClaw skill inventory and rejects the built-ins’ AndThen references before any step dispatch.
 - **One authority for the fact.** Whether workflow steps run in containers comes from the host's existing derivation (`_workflowStepsRunInContainer`, `packages/dartclaw_runtime/lib/src/runtime/workflow_skill_preflight_config.dart`), never a second evaluator.
 - **Temporary by design.** The refusal lifts once workflows run bash steps inside a shared workflow container, per the owner's container-lifetime direction in DECISIONS § Pending.
 
 ## Consequences
 
 - **Host mode:** unchanged. Container isolation is off by default (ADR-064).
-- **Breaking under isolation:** a custom definition whose bash step runs in the agent's workspace fails under isolation with the named error. No shipped built-in has such a step.
+- **Breaking under isolation:** a custom definition whose bash step runs in the agent's workspace fails under isolation with the named error.
 - **Documentation:** `docs/guide/security.md` and `docs/guide/workflows-reference.md` § `bash` Steps state the rule.
 - **Second opinion:** this was the oracle reviewer's recommendation, over the owner's first choice of running bash steps in containers now, which proved larger than estimated.
 
@@ -50,7 +50,6 @@ Running bash steps inside a container is not available today, for four reasons:
 ## Implementation Notes
 
 - **In 0.29.1** (the workflow-fixes session, which owns the bash runner): the bash runner refuses when the host reports that workflow steps run in containers and the step's working directory is an agent workspace. Add a test that fails first, the two doc updates, and a CHANGELOG 0.29.1 line.
-- **ADR-067's gate skip:** lands with the gates, reading the same host fact.
 
 ## Project Compliance
 

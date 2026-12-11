@@ -72,7 +72,7 @@ class WorkflowExecutionCursor {
   /// Active loop step ID when resuming a loop node.
   final String? stepId;
 
-  /// Active loop iteration when resuming a loop node.
+  /// Active loop iteration, or the first iteration beyond the cap on terminal exhaustion.
   final int? iteration;
 
   /// Total item count when resuming a foreach node.

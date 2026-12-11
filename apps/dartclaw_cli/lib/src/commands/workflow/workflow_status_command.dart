@@ -17,6 +17,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowExecutionSurfaceHold,
         WorkflowRun,
         WorkflowStep,
+        workflowCanRetry,
         workflowContextValue,
         workflowStatusLabel;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show FileWorkflowRunRepository, WorkflowRunRepository;
@@ -251,8 +252,17 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
     } else if (run['status'] == 'paused') {
       writeLine('  Actions:     Run `${commandPrefix(this)} resume $runId` to continue');
     } else if (run['status'] == 'failed') {
-      writeLine('  Actions:     Run `${commandPrefix(this)} retry $runId` to retry');
+      _printFailedActions(WorkflowRun.fromJson(run), standalone: false);
     }
+  }
+
+  void _printFailedActions(WorkflowRun run, {required bool standalone}) {
+    if (!workflowCanRetry(run)) {
+      writeLine('  Actions:     Correct the failure and start a new run.');
+      return;
+    }
+    final standaloneFlag = standalone ? ' --standalone' : '';
+    writeLine('  Actions:     Run `${commandPrefix(this)} retry ${run.id}$standaloneFlag` to retry');
   }
 
   void _printStandaloneTable(WorkflowRun run, List<Task> childTasks) {
@@ -288,7 +298,7 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
       writeLine('  Actions:     Run `${commandPrefix(this)} resume ${run.id} --standalone` to approve');
       writeLine('               Run `${commandPrefix(this)} cancel ${run.id} --standalone` to reject');
     } else if (run.status == WorkflowRunStatus.failed) {
-      writeLine('  Actions:     Run `${commandPrefix(this)} retry ${run.id} --standalone` to retry');
+      _printFailedActions(run, standalone: true);
     }
     if (executionSurfaceHold == null && run.errorMessage != null) {
       writeLine('  Error:       ${scrubAgentReportedText(run.errorMessage!)}');

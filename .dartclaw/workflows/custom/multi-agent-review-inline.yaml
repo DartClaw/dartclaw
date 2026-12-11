@@ -4,9 +4,8 @@ description: >-
   Claude Code on Fable 5, both at xhigh effort – each running a full
   andthen:review pass with no pinned mode (the skill selects modes from
   TARGET), aggregated into a single report. A bounded remediation loop fixes
-  what the reviews surface, closing with the deterministic CI-equivalent
-  verification gate. Runs inline on the live checkout – no integration branch,
-  no worktree, no merge-back.
+  what the reviews surface, closing with the full project check. Runs inline on the
+  live checkout, without an integration branch, worktree or merge-back.
 variables:
   TARGET:
     required: true
@@ -79,18 +78,6 @@ steps:
       claude-review.findings_count: findings_count
       claude-review.gating_findings_count: gating_findings_count
 
-  - id: check-gate-probe
-    name: Probe Project Check Scripts
-    type: bash
-    onError: continue
-    script: |
-      if [ -x .dartclaw/checks/full ]; then
-        printf '%s' --no-full-tier
-      fi
-    outputs:
-      check_full_tier:
-        format: text
-
   - id: review-aggregate
     name: Aggregate Review Findings
     type: aggregate-reviews
@@ -144,7 +131,6 @@ steps:
   - id: full-check
     name: Run Full Project Check
     type: bash
-    entryGate: "check-gate-probe.status == success"
     timeout: 7200
     onError: continue
     script: |

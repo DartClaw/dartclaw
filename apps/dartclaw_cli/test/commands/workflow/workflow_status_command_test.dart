@@ -13,6 +13,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         FileWorkflowRunRepository,
         WorkflowDefinition,
         WorkflowExecutionSurfaceHold,
+        WorkflowLoop,
         WorkflowRun,
         WorkflowStep,
         workflowExecutionSurfaceHoldKey;
@@ -197,6 +198,12 @@ void main() {
     });
 
     group('connected-mode table output', () {
+      final definitionJson = WorkflowDefinition(
+        name: 'demo-wf',
+        description: 'Demo workflow',
+        steps: const [WorkflowStep(id: 'work', name: 'Work')],
+      ).toJson();
+
       test('accounting stop recommends retry while an execution pause recommends resume', () async {
         for (final status in ['failed', 'paused']) {
           final cause = status == 'failed'
@@ -207,8 +214,10 @@ void main() {
               jsonResponse(200, {
                 'id': 'run-correction',
                 'definitionName': 'demo-wf',
+                'definitionJson': definitionJson,
                 'status': status,
                 'startedAt': '2026-06-01T10:00:00Z',
+                'updatedAt': '2026-06-01T10:00:00Z',
                 'totalTokens': 30,
                 'tokenUsageComplete': false,
                 'errorMessage': cause,
@@ -250,8 +259,10 @@ void main() {
               jsonResponse(200, {
                 'id': 'run-error',
                 'definitionName': 'demo-wf',
+                'definitionJson': definitionJson,
                 'status': status,
                 'startedAt': '2026-06-01T10:00:00Z',
+                'updatedAt': '2026-06-01T10:00:00Z',
                 'totalTokens': 0,
                 'errorMessage': status == 'completed' ? null : 'shell exited 7',
                 'steps': [
@@ -278,6 +289,46 @@ void main() {
         }
       });
 
+      test('an older exhausted loop status directs the operator to start a new run', () async {
+        final now = DateTime.utc(2026, 6, 1);
+        final definition = WorkflowDefinition(
+          name: 'demo-workflow',
+          description: 'Check workflow',
+          steps: const [
+            WorkflowStep(id: 'check', name: 'Check'),
+            WorkflowStep(id: 'ship', name: 'Ship'),
+          ],
+          loops: const [
+            WorkflowLoop(id: 'verify', steps: ['check'], maxIterations: 1, exitGate: 'check.status == success'),
+          ],
+        );
+        final run = WorkflowRun(
+          id: 'run-exhausted',
+          definitionName: definition.name,
+          status: WorkflowRunStatus.failed,
+          startedAt: now,
+          updatedAt: now,
+          definitionJson: definition.toJson(),
+          currentStepIndex: 1,
+          errorMessage: "Loop 'verify' reached max iterations (1). Exit condition not met: check.status == success",
+        );
+        final output = <String>[];
+        final command = WorkflowStatusCommand(
+          connection: ApiWorkflowConnection(
+            apiClient: DartclawApiClient(
+              baseUri: Uri.parse('http://localhost:3333'),
+              transport: FakeApiTransport(sendResponses: [jsonResponse(200, run.toJson())]),
+            ),
+          ),
+          writeLine: output.add,
+          exitFn: fakeExit,
+        );
+        await (CommandRunner<void>('dartclaw', 'test')..addCommand(command)).run(['status', run.id]);
+
+        expect(output.join('\n'), contains('start a new run'));
+        expect(output.join('\n'), isNot(contains('retry ${run.id}')));
+      });
+
       test('API table scrubs errorMessage of ANSI and control characters', () async {
         final transport = FakeApiTransport(
           sendResponses: [
@@ -286,6 +337,7 @@ void main() {
               'definitionName': 'demo-wf',
               'status': 'failed',
               'startedAt': '2026-06-01T10:00:00Z',
+              'updatedAt': '2026-06-01T10:00:00Z',
               'totalTokens': 0,
               'errorMessage': '\x1b[2J\r\nX',
               'steps': <Object>[],

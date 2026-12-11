@@ -1,10 +1,12 @@
-import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolver, ReviewResolverKind, RunOrigin;
+import 'package:dartclaw_core/dartclaw_core.dart'
+    show FileExecutionStore, ReviewResolver, ReviewResolverKind, RunOrigin;
 
 import 'dart:convert';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
+        FileWorkflowRunRepository,
         WorkflowApprovalRequestedEvent,
         WorkflowApprovalResolver,
         WorkflowApprovalSource,
@@ -13,6 +15,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowService,
         TaskStatus,
         workflowFollowUp;
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '_support/workflow_builtin_implement_prd_checks.dart';
@@ -180,6 +183,17 @@ void main() {
   });
 
   group('plan review gate', () {
+    setUp(() async {
+      // The service and turn stubs update separate fields on the same run.
+      final store = await FileExecutionStore.open(p.join(driver.tempDir.path, 'execution.json'));
+      final previousRepository = driver.harness.repository;
+      driver.harness.repository = FileWorkflowRunRepository(store);
+      addTearDown(() async {
+        driver.harness.repository = previousRepository;
+        await store.close();
+      });
+    });
+
     const planPath = 'docs/specs/test/plan.md';
     const story = {
       'id': 'S01',

@@ -204,7 +204,7 @@
     <text class="name mono-name" x="764" y="541">onMaxIterations</text>
     <text class="sub" x="764" y="559">fail · continue (top level only)</text>
     <text class="sub" x="764" y="575">escalate (foreach-nested only)</text>
-    <g class="d"><text class="p1" x="36" y="696"><tspan class="b">onMaxIterations</tspan> · exhaustion without the exit gate passing: fail the run (default), fall through, or escalate</text><text class="p2" x="36" y="716">escalate settles the item as needsInput: the foreach holds the run in awaitingApproval; resume re-runs the item in a fresh worktree.</text></g>
+    <g class="d"><text class="p1" x="36" y="696"><tspan class="b">onMaxIterations</tspan> · fail requires a fresh run at top level or fails the foreach item. continue falls through.</text><text class="p2" x="36" y="716">escalate settles the item as needsInput: the foreach holds the run in awaitingApproval; resume re-runs the item in a fresh worktree.</text></g>
   </g></a>
   <g transform="translate(24,622)">
     <g class="solid k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">focal</text>

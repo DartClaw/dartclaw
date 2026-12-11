@@ -138,6 +138,8 @@ class WorkflowsPage extends DashboardPage {
         'tokenUsageComplete': run.tokenUsageComplete,
         'errorMessage': run.errorMessage,
         'contextJson': run.contextJson,
+        'definitionJson': run.definitionJson,
+        'executionCursor': run.executionCursor,
         'pendingApprovalStepId': pendingApprovalStepId,
         'revision': workflowRevisionState(run),
       },

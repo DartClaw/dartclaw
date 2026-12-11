@@ -674,26 +674,32 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
     }
 
     if (!gatePassed && pendingLoopExit == null) {
-      // A top-level loop with `onMaxIterations: continue` advances to the next
-      // step (e.g. a deterministic verify gate) rather than failing the run, so
-      // it also persists the loop body's outputs for that step; `fail` only
-      // clears the cursor before failLoop. Nested loops can opt into
-      // `escalate`, which records a recoverable blocked item for review.
       final fallThroughOnExhaustion = loop.onMaxIterations == WorkflowLoop.onMaxIterationsContinue && nested == null;
       final escalateOnExhaustion = loop.onMaxIterations == WorkflowLoop.onMaxIterationsEscalate && nested != null;
       if (nested == null) {
+        final loopAnchorIndex = loopStartStepIndex >= 0 ? loopStartStepIndex : run.currentStepIndex;
         run = run.copyWith(
-          executionCursor: null,
+          currentStepIndex: fallThroughOnExhaustion ? run.currentStepIndex : loopAnchorIndex,
+          executionCursor: fallThroughOnExhaustion
+              ? null
+              : WorkflowExecutionCursor.loop(
+                  loopId: loop.id,
+                  stepIndex: loopAnchorIndex,
+                  iteration: loop.maxIterations + 1,
+                ),
           contextJson: {
             for (final e in run.contextJson.entries)
               if (!e.key.startsWith('_loop.current')) e.key: e.value,
-            if (fallThroughOnExhaustion) ...context.toJson(),
+            ...context.toJson(),
           },
           updatedAt: DateTime.now(),
         );
-        await _repository.updateOwned(run);
-        if (fallThroughOnExhaustion) await _persistContext(run.id, context);
-        onRunUpdated(run);
+        // Persist the exhausted cursor with the failed status in failLoop.
+        // A crash before that write can still recover at the running loop.
+        if (fallThroughOnExhaustion) {
+          await _persistRunAndContext(run);
+          onRunUpdated(run);
+        }
       }
 
       pendingLoopExit = () async {
@@ -705,9 +711,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
           return loopResult(converged: true);
         }
 
-        final baseMsg =
-            "Loop '${loop.id}' reached max iterations (${loop.maxIterations}). "
-            'Exit condition not met: ${loop.exitGate}';
+        final baseMsg = workflowLoopExhaustionMessage(loop);
         if (escalateOnExhaustion) {
           final residual = _loopResidualFindingsDetail(context);
           final msg = residual == null ? baseMsg : '$baseMsg $residual';
@@ -717,7 +721,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
           return loopResult(needsReviewReason: msg);
         }
         WorkflowExecutor._log.info("Workflow '${run.id}': $baseMsg");
-        return failLoop(baseMsg);
+        return failLoop(nested == null ? '$baseMsg. Correct the failure and start a new run.' : baseMsg);
       };
     }
 

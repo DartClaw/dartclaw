@@ -95,7 +95,6 @@ steps:
   - id: check-gate-probe
     name: Probe Project Check Scripts
     type: bash
-    onError: continue
     script: |
       if [ -x .dartclaw/checks/full ]; then
         printf '%s' --no-full-tier
@@ -235,7 +234,6 @@ steps:
       - id: fast-check
         name: Run Fast Project Check
         type: bash
-        entryGate: "check-gate-probe.status == success"
         timeout: 1800
         onError: continue
         script: |
@@ -397,12 +395,15 @@ steps:
   - id: full-check
     name: Run Full Project Check
     type: bash
-    entryGate: "check-gate-probe.status == success"
     timeout: 7200
     onError: continue
     script: |
       check=.dartclaw/checks/full
       if [ ! -e "$check" ]; then
+        if [ {{context.check_full_tier}} = --no-full-tier ]; then
+          printf 'Missing required %s after the check probe\n' "$check" >&2
+          exit 1
+        fi
         printf 'Skipped: missing %s\n' "$check"
         exit 0
       fi

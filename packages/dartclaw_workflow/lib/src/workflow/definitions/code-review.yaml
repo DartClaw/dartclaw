@@ -37,6 +37,9 @@ stepDefaults:
   - match: "remediate"
     provider: "@executor"
     model: "@executor"
+  - match: "full-check-triage"
+    provider: "@executor"
+    model: "@executor"
   - match: "*"
     provider: "@workflow"
     model: "@workflow"
@@ -67,18 +70,6 @@ steps:
       review-code.findings_count: findings_count
       review-code.gating_findings_count: gating_findings_count
       review-code.verdict: verdict
-
-  - id: check-gate-probe
-    name: Probe Project Check Scripts
-    type: bash
-    onError: continue
-    script: |
-      if [ -x .dartclaw/checks/full ]; then
-        printf '%s' --no-full-tier
-      fi
-    outputs:
-      check_full_tier:
-        format: text
 
   # Iterate remediation until both validation and re-review report a clean result or the loop is exhausted.
   - id: remediation-loop
@@ -128,7 +119,6 @@ steps:
   - id: full-check
     name: Run Full Project Check
     type: bash
-    entryGate: "check-gate-probe.status == success"
     timeout: 7200
     onError: continue
     script: |

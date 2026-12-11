@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show WorkflowRunStatus;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowDefinition;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowDefinition, WorkflowStepCompletedEvent;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -27,7 +27,6 @@ void implementPrdCheckGateTests(BuiltInWorkflowDriver driver) {
   Future<ExecutionTrace> runChecks({
     void Function(QueuedStep)? observe,
     WorkflowDefinition Function(WorkflowDefinition)? configureDefinition,
-    bool containerIsolation = false,
     void Function()? onPublish,
   }) async {
     final worktree = workspace();
@@ -35,7 +34,6 @@ void implementPrdCheckGateTests(BuiltInWorkflowDriver driver) {
       workflowFileName: 'implement-prd.yaml',
       variables: {'FEATURE': 'dev/specs/prd.md', 'PROJECT': gateProject, 'BRANCH': 'main', 'MAX_PARALLEL': '1'},
       configureDefinition: configureDefinition,
-      containerIsolation: containerIsolation,
       turnAdapter: driver.defaultTurnAdapter(onPublish: onPublish),
       responseForStep: (queued) async {
         observe?.call(queued);
@@ -149,6 +147,60 @@ exec sleep 20
       expect(published, isFalse);
     });
 
+    for (final (tier, expectedStatus) in [
+      ('fast', WorkflowRunStatus.awaitingApproval),
+      ('full', WorkflowRunStatus.failed),
+    ]) {
+      test('an unstartable $tier recheck stops further triage and reruns', () async {
+        final worktree = workspace();
+        driver.writeCheck(worktree, tier, 'exit 1');
+        final rechecks = <WorkflowStepCompletedEvent>[];
+        final subscription = driver.harness.eventBus
+            .on<WorkflowStepCompletedEvent>()
+            .where((event) => event.stepId == '$tier-check-recheck')
+            .listen(rechecks.add);
+        addTearDown(subscription.cancel);
+        var published = false;
+        final trace = await runChecks(
+          configureDefinition: (definition) => definition.copyWith(
+            steps: [
+              for (final step in definition.steps)
+                step.id == '$tier-check-recheck' ? step.copyWith(workdir: '../outside-workspace') : step,
+            ],
+          ),
+          onPublish: () => published = true,
+        );
+
+        expect(trace.finalRun?.status, expectedStatus, reason: trace.finalRun?.errorMessage);
+        expect(trace.finalRun?.errorMessage, contains('$tier-check'));
+        expect(trace.count('$tier-check-triage'), 1);
+        expect(rechecks, hasLength(1));
+        expect(trace.count('ship'), 0);
+        expect(published, isFalse);
+      });
+    }
+
+    test('removing the probed full check during plan review blocks ship and publish', () async {
+      final worktree = workspace();
+      driver.writeCheck(worktree, 'full', 'exit 0');
+      final script = File(p.join(worktree.path, '.dartclaw', 'checks', 'full'));
+      var published = false;
+      final trace = await runChecks(
+        observe: (queued) {
+          if (queued.stepKey == 'plan-review') script.deleteSync();
+        },
+        onPublish: () => published = true,
+      );
+
+      expect(trace.descriptionsByStep['implement'], hasLength(2));
+      expect(trace.descriptionsByStep['implement'], everyElement(contains('--no-full-tier')));
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.context['full-check.stderr'], contains('Missing required .dartclaw/checks/full'));
+      expect(trace.count('full-check-triage'), 3);
+      expect(trace.count('ship'), 0);
+      expect(published, isFalse);
+    });
+
     test('an exhausted end gate fails before ship and publish', () async {
       driver.writeCheck(workspace(), 'full', 'exit 1');
       var published = false;
@@ -176,25 +228,5 @@ exec sleep 20
       expect(trace.count('full-check-triage'), 0);
       expect(trace.count('ship'), 1);
     });
-  });
-
-  test('check gates skip under container isolation', () async {
-    final worktree = workspace();
-    driver.writeCheck(worktree, 'fast', 'exit 1');
-    driver.writeCheck(worktree, 'full', 'exit 1');
-    final trace = await runChecks(containerIsolation: true);
-
-    expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
-    expect(trace.context['check-gate-probe.error'], contains('refused under container isolation'));
-    expect(trace.context['full-check.exitCode'], isNull);
-    final results = trace.context['story_results'] as List<Object?>;
-    expect(results, hasLength(2));
-    for (final result in results.cast<Map<String, Object?>>()) {
-      expect(result, isNot(contains('fast-check')));
-    }
-    expect(trace.count('fast-check-triage'), 0);
-    expect(trace.count('full-check-triage'), 0);
-    expect(trace.descriptionsByStep['implement'], everyElement(isNot(contains('--no-full-tier'))));
-    expect(trace.count('ship'), 1);
   });
 }

@@ -3,13 +3,13 @@
 **Status:** Accepted – 2026-12-11 (owner decision; scheduled as its own release after Team Brain, ahead of Runtime Ownership)
 **Deciders:** DartClaw team (owner decision, 2026-12-11)
 
-**Amends:** [ADR-012](012-per-type-container-isolation.md) (the 2026-08-13 per-step workflow owner lifetime, and "containers never cross principals" for this one container). **Supersedes:** [ADR-068](068-no-host-bash-in-agent-workspaces-under-container-isolation.md) (its host refusal stays in the code until this lands). **Related:** [ADR-064](064-container-isolation-opt-in.md) (isolation is opt-in, in `serve` and standalone alike), [ADR-067](067-built-in-workflows-gate-on-project-check-scripts.md) (check gates, no longer skipped under isolation), [ADR-063](063-workflow-git-candidate-approval.md) (holds read host-owned objects), [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md).
+**Amends:** [ADR-012](012-per-type-container-isolation.md) (the 2026-08-13 per-step workflow owner lifetime, and "containers never cross principals" for this one container). **Supersedes:** [ADR-068](068-no-host-bash-in-agent-workspaces-under-container-isolation.md) (its host refusal stays in the code until this lands). **Related:** [ADR-064](064-container-isolation-opt-in.md) (isolation is opt-in, in `serve` and standalone alike), [ADR-067](067-built-in-workflows-gate-on-project-check-scripts.md) (project check gates), [ADR-063](063-workflow-git-candidate-approval.md) (holds read host-owned objects), [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md).
 
 ---
 
 ## Context
 
-Under container isolation each workflow step owns a container, created with one provider's credential grant (`HostGateway.register`, `container/gateway/host_gateway.dart:133-160`) and destroyed with that step's harness (`runtime/harness_wiring.dart:1235,1245`). Workflow `type: bash` steps run on the host, so ADR-068 refuses one in an agent's workspace, and ADR-067's check gates skip under isolation. The owner's direction of 2026-12-10 was one container per run, or one shared container for workflow and project work, with per-step containers removed.
+Under container isolation each workflow step owns a container, created with one provider's credential grant (`HostGateway.register`, `container/gateway/host_gateway.dart:133-160`) and destroyed with that step's harness (`runtime/harness_wiring.dart:1235,1245`). Workflow `type: bash` steps run on the host, so ADR-068 refuses one in an agent's workspace. The AndThen-dependent built-ins in ADR-067 require host task execution in 0.29.1 because the stock container inventory fails their skill preflight. The owner's direction of 2026-12-10 was one container per run, or one shared container for workflow and project work, with per-step containers removed.
 
 Four blockers stood in the way (ADR-068 § Context): the per-step lifetime, a container needing a provider credential grant, no toolchain in the default image, and git running only on the host.
 
@@ -39,7 +39,7 @@ Two findings from this decision's research shaped the result:
 
 ### D3 – Bash steps run in the container
 
-Every `type: bash` step runs in the container through `docker exec`, with the step's env allowlist, a timeout that kills the process inside the container, and the existing output caps. ADR-068's refusal and ADR-067's skip under isolation are deleted.
+Every `type: bash` step runs in the container through `docker exec`, with the step's env allowlist, a timeout that kills the process inside the container, and the existing output caps. This supersedes ADR-068's host Bash refusal.
 
 ### D4 – Git runs in the container, the host imports by fetch
 
@@ -77,7 +77,7 @@ The operator extends `container.image` using the recipes in `docs/guide/security
 
 ## Implementation Notes
 
-Its own milestone (`0.next-workflow-container`), planned with `andthen:plan` after ADR-067 ships in 0.29.1, so the gates exist when this lifts their skip.
+Its own milestone (`0.next-workflow-container`), planned with `andthen:plan` after ADR-067 ships in 0.29.1. Planning needs to resolve how required AndThen skills become visible to the standing container's preflight so the built-ins can reach their gates.
 
 - **`dartclaw_runtime`, container and gateway:**
   - Container owner keyed by instance, or by run in the optional mode.
@@ -86,7 +86,7 @@ Its own milestone (`0.next-workflow-container`), planned with `andthen:plan` aft
   - Per-harness generated homes.
   - A run-level mount plan, with step artifacts as subdirectories through `DARTCLAW_STEP_ARTIFACTS_DIR`.
 - **`dartclaw_core`:** `ContainerExecutor.providerBridgeUrl` becomes per provider. The Claude base URL is set per exec.
-- **`dartclaw_workflow`:** the bash runner executes through the container, with an in-container timeout and kill. Delete the ADR-068 refusal and the ADR-067 skip.
+- **`dartclaw_workflow`:** the bash runner executes through the container, with an in-container timeout and kill. Retire the ADR-068 host Bash refusal.
 - **Git:**
   - A `docker exec` runner for worktree git.
   - A per-run clone.
@@ -100,7 +100,7 @@ Its own milestone (`0.next-workflow-container`), planned with `andthen:plan` aft
 ## Project Compliance
 
 - **PRODUCT § Deciding rule 2:** no secret enters the container, and the host never runs git on a container-writable tree. Two bounds are traded with the owner's explicit approval: the unmetered provider access inside the container, and the per-run mode's container count.
-- **Rule 4:** deletes per-step workflow containers, ADR-068's refusal and ADR-067's skip, and reuses the gateway, adapters, bearers and git code. It adds one optional config key.
+- **Rule 4:** deletes per-step workflow containers and ADR-068's refusal, and reuses the gateway, adapters, bearers and git code. It adds one optional config key.
 - **ADR-054:** the gateway stays the one credential authority, and the git runner stays one implementation with a swapped runner.
 - **Completeness bar:** handles the demonstrated symlink race. It drops in-container bearer theft and step-end reaping, which have not occurred.
 

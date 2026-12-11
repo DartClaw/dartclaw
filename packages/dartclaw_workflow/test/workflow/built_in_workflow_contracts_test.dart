@@ -174,11 +174,21 @@ void main() {
           expect(steps['$tier-check']?.timeoutSeconds, seconds, reason: '$file $tier check');
           expect(steps['$tier-check-recheck']?.timeoutSeconds, seconds, reason: '$file $tier recheck');
           expect(steps['$tier-check-triage']?.skill, 'andthen:triage', reason: '$file $tier triage');
+          final repairGate = '$tier-check.exitCode != -1 && $tier-check-recheck.exitCode != -1';
+          expect(steps['$tier-check-triage']?.entryGate, repairGate, reason: '$file $tier triage guard');
+          expect(steps['$tier-check-recheck']?.entryGate, repairGate, reason: '$file $tier recheck guard');
         }
         for (final step in steps.values.where((step) => step.skill == 'andthen:triage')) {
           expect(step.onFailure, OnFailurePolicy.fail, reason: '$file ${step.id} retry policy');
           expect(step.maxRetries, isNull, reason: '$file ${step.id} retry budget');
         }
+      }
+    });
+
+    test('implementation check probes fail the workflow on errors', () {
+      for (final file in const ['implement-story.yaml', 'implement-prd.yaml']) {
+        final probe = loadBuiltInWorkflow(file).steps.singleWhere((step) => step.id == _checkProbe);
+        expect(probe.onError ?? OnErrorPolicy.fail, OnErrorPolicy.fail, reason: '$file probe failure');
       }
     });
 
@@ -384,18 +394,14 @@ void main() {
             .skip(from == null ? 0 : sourceSteps.indexWhere((s) => s.id == from))
             .where((s) => !_builtInOnlySteps.contains(s.id))
             .toList();
-        final copied = flattenedSteps(inline).where((s) => from == null || s.id != _checkProbe).toList();
-        if (from != null) {
-          expect(
-            inline.steps.singleWhere((step) => step.id == _checkProbe).toJson(),
-            source.steps.singleWhere((step) => step.id == _checkProbe).toJson(),
-            reason: '$file probe',
-          );
-        }
+        final copied = flattenedSteps(inline).toList();
 
         expect(copied.map((s) => s.id), kept.map((s) => s.id), reason: '$file step ids and order');
         for (final (i, copy) in copied.indexed) {
-          final original = kept[i];
+          // A review-only workflow never takes over exec-plan's full tier.
+          final original = from != null && copy.id == 'full-check'
+              ? flattenedSteps(loadBuiltInWorkflow('code-review.yaml')).singleWhere((step) => step.id == copy.id)
+              : kept[i];
           final at = '$file → ${copy.id}';
           if (_isProjectCheck(copy.id)) {
             expect(copy.toJson(), original.toJson(), reason: '$at check definition');
@@ -438,6 +444,9 @@ void main() {
     test('multi-agent-review-inline shares code-review’s check steps and loop', () {
       final inline = loadInlineWorkflow('multi-agent-review-inline.yaml');
       final source = loadBuiltInWorkflow('code-review.yaml');
+      final remediation = inline.nodes.whereType<LoopNode>().singleWhere((node) => node.loopId == 'remediation-loop');
+      final fullCheck = inline.nodes.whereType<ActionNode>().singleWhere((node) => node.stepId == 'full-check');
+      expect(inline.nodes.indexOf(remediation), lessThan(inline.nodes.indexOf(fullCheck)));
       expect(
         flattenedSteps(inline).where((step) => _isProjectCheck(step.id)).map((step) => step.toJson()),
         flattenedSteps(source).where((step) => _isProjectCheck(step.id)).map((step) => step.toJson()),
@@ -858,6 +867,13 @@ void main() {
       }
 
       expect(reviewCountKeys, isNotEmpty, reason: 'built-in review steps must declare gating finding counts');
+    });
+
+    test('code-review routes check repair to the existing remediation role', () {
+      final resolved = const WorkflowDefinitionResolver().resolve(loadBuiltInWorkflow('code-review.yaml'));
+      final steps = {for (final step in resolved.steps) step.id: step};
+      expect(steps['full-check-triage']!.provider, steps['remediate']!.provider);
+      expect(steps['full-check-triage']!.model, steps['remediate']!.model);
     });
 
     test('all remediation steps resolve to the executor role', () {

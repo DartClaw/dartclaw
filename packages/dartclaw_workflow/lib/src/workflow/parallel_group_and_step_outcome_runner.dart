@@ -206,7 +206,7 @@ extension WorkflowExecutorParallelAndOutcomeRunner on WorkflowExecutor {
       },
       updatedAt: DateTime.now(),
     );
-    await _persistRunAndContext(awaitingApprovalRun, context);
+    await _persistRunAndContext(awaitingApprovalRun);
     _eventBus.fire(
       WorkflowApprovalRequestedEvent(
         runId: run.id,

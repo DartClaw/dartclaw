@@ -815,8 +815,8 @@ POST /api/workflows/runs/:id/resume
 
 Resumes a paused workflow, including approval-paused runs, and returns the updated run as JSON. The call is not limited to `governance.admin_senders` (the caller is signed in) and is written to the audit log as a `web` resolution (guard `RunApprovalGate`).
 
-Resume returns HTTP 409 with retry guidance while execution stop is unconfirmed. Send a fresh resume request after
-pause succeeds.
+While the pause request is in progress, resume returns HTTP 409 with retry guidance. Send a fresh resume request
+after pause succeeds. If pause returns an unconfirmed-stop failure, resume stays blocked across server restarts.
 
 For an execution-surface hold, inspect the affected paths and destination in the run detail.
 Pass the `candidate` from the reviewed `contextJson["_workflow.git.execution_surface_hold"]` record as

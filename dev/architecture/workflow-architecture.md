@@ -276,7 +276,8 @@ advance the checkpoint. Standalone pause changes saved status and the owner exit
 `resume` accepts `paused` or `awaitingApproval`. At a pending approval it records the approval as approved. It
 keeps completed steps, settled items and checkout edits and creates fresh tasks for interrupted work. `retry` accepts
 `failed` and clears the failed step's `status`, `error` and outcome keys. `cancel` records a pending approval as rejected
-(optional `feedback`), transitions to `cancelled`, cancels child tasks and invokes git cleanup. Resume and retry rebuild
+(optional `feedback`), transitions to `cancelled`, cancels child tasks and invokes git cleanup. Cleanup preserves
+worktrees when the connected stop remains unconfirmed. Resume and retry rebuild
 the executor from the stored `definitionJson` snapshot, so editing a YAML file does not change an in-flight run.
 `WorkflowService` serializes lifecycle transitions in a per-run section. Separate standalone processes coordinate
 through conditional repository updates on status and, where progress is replaced, `updatedAt`.

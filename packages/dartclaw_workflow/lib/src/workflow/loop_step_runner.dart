@@ -346,7 +346,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
           );
         }
 
-        final skippedRun = await _skipDueToEntryGate(run, step, stepIndex, context);
+        final skippedRun = await _skipDueToEntryGate(run, step, stepIndex, context, runContext: nested?.runContext);
         if (skippedRun != null) {
           run = skippedRun;
           onRunUpdated(run);
@@ -508,7 +508,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
               contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
               updatedAt: DateTime.now(),
             );
-            await _persistRunAndContext(run, context);
+            await _persistRunAndContext(run);
             onRunUpdated(run);
             _fireStepCompletedEvent(
               run: run,
@@ -569,7 +569,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
               contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
               updatedAt: DateTime.now(),
             );
-            await _persistRunAndContext(run, context);
+            await _persistRunAndContext(run);
             onRunUpdated(run);
           } else {
             await nested.persist();
@@ -655,7 +655,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
           contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
           updatedAt: DateTime.now(),
         );
-        await _persistRunAndContext(run, context);
+        await _persistRunAndContext(run);
         onRunUpdated(run);
       } else {
         // Advance the checkpoint to the next iteration's first step; the
@@ -769,7 +769,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
       },
       updatedAt: DateTime.now(),
     );
-    await _persistRunAndContext(updatedRun, context);
+    await _persistRunAndContext(updatedRun);
     return updatedRun;
   }
 

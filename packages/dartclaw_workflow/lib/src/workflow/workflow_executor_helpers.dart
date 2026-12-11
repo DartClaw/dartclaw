@@ -1,5 +1,7 @@
 part of 'workflow_executor.dart';
 
+final class _WorkflowCheckpointLock with SequentialLock;
+
 /// Shared helper methods used by extracted workflow runners.
 extension WorkflowExecutorHelpers on WorkflowExecutor {
   Map<String, OutputConfig> _inputConfigsFor(WorkflowDefinition definition, List<String> keys) {
@@ -56,8 +58,9 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     WorkflowRun run,
     WorkflowStep step,
     int stepIndex,
-    WorkflowContext context,
-  ) async {
+    WorkflowContext context, {
+    WorkflowContext? runContext,
+  }) async {
     final expr = step.entryGate;
     if (expr == null || expr.trim().isEmpty) return null;
     final passes = _gateEvaluator.evaluate(expr, context);
@@ -66,27 +69,37 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     final now = DateTime.now();
     final outcomeKey = 'step.${step.id}.outcome';
     final reasonKey = 'step.${step.id}.outcome.reason';
-    context[outcomeKey] = 'skipped';
-    context[reasonKey] = expr;
-    context['${step.id}.tokenCount'] = 0;
+    final skipped = <String, dynamic>{outcomeKey: 'skipped', reasonKey: expr, '${step.id}.tokenCount': 0};
+    context.merge(skipped);
 
     WorkflowExecutor._log.info("Workflow '${run.id}': step '${step.id}' skipped: entryGate='$expr' evaluated false");
     _eventBus.fire(StepSkippedEvent(runId: run.id, stepId: step.id, reason: expr, timestamp: now));
 
-    final updated = run.copyWith(
-      currentStepIndex: stepIndex + 1,
-      contextJson: {...run.contextJson, outcomeKey: 'skipped', reasonKey: expr, '${step.id}.tokenCount': 0},
-      updatedAt: now,
-    );
-    await _persistRunAndContext(updated, context);
-    return updated;
+    return _checkpointLock.withLock(() async {
+      final latest = await _repository.getById(run.id) ?? run;
+      final liveRunContext = runContext ?? context;
+      final checkpoint =
+          WorkflowContext.fromJson(latest.contextJson['data'] is Map ? latest.contextJson : liveRunContext.toJson())
+            ..mergeSystemVariables(liveRunContext.systemVariables)
+            ..merge(skipped);
+      final updated = latest.copyWith(
+        currentStepIndex: stepIndex + 1,
+        contextJson: {...latest.contextJson, ...checkpoint.toJson(), ...skipped},
+        updatedAt: DateTime.now(),
+      );
+      await _writeCheckpoint(updated);
+      return updated;
+    });
   }
 
   // ── Shared helpers ──────────────────────────────────────────────────────────
 
-  Future<void> _persistRunAndContext(WorkflowRun run, WorkflowContext context) async {
+  Future<void> _persistRunAndContext(WorkflowRun run) => _checkpointLock.withLock(() => _writeCheckpoint(run));
+
+  Future<void> _writeCheckpoint(WorkflowRun run) async {
+    final snapshot = WorkflowContext.fromJson(run.contextJson);
     await _repository.updateOwned(run);
-    await _persistContext(run.id, context);
+    await _persistContext(run.id, snapshot);
   }
 
   Future<void> _createWorkflowTaskTriple({
@@ -451,7 +464,7 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
       contextJson: contextJson,
       updatedAt: DateTime.now(),
     );
-    await _persistRunAndContext(updated, context);
+    await _persistRunAndContext(updated);
     return updated;
   }
 

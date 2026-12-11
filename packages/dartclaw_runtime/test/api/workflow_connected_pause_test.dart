@@ -66,6 +66,89 @@ void main() {
     expect((await pause).statusCode, 200);
   });
 
+  test('pause cancels a foreach task whose insert was in flight at the hold', () async {
+    final fixture = await _ConnectedFixture.setUp(poolSize: 2);
+    final insert = _Block();
+    final inserted = Completer<String>();
+    fixture.taskRepository.beforeInsert = (task) async {
+      if (task.workflowStepExecution?.mapIterationIndex == 1) await insert.wait();
+    };
+    fixture.taskRepository.afterInsert = (task) {
+      if (task.workflowStepExecution?.mapIterationIndex == 1) inserted.complete(task.id);
+    };
+    addTearDown(insert.release);
+    final run = await fixture.start('late-insert', mode: WorkflowGitWorktreeMode.shared, steps: _foreachSteps(2));
+    await fixture.prepareItems(run.id);
+    await insert.reached.future.timeout(_deadline);
+    final first = await fixture.foreachWorker(run.id, 0);
+    final firstAborted = Completer<void>();
+    fixture.repository.afterUpdate = (candidate, updated) async {
+      if (candidate.id == run.id && candidate.executionStopPending && !updated && !firstAborted.isCompleted) {
+        firstAborted.complete();
+      }
+    };
+
+    final pause = fixture.control(run.id, 'pause');
+    await _expectCancellation(pause, first);
+    first.finish();
+    await fixture.runtime.taskExecutor!.drain();
+    await firstAborted.future.timeout(_deadline);
+    await pumpEventQueue();
+    insert.release();
+    final lateTaskId = await inserted.future.timeout(_deadline);
+
+    expect((await pause).statusCode, 200);
+    final lateTask = (await fixture.tasks(run.id)).singleWhere((task) => task.id == lateTaskId);
+    expect(lateTask.status, TaskStatus.cancelled);
+  });
+
+  test('pause mirrors the accepted foreach checkpoint without the rejected sibling output', () async {
+    final fixture = await _ConnectedFixture.setUp(poolSize: 2);
+    final run = await fixture.start('racing-answers', mode: WorkflowGitWorktreeMode.shared, steps: _foreachSteps(2));
+    await fixture.prepareItems(run.id);
+    final first = await fixture.foreachWorker(run.id, 0);
+    final second = await fixture.foreachWorker(run.id, 1);
+    await first.beginFinalizer();
+    await second.beginFinalizer();
+
+    final afterFirstCommit = _Block();
+    final beforeSecondCommit = _Block();
+    addTearDown(afterFirstCommit.release);
+    addTearDown(beforeSecondCommit.release);
+    fixture.repository.afterUpdate = (candidate, updated) async {
+      if (updated &&
+          candidate.status == WorkflowRunStatus.running &&
+          workflowContextValue(candidate, 'edit[0].answer') == 'accepted-first' &&
+          !afterFirstCommit.reached.isCompleted) {
+        await afterFirstCommit.wait();
+      }
+    };
+    fixture.repository.beforeUpdate = (candidate) async {
+      if (workflowContextValue(candidate, 'edit[1].answer') == 'rejected-second' &&
+          !beforeSecondCommit.reached.isCompleted) {
+        await beforeSecondCommit.wait();
+      }
+    };
+    first.finish({'answer': 'accepted-first'});
+    await afterFirstCommit.reached.future.timeout(_deadline);
+    second.finish({'answer': 'rejected-second'});
+    await fixture.runtime.taskExecutor!.drain();
+    await pumpEventQueue();
+
+    final pause = fixture.control(run.id, 'pause');
+    await fixture.waitForStatus(run.id, WorkflowRunStatus.paused);
+    afterFirstCommit.release();
+    final mirror = File(p.join(fixture.data.path, 'workflows', 'runs', run.id, 'context.json'));
+    await _until(() async => mirror.readAsStringSync().contains('accepted-first'));
+    await beforeSecondCommit.reached.future.timeout(_deadline);
+    beforeSecondCommit.release();
+    expect((await pause).statusCode, 200);
+    final held = (await fixture.read(run.id))!;
+    expect(workflowContextValue(held, 'edit[0].answer'), 'accepted-first');
+    expect(workflowContextValue(held, 'edit[1].answer'), isNull);
+    expect(mirror.readAsStringSync(), isNot(contains('rejected-second')));
+  });
+
   test('pause requests agent cancellation while a parallel Bash step is still running', () async {
     final fixture = await _ConnectedFixture.setUp();
     final ready = File(p.join(fixture.data.path, 'bash-ready'));
@@ -238,46 +321,8 @@ void main() {
       await fixture.waitForStatus(plain.id, WorkflowRunStatus.completed);
       expect(workflowContextValue((await fixture.read(plain.id))!, 'answer'), 'new-plain');
 
-      final run = await fixture.start(
-        'foreach',
-        mode: mode,
-        steps: [
-          const WorkflowStep(
-            id: 'prepare',
-            name: 'Prepare',
-            prompts: ['Prepare two items'],
-            outputs: {
-              'items': OutputConfig(
-                format: OutputFormat.json,
-                schema: {
-                  'type': 'array',
-                  'items': {'type': 'string'},
-                },
-              ),
-            },
-          ),
-          const WorkflowStep(
-            id: 'apply',
-            name: 'Apply',
-            taskType: WorkflowTaskType.foreach,
-            mapOver: 'items',
-            maxParallel: 1,
-            foreachSteps: ['edit'],
-            outputs: {'results': OutputConfig()},
-          ),
-          const WorkflowStep(
-            id: 'edit',
-            name: 'Edit',
-            prompts: ['Edit {{map.item}}'],
-            outputs: {'answer': OutputConfig()},
-          ),
-        ],
-      );
-      final prepare = await fixture.workerFor(run.id, 0);
-      await prepare.beginFinalizer();
-      prepare.finish({
-        'items': ['first', 'second'],
-      });
+      final run = await fixture.start('foreach', mode: mode, steps: _foreachSteps(1));
+      await fixture.prepareItems(run.id);
       final prepId = (await fixture.tasks(run.id)).singleWhere((task) => task.stepIndex == 0).id;
       final settled = await fixture.replacement(run.id, excluding: {prepId});
       await settled.beginFinalizer();
@@ -326,6 +371,33 @@ void main() {
 
 WorkflowStep _agent(String id, {String? output}) =>
     WorkflowStep(id: id, name: id, prompts: [id], outputs: output == null ? null : {output: const OutputConfig()});
+
+List<WorkflowStep> _foreachSteps(int maxParallel) => [
+  const WorkflowStep(
+    id: 'prepare',
+    name: 'Prepare',
+    prompts: ['Prepare two items'],
+    outputs: {
+      'items': OutputConfig(
+        format: OutputFormat.json,
+        schema: {
+          'type': 'array',
+          'items': {'type': 'string'},
+        },
+      ),
+    },
+  ),
+  WorkflowStep(
+    id: 'apply',
+    name: 'Apply',
+    taskType: WorkflowTaskType.foreach,
+    mapOver: 'items',
+    maxParallel: maxParallel,
+    foreachSteps: const ['edit'],
+    outputs: const {'results': OutputConfig()},
+  ),
+  const WorkflowStep(id: 'edit', name: 'Edit', prompts: ['Edit {{map.item}}'], outputs: {'answer': OutputConfig()}),
+];
 
 Future<void> _expectCancellation(Future<Response> pause, _ControlledHarness worker) async {
   expect(
@@ -466,6 +538,20 @@ final class _ConnectedFixture {
     return workerForTask((await tasks(runId)).singleWhere((task) => task.stepIndex == stepIndex).id);
   }
 
+  Future<void> prepareItems(String runId) async {
+    final prepare = await workerFor(runId, 0);
+    await prepare.beginFinalizer();
+    prepare.finish({
+      'items': ['first', 'second'],
+    });
+  }
+
+  Future<_ControlledHarness> foreachWorker(String runId, int index) async {
+    bool matches(Task task) => task.workflowStepExecution?.mapIterationIndex == index;
+    await waitForTasks(runId, (tasks) => tasks.any(matches));
+    return workerForTask((await tasks(runId)).singleWhere(matches).id);
+  }
+
   Future<_ControlledHarness> replacement(String runId, {required Set<String> excluding}) async {
     await waitForTasks(runId, (tasks) => tasks.any((task) => !excluding.contains(task.id)));
     return workerForTask((await tasks(runId)).singleWhere((task) => !excluding.contains(task.id)).id);
@@ -577,6 +663,8 @@ final class _Block {
 final class _RunRepository extends InMemoryWorkflowRunRepository {
   final beforeAdvance = <String, _Block>{};
   final beforeBinding = <String, _Block>{};
+  Future<void> Function(WorkflowRun)? beforeUpdate;
+  Future<void> Function(WorkflowRun, bool)? afterUpdate;
 
   @override
   Future<void> setWorktreeBinding(String runId, WorkflowWorktreeBinding binding) async {
@@ -589,12 +677,24 @@ final class _RunRepository extends InMemoryWorkflowRunRepository {
     if (run.status == WorkflowRunStatus.running && run.currentStepIndex > 0) {
       await beforeAdvance.remove(run.id)?.wait();
     }
-    return super.update(run, expectedStatus: expectedStatus, expectedUpdatedAt: expectedUpdatedAt);
+    await beforeUpdate?.call(run);
+    final updated = await super.update(run, expectedStatus: expectedStatus, expectedUpdatedAt: expectedUpdatedAt);
+    await afterUpdate?.call(run, updated);
+    return updated;
   }
 }
 
 final class _TaskRepository extends InMemoryTaskRepository {
   final beforeClaim = <String, _Block>{};
+  Future<void> Function(Task)? beforeInsert;
+  void Function(Task)? afterInsert;
+
+  @override
+  Future<void> insert(Task task) async {
+    await beforeInsert?.call(task);
+    await super.insert(task);
+    afterInsert?.call(task);
+  }
 
   @override
   Future<bool> updateIfStatus(Task task, {required TaskStatus expectedStatus}) async {

@@ -181,307 +181,317 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
       }
     }
 
-    while (engine.hasWork(hasSerializedWork: pendingSerializeRemainingIteration() != null)) {
-      if (serializeFailure != null) break;
-      final serializeIter = pendingSerializeRemainingIteration();
-      if (serializeIter != null) {
-        await enactSerializeRemaining(serializeIter);
-        continue;
-      }
-      if (mapCtx.budgetExhausted) {
-        controllerFailure ??= WorkflowForeachControllerFailure(
-          "foreach-controller-failure: foreach step '${controllerStep.id}' budget exhausted",
-        );
-        final cancelledByBudget = engine.cancelPending(const WorkflowIterationCancelled('Cancelled: budget exhausted'));
-        await _persistForeachProgress(
-          run,
-          controllerStep,
-          context,
-          mapCtx,
-          stepIndex: stepIndex,
-          promotedIds: promotedIds,
-        );
-        emitCancelledIterationEvents(cancelledByBudget);
-        break;
-      }
-      if (policyFailed || (stopsDispatchOnFailure && mapCtx.hasFailures)) {
-        final cancelledByPolicy = engine.cancelPending(
-          policyFailed
-              ? const WorkflowIterationCancelled('Cancelled: error policy fail')
-              : const WorkflowIterationCancelled('Cancelled: an earlier item failed in a serial foreach'),
-        );
-        await _persistForeachProgress(
-          run,
-          controllerStep,
-          context,
-          mapCtx,
-          stepIndex: stepIndex,
-          promotedIds: promotedIds,
-        );
-        emitCancelledIterationEvents(cancelledByPolicy);
-        break;
-      }
-      // An aborted item stops all further dispatch; in-flight siblings settle
-      // on their own paths before the run pauses.
-      if (mapCtx.aborted) break;
-      final isSerialMode = _SerializeRemainingState.read(context, stepId: controllerStep.id) != null;
-      final poolAvailable = _turnAdapter?.availableRunnerCount?.call();
-      while (engine.canDispatch(poolAvailable: poolAvailable, serialMode: isSerialMode)) {
-        // Skip if cancelled.
-        if (mapCtx.budgetExhausted) break;
-        if (mapCtx.aborted) break;
-        if (isCancelled?.call() ?? false) break;
-        final nextIndex = engine.takeNextReadyIndex();
-        if (nextIndex == null) break;
-
-        final iterIndex = nextIndex;
-        final mapContext = MapContext(
-          item: (collection[iterIndex] as Object?) ?? '',
-          index: iterIndex,
-          length: collection.length,
-        );
-        final controllerResolved = resolveStepConfig(
-          controllerStep,
-          definition.stepDefaults,
-          roleDefaults: _roleDefaults,
-        );
-        final projectBindingStep = childSteps.firstWhere(
-          (step) => _stepTouchesProjectBranch(definition, step),
-          orElse: () => controllerStep,
-        );
-        final projectResolved = identical(projectBindingStep, controllerStep)
-            ? controllerResolved
-            : resolveStepConfig(projectBindingStep, definition.stepDefaults, roleDefaults: _roleDefaults);
-        final effectiveProjectId = _resolveProjectIdWithMap(
-          definition,
-          projectBindingStep,
-          context,
-          mapContext,
-          resolved: projectResolved,
-        );
-        mapCtx.inFlightCount++;
-        final iterationFuture = (() async {
-          try {
-            await _dispatchForeachIteration(
-              run: run,
-              definition: definition,
-              controllerStep: controllerStep,
-              childSteps: childSteps,
-              stepIndex: stepIndex,
-              iterIndex: iterIndex,
-              mapContext: mapContext,
-              mapCtx: mapCtx,
-              context: context,
-              promotionAware: promotionAware,
-              integrationBranch: integrationBranch,
-              promotionStrategy: promotionStrategy,
-              promotedIds: promotedIds,
-              projectId: effectiveProjectId,
-              controllerMaxParallel: maxParallel,
-              firstTaskIds: firstTaskIds,
-              recordControllerFailure: (failure) {
-                controllerFailure ??= failure;
-                policyFailed = true;
-              },
-              activeWorkspaceRoot: activeWorkspaceRoot,
-              // A serialize-exhausted iteration removes itself from `inFlight`
-              // when it returns the sentinel. Re-queue it so the serialize
-              // enactment still sees it if a sibling snapshots `inFlight`
-              // after this removal — otherwise a distinct exhausted iteration
-              // could be dropped from the serial queue.
-              requeueSerializeExhausted: (idx) {
-                if (!engine.pending.contains(idx)) engine.pending.add(idx);
-              },
-              isCancelled: isCancelled,
-            );
-          } catch (e, st) {
-            WorkflowExecutor._log.severe(
-              "Workflow '${run.id}': foreach step '${controllerStep.id}' iteration $iterIndex failed unexpectedly: $e",
-              e,
-              st,
-            );
-            if (!mapCtx.completedIndices.contains(iterIndex)) {
-              controllerFailure = WorkflowForeachControllerFailure(
-                "foreach-controller-failure: foreach step '${controllerStep.id}' iteration $iterIndex "
-                'failed unexpectedly: $e',
-              );
-              await recordIterationFailureAndDecrement(
-                _eventBus,
-                mapCtx: mapCtx,
-                iterIndex: iterIndex,
-                failure: WorkflowIterationFailure('Unexpected iteration error: $e'),
-                taskId: firstTaskIds[iterIndex],
-                run: run,
-                step: controllerStep,
-                iterTokens: 0,
-                persistProgress: () => _persistForeachProgress(
-                  run,
-                  controllerStep,
-                  context,
-                  mapCtx,
-                  stepIndex: stepIndex,
-                  promotedIds: promotedIds,
-                ),
-              );
-            }
-            // Unexpected exceptions signal a controller-level invariant breach.
-            // Abort remaining iterations rather than silently re-dispatching.
-            mapCtx.budgetExhausted = true;
-          }
-        })().catchError((_) {});
-        engine.track(
-          iterIndex,
-          iterationFuture,
-          onSettled: (iterIndex) {
-            final itemId = mapCtx.itemId(iterIndex);
-            // Only a genuinely successful prerequisite makes its dependents ready.
-            // A failed or blocked item must keep its dependents undispatched so the
-            // controller can pause for a human when an open dependent exists. An
-            // aborted pass adds no ready ids: interrupted items settle in no index
-            // set, so without the guard they would read as succeeded.
-            final succeeded =
-                !mapCtx.aborted &&
-                !mapCtx.failedIndices.contains(iterIndex) &&
-                !mapCtx.blockedIndices.contains(iterIndex) &&
-                !mapCtx.cancelledIndices.contains(iterIndex);
-            if (itemId != null && succeeded) completedIds.add(itemId);
-          },
-        );
-      }
-      if (engine.isDispatchStalled) {
-        if (depGraph.hasDependencies &&
-            (controllerStep.onFailure != OnFailurePolicy.continueWorkflow || mapCtx.hasBlocked)) {
-          final hold = _foreachDependencyHold(
-            depGraph,
-            mapCtx,
-            engine.pending,
-            includeFailures: controllerStep.onFailure != OnFailurePolicy.continueWorkflow,
-          );
-          if (hold != null) {
-            await _persistForeachProgress(
-              run,
-              controllerStep,
-              context,
-              mapCtx,
-              stepIndex: stepIndex,
-              promotedIds: promotedIds,
-            );
-            final refreshedRun = await _repository.getById(run.id) ?? run;
-            await _transitionStepAwaitingApproval(
-              refreshedRun,
-              controllerStep,
-              context,
-              stepIndex: stepIndex,
-              reason: hold,
-            );
-            return null;
-          }
+    try {
+      while (engine.hasWork(hasSerializedWork: pendingSerializeRemainingIteration() != null)) {
+        if (serializeFailure != null) break;
+        final serializeIter = pendingSerializeRemainingIteration();
+        if (serializeIter != null) {
+          await enactSerializeRemaining(serializeIter);
+          continue;
         }
-        if (promotionAware && depGraph.hasDependencies && (mapCtx.failedIndices.isNotEmpty || mapCtx.hasBlocked)) {
-          WorkflowExecutor._log.warning(
-            "Workflow '${run.id}': foreach step '${controllerStep.id}' – "
-            '${engine.pending.length} items remain blocked on unresolved dependencies; leaving them pending for resume.',
+        if (mapCtx.budgetExhausted) {
+          controllerFailure ??= WorkflowForeachControllerFailure(
+            "foreach-controller-failure: foreach step '${controllerStep.id}' budget exhausted",
           );
-          if (controllerStep.onFailure == OnFailurePolicy.continueWorkflow) {
-            final cancelledByDep = engine.cancelPending(
-              const WorkflowIterationCancelled('Cancelled: dependency failed'),
-            );
-            await _persistForeachProgress(
-              run,
-              controllerStep,
-              context,
-              mapCtx,
-              stepIndex: stepIndex,
-              promotedIds: promotedIds,
-            );
-            emitCancelledIterationEvents(cancelledByDep);
-          }
+          final cancelledByBudget = engine.cancelPending(
+            const WorkflowIterationCancelled('Cancelled: budget exhausted'),
+          );
+          await _persistForeachProgress(
+            run,
+            controllerStep,
+            context,
+            mapCtx,
+            stepIndex: stepIndex,
+            promotedIds: promotedIds,
+          );
+          emitCancelledIterationEvents(cancelledByBudget);
           break;
         }
-
-        final cancellation = depGraph.hasDependencies
-            ? const WorkflowIterationCancelled('Cancelled: dependency deadlock')
-            : const WorkflowIterationCancelled('Cancelled: dispatch stall');
-        WorkflowExecutor._log.warning(
-          "Workflow '${run.id}': foreach step '${controllerStep.id}' – "
-          '${engine.pending.length} items stalled; cancelling.',
-        );
-        final cancelledByStall = engine.cancelPending(cancellation);
-        await _persistForeachProgress(
-          run,
-          controllerStep,
-          context,
-          mapCtx,
-          stepIndex: stepIndex,
-          promotedIds: promotedIds,
-        );
-        emitCancelledIterationEvents(cancelledByStall);
-        break;
-      }
-      if (!engine.hasInFlight) break;
-      await engine.waitForWake();
-
-      final refreshedRun = await _repository.getById(run.id) ?? run;
-      run = refreshedRun;
-      if (run.status == WorkflowRunStatus.awaitingApproval ||
-          run.status == WorkflowRunStatus.paused ||
-          run.status == WorkflowRunStatus.cancelled) {
-        return null;
-      }
-      // Foreach-scope tokens reach run.totalTokens only at foreach completion,
-      // so the mid-foreach check (and the 80% warning) adds them back as an
-      // evaluation-only basis from the persisted per-child/loop-checkpoint keys.
-      final foreachConsumedTokens = workflow_budget_monitor.foreachScopeConsumedTokens(
-        context.data,
-        foreachStepId: controllerStep.id,
-        childStepIds: childStepIds,
-      );
-      if (definition.maxTokens != null &&
-          context.data.entries.any(
-            (entry) => entry.key.endsWith('.tokenCount') && entry.key.contains('[') && entry.value == null,
-          )) {
-        mapCtx.budgetExhausted = true;
-        controllerFailure ??= WorkflowForeachControllerFailure(
-          "Workflow accounting unavailable in foreach step '${controllerStep.id}'",
-        );
-      }
-      run = await _checkWorkflowBudgetWarning(run, definition, additionalTokens: foreachConsumedTokens);
-      if (_workflowBudgetExceeded(run, definition, additionalTokens: foreachConsumedTokens)) {
-        mapCtx.budgetExhausted = true;
-        controllerFailure ??= WorkflowForeachControllerFailure(
-          "foreach-controller-failure: foreach step '${controllerStep.id}' budget exhausted",
-        );
-      }
-    }
-    final settledSerializeFailure = serializeFailure;
-    if (settledSerializeFailure != null) {
-      return MapStepResult(results: const [], totalTokens: 0, failure: settledSerializeFailure);
-    }
-    if (engine.hasInFlight) {
-      final activeSerializeState = _SerializeRemainingState.read(context, stepId: controllerStep.id);
-      if (activeSerializeState != null && activeSerializeState.phase == _SerializeRemainingPhase.enacting) {
-        final remainingTimeout = _remainingSerializeRemainingSettleTimeout(
-          activeSerializeState,
-          _serializeRemainingSettleTimeout,
-        );
-        if (remainingTimeout == Duration.zero) {
-          return _serializeRemainingSettleTimeoutResult(
+        if (policyFailed || (stopsDispatchOnFailure && mapCtx.hasFailures)) {
+          final cancelledByPolicy = engine.cancelPending(
+            policyFailed
+                ? const WorkflowIterationCancelled('Cancelled: error policy fail')
+                : const WorkflowIterationCancelled('Cancelled: an earlier item failed in a serial foreach'),
+          );
+          await _persistForeachProgress(
+            run,
             controllerStep,
-            engine.inFlight.length,
-            _serializeRemainingSettleTimeout,
+            context,
+            mapCtx,
+            stepIndex: stepIndex,
+            promotedIds: promotedIds,
+          );
+          emitCancelledIterationEvents(cancelledByPolicy);
+          break;
+        }
+        // An aborted item stops all further dispatch; in-flight siblings settle
+        // on their own paths before the run pauses.
+        if (mapCtx.aborted) break;
+        final isSerialMode = _SerializeRemainingState.read(context, stepId: controllerStep.id) != null;
+        final poolAvailable = _turnAdapter?.availableRunnerCount?.call();
+        while (engine.canDispatch(poolAvailable: poolAvailable, serialMode: isSerialMode)) {
+          // Skip if cancelled.
+          if (mapCtx.budgetExhausted) break;
+          if (mapCtx.aborted) break;
+          if (isCancelled?.call() ?? false) break;
+          final nextIndex = engine.takeNextReadyIndex();
+          if (nextIndex == null) break;
+
+          final iterIndex = nextIndex;
+          final mapContext = MapContext(
+            item: (collection[iterIndex] as Object?) ?? '',
+            index: iterIndex,
+            length: collection.length,
+          );
+          final controllerResolved = resolveStepConfig(
+            controllerStep,
+            definition.stepDefaults,
+            roleDefaults: _roleDefaults,
+          );
+          final projectBindingStep = childSteps.firstWhere(
+            (step) => _stepTouchesProjectBranch(definition, step),
+            orElse: () => controllerStep,
+          );
+          final projectResolved = identical(projectBindingStep, controllerStep)
+              ? controllerResolved
+              : resolveStepConfig(projectBindingStep, definition.stepDefaults, roleDefaults: _roleDefaults);
+          final effectiveProjectId = _resolveProjectIdWithMap(
+            definition,
+            projectBindingStep,
+            context,
+            mapContext,
+            resolved: projectResolved,
+          );
+          mapCtx.inFlightCount++;
+          final iterationFuture = (() async {
+            try {
+              await _dispatchForeachIteration(
+                run: run,
+                definition: definition,
+                controllerStep: controllerStep,
+                childSteps: childSteps,
+                stepIndex: stepIndex,
+                iterIndex: iterIndex,
+                mapContext: mapContext,
+                mapCtx: mapCtx,
+                context: context,
+                promotionAware: promotionAware,
+                integrationBranch: integrationBranch,
+                promotionStrategy: promotionStrategy,
+                promotedIds: promotedIds,
+                projectId: effectiveProjectId,
+                controllerMaxParallel: maxParallel,
+                firstTaskIds: firstTaskIds,
+                recordControllerFailure: (failure) {
+                  controllerFailure ??= failure;
+                  policyFailed = true;
+                },
+                activeWorkspaceRoot: activeWorkspaceRoot,
+                // A serialize-exhausted iteration removes itself from `inFlight`
+                // when it returns the sentinel. Re-queue it so the serialize
+                // enactment still sees it if a sibling snapshots `inFlight`
+                // after this removal — otherwise a distinct exhausted iteration
+                // could be dropped from the serial queue.
+                requeueSerializeExhausted: (idx) {
+                  if (!engine.pending.contains(idx)) engine.pending.add(idx);
+                },
+                isCancelled: isCancelled,
+              );
+            } catch (e, st) {
+              WorkflowExecutor._log.severe(
+                "Workflow '${run.id}': foreach step '${controllerStep.id}' iteration $iterIndex failed unexpectedly: $e",
+                e,
+                st,
+              );
+              if (!mapCtx.completedIndices.contains(iterIndex)) {
+                controllerFailure = WorkflowForeachControllerFailure(
+                  "foreach-controller-failure: foreach step '${controllerStep.id}' iteration $iterIndex "
+                  'failed unexpectedly: $e',
+                );
+                await recordIterationFailureAndDecrement(
+                  _eventBus,
+                  mapCtx: mapCtx,
+                  iterIndex: iterIndex,
+                  failure: WorkflowIterationFailure('Unexpected iteration error: $e'),
+                  taskId: firstTaskIds[iterIndex],
+                  run: run,
+                  step: controllerStep,
+                  iterTokens: 0,
+                  persistProgress: () => _persistForeachProgress(
+                    run,
+                    controllerStep,
+                    context,
+                    mapCtx,
+                    stepIndex: stepIndex,
+                    promotedIds: promotedIds,
+                  ),
+                );
+              }
+              // Unexpected exceptions signal a controller-level invariant breach.
+              // Abort remaining iterations rather than silently re-dispatching.
+              mapCtx.budgetExhausted = true;
+            }
+          })().catchError((_) {});
+          engine.track(
+            iterIndex,
+            iterationFuture,
+            onSettled: (iterIndex) {
+              final itemId = mapCtx.itemId(iterIndex);
+              // Only a genuinely successful prerequisite makes its dependents ready.
+              // A failed or blocked item must keep its dependents undispatched so the
+              // controller can pause for a human when an open dependent exists. An
+              // aborted pass adds no ready ids: interrupted items settle in no index
+              // set, so without the guard they would read as succeeded.
+              final succeeded =
+                  !mapCtx.aborted &&
+                  !mapCtx.failedIndices.contains(iterIndex) &&
+                  !mapCtx.blockedIndices.contains(iterIndex) &&
+                  !mapCtx.cancelledIndices.contains(iterIndex);
+              if (itemId != null && succeeded) completedIds.add(itemId);
+            },
           );
         }
-        try {
-          await Future.wait(engine.inFlight.values, eagerError: false).timeout(remainingTimeout);
-        } on TimeoutException {
-          return _serializeRemainingSettleTimeoutResult(
+        if (engine.isDispatchStalled) {
+          if (depGraph.hasDependencies &&
+              (controllerStep.onFailure != OnFailurePolicy.continueWorkflow || mapCtx.hasBlocked)) {
+            final hold = _foreachDependencyHold(
+              depGraph,
+              mapCtx,
+              engine.pending,
+              includeFailures: controllerStep.onFailure != OnFailurePolicy.continueWorkflow,
+            );
+            if (hold != null) {
+              await _persistForeachProgress(
+                run,
+                controllerStep,
+                context,
+                mapCtx,
+                stepIndex: stepIndex,
+                promotedIds: promotedIds,
+              );
+              final refreshedRun = await _repository.getById(run.id) ?? run;
+              await _transitionStepAwaitingApproval(
+                refreshedRun,
+                controllerStep,
+                context,
+                stepIndex: stepIndex,
+                reason: hold,
+              );
+              return null;
+            }
+          }
+          if (promotionAware && depGraph.hasDependencies && (mapCtx.failedIndices.isNotEmpty || mapCtx.hasBlocked)) {
+            WorkflowExecutor._log.warning(
+              "Workflow '${run.id}': foreach step '${controllerStep.id}' – "
+              '${engine.pending.length} items remain blocked on unresolved dependencies; leaving them pending for resume.',
+            );
+            if (controllerStep.onFailure == OnFailurePolicy.continueWorkflow) {
+              final cancelledByDep = engine.cancelPending(
+                const WorkflowIterationCancelled('Cancelled: dependency failed'),
+              );
+              await _persistForeachProgress(
+                run,
+                controllerStep,
+                context,
+                mapCtx,
+                stepIndex: stepIndex,
+                promotedIds: promotedIds,
+              );
+              emitCancelledIterationEvents(cancelledByDep);
+            }
+            break;
+          }
+
+          final cancellation = depGraph.hasDependencies
+              ? const WorkflowIterationCancelled('Cancelled: dependency deadlock')
+              : const WorkflowIterationCancelled('Cancelled: dispatch stall');
+          WorkflowExecutor._log.warning(
+            "Workflow '${run.id}': foreach step '${controllerStep.id}' – "
+            '${engine.pending.length} items stalled; cancelling.',
+          );
+          final cancelledByStall = engine.cancelPending(cancellation);
+          await _persistForeachProgress(
+            run,
             controllerStep,
-            engine.inFlight.length,
-            _serializeRemainingSettleTimeout,
+            context,
+            mapCtx,
+            stepIndex: stepIndex,
+            promotedIds: promotedIds,
+          );
+          emitCancelledIterationEvents(cancelledByStall);
+          break;
+        }
+        if (!engine.hasInFlight) break;
+        await engine.waitForWake();
+
+        final refreshedRun = await _repository.getById(run.id) ?? run;
+        run = refreshedRun;
+        if (run.status == WorkflowRunStatus.awaitingApproval ||
+            run.status == WorkflowRunStatus.paused ||
+            run.status == WorkflowRunStatus.cancelled) {
+          return null;
+        }
+        // Foreach-scope tokens reach run.totalTokens only at foreach completion,
+        // so the mid-foreach check (and the 80% warning) adds them back as an
+        // evaluation-only basis from the persisted per-child/loop-checkpoint keys.
+        final foreachConsumedTokens = workflow_budget_monitor.foreachScopeConsumedTokens(
+          context.data,
+          foreachStepId: controllerStep.id,
+          childStepIds: childStepIds,
+        );
+        if (definition.maxTokens != null &&
+            context.data.entries.any(
+              (entry) => entry.key.endsWith('.tokenCount') && entry.key.contains('[') && entry.value == null,
+            )) {
+          mapCtx.budgetExhausted = true;
+          controllerFailure ??= WorkflowForeachControllerFailure(
+            "Workflow accounting unavailable in foreach step '${controllerStep.id}'",
           );
         }
-      } else {
-        await Future.wait(engine.inFlight.values, eagerError: false);
+        run = await _checkWorkflowBudgetWarning(run, definition, additionalTokens: foreachConsumedTokens);
+        if (_workflowBudgetExceeded(run, definition, additionalTokens: foreachConsumedTokens)) {
+          mapCtx.budgetExhausted = true;
+          controllerFailure ??= WorkflowForeachControllerFailure(
+            "foreach-controller-failure: foreach step '${controllerStep.id}' budget exhausted",
+          );
+        }
+      }
+      final settledSerializeFailure = serializeFailure;
+      if (settledSerializeFailure != null) {
+        return MapStepResult(results: const [], totalTokens: 0, failure: settledSerializeFailure);
+      }
+      if (engine.hasInFlight) {
+        final activeSerializeState = _SerializeRemainingState.read(context, stepId: controllerStep.id);
+        if (activeSerializeState != null && activeSerializeState.phase == _SerializeRemainingPhase.enacting) {
+          final remainingTimeout = _remainingSerializeRemainingSettleTimeout(
+            activeSerializeState,
+            _serializeRemainingSettleTimeout,
+          );
+          if (remainingTimeout == Duration.zero) {
+            return _serializeRemainingSettleTimeoutResult(
+              controllerStep,
+              engine.inFlight.length,
+              _serializeRemainingSettleTimeout,
+            );
+          }
+          try {
+            await Future.wait(engine.inFlight.values, eagerError: false).timeout(remainingTimeout);
+          } on TimeoutException {
+            return _serializeRemainingSettleTimeoutResult(
+              controllerStep,
+              engine.inFlight.length,
+              _serializeRemainingSettleTimeout,
+            );
+          }
+        } else {
+          await Future.wait(engine.inFlight.values, eagerError: false);
+        }
+      }
+    } finally {
+      if (engine.hasInFlight && (await _repository.getById(run.id))?.executionStopPending == true) {
+        // Connected pause sweeps again after the executor exits. An item can
+        // still be inserting its task when a sibling observes the hold.
+        await Future.wait(engine.inFlight.values);
       }
     }
     if (mapCtx.aborted) {
@@ -754,7 +764,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
         }
       }
       final childStepIndex = definition.steps.indexOf(childStep);
-      final skippedRun = await _skipDueToEntryGate(run, childStep, childStepIndex, iterContext);
+      final skippedRun = await _skipDueToEntryGate(run, childStep, childStepIndex, iterContext, runContext: context);
       if (skippedRun != null) {
         run = skippedRun;
         continue;
@@ -1196,7 +1206,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
     MapStepContext mapCtx, {
     required int stepIndex,
     Set<String> promotedIds = const <String>{},
-  }) async {
+  }) => _checkpointLock.withLock(() async {
     context['_map.${step.id}.promotedIds'] = promotedIds.toList()..sort();
     final refreshedRun = await _repository.getById(run.id) ?? run;
     final cursor = WorkflowExecutionCursor.foreach(
@@ -1226,8 +1236,8 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
       },
       updatedAt: DateTime.now(),
     );
-    await _persistRunAndContext(updatedRun, context);
-  }
+    await _writeCheckpoint(updatedRun);
+  });
 }
 
 MapStepResult _serializeRemainingSettleTimeoutResult(WorkflowStep step, int inFlightCount, Duration settleTimeout) =>

@@ -36,7 +36,7 @@ loader *currently* tolerates is a live inventory, not history, and lives in *Dep
 
 ### Fixed
 
-- A connected `workflow pause` cancels the run's queued and running agent tasks and confirms they stopped before you can edit the inline checkout or shared worktree. An unconfirmed stop names the task and blocks resume. A successful resume creates fresh tasks for interrupted work and keeps earlier results and checkout edits. ([CLI reference](docs/guide/cli-reference.md#workflow-pause))
+- A connected `workflow pause` cancels the run's queued and running agent tasks and confirms they stopped before you can edit the inline checkout or shared worktree. An unconfirmed stop names the task, blocks resume, and preserves worktrees if you cancel the run. A successful resume creates fresh tasks for interrupted work and keeps earlier results and checkout edits. ([CLI reference](docs/guide/cli-reference.md#workflow-pause))
 
 - An explicit `dartclaw init --auth-codex env` switches a pinned Codex guard provider to `CODEX_API_KEY` even if setup already recognized its literal key as API-key authentication. Quick server setup with `--no-content-guard` preserves existing channel settings.
 - **Workflow definitions in a checkout are execution surfaces** – an automatic task accept, workflow promotion or publish holds a change under `workflows/` or `.dartclaw/workflows/` for a person's review, as it does `.claude/` or `.github/workflows/`, because DartClaw loads workflow YAML from those folders and runs its `bash` steps on the host. An improvement proposal targeting `workflows/<name>.yaml` now becomes a `held_path` patch draft instead of a pull request ([Tasks](docs/guide/tasks.md#review-workflow)).

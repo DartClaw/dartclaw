@@ -52,6 +52,40 @@ void main() {
   setUpAll(initEmbeddedTemplates);
   tearDownAll(resetTemplates);
 
+  test('connected resume refuses an unconfirmed stop loaded from PostgreSQL', () async {
+    await _withServe((serve) async {
+      final runs = DatabaseWorkflowRunRepository(serve.backend);
+      final now = DateTime.now();
+      const runId = 'held-run';
+      await runs.insert(
+        WorkflowRun(
+          id: runId,
+          definitionName: _definition.name,
+          status: WorkflowRunStatus.running,
+          definitionJson: _definition.toJson(),
+          startedAt: now,
+          updatedAt: now,
+        ),
+      );
+      final running = (await runs.getById(runId))!;
+      final held = running.copyWith(
+        status: WorkflowRunStatus.paused,
+        contextJson: {WorkflowRun.stopPendingKey: true},
+        updatedAt: DateTime.now(),
+      );
+      expect(await runs.update(held, expectedStatus: running.status, expectedUpdatedAt: running.updatedAt), isTrue);
+
+      final runtime = await serve.start();
+      await serve.post(runId, 'resume', status: 409);
+
+      final saved = (await runtime.workflowService.get(runId))!;
+      expect(saved.status, WorkflowRunStatus.paused);
+      expect(saved.executionStopPending, isTrue);
+      expect(saved.currentStepIndex, held.currentStepIndex);
+      expect(await runtime.taskService.listByWorkflowRunIds([runId]), isEmpty);
+    });
+  });
+
   test('two change requests and an approval from the run page are three rows, read back by run', () async {
     await _withServe((serve) async {
       await serve.hold('run-1');

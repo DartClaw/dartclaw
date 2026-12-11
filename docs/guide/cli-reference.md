@@ -697,8 +697,8 @@ dartclaw workflow resume <run-id> --standalone
 ```
 
 Resume creates fresh tasks for interrupted work, preserving completed steps, settled items and checkout edits.
-A connected resume requested while the stop is unconfirmed is refused immediately. Send a new resume request after
-pause succeeds. An unconfirmed stop keeps resume blocked, including after a server restart.
+While a connected pause is in progress, resume refuses immediately. Send a new resume request after pause succeeds.
+If pause returns an unconfirmed-stop failure, resume stays blocked, including after a server restart.
 
 For a connected execution-surface hold, use `dartclaw workflow status <run-id>` and review the reported Git changes.
 Pass that candidate ID to `resume --candidate`. If the candidate changes, inspect the new hold before approving.

@@ -616,7 +616,7 @@ Key runtime behavior:
 - For GitHub-backed projects, deterministic publish uses the project's configured `github-token` credential for both branch push and PR creation. It does not depend on `gh auth login` or ambient SSH state. Under `pr.strategy: github-pr`, a publish that hands off a pull request and ends without a pull request URL fails the run, in connected and standalone runs alike.
 - A step's own pull request: `gitStrategy.publish.pullRequest` names the step output publish opens the pull request from, in place of the last task's title and prompt. See [Pull request handoff](#pull-request-handoff).
 - When a run completes with blocked (recoverable) stories – e.g. an ordinary (unmarked) `needsInput` story with no open dependent – the PR body lists them under an **Unresolved items** heading, naming the blocked story ids, so a green-looking PR never silently omits a story. The settle digest reports the same blocked rows. (An *escalated* remediation exhaustion never reaches this completed-with-blocked state: it always pauses the run for review first, regardless of dependents.)
-- `cleanup.enabled` (default `true`) removes workflow-owned worktrees and deletes the workflow's local branches – the workflow-root branch (`dartclaw/workflow/<runToken>`), the integration branch (`.../integration`), and any per-task story branches – when the run reaches a terminal status (completed, cancelled, or failed). An inline run's project checkout, and the branch it had checked out unless that is the integration branch, are never touched. Set `false` to retain them for post-mortem inspection; operators are then responsible for manual cleanup. A publish failure preserves evidence regardless of this flag.
+- `cleanup.enabled` (default `true`) removes workflow-owned worktrees and deletes the workflow's local branches – the workflow-root branch (`dartclaw/workflow/<runToken>`), the integration branch (`.../integration`), and any per-task story branches – when the run reaches a terminal status (completed, cancelled, or failed). An inline run's project checkout, and the branch it had checked out unless that is the integration branch, are never touched. Set `false` to retain them for post-mortem inspection; operators are then responsible for manual cleanup. A publish failure or an unconfirmed connected stop preserves worktrees regardless of this flag.
 
 #### Pull Request Handoff
 
@@ -775,10 +775,11 @@ A task that ends `cancelled` (run teardown) is treated as interrupted, not faile
 
 Connected `workflow pause` holds the checkpoint and cancels this run's queued and running agent tasks. Pause success
 confirms those executions have stopped, so you can edit the inline checkout or shared worktree. A failed pause names
-the task whose stop DartClaw could not confirm and leaves the run paused. This includes host providers whose helpers
-can outlive the managed process and whose stop cannot be verified. Resume requests are refused until stop confirmation.
-Send a new request after pause succeeds. Resume preserves the checkout, completed steps and settled items, and starts
-only interrupted work with fresh task IDs. In standalone mode, wait for the owner process to exit before editing.
+the task whose stop DartClaw could not confirm and keeps resume blocked across server restarts. This includes host
+providers whose helpers can outlive the managed process and whose stop cannot be verified. If resume is refused while
+pause is still in progress, send a new request after pause succeeds. Resume preserves the checkout, completed steps
+and settled items, and starts only interrupted work with fresh task IDs. In standalone mode, wait for the owner
+process to exit before editing.
 
 ### Skill-Aware Steps
 

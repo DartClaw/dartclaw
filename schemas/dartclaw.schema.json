@@ -2199,7 +2199,7 @@
       "additionalProperties": false,
       "properties": {
         "file": {
-          "description": "Path written in addition to stdout. Null logs to stdout only. (restart required)",
+          "description": "Path written in addition to stderr. Null logs to stderr only. (restart required)",
           "type": [
             "null",
             "string"
@@ -2214,7 +2214,7 @@
           "type": "string"
         },
         "level": {
-          "description": "Lowest severity written out. FINE includes per-turn detail and is noisy in production. (restart required)",
+          "description": "Lowest severity written out. Unset, it is INFO, except that a standalone workflow run shows only WARNING and above in the terminal. FINE includes per-turn detail and is noisy in production. (restart required)",
           "enum": [
             "FINE",
             "INFO",

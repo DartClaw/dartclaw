@@ -1203,23 +1203,18 @@ steps:
       ) async {
         taskCount++;
         await Future<void>.delayed(Duration.zero);
-        if (taskCount == 1) {
-          // Fail the first child step of item1 — item1 should fail, item2 proceeds.
-          await h.completeTask(e.taskId, status: TaskStatus.failed);
-        } else {
-          await h.completeTask(e.taskId);
-        }
+        // item1's step-a fails, so item1 runs no step-b.
+        await h.completeTask(e.taskId, status: taskCount == 1 ? TaskStatus.failed : TaskStatus.accepted);
       });
 
       await h.executor.execute(run, definition, context, startFromStepIndex: 1);
       await sub.cancel();
 
-      // item1: step-a fails → no step-b for item1. item2 still runs (step-a + step-b).
-      expect(taskCount, 3);
-
-      // Foreach with a failed iteration pauses the workflow (consistent with map step behavior).
+      // The foreach is serial (no maxParallel), so item2 is never dispatched.
+      expect(taskCount, 1);
       final updatedRun = await h.repository.getById('run-1');
       expect(updatedRun?.status, equals(WorkflowRunStatus.failed));
+      expect(updatedRun?.errorMessage, contains("Foreach step 'fe': 1 iteration(s) failed"));
     });
 
     test('foreach fires MapIterationCompletedEvent per item', () async {

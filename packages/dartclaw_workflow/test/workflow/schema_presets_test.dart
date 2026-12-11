@@ -564,4 +564,36 @@ void main() {
       expect(schemaPresets['unknown-preset'], isNull);
     });
   });
+
+  group('story_specs schema', () {
+    Map<String, dynamic> item(Map<String, dynamic> optional) => {
+      'id': 'S01',
+      'title': 'Story',
+      'spec_path': 'docs/s01.md',
+      'dependencies': <String>[],
+      ...optional,
+    };
+    List<String> warnings(Map<String, dynamic> optional) => const SchemaValidator().validate({
+      'items': [item(optional)],
+    }, storySpecsPreset.schema);
+
+    test('an optional field the plan does not set may be null', () {
+      expect(
+        warnings({
+          'parallel': null,
+          'wave': null,
+          'phase': null,
+          'risk': null,
+          'status': null,
+          'spec_source': null,
+          'spec_confidence': null,
+        }),
+        isEmpty,
+      );
+    });
+
+    test('a set optional field is still type- and enum-checked', () {
+      expect(warnings({'wave': 3, 'risk': 'extreme', 'spec_confidence': 11}), hasLength(3));
+    });
+  });
 }

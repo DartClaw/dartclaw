@@ -8,13 +8,18 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         OnErrorPolicy,
         OnFailurePolicy,
+        OutputConfig,
         WorkflowContext,
         WorkflowDefinition,
+        WorkflowGitStrategy,
+        WorkflowGitWorktreeMode,
+        WorkflowGitWorktreeStrategy,
         WorkflowRun,
         WorkflowStep,
         WorkflowTaskType;
 import 'package:test/test.dart';
 
+import 'foreach_iteration_runner_test_support.dart';
 import 'workflow_executor_test_support.dart';
 
 void main() {
@@ -204,5 +209,86 @@ void main() {
     expect(failed.status, WorkflowRunStatus.failed);
     expect((failed.contextJson['data'] as Map)['process[0].status'], 'failed');
     expect(File(completedPath).readAsStringSync(), isNot(contains('c')));
+  });
+
+  group('a hard-failed item under onFailure: fail', () {
+    // S03 does not depend on S01, so only the stop-dispatch rule keeps it from
+    // starting after S01 fails; S02 waits on S01.
+    final stories = [
+      {'id': 'S01', 'dependencies': <String>[]},
+      {
+        'id': 'S02',
+        'dependencies': <String>['S01'],
+      },
+      {'id': 'S03', 'dependencies': <String>[]},
+    ];
+
+    WorkflowDefinition storyForeach({required int maxParallel, WorkflowGitStrategy? gitStrategy}) => WorkflowDefinition(
+      name: 'story-foreach',
+      description: 'Story foreach that fails on a hard-failed item',
+      gitStrategy: gitStrategy,
+      steps: [
+        WorkflowStep(
+          id: 'stories',
+          name: 'Stories',
+          taskType: WorkflowTaskType.foreach,
+          mapOver: 'stories',
+          foreachSteps: const ['implement'],
+          maxParallel: maxParallel,
+          onFailure: OnFailurePolicy.fail,
+          outputs: const {'story_results': OutputConfig()},
+        ),
+        const WorkflowStep(id: 'implement', name: 'Implement', prompts: ['Build {{map.item.id}}']),
+      ],
+    );
+
+    Future<({WorkflowRun? finalRun, List<String> dispatched})> runFailingS01(WorkflowDefinition definition) async {
+      final dispatched = <String>[];
+      final result = await h.executeQueuedTasks(
+        definition,
+        WorkflowContext()..['stories'] = stories,
+        completer: (taskId, _) async {
+          final itemId = (await h.taskService.get(taskId))!.configJson['displayScope'] as String;
+          dispatched.add(itemId);
+          await h.completeTaskWithOutcome(
+            taskId,
+            outcome: itemId == 'S01' ? 'failed' : 'succeeded',
+            reason: 'outcome for $itemId',
+          );
+        },
+      );
+      return (finalRun: result.finalRun, dispatched: dispatched);
+    }
+
+    for (final row in [
+      (name: 'serial max_parallel 1', definition: storyForeach(maxParallel: 1)),
+      (
+        name: 'inline worktree that clamps max_parallel 2',
+        definition: storyForeach(
+          maxParallel: 2,
+          gitStrategy: const WorkflowGitStrategy(
+            integrationBranch: false,
+            worktree: WorkflowGitWorktreeStrategy(mode: WorkflowGitWorktreeMode.inline),
+          ),
+        ),
+      ),
+    ]) {
+      test('in a ${row.name} foreach dispatches no further item and fails the run', () async {
+        final (:finalRun, :dispatched) = await runFailingS01(row.definition);
+
+        expect(dispatched, ['S01'], reason: 'S03 must not start in the checkout S01 left partial work in');
+        expect(finalRun?.status, WorkflowRunStatus.failed);
+        expect(finalRun?.errorMessage, contains("Foreach step 'stories': 1 iteration(s) failed"));
+        expect((finalRun?.contextJson['data'] as Map?)?['_approval.pending.stepId'], isNull);
+      });
+    }
+
+    test('in a per-map-item fan-out still runs independent items, then holds for the dependent', () async {
+      final (:finalRun, :dispatched) = await runFailingS01(storyForeach(maxParallel: 2));
+
+      expect(dispatched, unorderedEquals(['S01', 'S03']));
+      expect(finalRun?.status, WorkflowRunStatus.awaitingApproval);
+      expect(finalRun?.errorMessage, allOf(contains('S01'), contains('S02')));
+    });
   });
 }

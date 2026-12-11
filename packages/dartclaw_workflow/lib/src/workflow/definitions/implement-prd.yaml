@@ -138,12 +138,14 @@ steps:
     map_over: story_specs
     max_parallel: "{{MAX_PARALLEL}}"
     # A failed story stops the run before plan-review, so plan-level review
-    # and remediation never run on a partial plan. Stories that do not depend
-    # on it still run until nothing more can start; then a story waiting on
-    # it holds the run for approval, which resume does not clear (cancel and
-    # start a fresh run), and with no such story the run fails. A story whose
-    # task errors cancels the stories not yet started, under the child steps'
-    # default onError: fail.
+    # and remediation never run on a partial plan. With MAX_PARALLEL 1 the
+    # stories share one checkout, so no further story starts and the run
+    # fails. In a fan-out run, stories that do not depend on it still run
+    # until nothing more can start; then a story waiting on it holds the run
+    # for approval, which resume does not clear (cancel and start a fresh
+    # run), and with no such story the run fails. A story whose task errors
+    # cancels the stories not yet started, under the child steps' default
+    # onError: fail.
     onFailure: fail
     outputs:
       story_results:

@@ -259,7 +259,7 @@ These are the settings most operators need first. The exhaustive reference below
 | `sessions.reset_hour` | integer | -1–23 | Local hour at which main, channel and cron sessions are archived and restarted under the same key. -1 keeps them until idle timeout or maintenance. User-created sessions are never reset. (reload) |
 | `sessions.dm_scope` | string | one of "per-channel-contact", "per-contact", "shared" | How direct messages map onto sessions: one shared, one per contact, or one per contact per channel. (live) |
 | `sessions.group_scope` | string | one of "per-member", "shared" | How group messages map onto sessions: one shared per group, or one per member. (live) |
-| `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out. FINE includes per-turn detail and is noisy in production. (restart required) |
+| `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out. Unset, it is INFO, except that a standalone workflow run shows only WARNING and above in the terminal. FINE includes per-turn detail and is noisy in production. (restart required) |
 | `logging.format` | string | one of "human", "json" | human is readable in a terminal; json emits line-delimited records for a log shipper. (restart required) |
 | `workspace.git_sync.enabled` | boolean |  | Commit workspace changes to the local repository on the git-sync schedule. On by default; not available under container isolation, where agents can write the workspace repository. (live) |
 | `workspace.git_sync.push_enabled` | boolean |  | Also push those commits to the workspace origin remote, when one exists. On by default; ignored while git sync itself is off. (live) |
@@ -488,9 +488,9 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `knowledge.wiki_lint.enabled` | boolean |  | Run the wiki lint report on a schedule. It reports only and never rewrites a page. (restart required) |
 | `knowledge.wiki_lint.interval_minutes` | integer | 1–1440 | Minutes between lint runs. Clamped to 1–1440. (restart required) |
 | **logging** |  |  |  |
-| `logging.file` | null or string |  | Path written in addition to stdout. Null logs to stdout only. (restart required) |
+| `logging.file` | null or string |  | Path written in addition to stderr. Null logs to stderr only. (restart required) |
 | `logging.format` | string | one of "human", "json" | human is readable in a terminal; json emits line-delimited records for a log shipper. (restart required) |
-| `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out. FINE includes per-turn detail and is noisy in production. (restart required) |
+| `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out. Unset, it is INFO, except that a standalone workflow run shows only WARNING and above in the terminal. FINE includes per-turn detail and is noisy in production. (restart required) |
 | `logging.redact_patterns` | array or null |  | Regexes whose matches are masked before any line is written out. (reload) |
 | **mcp_servers** |  |  |  |
 | `mcp_servers.<name>.allow_tools` | array |  | Tools this server may actually run. Empty denies every outbound call. (restart required) |
@@ -784,7 +784,7 @@ with guard and audit hooks.
 
 **Note on `governance.budget.timezone`:** Two forms are accepted. Fixed UTC offsets — `UTC`, `GMT`, `UTC+N`, `UTC-N` (e.g., `UTC+1`, `UTC-5`) — and IANA timezone names like `Europe/Stockholm` or `America/New_York`. IANA names are DST-aware: the offset is resolved for each reset instant, so budget reset time follows daylight-saving transitions automatically. Only the fixed `UTC±N` forms do not adjust for DST — with those, a DST-observing region needs the offset updated seasonally or accepts the one-hour drift across transitions. An unrecognized value falls back to UTC with a warning.
 
-**Note on `governance` defaults:** Rate limits, budgets, and loop detection default to disabled/unlimited for backward compatibility. Turn liveness is on by default: `governance.turn_limits.stall_timeout` defaults to `300s`, `stall_action` defaults to `cancel`, and `turn_timeout` defaults to `1800s`. Setting either duration to `0` disables that limit. When both are enabled, `stall_timeout` must be shorter than `turn_timeout`.
+**Note on `governance` defaults:** Rate limits, budgets, and loop detection default to disabled/unlimited for backward compatibility. Turn liveness is on by default: `governance.turn_limits.stall_timeout` defaults to `300s`, `stall_action` defaults to `cancel`, and `turn_timeout` defaults to `1800s`. Setting either duration to `0` disables that limit. When both are enabled, `stall_timeout` must be shorter than `turn_timeout`. A tool call that has started and not yet completed – a long shell command, a subagent – counts as progress, so the stall clock waits for it and restarts when the last one completes; `turn_timeout` is the only limit on a tool call that never returns.
 
 **Workflow timeout precedence:** an agent step's `turn_timeout` wins first, then the first matching `stepDefaults.turn_timeout`, then `governance.turn_limits.turn_timeout`. The same `TurnRunner` wall-clock timer enforces every lane. Bash and approval steps retain their separate `timeout` fields.
 

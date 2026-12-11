@@ -287,4 +287,60 @@ void main() {
 
     expect(outcome.limitBreach, TurnLimitBreach.stall);
   });
+
+  test('a tool call in flight holds the stall clock, which restarts when the last one completes', () async {
+    final worker = FakeAgentHarness();
+    final runner = buildRunner(
+      worker,
+      stallTimeout: const Duration(milliseconds: 200),
+      stallAction: TurnProgressAction.cancel,
+      turnTimeout: Duration.zero,
+    );
+    final session = await sessions.getOrCreateMainSession();
+    final turnId = await runner.startTurn(session.id, [
+      {'role': 'user', 'content': 'run two long, silent tool calls'},
+    ]);
+    await worker.turnInvoked;
+    worker.emit(ToolUseEvent(toolName: 'Agent', toolId: 'call-subagent', input: const {}));
+    worker.emit(ToolUseEvent(toolName: 'Bash', toolId: 'call-build', input: const {}));
+
+    await time.elapse(const Duration(seconds: 1));
+    expect(runner.isActiveTurn(session.id, turnId), isTrue);
+
+    worker.emit(ToolResultEvent(toolId: 'call-build', output: 'built', isError: false));
+    await time.elapse(const Duration(milliseconds: 400));
+    expect(runner.isActiveTurn(session.id, turnId), isTrue);
+
+    worker.emit(ToolResultEvent(toolId: 'call-subagent', output: 'done', isError: false));
+    await time.elapse(const Duration(milliseconds: 199));
+    expect(runner.isActiveTurn(session.id, turnId), isTrue);
+    await time.elapse(const Duration(milliseconds: 1));
+    final outcome = await runner.waitForOutcome(session.id, turnId);
+
+    expect(outcome.limitBreach, TurnLimitBreach.stall);
+  });
+
+  test('the turn timeout still ends a turn whose tool call never completes', () async {
+    final worker = FakeAgentHarness();
+    final runner = buildRunner(
+      worker,
+      stallTimeout: const Duration(milliseconds: 200),
+      stallAction: TurnProgressAction.cancel,
+      turnTimeout: const Duration(seconds: 1),
+    );
+    final session = await sessions.getOrCreateMainSession();
+    final turnId = await runner.startTurn(session.id, [
+      {'role': 'user', 'content': 'hang inside a tool call'},
+    ]);
+    await worker.turnInvoked;
+    worker.emit(ToolUseEvent(toolName: 'Bash', toolId: 'call-hung', input: const {}));
+
+    // Five stall budgets pass with no output while the call runs; only the turn timeout ends it.
+    await time.elapse(const Duration(milliseconds: 999));
+    expect(runner.isActiveTurn(session.id, turnId), isTrue);
+    await time.elapse(const Duration(milliseconds: 1));
+    final outcome = await runner.waitForOutcome(session.id, turnId);
+
+    expect(outcome.limitBreach, TurnLimitBreach.turnTimeout);
+  });
 }

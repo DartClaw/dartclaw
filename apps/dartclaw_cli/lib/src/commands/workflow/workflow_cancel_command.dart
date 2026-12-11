@@ -27,9 +27,7 @@ class WorkflowCancelCommand extends StandaloneWorkflowLifecycleCommand {
     super.skillIntrospector,
     super.providerAuthPreflight,
   }) {
-    argParser
-      ..addOption('feedback', help: 'Optional rejection or cancellation feedback')
-      ..addFlag('json', negatable: false, help: 'Output as JSON');
+    argParser.addOption('feedback', help: 'Optional rejection or cancellation feedback');
   }
 
   @override
@@ -54,7 +52,7 @@ class WorkflowCancelCommand extends StandaloneWorkflowLifecycleCommand {
         action: (session) async {
           await session.runtime.workflowService.cancel(runId, feedback: feedback);
           final updated = await session.runtime.workflowService.get(runId);
-          if (argResults!['json'] as bool) {
+          if (jsonOutput) {
             writeLine(const JsonEncoder.withIndent('  ').convert(updated?.toJson() ?? {'id': runId}));
           } else {
             writeLine('Workflow ${updated?.id ?? runId} cancelled (${updated?.status.name ?? 'unknown'}).');
@@ -64,7 +62,7 @@ class WorkflowCancelCommand extends StandaloneWorkflowLifecycleCommand {
       );
     } else {
       await connection!.cancel(connectionContext, runId, feedback, (updated) {
-        if (argResults!['json'] as bool) {
+        if (jsonOutput) {
           writeLine(const JsonEncoder.withIndent('  ').convert(updated));
         } else {
           writeLine('Workflow ${updated['id']} cancelled (${updated['status']}).');

@@ -585,6 +585,7 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
     executableLookup: _executionContext.executableLookupExecutor,
     processOwner: _executionContext.bashProcessOwner,
     resolveWorkspaceRoot: resolveWorkspaceRoot,
+    stepsRunInContainer: _skillPreflightConfig.stepsRunInContainer,
   );
 
   Future<bool> _executeApprovalStep(

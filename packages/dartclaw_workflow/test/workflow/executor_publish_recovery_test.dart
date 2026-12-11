@@ -147,6 +147,51 @@ void main() {
       expect(finalRun?.status, equals(WorkflowRunStatus.failed));
       expect(finalRun?.errorMessage, contains('network unreachable'));
     });
+
+    test('a failed publish result stays in the failed run context', () async {
+      final publishExecutor = h.makeExecutor(
+        turnAdapter: standardTurnAdapter(
+          publishWorkflowBranch: ({required runId, required projectId, required branch, pullRequest}) async =>
+              WorkflowGitPublishResult(
+                status: WorkflowPublishStatus.failed,
+                branch: branch,
+                remote: 'origin',
+                prUrl: '',
+                error: 'GitHub PR creation failed (HTTP 422)',
+              ),
+        ),
+      );
+      final definition = WorkflowDefinition(
+        name: 'publish-fail-result',
+        description: 'Publish failure result in context',
+        gitStrategy: const WorkflowGitStrategy(publish: true),
+        steps: const [],
+        variables: {'PROJECT': const WorkflowVariable(required: false)},
+      );
+      final run = WorkflowRun(
+        id: 'publish-fail-result-run',
+        definitionName: definition.name,
+        status: WorkflowRunStatus.running,
+        startedAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+        variablesJson: const {'PROJECT': 'my-project', 'BRANCH': 'feature/test'},
+        definitionJson: definition.toJson(),
+      );
+      await h.repository.insert(run);
+
+      await publishExecutor.execute(
+        run,
+        definition,
+        WorkflowContext(variables: const {'PROJECT': 'my-project', 'BRANCH': 'feature/test'}),
+      );
+
+      final finalRun = await h.repository.getById(run.id);
+      expect(finalRun?.status, WorkflowRunStatus.failed);
+      final data = finalRun!.contextJson['data'] as Map<String, dynamic>;
+      expect(data['publish.status'], 'failed');
+      expect(data['publish.branch'], 'feature/test');
+      expect(data['publish.error'], 'GitHub PR creation failed (HTTP 422)');
+    });
   });
 
   group('publish boundary matrix', () {

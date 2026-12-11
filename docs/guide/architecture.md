@@ -268,7 +268,7 @@ Released workers are only eligible for reuse when healthy and compatible by prov
 immutable runtime composition; exact-session reuse is preferred. Capacity is lease-based, so cached process count never
 changes the hard limit. Container managers have an independent lifecycle and can be shared across workers.
 
-Since 0.14.4, `TurnRunner` treats text deltas and tool events as forward progress. That keeps session idle timers fresh during long-running tool execution and lets governance stall timers warn or cancel only when the provider event stream actually goes silent, instead of after a fixed wall-clock timeout.
+Since 0.14.4, `TurnRunner` treats text deltas and tool events as forward progress. That keeps session idle timers fresh during long-running tool execution and lets governance stall timers warn or cancel only when the provider event stream actually goes silent, instead of after a fixed wall-clock timeout. A tool call that has started and not yet completed holds the stall timer however long it runs silently; the timer restarts when the last one completes, and the wall-clock `turn_timeout` still bounds the turn.
 
 Since 0.16, the turn stack also tracks provider compaction lifecycle signals. Claude emits `PreCompact` and `compact_boundary`; Codex parses `contextCompaction` items. `ContextMonitor` uses those signals to suppress heuristic flushes when a deterministic provider hook exists, deduplicate pre-compaction flush turns, and emit task timeline compaction markers for running task sessions.
 

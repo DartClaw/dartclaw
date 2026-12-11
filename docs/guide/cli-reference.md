@@ -679,6 +679,9 @@ dartclaw workflow pause <run-id> --json
 dartclaw workflow pause <run-id> --standalone
 ```
 
+Pause stops the run without waiting for the step in flight. That step's result is not recorded, and `resume` re-runs it
+from its start.
+
 ### `workflow resume`
 
 ```bash

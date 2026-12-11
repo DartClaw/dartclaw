@@ -13,6 +13,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowGitWorktreeMode,
         WorkflowGitWorktreeStrategy,
         WorkflowRun,
+        WorkflowSkillPreflightConfig,
         WorkflowStep,
         WorkflowTaskType,
         WorkflowWorktreeBinding;
@@ -25,25 +26,25 @@ void main() {
   final h = WorkflowExecutorHarness();
   late String projectDir;
 
+  FakeProjectService projects() => FakeProjectService(
+    projects: [
+      Project(
+        id: 'my-project',
+        name: 'My Project',
+        remoteUrl: '',
+        localPath: projectDir,
+        defaultBranch: 'main',
+        status: ProjectStatus.ready,
+        createdAt: DateTime.parse('2026-01-01T00:00:00Z'),
+      ),
+    ],
+  );
+
   setUp(() async {
     await h.setUp();
     projectDir = p.join(h.tempDir.path, 'project');
     Directory(projectDir).createSync();
-    h.executor = h.makeExecutor(
-      projectService: FakeProjectService(
-        projects: [
-          Project(
-            id: 'my-project',
-            name: 'My Project',
-            remoteUrl: '',
-            localPath: projectDir,
-            defaultBranch: 'main',
-            status: ProjectStatus.ready,
-            createdAt: DateTime.parse('2026-01-01T00:00:00Z'),
-          ),
-        ],
-      ),
-    );
+    h.executor = h.makeExecutor(projectService: projects());
   });
   tearDown(h.tearDown);
 
@@ -178,5 +179,48 @@ void main() {
 
     expect(finished.status, WorkflowRunStatus.completed, reason: finished.errorMessage);
     expect(context['check.workdir'], p.join(h.tempDir.path, 'workspace'));
+  });
+
+  group('under container isolation', () {
+    // The host reports container placement through the preflight config's container skill set.
+    setUp(() {
+      h.executor = h.makeExecutor(
+        projectService: projects(),
+        skillPreflightConfig: const WorkflowSkillPreflightConfig(containerVisibleSkills: <String>{}),
+      );
+    });
+
+    test('a bash step in the project checkout is refused before it runs', () async {
+      final (finished, context) = await start(
+        definition([bash('check', 'touch ran.txt')], mode: WorkflowGitWorktreeMode.inline),
+      );
+
+      expect(finished.status, WorkflowRunStatus.failed);
+      expect(File(p.join(projectDir, 'ran.txt')).existsSync(), isFalse);
+      expect(context['check.exitCode'], -1);
+      expect(context['check.error'], contains('container isolation'));
+      expect(context['check.error'], contains(p.normalize(projectDir)));
+    });
+
+    test('a bash step in a worktree is refused before it runs', () async {
+      final worktree = p.join(h.tempDir.path, 'worktrees', 'shared');
+      final (finished, context) = await start(
+        definition([bash('check', 'touch ran.txt')], mode: WorkflowGitWorktreeMode.shared),
+        bindings: (runId) => [binding(runId, worktree)],
+      );
+
+      expect(finished.status, WorkflowRunStatus.failed);
+      expect(File(p.join(worktree, 'ran.txt')).existsSync(), isFalse);
+      expect(context['check.error'], contains('container isolation'));
+    });
+
+    test('a bash step outside any project still runs in the data dir workspace', () async {
+      final (finished, context) = await start(
+        WorkflowDefinition(name: 'no-project', description: 'No project', steps: [bash('check', 'pwd')]),
+      );
+
+      expect(finished.status, WorkflowRunStatus.completed, reason: finished.errorMessage);
+      expect(context['check.workdir'], p.join(h.tempDir.path, 'workspace'));
+    });
   });
 }

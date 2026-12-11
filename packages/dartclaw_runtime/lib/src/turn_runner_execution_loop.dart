@@ -46,11 +46,15 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
     TurnLivenessTracker? runtimeWait;
     final pendingApprovalIds = <String>{};
 
+    late final TurnToolHookCallbackHandler toolHooks;
+
     void recordActivity(TurnWaitReason reason) {
-      runtimeWait?.recordActivity(pendingApprovalIds.isEmpty ? reason : TurnWaitReason.toolApproval);
+      runtimeWait?.recordActivity(
+        pendingApprovalIds.isEmpty ? reason : TurnWaitReason.toolApproval,
+        toolCallInFlight: toolHooks.pendingToolCallCount > 0,
+      );
     }
 
-    late final TurnToolHookCallbackHandler toolHooks;
     TurnProgressSnapshot buildSnapshot() => TurnProgressSnapshot(
       elapsed: stopwatch.elapsed,
       toolCallCount: toolHooks.toolCallCount,

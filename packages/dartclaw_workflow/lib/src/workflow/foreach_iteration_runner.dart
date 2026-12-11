@@ -93,6 +93,16 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
     // (authored `worktree: inline` or `--inline`) serializes here, matching the
     // dispatcher's worktree-provisioning gate.
     final effectiveMaxParallel = resolvedWorktreeMode == 'inline' ? 1 : maxParallel;
+    // A serial foreach (one item at a time, or items sharing one checkout)
+    // would start the next item on top of the failed item's partial work, so a
+    // hard failure ends dispatch there. Isolated per-map-item fan-out keeps
+    // running independent items; the dependency hold covers their dependents.
+    // Promotion-aware scopes are isolated too, and their conflict recovery
+    // re-dispatches on resume, so their waiting items must stay pending.
+    final stopsDispatchOnFailure =
+        controllerStep.onFailure != OnFailurePolicy.continueWorkflow &&
+        !promotionAware &&
+        (effectiveMaxParallel == 1 || resolvedWorktreeMode == 'shared');
     final mapCtx = MapStepContext(collection: collection, maxParallel: effectiveMaxParallel);
     final completedIds = <String>{};
     final legacyStateFailure = restoreIterationProgress(
@@ -194,9 +204,11 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
         emitCancelledIterationEvents(cancelledByBudget);
         break;
       }
-      if (policyFailed) {
+      if (policyFailed || (stopsDispatchOnFailure && mapCtx.hasFailures)) {
         final cancelledByPolicy = engine.cancelPending(
-          const WorkflowIterationCancelled('Cancelled: error policy fail'),
+          policyFailed
+              ? const WorkflowIterationCancelled('Cancelled: error policy fail')
+              : const WorkflowIterationCancelled('Cancelled: an earlier item failed in a serial foreach'),
         );
         await _persistForeachProgress(
           run,

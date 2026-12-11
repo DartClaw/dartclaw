@@ -13,5 +13,8 @@ class CapturingStdout implements Stdout {
   void write(Object? object) => lines.add(object.toString());
 
   @override
+  bool get hasTerminal => false;
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => null;
 }

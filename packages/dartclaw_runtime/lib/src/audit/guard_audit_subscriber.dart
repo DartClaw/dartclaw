@@ -32,6 +32,7 @@ class GuardAuditSubscriber {
         sessionId: event.sessionId,
         channel: event.channel,
         peerId: event.peerId,
+        command: event.command,
       );
     });
     _permissionDeniedSubscription = bus.on<ToolPermissionDeniedEvent>().listen((event) {

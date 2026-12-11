@@ -1198,66 +1198,63 @@ void main() {
         );
       });
 
-      test('PreToolUse evaluates unmapped Claude tools under claude: prefix and logs warning', () async {
-        final guard = RecordingGuard();
-        final records = <LogRecord>[];
-        final oldLevel = Logger.root.level;
-        late CapturingFakeProcess fake;
-        Logger.root.level = Level.ALL;
-        final sub = Logger.root.onRecord.listen(records.add);
-        addTearDown(() async {
-          Logger.root.level = oldLevel;
-          await sub.cancel();
-        });
-
-        final h = ClaudeCodeHarness(
-          cwd: '/tmp',
-          processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
-            fake = makeCapturingClaudeProcess();
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
+      // `Skill` has no canonical category and guards match its `claude:Skill`
+      // fallback by name, so falling back is expected and logged below WARNING.
+      for (final (tool, level) in [('TodoWrite', Level.WARNING), ('Skill', Level.FINE)]) {
+        test(
+          'PreToolUse evaluates unmapped Claude $tool under claude: prefix and logs the fallback at $level',
+          () async {
+            final guard = RecordingGuard();
+            final records = <LogRecord>[];
+            final oldLevel = Logger.root.level;
+            late CapturingFakeProcess fake;
+            Logger.root.level = Level.ALL;
+            final sub = Logger.root.onRecord.listen(records.add);
+            addTearDown(() async {
+              Logger.root.level = oldLevel;
+              await sub.cancel();
             });
-            return fake;
-          },
-          commandProbe: defaultClaudeCommandProbe,
-          delayFactory: noOpClaudeDelay,
-          environment: const {'ANTHROPIC_API_KEY': 'sk-test-key'},
-          guardChain: GuardChain(guards: [guard]),
-        );
-        addTeardownAsync(() => h.dispose());
 
-        await h.start();
-        fake.emitStdout(
-          jsonEncode({
-            'type': 'control_request',
-            'request_id': 'req-hook-unmapped',
-            'request': {
-              'subtype': 'hook_callback',
-              'input': {
-                'hook_event_name': 'PreToolUse',
-                'tool_name': 'TodoWrite',
-                'tool_input': {'todos': []},
+            final h = ClaudeCodeHarness(
+              cwd: '/tmp',
+              processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
+                fake = makeCapturingClaudeProcess();
+                scheduleMicrotask(() {
+                  fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
+                });
+                return fake;
               },
-            },
-          }),
-        );
+              commandProbe: defaultClaudeCommandProbe,
+              delayFactory: noOpClaudeDelay,
+              environment: const {'ANTHROPIC_API_KEY': 'sk-test-key'},
+              guardChain: GuardChain(guards: [guard]),
+            );
+            addTeardownAsync(() => h.dispose());
 
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+            await h.start();
+            fake.emitStdout(
+              jsonEncode({
+                'type': 'control_request',
+                'request_id': 'req-hook-unmapped',
+                'request': {
+                  'subtype': 'hook_callback',
+                  'input': {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'tool_input': <String, dynamic>{}},
+                },
+              }),
+            );
 
-        expect(guard.lastContext, isNotNull);
-        expect(guard.lastContext!.toolName, 'claude:TodoWrite');
-        expect(guard.lastContext!.rawProviderToolName, 'TodoWrite');
-        expect(
-          records.any(
-            (record) =>
-                record.loggerName == 'ClaudeCodeHarness' &&
-                record.level == Level.WARNING &&
-                record.message.contains('Falling back to unmapped Claude tool name: TodoWrite -> claude:TodoWrite'),
-          ),
-          isTrue,
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+
+            expect(guard.lastContext, isNotNull);
+            expect(guard.lastContext!.toolName, 'claude:$tool');
+            expect(guard.lastContext!.rawProviderToolName, tool);
+            final fallbackRecords = records.where((record) => record.message.contains(tool)).toList();
+            expect(fallbackRecords, isNotEmpty);
+            expect(fallbackRecords.map((record) => record.level), everyElement(level));
+            expect(fake.capturedStdinJson, isNotEmpty);
+          },
         );
-        expect(fake.capturedStdinJson, isNotEmpty);
-      });
+      }
 
       test('PreToolUse holds Claude Grep and Glob to FileGuard from the hook cwd', () async {
         final ws = Directory.systemTemp.createTempSync('claude_search_guard_').resolveSymbolicLinksSync();

@@ -2,12 +2,12 @@ name: review-and-remediate-inline
 description: >-
   Inline review + remediate for an already-implemented milestone, version, or
   feature. Reviews all changes on the current branch (diffed against
-  BASE_BRANCH) with an AndThen gap review, runs a bounded
-  remediation loop, then closes with the deterministic CI-equivalent
-  verification gate. Unlike the built-in single-methodology code-review, nothing
-  is implemented here – it only reviews existing changes and fixes what the
-  review surfaces, in the live checkout (no integration branch, no worktree,
-  no merge-back).
+  BASE_BRANCH) with the review tail of implement-story – an AndThen review and
+  an architecture review side by side – runs a bounded remediation loop, then
+  closes with the deterministic CI-equivalent verification gate. Unlike the
+  built-in single-methodology code-review, nothing is implemented here – it
+  only reviews existing changes and fixes what the reviews surface, in the
+  live checkout (no integration branch, no worktree, no merge-back).
 variables:
   TARGET:
     required: true
@@ -54,44 +54,59 @@ stepDefaults:
     model: "@workflow"
 
 steps:
-  # TARGET is operator-supplied and directs the review, so it is interpolated
-  # inline. When BRANCH is empty the `({{BRANCH}})` clause renders as empty
-  # parens `()`; the review skill tolerates the empty value, so the rendering is
-  # left as-is (no template/engine conditional surface).
-  - id: gap-review
-    name: Gap Review
+  # The review tail of implement-story. TARGET is operator-supplied and
+  # directs the reviews, so it is interpolated inline. When BRANCH is empty
+  # the `({{BRANCH}})` clause renders as empty parens `()`; the review skills
+  # tolerate the empty value, so the rendering is left as-is (no
+  # template/engine conditional surface).
+  #
+  # andthen:review with no --mode resolves the full review's lenses;
+  # andthen:architecture covers modularity, coupling and dependency
+  # direction. Each review keeps its own keys, and its re-run in the
+  # remediation loop overwrites them.
+  - id: integrated-review
+    name: Integrated Review
     skill: andthen:review
+    parallel: true
     onFailure: retry
     maxRetries: 1
     allowedTools: [shell, file_read, file_write, web_fetch, mcp_call, 'claude:Agent']
-    # The gap lens discovers the milestone's requirements baseline from the
-    # repo specs; TARGET directs scope.
     prompt: >-
-      --mode gap --auto
+      --auto
       --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"
       Review the implementation of: {{TARGET}}. Scope the review to all changes
       on the current branch ({{BRANCH}}) versus {{BASE_BRANCH}} – skip files and
       packages untouched by these changes.
     outputs:
-      gap-review.review_report_path: review_report_path
-      gap-review.findings_count: findings_count
-      gap-review.gating_findings_count: gating_findings_count
+      integrated-review.review_report_path: review_report_path
+      integrated-review.findings_count: findings_count
+      integrated-review.gating_findings_count: gating_findings_count
+      integrated-review.verdict: verdict
 
-  - id: review-aggregate
-    name: Aggregate Review Findings
-    type: aggregate-reviews
-    aggregateReviews: [gap-review]
+  - id: architecture-review
+    name: Architecture Review
+    skill: andthen:architecture
+    parallel: true
+    onFailure: retry
+    maxRetries: 1
+    allowedTools: [shell, file_read, file_write, web_fetch, mcp_call, 'claude:Agent']
+    prompt: >-
+      --mode review --auto
+      --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"
+      The code the current branch ({{BRANCH}}) changed versus {{BASE_BRANCH}}
+      for: {{TARGET}}. Judge those changes against the base, not code the
+      branch left alone.
     outputs:
-      review_report_path: review_report_path
-      findings_count: findings_count
-      gating_findings_count: gating_findings_count
+      architecture-review.review_report_path: review_report_path
+      architecture-review.findings_count: findings_count
+      architecture-review.gating_findings_count: gating_findings_count
 
   - id: remediation-loop
     name: Remediation Loop
     type: loop
     maxIterations: 5
-    entryGate: "gating_findings_count > 0"
-    exitGate: "gating_findings_count == 0"
+    entryGate: "integrated-review.gating_findings_count > 0 || architecture-review.gating_findings_count > 0"
+    exitGate: "integrated-review.gating_findings_count == 0 && architecture-review.gating_findings_count == 0"
     # On exhaustion, fall through to the deterministic verify-all → verify-fix-loop
     # gate below instead of failing the run; that gate mechanically resolves
     # guardrail-class residue and is the genuine fail point if it cannot.
@@ -100,30 +115,58 @@ steps:
       - id: remediate
         name: Remediate Findings
         skill: andthen:implement-fix
-        entryGate: "gating_findings_count > 0"
-        prompt: "--auto {{context.review_report_path}}"
+        entryGate: "integrated-review.gating_findings_count > 0"
+        prompt: "--auto {{context.integrated-review.review_report_path}}"
         outputs:
           remediation_summary:
             schema: narrative_text
             description: Summary of what was changed during this remediation pass.
 
-      # No session continuity – andthen:review reads the current workspace state
-      # on each iteration.
+      - id: remediate-architecture
+        name: Remediate Architecture Findings
+        skill: andthen:implement-fix
+        entryGate: "architecture-review.gating_findings_count > 0"
+        prompt: "--auto {{context.architecture-review.review_report_path}}"
+        outputs:
+          architecture_remediation_summary:
+            schema: narrative_text
+            description: Summary of what was changed during this pass to resolve the architecture findings.
+
+      # No session continuity – each re-review reads the current workspace
+      # state. Loop bodies run sequentially; the two re-reviews follow both
+      # fixes.
       - id: re-review
         name: Re-review After Remediation
         skill: andthen:review
         allowedTools: [shell, file_read, file_write, web_fetch, mcp_call, 'claude:Agent']
-        inputs: [remediation_summary]
+        inputs: [remediation_summary, architecture_remediation_summary]
         prompt: >-
-          --mode gap,code,security --auto
+          --auto
           --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"
           Review the implementation of: {{TARGET}}. Scope the review to all
           changes on the current branch ({{BRANCH}}) versus {{BASE_BRANCH}} –
           skip files and packages untouched by these changes.
         outputs:
-          review_report_path: review_report_path
-          findings_count: findings_count
-          gating_findings_count: gating_findings_count
+          integrated-review.review_report_path: review_report_path
+          integrated-review.findings_count: findings_count
+          integrated-review.gating_findings_count: gating_findings_count
+          integrated-review.verdict: verdict
+
+      - id: re-architecture-review
+        name: Architecture Re-review After Remediation
+        skill: andthen:architecture
+        allowedTools: [shell, file_read, file_write, web_fetch, mcp_call, 'claude:Agent']
+        inputs: [remediation_summary, architecture_remediation_summary]
+        prompt: >-
+          --mode review --auto
+          --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"
+          The code the current branch ({{BRANCH}}) changed versus
+          {{BASE_BRANCH}} for: {{TARGET}}. Judge those changes against the
+          base, not code the branch left alone.
+        outputs:
+          architecture-review.review_report_path: review_report_path
+          architecture-review.findings_count: findings_count
+          architecture-review.gating_findings_count: gating_findings_count
 
   # --- Deterministic verification gate ----------------------------------------
   # After the review/remediation loop, run the CI-equivalent gates as a

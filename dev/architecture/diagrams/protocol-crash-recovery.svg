@@ -126,7 +126,7 @@
     <text class="name mono-name" x="420" y="173">busy</text>
     <text class="sub" x="420" y="191">one turn running</text>
     <g class="chip k-neu"><rect x="464" y="161" width="70" height="16" rx="8"/><text x="471" y="173">→ stopped</text></g>
-    <g class="d"><text class="p1" x="36" y="522"><tspan class="b">busy</tspan> · a turn is in flight; the 16 MiB per-turn output budget counts from entering busy</text><text class="p2" x="36" y="542">A turn timeout (budget + 60 s backstop) and cancel() stop the process: busy goes to stopped, not crashed.</text></g>
+    <g class="d"><text class="p1" x="36" y="522"><tspan class="b">busy</tspan> · a turn is in flight; an unterminated output line over 16 MiB is a stream fault</text><text class="p2" x="36" y="542">A turn timeout (budget + 60 s backstop) and cancel() stop the process: busy goes to stopped, not crashed.</text></g>
   </g></a>
   <a href="../control-protocol.md#7-crash-recovery-and-errors"><g class="n solid k-sec" id="crashed">
     <rect class="box" x="600" y="150" width="140" height="64" rx="9"/>

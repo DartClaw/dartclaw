@@ -311,7 +311,7 @@ Execution and control-path durations whose overlap can change whether work compl
 
 | Duration or key | Enforced at | Relation |
 |---|---|---|
-| `governance.turn_limits.stall_timeout` (5m; `0` disables) | `TurnRunner` via `TurnLivenessTracker` | Must be shorter than `turn_timeout` when both are enabled. A tighter agent-step `turn_timeout` makes stall unreachable for that turn; a known approval wait suspends only the stall clock |
+| `governance.turn_limits.stall_timeout` (5m; `0` disables) | `TurnRunner` via `TurnLivenessTracker` | Must be shorter than `turn_timeout` when both are enabled. A tighter agent-step `turn_timeout` makes stall unreachable for that turn; a known approval wait or a tool call in flight suspends only the stall clock |
 | `governance.turn_limits.turn_timeout` (30m; `0` disables) | `TurnRunner` | Covers every provider turn on every lane. An agent step's `turn_timeout` replaces it for that turn |
 | Harness turn deadline | Provider harness (`harness_wiring.dart`) | Effective turn timeout + 60s; zero stays unbounded. A crash backstop, not a second budget |
 | Turn observation thresholds (30s waiting, 120s stuck) | `TurnLivenessTracker` | Status only; never cancel work. Each is capped below the next one up, stuck below `stall_timeout` when that is enabled |

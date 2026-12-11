@@ -874,14 +874,14 @@ void main() {
 
   group('a failed story stops implement-prd before plan-level review', () {
     // S01 reports failed; S02 never depends on it.
-    Future<ExecutionTrace> runWithFailedFirstStory({required bool withDependentOfFailed}) =>
+    Future<ExecutionTrace> runWithFailedFirstStory({required bool withDependentOfFailed, required int maxParallel}) =>
         driver.executeBuiltInWorkflow(
           workflowFileName: 'implement-prd.yaml',
           variables: {
             'FEATURE': 'Failed story check',
             'PROJECT': 'demo-project',
             'BRANCH': 'main',
-            'MAX_PARALLEL': '1',
+            'MAX_PARALLEL': '$maxParallel',
           },
           responseForStep: (queued) async {
             return switch (queued.stepKey) {
@@ -920,8 +920,24 @@ void main() {
           },
         );
 
-    test('with no dependent of the failed story, the independent story runs and then the run fails', () async {
-      final trace = await runWithFailedFirstStory(withDependentOfFailed: false);
+    for (final withDependentOfFailed in [false, true]) {
+      test(
+        'a serial run starts no other story and fails (dependent of the failed story: $withDependentOfFailed)',
+        () async {
+          final trace = await runWithFailedFirstStory(withDependentOfFailed: withDependentOfFailed, maxParallel: 1);
+
+          expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+          expect(trace.finalRun?.errorMessage, contains("Foreach step 'story-pipeline': 1 iteration(s) failed"));
+          expect(trace.count('implement'), 1, reason: 'S02 must not start on the shared checkout S01 left');
+          expect(trace.count('plan-review'), 0);
+          expect(trace.count('remediate'), 0);
+          expect(trace.count('ship'), 0);
+        },
+      );
+    }
+
+    test('a fan-out run with no dependent of the failed story runs the independent story, then fails', () async {
+      final trace = await runWithFailedFirstStory(withDependentOfFailed: false, maxParallel: 2);
 
       expect(trace.finalRun?.status, WorkflowRunStatus.failed);
       expect(trace.finalRun?.errorMessage, contains("Foreach step 'story-pipeline': 1 iteration(s) failed"));
@@ -931,8 +947,8 @@ void main() {
       expect(trace.count('ship'), 0);
     });
 
-    test('a story waiting on the failed one holds the run for approval after the independent story', () async {
-      final trace = await runWithFailedFirstStory(withDependentOfFailed: true);
+    test('a fan-out run holds for approval on a story waiting on the failed one', () async {
+      final trace = await runWithFailedFirstStory(withDependentOfFailed: true, maxParallel: 2);
 
       expect(trace.finalRun?.status, WorkflowRunStatus.awaitingApproval);
       expect(trace.tasksForStep('review-story'), hasLength(1), reason: 'S02 runs, S03 never starts');

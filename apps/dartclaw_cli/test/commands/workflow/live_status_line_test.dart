@@ -234,6 +234,17 @@ void main() {
       expect(out.join(), '\r\x1b[2K\x1b[?25h');
     });
 
+    test('a permanent line after stop does not redraw a frozen spinner', () {
+      // Runtime log records keep arriving through writePermanent during
+      // shutdown, after the run's last status line stopped the spinner.
+      final live = build();
+      live.addStep('k', 'step');
+      live.stop();
+      out.clear();
+      live.writePermanent('WARNING: shutdown');
+      expect(out, ['WARNING: shutdown\n']);
+    });
+
     test('the cursor is hidden while animating and restored once on stop', () {
       final live = build();
       live.addStep('k', 'step');

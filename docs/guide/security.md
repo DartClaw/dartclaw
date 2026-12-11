@@ -563,6 +563,11 @@ Git does not run inside a container: a task worktree's gitlink names a host path
 runs every Git operation on it from the host. A container task in a worktree is told not to run `git`, that DartClaw
 commits its file changes after it finishes and does any push or pull request itself, and that it has no diff to read.
 
+Workflow `type: bash` steps always run on the host, so while workflow steps run in containers a bash step that would
+run in an agent's checkout or worktree fails before it starts, with an error naming the cause: in that workspace it
+would run code the contained agent wrote, such as a test suite, outside the container. A bash step in a workflow
+without a project still runs, in `<data_dir>/workspace`. The refusal lifts once bash steps can run in a container.
+
 ### Package Registries
 
 A workspace container has no direct network access. Dependencies come through the host's read-only `registry`
@@ -1075,7 +1080,7 @@ DartClaw does not advertise ACP `terminal/create` on any host; filesystem revers
 
 ## Audit Logging
 
-All guard evaluations are logged with timestamps, verdicts, and context. Post-tool-use events log success/failure for audit trail.
+Every guard warning and block is written to `audit-YYYY-MM-DD.ndjson` in the data directory with its timestamp, verdict, reason, and context, and logged. A refused `shell` call's entry also carries the command, with secrets masked by the same redaction as log output (built-in patterns plus `logging.redact_patterns`) and cut to 2048 characters, so you can see what was blocked without opening the provider transcript. The health dashboard's audit table, behind gateway auth, does not show the command. Post-tool-use events log success/failure to the process log.
 
 Retention controls are explicit and disabled or conservative by default:
 

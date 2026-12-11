@@ -34,6 +34,7 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart'
 import '../config_loader.dart';
 import '../cli_global_options.dart';
 import '../connected_command_support.dart';
+import 'live_status_line.dart';
 
 /// Installs the root-logger sink for a standalone run from the config's
 /// `logging:` section.
@@ -42,11 +43,18 @@ import '../connected_command_support.dart';
 /// progress lines, so without this every runtime diagnostic — provider stderr
 /// included — is discarded and the configured level is inert. Callers own
 /// [LogService.dispose].
-LogService installStandaloneLogging(DartclawConfig config) {
+///
+/// The terminal shows WARNING and above unless the config sets a level; the
+/// log file always receives [LoggingConfig.level]. An enabled [liveStatusLine]
+/// receives terminal records through [LiveStatusLine.writePermanent], so each
+/// prints whole above the spinner instead of onto its half-drawn line.
+LogService installStandaloneLogging(DartclawConfig config, {LiveStatusLine? liveStatusLine}) {
   final logService = LogService.fromConfig(
     format: config.logging.format,
     logFile: config.logging.file,
     level: config.logging.level,
+    terminalLevel: config.logging.configuredLevel ?? 'WARNING',
+    terminal: liveStatusLine != null && liveStatusLine.enabled ? liveStatusLine.writePermanent : null,
     redactor: LogRedactor(redactor: MessageRedactor(extraPatterns: config.logging.redactPatterns)),
   );
   logService.install();
@@ -59,7 +67,11 @@ class StandaloneLifecycleSession {
   final DartclawRuntime runtime;
   final WorkflowRun run;
 
-  const new({required this.runtime, required this.run});
+  /// The progress line runtime log records already print above; an execution
+  /// verb renders its progress through this same instance.
+  final LiveStatusLine liveStatusLine;
+
+  const new({required this.runtime, required this.run, required this.liveStatusLine});
 }
 
 /// Base for `workflow` subcommands that can drive a single run's lifecycle
@@ -122,8 +134,13 @@ abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedComma
             ? 'Always on; accepted for script compatibility.'
             : 'Drive the workflow run in-process without using the server API',
       )
-      ..addFlag('force', negatable: false, help: 'Bypass the standalone live-server safety check');
+      ..addFlag('force', negatable: false, help: 'Bypass the standalone live-server safety check')
+      ..addFlag('json', negatable: false, help: 'Output as JSON');
   }
+
+  /// True when `--json` was passed.
+  @protected
+  bool get jsonOutput => argResults!['json'] as bool;
 
   /// True when `--standalone` was passed.
   @protected
@@ -184,7 +201,11 @@ abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedComma
       exitFn(1);
     }
 
-    final logService = installStandaloneLogging(config);
+    // Lifecycle-only verbs print one result line and never draw a live line.
+    final liveStatusLine = provisionWorkers
+        ? LiveStatusLine.forStdout(jsonOutput: jsonOutput)
+        : LiveStatusLine(enabled: false);
+    final logService = installStandaloneLogging(config, liveStatusLine: liveStatusLine);
 
     final env = environment ?? Platform.environment;
     try {
@@ -249,7 +270,9 @@ abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedComma
       }
 
       try {
-        final code = await action(StandaloneLifecycleSession(runtime: runtime, run: run));
+        final code = await action(
+          StandaloneLifecycleSession(runtime: runtime, run: run, liveStatusLine: liveStatusLine),
+        );
         exitFn(code);
       } on StateError catch (error) {
         stderrLine(error.message);

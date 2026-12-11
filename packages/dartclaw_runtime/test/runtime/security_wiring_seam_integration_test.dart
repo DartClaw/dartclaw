@@ -116,6 +116,36 @@ void main() {
       expect(events.single.sessionId, 'logical-agent-session');
     });
 
+    test('a blocked shell call carries its command to the event; other tools carry none', () async {
+      final wiring = _buildRegisteredWiring(
+        dataDir: dataDir,
+        eventBus: eventBus,
+        configNotifier: ConfigNotifier(_baseConfig),
+      );
+      await wiring.wire(
+        agentDefs: const [
+          AgentDefinition(id: 'search', description: 'Search', prompt: 'Search', allowedTools: {'web_search'}),
+        ],
+      );
+      addTearDown(wiring.dispose);
+      final events = <GuardBlockEvent>[];
+      final subscription = eventBus.on<GuardBlockEvent>().listen(events.add);
+      addTearDown(subscription.cancel);
+
+      const command = "perl -e 'print 1'";
+      final shellVerdict = await wiring.guardChain!.evaluateBeforeToolCall('shell', const {'command': command});
+      // The agent's allowlist refuses the file write; the stray `command` key is not a shell command.
+      final fileVerdict = await wiring.guardChain!.evaluateBeforeToolCall('file_write', const {
+        'file_path': 'notes.md',
+        'command': command,
+      }, agentId: 'search');
+      await pumpEventQueue();
+
+      expect(shellVerdict, isA<GuardBlock>());
+      expect(fileVerdict, isA<GuardBlock>());
+      expect(events.map((event) => event.command), [command, null]);
+    });
+
     test('ConfigNotifier.reload with changed security config triggers SecurityWiring via watchKeys', () async {
       final configNotifier = ConfigNotifier(_baseConfig);
       final wiring = _buildRegisteredWiring(dataDir: dataDir, eventBus: eventBus, configNotifier: configNotifier);

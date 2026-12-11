@@ -167,6 +167,8 @@ class TurnToolHookCallbackHandler {
 
   List<ToolCallRecord> get completedToolCalls => _completedToolCalls;
 
+  /// Calls started and not yet completed, at most [maxRetainedToolEvents]; the
+  /// turn's stall clock is held while this is non-zero.
   int get pendingToolCallCount => _pendingToolCalls.length;
 
   int get toolCallCount => _toolCallCount;
@@ -184,7 +186,6 @@ class TurnToolHookCallbackHandler {
     } else {
       _toolEvents[maxRetainedToolEvents - 1] = event;
     }
-    _recordProgress?.call();
     _resetService?.touchActivity(_sessionId);
     if (!_pendingToolCalls.containsKey(event.toolId) && _pendingToolCalls.length >= maxRetainedToolEvents) {
       _pendingToolCalls.remove(_pendingToolCalls.keys.last);
@@ -197,6 +198,8 @@ class TurnToolHookCallbackHandler {
       truncated: arguments.truncated,
       startedAt: DateTime.now(),
     );
+    // After the call joins the pending set, so the liveness clock sees it in flight.
+    _recordProgress?.call();
     _toolCallCount += 1;
     _unresolvedToolCallCount += 1;
     _lastToolName = event.toolName;
@@ -211,13 +214,14 @@ class TurnToolHookCallbackHandler {
   }
 
   void handleToolResult(ToolResultEvent event) {
-    _recordProgress?.call();
     _resetService?.touchActivity(_sessionId);
     if (_unresolvedToolCallCount > 0) {
       _unresolvedToolCallCount -= 1;
       if (event.isError) _failedToolCallCount += 1;
     }
     final pending = _pendingToolCalls.remove(event.toolId);
+    // After the call leaves the pending set, so the last completion restarts the stall clock.
+    _recordProgress?.call();
     if (pending == null) {
       return;
     }

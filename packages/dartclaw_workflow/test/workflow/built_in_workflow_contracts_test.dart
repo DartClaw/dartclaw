@@ -43,6 +43,29 @@ import '_support/workflow_test_paths.dart';
 /// `architecture-review`.
 const _codeReviewOf = {'implement-story.yaml': 'integrated-review', 'implement-prd.yaml': 'plan-review'};
 
+/// Each inline maintainer copy, the built-in it keeps in step, and the built-in step its copy starts from (null: the
+/// first). `review-and-remediate-inline` reviews an implemented branch, so it keeps implement-story's review tail.
+const _inlineCopies = {
+  'implement-story-inline.yaml': (builtIn: 'implement-story.yaml', from: null),
+  'implement-prd-inline.yaml': (builtIn: 'implement-prd.yaml', from: null),
+  'review-and-remediate-inline.yaml': (builtIn: 'implement-story.yaml', from: 'integrated-review'),
+};
+
+/// What only the inline copies run: the deterministic verification gate, and `--no-full-tier` deferring the full
+/// suite to it.
+const _inlineOnlySteps = {'verify-all', 'verify-fix-loop', 'fix-verification', 'verify-recheck'};
+const _inlineOnlyFlags = {'--no-full-tier'};
+
+/// What the inline copies leave out with the git strategy: `ship` commits and hands publish its pull request, while an
+/// inline run leaves the commit to the operator; `MAX_PARALLEL` needs per-story worktrees.
+const _builtInOnlySteps = {'ship'};
+const _builtInOnlyVariables = {'MAX_PARALLEL'};
+
+Set<String> _promptFlags(WorkflowStep step) =>
+    RegExp(r'(?<!\S)--[a-z][a-z-]*').allMatches(allPromptText(step)).map((m) => m[0]!).toSet();
+
+String? _promptMode(WorkflowStep step) => RegExp(r'--mode\s+(\S+)').firstMatch(allPromptText(step))?.group(1);
+
 String _loadSource(String fileName) => File(p.join(workflowDefinitionsDir(), fileName)).readAsStringSync();
 
 /// Returns a review step's single review-report path output entry, or null.
@@ -388,6 +411,50 @@ void main() {
     });
   });
 
+  group('Inline maintainer copies keep their built-in pipelines', () {
+    // Prompt prose may differ (inline reviews scope by the FIS, having no base ref) and mutating inline steps omit
+    // tool grants; the pipeline itself – steps, skills, flags, gates, output keys – may not.
+    for (final MapEntry(key: file, value: (:builtIn, :from)) in _inlineCopies.entries) {
+      test('$file keeps $builtIn\'s steps${from == null ? '' : ' from $from on'}', () {
+        final inline = loadInlineWorkflow(file);
+        final source = loadBuiltInWorkflow(builtIn);
+        final sourceSteps = flattenedSteps(source).toList();
+        final kept = sourceSteps
+            .skip(from == null ? 0 : sourceSteps.indexWhere((s) => s.id == from))
+            .where((s) => !_builtInOnlySteps.contains(s.id))
+            .toList();
+        final copied = flattenedSteps(inline).where((s) => !_inlineOnlySteps.contains(s.id)).toList();
+
+        expect(copied.map((s) => s.id), kept.map((s) => s.id), reason: '$file step ids and order');
+        for (final (i, copy) in copied.indexed) {
+          final original = kept[i];
+          final at = '$file → ${copy.id}';
+          expect(copy.skill, original.skill, reason: '$at skill');
+          expect(copy.taskType, original.taskType, reason: '$at type');
+          expect(copy.parallel, original.parallel, reason: '$at parallel');
+          expect(copy.entryGate, original.entryGate, reason: '$at entryGate');
+          expect(copy.onFailure, original.onFailure, reason: '$at onFailure');
+          expect(copy.maxRetries, original.maxRetries, reason: '$at maxRetries');
+          expect(copy.outputKeys.toSet(), original.outputKeys.toSet(), reason: '$at output keys');
+          expect(_promptMode(copy), _promptMode(original), reason: '$at --mode');
+          expect(_promptFlags(copy).difference(_inlineOnlyFlags), _promptFlags(original), reason: '$at flags');
+        }
+        final sourceLoops = {for (final loop in source.loops) loop.id: loop};
+        for (final loop in inline.loops.where((l) => !_inlineOnlySteps.contains(l.id))) {
+          expect(loop.entryGate, sourceLoops[loop.id]!.entryGate, reason: '$file → ${loop.id} entryGate');
+          expect(loop.exitGate, sourceLoops[loop.id]!.exitGate, reason: '$file → ${loop.id} exitGate');
+        }
+        if (from == null) {
+          expect(
+            inline.variables.keys.toSet(),
+            containsAll(source.variables.keys.toSet().difference(_builtInOnlyVariables)),
+            reason: '$file variables',
+          );
+        }
+      });
+    }
+  });
+
   group('propose-improvements is propose-only by construction', () {
     test('publish is off and the one agent step reads only through file_read and improvement_signals', () {
       final def = loadBuiltInWorkflow('propose-improvements.yaml');
@@ -508,6 +575,7 @@ void main() {
           'implement-story-inline.yaml',
           'implement-prd-inline.yaml',
           'review-and-remediate-inline.yaml',
+          'multi-agent-review-inline.yaml',
         ])
           file: loadInlineWorkflow(file),
       };
@@ -587,10 +655,20 @@ void main() {
           'remediate-architecture': 'architecture-review.review_report_path',
         },
         'code-review.yaml': {'remediate': 'review_report_path'},
-        'implement-story-inline.yaml': {'remediate': 'review_report_path'},
-        'implement-prd-inline.yaml': {'remediate-story': 'review_report_path', 'remediate': 'review_report_path'},
+        'implement-story-inline.yaml': {
+          'remediate': 'integrated-review.review_report_path',
+          'remediate-architecture': 'architecture-review.review_report_path',
+        },
+        'implement-prd-inline.yaml': {
+          'remediate-story': 'review_report_path',
+          'remediate': 'plan-review.review_report_path',
+          'remediate-architecture': 'architecture-review.review_report_path',
+        },
         'multi-agent-review-inline.yaml': {'remediate': 'review_report_path'},
-        'review-and-remediate-inline.yaml': {'remediate': 'review_report_path'},
+        'review-and-remediate-inline.yaml': {
+          'remediate': 'integrated-review.review_report_path',
+          'remediate-architecture': 'architecture-review.review_report_path',
+        },
       };
 
       for (final entry in expectedSteps.entries) {
@@ -680,6 +758,7 @@ void main() {
           'implement-story-inline.yaml',
           'implement-prd-inline.yaml',
           'review-and-remediate-inline.yaml',
+          'multi-agent-review-inline.yaml',
         ])
           file: loadInlineWorkflow(file),
       };
@@ -720,44 +799,27 @@ void main() {
       expect(checked, greaterThan(0), reason: 'workflows must include aggregated review source steps');
     });
 
-    test('inline review workflows aggregate first-pass findings and re-review overwrites simple names', () {
-      final expectedSources = {
-        'implement-story-inline.yaml': ['integrated-review'],
-        'implement-prd-inline.yaml': ['plan-review'],
-      };
+    test('multi-agent review aggregates both first passes and re-review overwrites simple names', () {
+      const file = 'multi-agent-review-inline.yaml';
+      final def = loadInlineWorkflow(file);
+      final steps = {for (final s in flattenedSteps(def)) s.id: s};
+      final aggregate = steps['review-aggregate']!;
+      final loop = def.loops.firstWhere((l) => l.id == 'remediation-loop');
+      final remediate = steps['remediate']!;
+      final reReview = steps['re-review']!;
 
-      for (final entry in expectedSources.entries) {
-        final file = entry.key;
-        final def = loadInlineWorkflow(file);
-        final aggregate = flattenedSteps(def).firstWhere((s) => s.id == 'review-aggregate');
-        final loop = def.loops.firstWhere((l) => l.id == 'remediation-loop');
-        final remediate = flattenedSteps(def).firstWhere((s) => s.id == 'remediate');
-        final reReview = flattenedSteps(def).firstWhere((s) => s.id == 're-review');
-
-        expect(aggregate.taskType, WorkflowTaskType.aggregateReviews, reason: '$file → review-aggregate type');
-        expect(aggregate.aggregateReviews, entry.value, reason: '$file → aggregate source order');
-        expect(aggregate.outputKeys.toSet(), {'review_report_path', 'findings_count', 'gating_findings_count'});
-        expect(loop.entryGate, 'gating_findings_count > 0', reason: '$file → loop entry gate');
-        expect(loop.exitGate, 'gating_findings_count == 0', reason: '$file → loop exit gate');
-        expect(remediate.entryGate, 'gating_findings_count > 0', reason: '$file → remediate entry gate');
-        // review_report_path is interpolated inline in the prompt, so declaring it
-        // as an input would be a redundant no-op (no-op-inputs rule).
-        expect(remediate.inputs, isNot(contains('review_report_path')), reason: '$file → remediate no-op report input');
-        expect(remediate.inputs, isNot(contains('architecture_review_findings')), reason: file);
-        // Inline maintainer variants may append a verification-scope sentence
-        // deferring heavy suites to their deterministic verify-all gate.
-        expect(allPromptText(remediate).trim(), startsWith('--auto {{context.review_report_path}}'), reason: file);
-        expect(remediate.outputs?.containsKey('architecture_review_findings'), isNot(isTrue), reason: file);
-        expect(remediate.outputs?.containsKey('diff_summary'), isNot(isTrue), reason: file);
-        expect(reReview.outputKeys, containsAll(['review_report_path', 'findings_count', 'gating_findings_count']));
-        expect(reReview.outputKeys, isNot(contains('re-review.findings_count')), reason: file);
-        expect(reReview.outputKeys, isNot(contains('re-review.gating_findings_count')), reason: file);
-      }
-
-      final reviewOnly = loadInlineWorkflow('review-and-remediate-inline.yaml');
-      final reviewAggregate = flattenedSteps(reviewOnly).firstWhere((step) => step.id == 'review-aggregate');
-      expect(reviewAggregate.aggregateReviews, ['gap-review']);
-      expect(reviewAggregate.outputKeys.toSet(), {'review_report_path', 'findings_count', 'gating_findings_count'});
+      expect(aggregate.taskType, WorkflowTaskType.aggregateReviews);
+      expect(aggregate.aggregateReviews, ['codex-review', 'claude-review']);
+      expect(aggregate.outputKeys.toSet(), {'review_report_path', 'findings_count', 'gating_findings_count'});
+      expect(loop.entryGate, 'gating_findings_count > 0');
+      expect(loop.exitGate, 'gating_findings_count == 0');
+      expect(remediate.entryGate, 'gating_findings_count > 0');
+      // review_report_path is interpolated inline in the prompt, so declaring it
+      // as an input would be a redundant no-op (no-op-inputs rule).
+      expect(remediate.inputs, isNot(contains('review_report_path')));
+      expect(allPromptText(remediate).trim(), '--auto {{context.review_report_path}}');
+      expect(reReview.outputKeys, containsAll(['review_report_path', 'findings_count', 'gating_findings_count']));
+      expect(reReview.outputKeys, isNot(contains('re-review.gating_findings_count')));
     });
 
     test('remediation loop gates use gating findings, not total findings', () {

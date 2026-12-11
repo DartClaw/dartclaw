@@ -35,7 +35,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
 
       expect(records, hasLength(1));
-      expect(records.first.level, Level.SEVERE);
+      expect(records.first.level, Level.WARNING);
       expect(records.first.message, contains('verdict=block'));
       expect(records.first.message, contains('TestGuard'));
 
@@ -81,6 +81,39 @@ void main() {
       expect(entry['tool'], 'shell');
       expect(entry['agentId'], 'search');
       expect(entry['sessionId'], 'sess-2');
+
+      await subscriber.cancel();
+      await eventBus.dispose();
+    });
+
+    test('subscriber records the evaluated shell command', () async {
+      final tmpDir = Directory.systemTemp.createTempSync('guard_audit_subscriber_command_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+
+      final eventBus = EventBus();
+      final logger = GuardAuditLogger(dataDir: tmpDir.path);
+      final subscriber = GuardAuditSubscriber(logger)..subscribe(eventBus);
+
+      final timestamp = DateTime.utc(2026, 12, 10);
+      eventBus.fire(
+        GuardBlockEvent(
+          guardName: 'command',
+          guardCategory: 'command',
+          verdict: 'block',
+          verdictMessage: 'Command blocked: interpreter escape',
+          hookPoint: 'beforeToolCall',
+          toolName: 'shell',
+          command: "perl -e 'print 1'",
+          timestamp: timestamp,
+        ),
+      );
+
+      await Future<void>.delayed(Duration.zero);
+      await logger.flush();
+
+      final auditFile = File('${tmpDir.path}/audit-2026-12-10.ndjson');
+      final entry = jsonDecode(auditFile.readAsLinesSync().single) as Map<String, dynamic>;
+      expect(entry['command'], "perl -e 'print 1'");
 
       await subscriber.cancel();
       await eventBus.dispose();

@@ -54,7 +54,7 @@ final class _WiringContext {
     required this.messageRedactor,
     required this.subscriptions,
     required this.codexRefresh,
-  }) : auditLogger = GuardAuditLogger(dataDir: dataDir);
+  }) : auditLogger = GuardAuditLogger(dataDir: dataDir, redactor: messageRedactor);
 
   void bindServer(DartclawServer server) => _serverRef = server;
   void bindTurns(TurnManager turns) => _serverTurns = turns;

@@ -488,6 +488,8 @@ When you need dependency-aware scheduling, the iterated value must be an object 
 
 The runtime validates dependency-aware collections before creating any tasks. Duplicate ids, missing `id`, missing `dependencies`, non-list `dependencies`, and unknown dependency ids all fail fast. Scalar arrays and opaque object arrays with no `dependencies` field remain dependency-free and do not need the graph-shaped payload.
 
+When an item fails under the controller's `onFailure` (any policy but `continue`; `fail` is the default), what happens next depends on whether items share a checkout. A serial `foreach` – an `inline` or `shared` worktree, or `max_parallel` 1 (the default) without `per-map-item` promotion – starts no further item: items already in flight settle, the rest are cancelled, and the step fails. A `per-map-item` scope keeps starting items that do not depend on the failed one; when only its dependents remain, a waiting dependent holds the run for approval, and with none the step fails.
+
 Key fields:
 
 - `mapOver` (`map_over`): context key with the source array
@@ -611,10 +613,10 @@ Key runtime behavior:
 - Workflow publish requires one push URL for the displayed remote. To inspect the configured destination before
   approving, run `git remote get-url --push --all <remote>` in the source checkout. GitHub token credentials use HTTPS.
 - If Git review reports a split index, run `git update-index --no-split-index` in the named worktree and retry.
-- For GitHub-backed projects, deterministic publish uses the project's configured `github-token` credential for both branch push and PR creation. It does not depend on `gh auth login` or ambient SSH state.
+- For GitHub-backed projects, deterministic publish uses the project's configured `github-token` credential for both branch push and PR creation. It does not depend on `gh auth login` or ambient SSH state. Under `pr.strategy: github-pr`, a publish that hands off a pull request and ends without a pull request URL fails the run, in connected and standalone runs alike.
 - A step's own pull request: `gitStrategy.publish.pullRequest` names the step output publish opens the pull request from, in place of the last task's title and prompt. See [Pull request handoff](#pull-request-handoff).
 - When a run completes with blocked (recoverable) stories – e.g. an ordinary (unmarked) `needsInput` story with no open dependent – the PR body lists them under an **Unresolved items** heading, naming the blocked story ids, so a green-looking PR never silently omits a story. The settle digest reports the same blocked rows. (An *escalated* remediation exhaustion never reaches this completed-with-blocked state: it always pauses the run for review first, regardless of dependents.)
-- `cleanup.enabled` (default `true`) removes workflow-owned worktrees and deletes the workflow's local branches – the workflow-root branch (`dartclaw/workflow/<runToken>`), the integration branch (`.../integration`), and any per-task story branches – when the run reaches a terminal status (completed, cancelled, or failed). Set `false` to retain them for post-mortem inspection; operators are then responsible for manual cleanup. A publish failure preserves evidence regardless of this flag.
+- `cleanup.enabled` (default `true`) removes workflow-owned worktrees and deletes the workflow's local branches – the workflow-root branch (`dartclaw/workflow/<runToken>`), the integration branch (`.../integration`), and any per-task story branches – when the run reaches a terminal status (completed, cancelled, or failed). An inline run's project checkout, and the branch it had checked out unless that is the integration branch, are never touched. Set `false` to retain them for post-mortem inspection; operators are then responsible for manual cleanup. A publish failure preserves evidence regardless of this flag.
 
 #### Pull Request Handoff
 
@@ -929,9 +931,10 @@ execution changes commit together through a locked, atomic checkpoint replacemen
 open and are never replaced with empty state.
 
 Run, status, pause, resume, retry and cancel use that same file store. A running standalone owner observes persisted
-pause/cancel status from a separate CLI process. Controls are cooperative: observation runs every 250 ms, and work
-already dispatched may settle before the owner stops. Connected commands continue to use the server's PostgreSQL state;
-they do not list standalone runs. Existing SQLite or PostgreSQL histories are left untouched and are not imported.
+pause/cancel status from a separate CLI process every 250 ms and stops as soon as it sees it. A pause does not wait for
+the step in flight: the owner process exits, ending that step's agent turn, and its result is not recorded. `resume`
+re-runs the step from its start; steps that already settled, and finished `foreach` items and child steps, are kept.
+Connected commands continue to use the server's PostgreSQL state; they do not list standalone runs. Existing SQLite or PostgreSQL histories are left untouched and are not imported.
 Workflow definitions and run artifacts keep their existing `<data_dir>/workflows/` locations. Back up the whole
 data directory with the standalone processes stopped.
 
@@ -1086,7 +1089,7 @@ Role usage:
 
 ### `implement-prd` – Story Fan-Out
 
-Multi-story pipeline organized around PRD-as-input, a merged plan step (`andthen:plan`) that produces the story plan and per-story specs in one pass when needed, and the per-story exec layer. A per-story `foreach` pipeline then runs `implement -> review-story -> story-remediation` under `worktree: auto`, which means serial runs stay inline while real fan-out still gets per-item git isolation/promotion. Built-in step sequence: `discover-plan-state -> plan -> plan-approval -> story-pipeline -> plan-review + architecture-review (parallel) -> remediation-loop -> ship`. A story that fails stops the run before `plan-review`: stories that do not depend on it still run, then a story waiting on it holds the run for approval, and with none the run fails. `plan-review` and `re-review` pass no `--mode`, so the review resolves its full lens set; the per-story reviews keep `--mode gap,code,security`, because the outcome lens judges the whole PRD. `ship` runs `andthen:ship --auto --no-push --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"`: it deletes the shipped plan bundle, commits, and hands off the pull request publish opens, as in `implement-story`.
+Multi-story pipeline organized around PRD-as-input, a merged plan step (`andthen:plan`) that produces the story plan and per-story specs in one pass when needed, and the per-story exec layer. A per-story `foreach` pipeline then runs `implement -> review-story -> story-remediation` under `worktree: auto`, which means serial runs stay inline while real fan-out still gets per-item git isolation/promotion. Built-in step sequence: `discover-plan-state -> plan -> plan-approval -> story-pipeline -> plan-review + architecture-review (parallel) -> remediation-loop -> ship`. A story that fails stops the run before `plan-review`. With `MAX_PARALLEL: 1` the stories share one checkout, so no further story starts and the run fails once the story in flight settles. In a fan-out run (`MAX_PARALLEL` above 1, the default 2, a worktree per story) stories that do not depend on it still run, then a story waiting on it holds the run for approval, and with none the run fails. `plan-review` and `re-review` pass no `--mode`, so the review resolves its full lens set; the per-story reviews keep `--mode gap,code,security`, because the outcome lens judges the whole PRD. `ship` runs `andthen:ship --auto --no-push --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"`: it deletes the shipped plan bundle, commits, and hands off the pull request publish opens, as in `implement-story`.
 
 Notable patterns:
 - **PRD / Plan / Exec altitudes**: `discover-plan-state` requires an existing PRD, excludes `done` and `skipped` stories and direct or transitive dependents of `skipped` stories, and prunes only `done` dependencies; `plan` is the only step allowed to produce `stories` and `story_specs`; the foreach pipeline is the exec layer. An empty discovery catalog means no story remains runnable.
@@ -1169,11 +1172,11 @@ When the run completes, each accepted proposal is published once:
 
 | Target | Outcome |
 | --- | --- |
-| Project file, `github-pr` project with a usable `github-token` | One pull request from branch `dartclaw/improve/<proposal id>` into the default branch, with one commit changing only the target file. Its body states the problem, the fix and each cited run, linked to `/workflows/<id>` or `/tasks/<id>` (under `server.baseUrl` when set). |
+| Project file outside an execution surface (a skill under `.agents/skills/`), `github-pr` project with a usable `github-token` | One pull request from branch `dartclaw/improve/<proposal id>` into the default branch, with one commit changing only the target file. Its body states the problem, the fix and each cited run, linked to `/workflows/<id>` or `/tasks/<id>` (under `server.baseUrl` when set). |
 | AndThen skill | An issue draft: title line, problem, fix, skill and cited runs. Nothing leaves the machine; file it yourself. |
 | Project file the host cannot publish | A patch draft: title line, problem, fix, cited runs, the reason, and a unified diff that `git apply` applies to the base ref. |
 
-A patch draft's reason is `held_path` (the target is an execution-surface path such as `.claude/`, held before pushing), `no_pr_strategy` (no project record, a strategy other than `github-pr`, no github.com remote, or the zero-server lane), `credential_unusable` (the project's GitHub credential is missing or incompatible) or `publish_failed` (the push or the pull request failed). No proposal fails the run, the project checkout keeps its HEAD, branch and working tree, and no `dartclaw/improve/*` branch is left in it.
+A patch draft's reason is `held_path` (the target is an [execution-surface](tasks.md#review-workflow) path, held before pushing: every `workflows/<name>.yaml` and `.claude/skills/` target), `no_pr_strategy` (no project record, a strategy other than `github-pr`, no github.com remote, or the zero-server lane), `credential_unusable` (the project's GitHub credential is missing or incompatible) or `publish_failed` (the push or the pull request failed). No proposal fails the run, the project checkout keeps its HEAD, branch and working tree, and no `dartclaw/improve/*` branch is left in it.
 
 The run report is stored with the run under `contextJson._improvement`, read through `GET /api/workflows/runs/<id>` or `dartclaw workflow status <id> --json`. It lists `raised` proposals (target, cited runs, and the PR URL or draft kind and reason, or `published: null` with the error in `detail` when publishing failed, which does not fail the run), `held_back` patterns with their run count, `duplicates` naming the open proposal and the new citing runs, and `refused` patterns with their reason (`path_not_allowed`, `invalid`, `not_supplied`, `not_distinct`, `no_signals_supplied`). A completion resumed after a crash publishes only what is still unpublished and sets `repeated`. A failed run stores no proposal and moves no watermark.
 

@@ -245,8 +245,7 @@ void main() {
     addTearDown(harness.dispose);
 
     // The decoders carry an unterminated line across turn boundaries, so bytes
-    // that never reached a newline stay charged no matter how many turns pass –
-    // the volume budget the turn entry clears cannot be the one that stops this.
+    // that never reached a newline stay charged no matter how many turns pass.
     for (var round = 0; round < 3; round++) {
       harness.enterTurn();
       stdoutController.add(List<int>.filled(60, 120));
@@ -280,7 +279,7 @@ void main() {
     expect(harness.rawLines, hasLength(3));
   });
 
-  test('completed lines summing past the ceiling breach it inside one turn', () async {
+  test('completed lines summing past the ceiling inside one turn are all admitted', () async {
     final stdoutController = StreamController<List<int>>();
     final process = FakeProcess(
       stdoutController: stdoutController,
@@ -291,41 +290,17 @@ void main() {
     harness.attach(process);
     addTearDown(harness.dispose);
 
-    // Every line releases its bytes, so outstanding never grows – volume is the
-    // only budget that can stop a provider flooding terminated lines.
+    // Each line is consumed as it completes and nothing holds the stream, so
+    // only an unterminated line is a memory risk; volume is not one.
     harness.enterTurn();
-    for (var chunk = 0; chunk < 4; chunk++) {
+    for (var chunk = 0; chunk < 10; chunk++) {
       stdoutController.add([...List<int>.filled(19, 120), 0x0a]);
       await pumpEventQueue();
     }
 
-    expect(harness.breach?.streamName, 'stdout');
-    expect(process.killCalled, isTrue);
-    expect(harness.rawLines, hasLength(3));
-  });
-
-  test('the volume budget is per turn, so the same traffic across two turns completes', () async {
-    final stdoutController = StreamController<List<int>>();
-    final process = FakeProcess(
-      stdoutController: stdoutController,
-      completeExitOnKill: true,
-      closeStreamsOnExit: false,
-    );
-    final harness = _LineRecordingHarness(ClaudeProtocolAdapter())..setOutputCeiling(64);
-    harness.attach(process);
-    addTearDown(harness.dispose);
-
-    for (var turn = 0; turn < 2; turn++) {
-      harness.enterTurn();
-      for (var chunk = 0; chunk < 3; chunk++) {
-        stdoutController.add([...List<int>.filled(19, 120), 0x0a]);
-        await pumpEventQueue();
-      }
-    }
-
     expect(harness.breach, isNull);
     expect(process.killCalled, isFalse);
-    expect(harness.rawLines, hasLength(6));
+    expect(harness.rawLines, hasLength(10));
   });
 
   test('a line completed by a later chunk is charged after its own release', () async {
@@ -517,6 +492,52 @@ void main() {
 
     await runTurn();
     await runTurn();
+
+    expect(process.killCalled, isFalse);
+    expect(harness.state, WorkerState.idle);
+  });
+
+  test('a Claude turn whose stdout totals more than the production ceiling completes', () async {
+    final process = FakeProcess(
+      stdoutController: StreamController<List<int>>(),
+      completeExitOnKill: true,
+      closeStreamsOnExit: false,
+    );
+    final harness = buildClaudeHarness(
+      processFactory: capturingInitFactory(process: process),
+      killGracePeriod: Duration.zero,
+    );
+    addTearDown(harness.dispose);
+    await harness.start();
+
+    // Production ceiling: 17 one-MiB tool results, each line well under it.
+    expect(harness.maxOutputBytesPerStream, defaultProcessOutputLimitBytes);
+    final toolResultLine = jsonEncode({
+      'type': 'user',
+      'message': {
+        'role': 'user',
+        'content': [
+          {'type': 'tool_result', 'tool_use_id': 'call-1', 'content': 'x' * (1024 * 1024)},
+        ],
+      },
+    });
+    const lineCount = 17;
+    expect(toolResultLine.length * lineCount, greaterThan(defaultProcessOutputLimitBytes));
+
+    final turn = harness.turn(
+      sessionId: 'session-long',
+      messages: const [
+        {'role': 'user', 'content': 'go'},
+      ],
+      systemPrompt: '',
+    );
+    await pumpEventQueue();
+    for (var line = 0; line < lineCount; line++) {
+      process.emitStdout(toolResultLine);
+      await pumpEventQueue();
+    }
+    process.emitStdout(jsonEncode({'type': 'result', 'result': 'ok', 'is_error': false, 'session_id': 'test-session'}));
+    await turn;
 
     expect(process.killCalled, isFalse);
     expect(harness.state, WorkerState.idle);

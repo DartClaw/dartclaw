@@ -117,6 +117,10 @@ utilities used across package boundaries. Barrel: `lib/dartclaw_kernel.dart`, wi
 - `SafeProcess` always receives an explicit sanitized environment policy. `runGit` owns the default
   `GIT_CONFIG_NOSYSTEM` policy.
 - `GuardAuditLogger.flush` drains queued writes only. Hosts must quiesce producers before awaiting it at shutdown.
+- `GuardAuditLogger.logVerdict(command:)` is the only writer of `AuditEntry.command`: it runs the command through the
+  logger's `MessageRedactor`, then `truncate`s it to `maxCommandLength`, in that order (a cut first can leave a secret's
+  prefix its pattern no longer matches). The composition root passes the deployment redactor; without one the built-in
+  patterns apply. The command goes to the NDJSON file only, never the log line.
 
 ## Gotchas
 

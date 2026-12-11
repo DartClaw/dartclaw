@@ -129,7 +129,7 @@ Guard verdicts and Claude permission denials reach the logger through `GuardAudi
 
 ### GuardAuditLogger
 
-`GuardAuditLogger` (`dartclaw_kernel`) writes every entry to the logger (INFO pass, WARNING warn, SEVERE block) and, when `dataDir` is set, appends an NDJSON line to the partition for the entry's date. All appends share one `_pendingWrite` future chain, which serializes them and is reset after a failed awaited write so one failure cannot silence the trail.
+`GuardAuditLogger` (`dartclaw_kernel`) writes every entry to the logger (INFO pass, WARNING warn and block; a failing guard logs SEVERE in `GuardChain`) and, when `dataDir` is set, appends an NDJSON line to the partition for the entry's date. All appends share one `_pendingWrite` future chain, which serializes them and is reset after a failed awaited write so one failure cannot silence the trail.
 
 | Method | Write | Used by |
 |--------|-------|---------|
@@ -137,7 +137,7 @@ Guard verdicts and Claude permission denials reach the logger through `GuardAudi
 | `writeEntry` | awaited, failure propagates | producers that must fail closed: outbound MCP and egress, knowledge writes, review and run-approval gates, refusal audits, Slack webhook, database egress |
 | `flush()` | awaits appends queued at call time | shutdown; never throws |
 
-`AuditEntry` carries `timestamp`, `guard`, `hook`, `verdict`, optional `reason`, `rawProviderToolName`, `agentId`, `sessionId`, `channel`, `peerId`, `server`, `tool`, `decision`, `principal`, `credentialRef` (a reference name, never a value), `runId` and `stepId`. Null fields are omitted from the JSON, so older lines parse unchanged. Guard verdicts keep the logical agent, canonical tool and provider-native tool name end to end.
+`AuditEntry` carries `timestamp`, `guard`, `hook`, `verdict`, optional `reason`, `rawProviderToolName`, `agentId`, `sessionId`, `channel`, `peerId`, `server`, `tool`, `decision`, `principal`, `credentialRef` (a reference name, never a value), `runId`, `stepId` and `command` (a `shell` call's command, redacted by the deployment `MessageRedactor`, then cut to 2048 characters). Null fields are omitted from the JSON, so older lines parse unchanged. Guard verdicts keep the logical agent, canonical tool and provider-native tool name end to end.
 
 **Run-resolution entries.** `WorkflowRunControl` writes one entry per attempt to resolve a workflow approval: guard `RunApprovalGate`, `runId`/`stepId` set, no nonce. Filter the audit table by that guard to list them. The rule and the entry fields are in [Security Architecture](security-architecture.md) § Run approval gate.
 

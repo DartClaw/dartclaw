@@ -12,6 +12,12 @@ class ClaudeProtocolAdapter extends BaseProtocolAdapter {
 
   static const _ownMcpPrefix = 'mcp__${dartclawMcpServerName}__';
 
+  /// Claude built-ins with no canonical category whose `claude:<name>` fallback
+  /// is the name guards match them by (`TaskToolFilterGuard` admits each under
+  /// any allowlist), so evaluating them under it is expected rather than a gap
+  /// in the taxonomy.
+  static const expectedFallbackToolNames = {'Skill', 'ToolSearch', 'StructuredOutput'};
+
   final Map<String, CanonicalTool> _ownMcpToolCanonicals;
 
   new({Map<String, CanonicalTool> ownMcpToolCanonicals = const {}})
@@ -200,6 +206,10 @@ class ClaudeProtocolAdapter extends BaseProtocolAdapter {
       _ => null,
     };
 
+    if (canonical == null && expectedFallbackToolNames.contains(providerToolName)) {
+      _log.fine('Claude tool $providerToolName evaluates under its claude:$providerToolName fallback');
+      return null;
+    }
     return warnOnUnmappedToolName(_log, 'Claude', providerToolName, canonical);
   }
 }

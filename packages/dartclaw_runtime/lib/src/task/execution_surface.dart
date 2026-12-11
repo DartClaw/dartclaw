@@ -3,7 +3,17 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'diff_generator.dart';
 
 const _files = {'.mcp.json', '.envrc', '.vscode/tasks.json', '.vscode/settings.json', 'mise.toml'};
-const _directories = ['.claude/', '.codex/', '.husky/', '.githooks/', '.github/workflows/'];
+// `workflows/` and `.dartclaw/workflows/` are where the workflow registry loads definitions from a checkout (a
+// project's own folder, and a data dir kept in the checkout); their `bash` steps run on the host.
+const _directories = [
+  '.claude/',
+  '.codex/',
+  '.husky/',
+  '.githooks/',
+  '.github/workflows/',
+  'workflows/',
+  '.dartclaw/workflows/',
+];
 
 const executionSurfaceHoldKey = '_executionSurfaceHold';
 

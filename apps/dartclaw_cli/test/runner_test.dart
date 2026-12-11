@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:args/command_runner.dart';
+import 'package:dartclaw_cli/src/commands/config_loader.dart';
 import 'package:dartclaw_cli/src/commands/serve_command.dart';
 import 'package:dartclaw_cli/src/commands/status_command.dart';
 import 'package:dartclaw_cli/src/commands/init/init_command.dart';
@@ -178,4 +179,59 @@ void main() {
       );
     });
   });
+
+  group('runCliMain', () {
+    late Directory temp;
+    late List<String> errors;
+    setUp(() {
+      temp = Directory.systemTemp.createTempSync('run_cli_main_');
+      errors = [];
+    });
+    tearDown(() => temp.deleteSync(recursive: true));
+
+    Future<int?> run(DartclawRunner runner, List<String> args) async {
+      try {
+        await runCliMain(runner, args, stderrLine: errors.add, exitFn: (code) => throw _Exit(code));
+        return null;
+      } on _Exit catch (exit) {
+        return exit.code;
+      }
+    }
+
+    test('an invalid config value exits 1 with one line naming the problem', () async {
+      final configPath = p.join(temp.path, 'dartclaw.yaml');
+      File(configPath)
+          .writeAsStringSync('governance:\n  turn_limits:\n    stall_timeout: 1800s\n    turn_timeout: 1800s\n');
+      final runner = DartclawRunner()..addCommand(_LoadConfigCommand());
+
+      final code = await run(runner, ['--config', configPath, 'load-config']);
+
+      expect(code, 1);
+      expect(errors, hasLength(1));
+      expect(errors.single, contains(configPath));
+      expect(errors.single, contains('stall_timeout must be less than'));
+      expect(errors.single, isNot(contains('#0')));
+    });
+
+    test('a usage error exits 64', () async {
+      final code = await run(DartclawRunner(), ['no-such-command']);
+
+      expect(code, 64);
+      expect(errors.single, contains('Could not find a command named "no-such-command"'));
+    });
+  });
+}
+
+final class _Exit implements Exception {
+  final int code;
+  const new(this.code);
+}
+
+class _LoadConfigCommand extends Command<void> {
+  @override
+  String get name => 'load-config';
+  @override
+  String get description => 'Loads the config.';
+  @override
+  void run() => loadCliConfig(configPath: globalResults?['config'] as String?);
 }

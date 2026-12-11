@@ -590,6 +590,14 @@ void main() {
 
     for (final (name, reason, target, strategy, withCredential, pushAnswer) in [
       ('a held path', ImprovementDraftReason.heldPath, '.claude/skills/impl/SKILL.md', PrStrategy.githubPr, true, null),
+      (
+        'a workflow definition',
+        ImprovementDraftReason.heldPath,
+        'workflows/build.yaml',
+        PrStrategy.githubPr,
+        true,
+        null,
+      ),
       ('a branch-only project', ImprovementDraftReason.noPrStrategy, _skillPath, PrStrategy.branchOnly, true, null),
       ('a missing credential', ImprovementDraftReason.credentialUnusable, _skillPath, PrStrategy.githubPr, false, null),
       (

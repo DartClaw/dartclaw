@@ -106,6 +106,9 @@ Future<StepOutcome> bashStepRun(ActionNode node, StepExecutionContext ctx) async
 }
 
 /// Executes a `type: bash` step on the host via [SafeProcess.start].
+///
+/// When [stepsRunInContainer], a step whose workspace root is an agent's
+/// checkout or worktree fails without running (ADR-068).
 Future<StepOutcome> executeBashStep({
   required WorkflowRun run,
   required WorkflowStep step,
@@ -119,16 +122,27 @@ Future<StepOutcome> executeBashStep({
   ExecutableLookupExecutor? executableLookup,
   BashProcessOwner? processOwner,
   Future<String?> Function()? resolveWorkspaceRoot,
+  bool stepsRunInContainer = false,
 }) async {
   assert(step.taskType == WorkflowTaskType.bash, 'bash runner received non-bash step ${step.id}');
   final String workDir;
   try {
+    final workspaceRoot = await resolveWorkspaceRoot?.call();
+    if (stepsRunInContainer && workspaceRoot != null) {
+      // Bash steps run on the host; under isolation that would run agent-written code outside the container.
+      return _bashFailure(
+        step,
+        'refused under container isolation: bash steps run on the host, and this one would run in the agent '
+        'workspace ${p.normalize(p.absolute(workspaceRoot))}; run it in a workflow without a project, '
+        'or turn container isolation off',
+      );
+    }
     workDir = resolveBashWorkdir(
       step: step,
       context: context,
       dataDir: dataDir,
       templateEngine: templateEngine,
-      workspaceRoot: await resolveWorkspaceRoot?.call(),
+      workspaceRoot: workspaceRoot,
     );
   } catch (e) {
     return _bashFailure(step, 'workdir resolution failed: $e');

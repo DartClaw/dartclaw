@@ -283,7 +283,7 @@ LoggingConfig _parseLogging(
 ) {
   var format = cli['log_format'] ?? defaults.format;
   String? file = cli['log_file'] != null ? expandHome(cli['log_file']!, env: env) : null;
-  var level = cli['log_level'] ?? defaults.level;
+  var level = cli['log_level'] ?? defaults.configuredLevel;
   var redactPatterns = defaults.redactPatterns;
 
   final logMap = readMap('logging', yaml, warns);

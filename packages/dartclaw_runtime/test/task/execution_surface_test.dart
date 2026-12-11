@@ -55,8 +55,20 @@ void main() {
       '.vscode/tasks.json',
       '.vscode/settings.json',
       'mise.toml',
+      // Workflow definitions the registry loads from a checkout, and the scripts their bash steps run.
+      'workflows/build.yaml',
+      '.dartclaw/workflows/custom/review.yaml',
+      '.dartclaw/workflows/custom/scripts/gate.sh',
+      '.dartclaw/workflows/legacy.yaml',
     ];
-    const clean = ['.vscode/launch.json', '.github/dependabot.yml', 'CLAUDE.md', 'AGENTS.md', 'docs/.claude/notes.md'];
+    const clean = [
+      '.vscode/launch.json',
+      '.github/dependabot.yml',
+      'CLAUDE.md',
+      'AGENTS.md',
+      'docs/.claude/notes.md',
+      'docs/workflows/build.yaml',
+    ];
 
     for (final state in ['committed', 'staged', 'untracked']) {
       test('holds every listed form and excludes nearby paths when $state', () async {

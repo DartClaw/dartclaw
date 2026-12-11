@@ -134,6 +134,34 @@ void main() {
     expect(runtime.projectService, isNotNull);
   });
 
+  test('the guard audit records a blocked command through the deployment redactor', () async {
+    messageRedactor.registerLiterals(['hunter2-signing-secret']);
+    final runtime = await build(headless: true);
+    addTearDown(runtime.shutdown);
+
+    final timestamp = DateTime.now();
+    runtime.eventBus.fire(
+      GuardBlockEvent(
+        guardName: 'command',
+        guardCategory: 'command',
+        verdict: 'block',
+        verdictMessage: 'Command blocked: interpreter escape',
+        hookPoint: 'beforeToolCall',
+        toolName: 'shell',
+        command: 'perl -e 1 hunter2-signing-secret',
+        timestamp: timestamp,
+      ),
+    );
+
+    final auditFile = File(p.join(tempDir.path, 'audit-${timestamp.toIso8601String().substring(0, 10)}.ndjson'));
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (!(auditFile.existsSync() && auditFile.readAsStringSync().contains('perl -e 1'))) {
+      if (DateTime.now().isAfter(deadline)) fail('no audit entry for the blocked command');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(auditFile.readAsStringSync(), contains('"command":"perl -e 1 [REDACTED]"'));
+  });
+
   test('a headless build mints no gateway token and advertises no MCP endpoint', () async {
     // `authMode` defaults to `token`, so this is the shape a headless embedder
     // gets without opting out of auth: a secret written to the data directory

@@ -184,7 +184,7 @@ Future<void> cleanupTrackedWorkflowGit({
     final localTasks = runTasks.where((task) => _isLocalProjectId(task.projectId)).toList();
     if (localTasks.isNotEmpty) {
       await _runWorkflowGitCleanupPlan(
-        buildWorkflowCleanupPlan(runId, localTasks),
+        buildWorkflowCleanupPlan(runId, localTasks, projectDir: localFallbackDir),
         projectDir: localFallbackDir,
         restoreRef: restoreRef,
       );
@@ -195,9 +195,18 @@ Future<void> cleanupTrackedWorkflowGit({
         .where((id) => id.isNotEmpty && id != _localProjectId)
         .toSet();
     for (final projectId in projectIds) {
+      final projectDir = await _resolveWorkflowProjectDir(
+        projectService,
+        projectId,
+        localFallbackDir: localFallbackDir,
+      );
       await _runWorkflowGitCleanupPlan(
-        buildWorkflowCleanupPlan(runId, runTasks.where((task) => task.projectId?.trim() == projectId).toList()),
-        projectDir: await _resolveWorkflowProjectDir(projectService, projectId, localFallbackDir: localFallbackDir),
+        buildWorkflowCleanupPlan(
+          runId,
+          runTasks.where((task) => task.projectId?.trim() == projectId).toList(),
+          projectDir: projectDir,
+        ),
+        projectDir: projectDir,
         restoreRef: restoreRef,
       );
     }

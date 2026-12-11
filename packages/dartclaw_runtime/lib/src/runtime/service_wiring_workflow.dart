@@ -21,6 +21,7 @@ WorkflowTurnAdapter _buildWorkflowTurnAdapter(
   required PrCreator? prCreator,
 }) {
   final projectService = project.projectService;
+  final pullRequests = prCreator ?? task.prCreator;
 
   Future<String> projectDirFor(String? projectId) =>
       _resolveWorkflowProjectDir(projectService, projectId, localFallbackDir: localFallbackDir);
@@ -58,7 +59,7 @@ WorkflowTurnAdapter _buildWorkflowTurnAdapter(
 
   return WorkflowTurnAdapter(
     workflowWorkspaceDir: config.workflow.workspaceDir ?? p.join(ctx.dataDir, 'workflow-workspace'),
-    recordImprovementProposals: ImprovementWiring.of(storage).recorder(project, task, prCreator, localFallbackDir),
+    recordImprovementProposals: ImprovementWiring.of(storage).recorder(project, task, pullRequests, localFallbackDir),
     resolveStartContext: (definition, variables, {projectId, allowDirtyLocalPath = false}) async {
       await ImprovementWiring.of(storage).startGuard.check(definition, variables, projectId: projectId);
       final declaresProject = definition.variables.containsKey('PROJECT');
@@ -163,8 +164,8 @@ WorkflowTurnAdapter _buildWorkflowTurnAdapter(
       final resolvedProject = await resolveProject(projectId);
       // A zero-server run publishes what its own checkout can reach: locally
       // when there is no remote, otherwise a push against the project's
-      // credentials. A connected run additionally opens the pull request the
-      // project's strategy asks for.
+      // credentials. Both lanes open the pull request the project's strategy
+      // asks for (ADR-066).
       if (localFallbackDir != null) {
         return _publishWorkflowBranchLocalLane(
           config,
@@ -173,7 +174,7 @@ WorkflowTurnAdapter _buildWorkflowTurnAdapter(
           taskService: storage.taskService,
           projectService: projectService,
           remotePushService: task.remotePushService,
-          prCreator: prCreator,
+          prCreator: pullRequests,
           runId: runId,
           projectId: projectId,
           branch: branch,
@@ -190,7 +191,7 @@ WorkflowTurnAdapter _buildWorkflowTurnAdapter(
         projectService: projectService,
         taskService: storage.taskService,
         remotePushService: task.remotePushService,
-        prCreator: prCreator ?? task.prCreator,
+        prCreator: pullRequests,
         notes: workflowPublishNotes(workflowRun),
         approvedCandidate: workflowApprovedCandidate(workflowRun?.contextJson ?? const {}),
         pullRequest: pullRequest,
@@ -205,9 +206,10 @@ WorkflowTurnAdapter _buildWorkflowTurnAdapter(
           .where((candidate) => candidate.workflowRunId == runId)
           .toList();
       final deleteRemote = config.workflow.cleanup.deleteRemoteBranchOnFailure && status == 'failed';
+      final projectDir = resolvedProject?.localPath ?? await projectDirFor(projectId);
       await _runWorkflowGitCleanupPlan(
-        buildWorkflowCleanupPlan(runId, runTasks),
-        projectDir: resolvedProject?.localPath ?? await projectDirFor(projectId),
+        buildWorkflowCleanupPlan(runId, runTasks, projectDir: projectDir),
+        projectDir: projectDir,
         remoteBranchesToDelete: deleteRemote
             ? await workflowPushedBranches(storage.taskService, runTasks)
             : const <String>{},
@@ -280,9 +282,9 @@ Future<String?> _projectDirOrNull(ProjectService projectService, String projectI
 
 /// The zero-server publish: local when the run addresses no remote-backed
 /// project, otherwise a push against that project's credentials with a
-/// remote-tracking refresh. Only the push arm can open a pull request, and only
-/// when a creator was supplied — production leaves it to the operator, and a
-/// local publish has no project record to open one against.
+/// remote-tracking refresh. Only the push arm can open a pull request; a
+/// project-backed local publish still answers to its strategy (see
+/// [_finishWorkflowPublish]).
 Future<WorkflowGitPublishResult> _publishWorkflowBranchLocalLane(
   DartclawConfig config, {
   required String dataDir,
@@ -290,7 +292,7 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchLocalLane(
   required TaskService taskService,
   required ProjectService projectService,
   required RemotePushService remotePushService,
-  required PrCreator? prCreator,
+  required PrCreator prCreator,
   required String runId,
   required String projectId,
   required String branch,
@@ -313,9 +315,20 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchLocalLane(
       approvedCandidate: approvedCandidate,
       handoffDigest: pullRequest?.handoff?.digest,
     );
-    if (result.status != WorkflowPublishStatus.success) return result;
-    await _recordWorkflowPublishArtifacts(taskService, runId: runId, branch: branch, result: result);
-    return result;
+    if (resolvedProject == null) {
+      if (result.status != WorkflowPublishStatus.success) return result;
+      await _recordWorkflowPublishArtifacts(taskService, runId: runId, branch: branch, result: result);
+      return result;
+    }
+    return _finishWorkflowPublish(
+      result,
+      project: resolvedProject,
+      taskService: taskService,
+      prCreator: null,
+      runId: runId,
+      notes: notes,
+      pullRequest: pullRequest,
+    );
   }
   final pushResult = await _publishWorkflowBranchWithCredentials(
     project: resolvedProject,
@@ -382,6 +395,13 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchWithCredentials({
   );
 }
 
+/// Opens the pull request [project]'s strategy asks for once the push succeeded,
+/// and records the publish artifacts. [prCreator] is null only for a publish
+/// that reached no remote.
+///
+/// Under `github-pr`, a run whose workflow hands off a [pullRequest] fails when
+/// publish ends without a pull request URL, so the promised PR never vanishes
+/// behind a successful push (ADR-066).
 Future<WorkflowGitPublishResult> _finishWorkflowPublish(
   WorkflowGitPublishResult pushResult, {
   required Project project,
@@ -395,8 +415,9 @@ Future<WorkflowGitPublishResult> _finishWorkflowPublish(
   if (pushResult.status != WorkflowPublishStatus.success) {
     return pushResult;
   }
+  final opensPullRequest = project.pr.strategy == PrStrategy.githubPr;
   var result = pushResult;
-  if (prCreator != null) {
+  if (opensPullRequest && prCreator != null) {
     final artifactTask = await _latestWorkflowTask(taskService, runId);
     final prResult = await prCreator.create(
       project: project,
@@ -428,6 +449,21 @@ Future<WorkflowGitPublishResult> _finishWorkflowPublish(
         error: '$error: $details',
       ),
     };
+  }
+  if (opensPullRequest &&
+      pullRequest != null &&
+      result.status == WorkflowPublishStatus.success &&
+      result.prUrl.isEmpty) {
+    result = WorkflowGitPublishResult(
+      status: WorkflowPublishStatus.failed,
+      branch: result.branch,
+      remote: result.remote,
+      prUrl: '',
+      error:
+          'Project "${project.id}" has pr.strategy github-pr and the workflow hands off a pull request, but publish '
+          'opened none; opening one needs the project\'s github.com remote and github-token credential. Branch '
+          '"${result.branch}" was published.',
+    );
   }
   await _recordWorkflowPublishArtifacts(taskService, runId: runId, branch: branch, result: result);
   return result;
@@ -547,7 +583,7 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchWithProjectAuth({
     pushResult,
     project: resolvedProject,
     taskService: taskService,
-    prCreator: resolvedProject.pr.strategy == PrStrategy.githubPr ? prCreator : null,
+    prCreator: prCreator,
     runId: runId,
     notes: notes,
     pullRequest: pullRequest,

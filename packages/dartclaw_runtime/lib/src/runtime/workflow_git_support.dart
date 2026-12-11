@@ -178,18 +178,25 @@ class WorkflowGitCleanupPlan {
   const new({required this.worktreePaths, required this.branches});
 }
 
-WorkflowGitCleanupPlan buildWorkflowCleanupPlan(String runId, List<Task> runTasks) {
+/// The worktrees and branches a run's cleanup removes from [projectDir].
+///
+/// A task that ran inline recorded [projectDir] itself and the branch checked
+/// out there, which is the user's own unless it is the run's integration
+/// branch (always in the plan); neither is the run's to remove.
+WorkflowGitCleanupPlan buildWorkflowCleanupPlan(String runId, List<Task> runTasks, {required String projectDir}) {
   final worktreePaths = <String>{};
   final branches = <String>{
     resolveIntegrationBranchName(runId, perMapItem: false),
     resolveIntegrationBranchName(runId, perMapItem: true),
   };
+  final checkout = _repoLockKey(p.normalize(projectDir));
 
   for (final task in runTasks) {
     final worktree = task.worktreeJson;
     if (worktree == null) continue;
     final path = worktree['path'];
     final branch = worktree['branch'];
+    if (path is String && path.trim().isNotEmpty && _repoLockKey(p.normalize(path.trim())) == checkout) continue;
     if (path is String && path.trim().isNotEmpty) {
       worktreePaths.add(path.trim());
     }

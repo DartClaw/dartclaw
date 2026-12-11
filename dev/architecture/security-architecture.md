@@ -576,13 +576,13 @@ Automatic accept (`auto_accept` and an agent's `task_review` accept) keeps an af
 
 Every guard decision that matters ends up as an `AuditEntry` in date-partitioned NDJSON (`audit-YYYY-MM-DD.ndjson` in the data dir; retention `guard_audit.max_retention_days`, default 30, 0 keeps all). Log mechanics and the audit UI: [observability-operations-architecture.md](observability-operations-architecture.md).
 
-**Entry fields**: `timestamp`, `guard`, `hook`, `verdict`, `reason`, `rawProviderToolName`, `agentId`, `sessionId`, `channel`, `peerId`, `server`, `tool`, `decision`, `principal`, `credentialRef`, `runId`, `stepId`; null fields are omitted and older lines still parse. Guard events keep both the canonical `tool` and the raw provider name.
+**Entry fields**: `timestamp`, `guard`, `hook`, `verdict`, `reason`, `rawProviderToolName`, `agentId`, `sessionId`, `channel`, `peerId`, `server`, `tool`, `decision`, `principal`, `credentialRef`, `runId`, `stepId`, `command`; null fields are omitted and older lines still parse. Guard events keep both the canonical `tool` and the raw provider name. `command` is the shell command of a refused or warned `shell` call, passed through the deployment `MessageRedactor` and then cut to 2048 characters; the audit table does not show it.
 
 **Two write paths with different guarantees**:
 
 Chain verdicts (warn and block only; pass is not recorded) flow `GuardChain.onVerdict`, `GuardBlockEvent`, `GuardAuditSubscriber`, `GuardAuditLogger.logVerdict`, fire-and-forget (see the [guard chain figure](diagrams/security-guard-chain.svg)). Explicit decisions (egress, `/mcp` dispatch, run, task and knowledge gates, DB egress, Slack signature) call `GuardAuditLogger.writeEntry`, which is awaited.
 
-- `logVerdict` logs at INFO/WARNING/SEVERE for pass/warn/block, appends to the file via a chained `_pendingWrite` future (no interleaving), and never delays the verdict. `GuardAuditSubscriber` (`dartclaw_runtime`) also records `ToolPermissionDeniedEvent` as `guard: PermissionDenied`. `PostToolUse` is stdout-only.
+- `logVerdict` logs at INFO for pass and WARNING for warn and block (a guard that throws or times out logs SEVERE in `GuardChain`), appends to the file via a chained `_pendingWrite` future (no interleaving), and never delays the verdict. `GuardAuditSubscriber` (`dartclaw_runtime`) also records `ToolPermissionDeniedEvent` as `guard: PermissionDenied`. `PostToolUse` is stdout-only.
 - `writeEntry` is awaited so callers can fail closed: outbound MCP, `/mcp` dispatch, `KnowledgeWriteGate`, `WorkflowRunControl`, and DB egress refuse the action when the write fails. Refusal-only writers (`auditRefusal` for reserved commands and `task_*` tools, the Slack signature route) log a failed write and never change the refusal. A failed append resets the shared chain so one error cannot silence the trail.
 - `EventBus.fire` wraps delivery in `runZonedGuarded`: subscriber exceptions are logged and never reach the firing code.
 - Shutdown awaits `flush()` so queued appends are not lost.

@@ -828,6 +828,9 @@ class SecurityWiring implements Reconfigurable {
                 sessionId: ctx.sessionId,
                 channel: ctx.source,
                 peerId: ctx.peerId,
+                command: ctx.toolName == CanonicalTool.shell.stableName && ctx.toolInput?['command'] is String
+                    ? ctx.toolInput!['command'] as String
+                    : null,
                 timestamp: ctx.timestamp,
               ),
             );

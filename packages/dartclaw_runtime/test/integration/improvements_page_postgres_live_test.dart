@@ -18,6 +18,7 @@ import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
 import '../../../dartclaw_core/test/storage/postgres_live_support.dart';
+import '../helpers/fake_github_api.dart';
 
 const _injectedDsn = 'postgresql://runtime:PostgresProbeSecretX9@injected.invalid/dartclaw';
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -27,7 +28,9 @@ void main() {
   tearDownAll(resetTemplates);
 
   test('S01/S11 a composed server refreshes a PR from GitHub, settles a draft and recounts', () async {
-    final github = await _FakeGitHub.start({'/repos/acme/website/pulls/212': '{"state":"closed","merged":true}'});
+    final github = await FakeGitHubApi.start({
+      'GET /repos/acme/website/pulls/212': (status: HttpStatus.ok, body: {'state': 'closed', 'merged': true}),
+    });
     addTearDown(github.close);
     await withPostgresBackend((backend, namespace) async {
       final dataDir = Directory.systemTemp.createTempSync('improvements_live_');
@@ -83,7 +86,9 @@ void main() {
         final today = DateTime.now();
         final date = '${today.day} ${_months[today.month - 1]}';
         expect(resolved, contains('PR #212</a><span> merged $date</span>'));
-        expect(github.requests, [('GET', '/repos/acme/website/pulls/212', 'Bearer ghp_skeleton')]);
+        expect(github.requests.map((request) => (request.method, request.path, request.authorization)), [
+          ('GET', '/repos/acme/website/pulls/212', 'Bearer ghp_skeleton'),
+        ]);
 
         final filed = await runtime.server!.handler(
           Request(
@@ -203,32 +208,6 @@ Future<String> _get(DartclawRuntime runtime, String path) async {
   final body = await response.readAsString();
   expect(response.statusCode, 200, reason: body);
   return body;
-}
-
-/// A loopback GitHub REST API answering each path in [_answers] with 200, recording method, path and bearer token.
-final class _FakeGitHub {
-  new _(this._server, this._answers) {
-    _server.listen((request) async {
-      requests.add((request.method, request.uri.path, request.headers.value(HttpHeaders.authorizationHeader)));
-      final answer = _answers[request.uri.path];
-      request.response
-        ..statusCode = answer == null ? 404 : 200
-        ..headers.contentType = ContentType.json
-        ..write(answer ?? '{"message":"Not Found"}');
-      await request.response.close();
-    });
-  }
-
-  static Future<_FakeGitHub> start(Map<String, String> answers) async =>
-      _FakeGitHub._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0), answers);
-
-  final HttpServer _server;
-  final Map<String, String> _answers;
-  final requests = <(String, String, String?)>[];
-
-  Uri get uri => Uri.parse('http://127.0.0.1:${_server.port}');
-
-  Future<void> close() => _server.close(force: true);
 }
 
 /// `dartclaw serve` on its own backend in [namespace], with project `website` on record and [github] as the GitHub API.

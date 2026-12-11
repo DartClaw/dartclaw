@@ -1,12 +1,13 @@
-# Product Requirements Document: Content Guard as a Provider Consumer
+# Product Requirements Document: 0.29.1 – Content Guard as a Provider Consumer, and Workflow Fixes
 
 > **Source**: ../dartclaw-public/dev/adrs/065-content-classifier-is-a-provider-consumer.md
 > **Context**: [ROADMAP § Content Guard as a Provider Consumer](../../ROADMAP.md) · owner deployment feedback item 11 (2026-12-08)
-> **Related Assets**: public [ADR-065](../../../../dartclaw-public/dev/adrs/065-content-classifier-is-a-provider-consumer.md) (D0–D5, the design) · ADR-054 (one authority per concern) · ADR-053 (credential health) · ADR-037 (ACP gets no DartClaw credential) · ADR-057 (exhaustive alert mapping)
+> **Related Assets**: public [ADR-065](../../../../dartclaw-public/dev/adrs/065-content-classifier-is-a-provider-consumer.md) (D0–D5, the design) · ADR-066, ADR-067, ADR-068 (Part B) · ADR-054 (one authority per concern) · ADR-053 (credential health) · ADR-037 (ACP gets no DartClaw credential) · ADR-057 (exhaustive alert mapping)
 
 PRD written 2026-12-09 from ADR-065, a code survey of `feat/0.29` at `8338b897d`, and an owner interview the same day.
 Patch milestone after 0.29, numbered when work starts. The design lives in ADR-065; this document states what must be
 true when the milestone ships and cites the ADR decision behind each requirement rather than restating it.
+Part B (FR9–FR17, added 2026-12-11) records the workflow and runtime changes 0.29.1 also ships.
 
 
 ## Executive Summary
@@ -27,10 +28,22 @@ true when the milestone ships and cites the ADR decision behind each requirement
 - **FR7: Codex Latency Gate** _(Must / P0)_ – Codex classification ships only if its measured p95 is within the 15 s timeout.
 - **FR8: Documentation and Governance Records** _(Must / P0)_ – user guides, CHANGELOG (breaking), prompt-surface and ADR-054 template rows match the shipped behaviour.
 
+Part B – workflow and runtime changes:
+
+- **FR9: Publish Opens the Pull Request the Workflow Promised** _(Must / P0)_ – publish opens the `andthen:ship` handoff's pull request with its attachments, standalone runs too under `pr.strategy: github-pr`, and a promised pull request that is missing fails the run (ADR-066).
+- **FR10: Built-in Pipelines Match AndThen 1.5.0** _(Must / P0)_ – `ship --auto --no-push`, full-lens feature reviews, the architecture review back beside the code review.
+- **FR11: Bash Steps Run Where the Story Changed the Tree** _(Must / P0)_ – step workspace as working directory, real exit code and output on failure, load-time shape check, refusal in agent workspaces under container isolation (ADR-068).
+- **FR12: Foreach Failure Semantics** _(Must / P0)_ – `onError: continue` runs the item's next child; a serial foreach stops starting items after one fails.
+- **FR13: Long Agent Turns Are Not Cut Short** _(Must / P0)_ – an in-flight tool call holds the stall clock; the output ceiling bounds one line, not the turn's total.
+- **FR14: Workflow Definitions Are Execution Surfaces** _(Must / P0)_ – changes under `workflows/` and `.dartclaw/workflows/` are held for review.
+- **FR15: Run Cleanup Leaves the Operator's Checkout Alone** _(Must / P0)_ – cleanup never targets an inline run's checkout or branch.
+- **FR16: Operator-Facing Errors, Logs and Audit** _(Must / P1)_ – one-line config errors, standalone log rendering and terminal level, blocked command in the guard audit, quieter expected notices.
+- **FR17: Built-in Check Gates over Project Scripts** _(Must / P0, scheduled)_ – optional `.dartclaw/checks/{fast,full}` gates (ADR-067).
+
 ### Scope Highlights
-- **In scope**: provider-consumer classifier for Claude and Codex, locked-down spawn, startup refusals, deletion of the API transport and `classifier` key, failure event, alert, health row, Health page card, docs.
+- **In scope**: provider-consumer classifier for Claude and Codex, locked-down spawn, startup refusals, deletion of the API transport and `classifier` key, failure event, alert, health row, Health page card, docs; Part B workflow and runtime changes (FR9–FR17).
 - **Out of scope**: per-turn provider routing, ACP classification, a canary classification, a configurable timeout, changes to credential health.
-- **MVP boundary**: all of FR1–FR8 together (ADR-065 D5: D0–D4 ship together); only the Codex half of FR1/FR2 may drop out, through FR7.
+- **MVP boundary**: all of FR1–FR8 together (ADR-065 D5: D0–D4 ship together); only the Codex half of FR1/FR2 may drop out, through FR7. Part B requirements are independent of FR1–FR8 and of each other.
 
 ### Key Constraints, Assumptions & Dependencies
 - *Constraint:* the classifier spawn takes no `ExecutionCoordinator` lease, because classification runs inside a turn that holds one (ADR-065 D0).
@@ -77,6 +90,7 @@ A guarded deployment has one credential and one spawn environment per provider: 
 - Classification-failure event, critical `content_classifier_failure` alert through the existing throttle, content-guard row on `/health`, Health page card, Settings guard summary showing provider and model (D4).
 - Codex latency measurement and gate; `--safe-mode` behaviour check (ADR-065 Implementation Notes).
 - User guides, CHANGELOG, `PROMPT-SURFACES.md` rows, ADR-054 template row, glossary row for the content classifier.
+- Part B: workflow publish and pull request (ADR-066), built-in pipelines, bash steps (ADR-068), foreach failure, turn limits, execution surfaces, run cleanup, operator errors, logs and audit, check gates (ADR-067).
 
 ### Out of Scope
 - Per-turn provider routing (ADR-065 Alternative 1).
@@ -85,9 +99,10 @@ A guarded deployment has one credential and one spawn environment per provider: 
 - A configurable classification timeout or a per-family timeout (owner, 2026-12-09: FR7 gates Codex instead).
 - Changes to credential health or the vendor-login exemption (D4).
 - Flipping `/health` top-level status on classifier failure (owner, 2026-12-09).
+- Part B: running bash steps or git inside a container (ADR-068 Alternative 1; the Standing Workflow Container milestone, ADR-069); letting a paused step finish (FR16 documents today's abort instead); a stall limit tied to step-level `turn_timeout`.
 
 ### MVP Boundary
-FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-only classification with Codex refused at startup, and the owner decides the Codex fix separately.
+FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-only classification with Codex refused at startup, and the owner decides the Codex fix separately. FR9–FR16 are implemented on `feat/0.29.1`; FR17 ships with 0.29.1 if it lands before release.
 
 
 ## Functional Requirements
@@ -238,6 +253,109 @@ FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-
 
 **Priority**: Must / P0
 
+### Part B – Workflow and Runtime Changes
+
+0.29.1 also ships the workflow and runtime changes below, from deployment feedback on 0.29.0 (owner, andthen-studio and SecondBrain runs) and the decisions in ADR-066, ADR-067 and ADR-068. They are independent of FR1–FR8 and of each other, carry no stories in `plan.json`, and each is proven by tests that fail without it; `CHANGELOG.md` § 0.29.1 has the user-facing detail. FR9–FR16 are implemented; FR17 is scheduled.
+
+#### FR9: Publish Opens the Pull Request the Workflow Promised
+**Description**: Workflow publish, standalone or connected, opens the pull request `andthen:ship --no-push` hands off, under the project's `pr.strategy` (ADR-066, superseding the 0.16.4 push-only standalone choice).
+
+**Acceptance Criteria**:
+- [x] When `gitStrategy.publish.pullRequest` names a `pull-request.json` handoff, publish shall validate it before pushing (`schemaVersion` `"1"`, non-blank `base`/`head`/`title`/`body`, at most 50 attachments, each a relative image or video of at most 10 MiB inside the handoff folder) and fail the run naming the field.
+- [x] When the pull request opens, publish shall upload the handoff's attachments with `gh pr edit --attach`; if `gh` is missing, older than 2.99 or fails, then the pull request shall stay, the file shall be unlinked from the body and recorded under `publish.warnings`.
+- [x] When a standalone run (`dartclaw-workflow run`, `dartclaw workflow run --standalone`, their `resume` and `retry`) publishes a project with `pr.strategy: github-pr`, it shall open the pull request through the same `PrCreator` connected runs use (`POST /repos/{owner}/{repo}/pulls`, the `github-token` credential, `draft` from `pr.draft`); a `branch-only` project shall get none.
+- [x] If the strategy is `github-pr`, the workflow hands off a pull request and publish would succeed with an empty `publish.pr_url`, then publish shall fail naming the project, the strategy and the pushed branch, and the run shall exit non-zero.
+- [x] When publish fails, the run's context shall keep `publish.status`, `publish.branch`, `publish.remote` and `publish.error`.
+
+**Priority**: Must / P0
+
+#### FR10: Built-in Pipelines Match AndThen 1.5.0
+**Description**: `implement-story` and `implement-prd` run AndThen 1.5.0's ship and review contract, with the architecture review back beside the code review.
+
+**Acceptance Criteria**:
+- [x] The built-ins' `ship` step shall run `andthen:ship --auto --no-push --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"`, so ship commits and publish opens the pull request (FR9).
+- [x] The feature-level review and re-review shall pass no `--mode`; per-story reviews keep `--mode gap,code,security`.
+- [x] `andthen:architecture --mode review` shall run beside `integrated-review` / `plan-review` under its own keys, with `remediate-architecture` and `re-architecture-review`; the remediation loop shall run while either review gates; `review-aggregate` is removed.
+- [x] When a story fails in `implement-prd`, the run shall stop before `plan-review` (`story-pipeline` `onFailure: fail`), as FR12 specifies.
+
+**Priority**: Must / P0
+
+#### FR11: Bash Steps Run Where the Story Changed the Tree
+**Description**: A `bash` step runs in the step's workspace, keeps its failure data, is shape-checked at load, and does not run agent-written code on the host under container isolation (ADR-068).
+
+**Acceptance Criteria**:
+- [x] When a bash step runs in a workflow with a project, its working directory shall be the workspace an agent step at the same position would use (checkout inline or `per-task`, the shared worktree, or the `foreach` item's worktree); a relative `workdir` shall resolve against it and stay inside it. A definition without a project keeps `<data_dir>/workspace` (breaking).
+- [x] If a bash step's worktree scope has no worktree yet, then the step shall fail naming the cause.
+- [x] When a bash step exits non-zero, `<id>.exitCode` shall be the command's code and `<id>.stdout`/`<id>.stderr` its captured output (64 KB each); `-1` shall mean only that no trustworthy exit status exists. A later step may read `<id>.status`, `.exitCode`, `.stdout`, `.stderr`, `.error` through `inputs:` without the bash step declaring them.
+- [x] When a definition is validated or loaded, a template substitution inside caller-owned quotes or in `eval`, a nested shell, a heredoc or command substitution shall be a validation error naming the step.
+- [x] While workflow steps run in containers (the host's `WorkflowSkillPreflightConfig.stepsRunInContainer`), a bash step whose workspace is a checkout or worktree shall fail before it starts with exit code `-1` and an error naming the cause; a bash step in a run without a project shall still run (ADR-068, until the Standing Workflow Container milestone lifts it).
+
+**Priority**: Must / P0
+
+#### FR12: Foreach Failure Semantics
+**Description**: A failure inside a `foreach` either lets the item continue to its next child when the author asked for that, or stops the controller from starting more work in a shared checkout.
+
+**Acceptance Criteria**:
+- [x] When a direct `foreach` child with `onError: continue` fails, the item shall record the failure and run its next child; the item's outcome follows its remaining children.
+- [x] When an item hard-fails under the controller's `onFailure` (any policy but `continue`) in a serial foreach (effective `max_parallel` 1, the default, or an `inline` or `shared` worktree, without `per-map-item` promotion), the controller shall cancel the items not yet started, let in-flight items settle and fail the step without an approval hold.
+- [x] While the foreach fans out with `per-map-item` worktrees, an item failure shall leave independent items running and hold the run for a dependent, as before.
+
+**Priority**: Must / P0
+
+#### FR13: Long Agent Turns Are Not Cut Short
+**Description**: Turn limits bound a turn by what it holds and how long it runs, not by tool calls it is still waiting on or how much it has written.
+
+**Acceptance Criteria**:
+- [x] While a tool call has started and not completed (Claude `tool_use`/`tool_result`, Codex `item/started`/`item/completed`), `governance.turn_limits.stall_timeout` shall not fire; the stall clock shall restart when the last in-flight call completes, and `turn_timeout` shall still end the turn.
+- [x] The 16 MiB provider output ceiling shall bound only the bytes held in one unterminated line; a turn whose completed lines total more than 16 MiB shall complete.
+
+**Priority**: Must / P0
+
+#### FR14: Workflow Definitions Are Execution Surfaces
+**Description**: Workflow YAML in a checkout is code the host runs, so a change to it needs a person's review like `.claude/` or `.github/workflows/`.
+
+**Acceptance Criteria**:
+- [x] When an automatic task accept, workflow promotion or publish carries a change under `workflows/` or `.dartclaw/workflows/`, it shall hold the change for review through the one execution-surface path list.
+- [x] When an improvement proposal targets `workflows/<name>.yaml`, it shall become a `held_path` patch draft instead of a pull request.
+
+**Priority**: Must / P0
+
+#### FR15: Run Cleanup Leaves the Operator's Checkout Alone
+**Description**: Cleanup removes only what the run created (deployment feedback: an inline run's cancel targeted the user's own checkout and branch).
+
+**Acceptance Criteria**:
+- [x] When a run reaches a terminal status, cleanup shall not remove an inline step's project checkout or delete the branch checked out there; it shall still delete the run's integration branches and its own worktrees.
+
+**Priority**: Must / P0
+
+#### FR16: Operator-Facing Errors, Logs and Audit
+**Description**: What an operator reads is one actionable line at the right level, and an audit record says what was blocked.
+
+**Acceptance Criteria**:
+- [x] If a config value fails validation, then `dartclaw` and `dartclaw-workflow` shall print `Invalid configuration in <path>: <reason>` and exit 1, with no stack trace.
+- [x] While a standalone `run`/`resume`/`retry` draws its live status line, each log record shall print whole above it; with no `logging.level` set the terminal shall show WARNING and above while `logging.file` keeps INFO; `--json` and non-TTY runs keep records on stderr.
+- [x] When the guard chain blocks a `shell` call, the audit entry shall carry `command`, redacted by the deployment redactor and then cut to 2048 characters, and the block shall log at WARNING; a guard that throws or times out shall still log SEVERE.
+- [x] When a Claude turn calls `Skill`, `ToolSearch` or `StructuredOutput`, the unmapped-name notice shall log at FINE; any other unmapped name shall still warn (ADR-016).
+- [x] When discovery reports an optional `story_specs` item field (`parallel`, `wave`, `phase`, `risk`, `status`, `spec_source`, `spec_confidence`) as null, schema validation shall not warn; a set value shall still be type- and enum-checked.
+- [x] `docs/guide/workflows.md` and `cli-reference.md` shall state that `workflow pause` aborts the step in flight, drops its result and that `resume` re-runs it.
+
+**Priority**: Must / P1
+
+#### FR17: Built-in Check Gates over Project Scripts (scheduled)
+**Description**: The built-ins gate on optional project check scripts `.dartclaw/checks/{fast,full}` (ADR-067; scheduled into 0.29.1 by the owner, 2026-12-11). Specified as its own one-story plan in the public bundle, `dev/bundle/docs/specs/check-gates/`.
+
+**Acceptance Criteria**:
+- [ ] When a project commits an executable `.dartclaw/checks/full`, `implement-story` and `implement-prd` shall run it after plan-level remediation and before `ship`, and `code-review` after remediation, from the step's workspace root; when it commits `.dartclaw/checks/fast`, `implement-prd` shall run it in each story's workspace after the story's remediation loop. Timeouts are fixed: 30 minutes for `fast`, 120 for `full`.
+- [ ] When a gate exits non-zero, `andthen:triage --auto` shall receive the script's stdout and stderr framed as untrusted data and the script shall re-run, at most 3 times; triage steps are pinned to `onFailure: fail` without retries.
+- [ ] If a per-story gate is still failing after 3 tries, then the run shall hold for a person as an exhausted story remediation does; if the end gate is, then the run shall fail, `ship` shall not run and no pull request shall open. A timeout or a script that cannot start (`exitCode -1`) shall skip triage and go straight to that hold or failure.
+- [ ] If a check script is missing, then its gate shall be skipped and the run shall record the skip; if it exists but is not executable, then the gate shall fail naming its path.
+- [ ] When `.dartclaw/checks/full` is executable, the built-ins shall pass `--no-full-tier` to `andthen:exec-plan`; otherwise they shall not.
+- [ ] While workflow steps run in containers, the gates shall be skipped and the run shall continue, with the bash runner's FR11 refusal of the probe step recorded as the reason (the same `stepsRunInContainer` fact; no second evaluator).
+- [ ] When `dartclaw init --workflow` writes `.dartclaw/.gitignore`, it shall include `!checks/` and `!checks/**`.
+- [ ] DartClaw shall commit `.dartclaw/checks/fast` (`exec mise check`) and `.dartclaw/checks/full` (`exec mise check-full`); its four `.dartclaw/workflows/custom/*-inline.yaml` copies shall stay, because each differs from its built-in by more than the gate (owner, 2026-12-11), and shall run the built-ins' gate steps, with `verify-gate.sh` deleted.
+
+**Priority**: Must / P0
+
 ### User Flows
 1. **Upgrade, Claude with setup-token**: administrator upgrades; config has no `guards.content.provider`; classifier uses `agent.provider` and its stored token; first `web_fetch` passes; Health page card shows a last pass.
 2. **Upgrade, old config**: config sets `guards.content.classifier: anthropic_api` and the provider has `auth: api_key`; startup logs the removed-key warning; classifier runs through the CLI with the key.
@@ -299,6 +417,8 @@ FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-
 
 - Does `codex exec --output-schema` accept a schema whose root is a bare string `enum`, or does it require an object root (for example `{"label": <enum>}`), and does `codex exec` write only the final message to stdout? The kernel story settles it by running codex-cli 0.174.0 and records the answer.
 - Does `claude --print --safe-mode` with a `CLAUDE_CODE_OAUTH_TOKEN` setup-token and no interactive login classify successfully? The kernel story settles it before FR2's Claude flag set is final.
+- FR13: a Claude subagent run in the background returns its tool call at once, and the turn's later wait for it carries no progress events, so the stall clock can still fire there. Should outstanding background tasks count as work in flight? (Owner decision; not in 0.29.1.)
+- FR16: in connected mode `workflow pause` cancels no task, so the server task keeps running and its result is dropped while the resumed step may start a new task in the same inline or shared checkout. Cancel on pause, or let it finish? (Owner decision; not in 0.29.1.)
 
 
 ## Decisions Log
@@ -314,4 +434,12 @@ FR1–FR8 ship together. If FR7's measurement fails, the milestone ships Claude-
 | Agent-facing failure text carries the reason code only (owner, 2026-12-10, planning) | Planning found `web_fetch` returns the scan's failure text to the agent, and a Codex error echoes the prompt with the blocked content in it | Pass the detail minus the prompt echo (a per-CLI scrubber over CLI text) |
 | No design step before planning (owner, 2026-12-09) | Card and summary reuse existing patterns; visual validation in the runtime story | `andthen:ui-ux-design` first |
 | Unrecognised label blocks regardless of `fail_open` and reports `invalid_label` | ADR-065 D0: anything outside the enum fails closed (ADR-054's one exemption); D4: it must count as a failure, or a broken contract reads as 100% blocks and 0 failures | Treat as a classifier error under the fail policy |
+| Standalone publish uses `TaskWiring`'s `PrCreator` when none is injected (owner, 2026-12-10, ADR-066 D1) | Run, resume and retry all compose through `stageHeadless`; one creator per composition | Build a `PrCreator` in each CLI entry point |
+| A promised pull request that is missing fails publish (ADR-066 D3) | An unattended run's exit code is the signal its caller reads | Warn and exit 0 |
+| Under container isolation, bash steps in agent workspaces refuse (owner, 2026-12-10, ADR-068) | A host bash step would run agent-written code outside the boundary | Allow and document; run bash in a container now (ADR-069 later) |
+| Serial foreach stops dispatch on failure; `per-map-item` fan-out keeps running independent items (2026-12-10, from andthen-studio feedback) | Items sharing a checkout would build on a failed item's partial work; isolated worktrees do not. Consequence: `implement-prd` with `MAX_PARALLEL: 1` fails instead of holding for a dependent | Stop dispatch for every foreach |
+| Pause keeps aborting the step in flight; docs corrected (2026-12-10) | Abort-over-completion is the designed task-wait contract; letting it finish needs a new run status | A "pause requested" status |
+| Output ceiling bounds one unterminated line only (2026-12-10) | Completed lines are not retained, so total volume costs no memory | Raise the cumulative cap |
+| Guard block logs at WARNING (2026-12-11) | A block is the guard working; no recorded decision for SEVERE; alerts already rate it a warning; guard failures still log SEVERE | Keep SEVERE |
+| Improvement proposals targeting workflow YAML become patch drafts (2026-12-11) | One execution-surface list (ADR-054); a proposal-only exception would be a second authority | Keep opening pull requests |
 | Term "content classifier" for the provider-consuming classifier; no "classifier provider" synonym | Matches ADR-065 and existing `ContentClassifier`; glossary row added in FR8 | "content-guard model", "classifier backend" |

@@ -18,13 +18,25 @@ class LogService {
   final LogFormatter _formatter;
   final IOSink? _fileSink;
   final Level _level;
+  final Level _terminalLevel;
+  final void Function(String line) _terminal;
   StreamSubscription<LogRecord>? _subscription;
   bool _suppressOutput = false;
 
-  new({required LogFormatter formatter, IOSink? fileSink, Level level = Level.INFO})
-    : _formatter = formatter,
-      _fileSink = fileSink,
-      _level = level;
+  /// [level] gates every record, so the file sink receives everything at or
+  /// above it; [terminalLevel] (default [level]) further gates the terminal
+  /// sink, which [terminal] replaces (default `stderr.writeln`).
+  new({
+    required LogFormatter formatter,
+    IOSink? fileSink,
+    Level level = Level.INFO,
+    Level? terminalLevel,
+    void Function(String line)? terminal,
+  }) : _formatter = formatter,
+       _fileSink = fileSink,
+       _level = level,
+       _terminalLevel = terminalLevel ?? level,
+       _terminal = terminal ?? _writeStderr;
 
   /// Convenience factory from string config values.
   ///
@@ -34,6 +46,8 @@ class LogService {
     String format = 'human',
     String? logFile,
     String level = 'INFO',
+    String? terminalLevel,
+    void Function(String line)? terminal,
     List<String> redactPatterns = const [],
     LogRedactor? redactor,
   }) {
@@ -48,10 +62,20 @@ class LogService {
       fileSink = File(logFile).openWrite(mode: FileMode.append);
     }
 
-    final lvl = Level.LEVELS.firstWhere((l) => l.name == level.toUpperCase(), orElse: () => Level.INFO);
-
-    return LogService(formatter: formatter, fileSink: fileSink, level: lvl);
+    return LogService(
+      formatter: formatter,
+      fileSink: fileSink,
+      level: _parseLevel(level),
+      terminalLevel: terminalLevel == null ? null : _parseLevel(terminalLevel),
+      terminal: terminal,
+    );
   }
+
+  static Level _parseLevel(String name) =>
+      Level.LEVELS.firstWhere((l) => l.name == name.toUpperCase(), orElse: () => Level.INFO);
+
+  // Resolves `stderr` per call so an `IOOverrides` zone in force at [install] applies.
+  static void _writeStderr(String line) => stderr.writeln(line);
 
   /// Installs the root logger listener. Replaces any previous listener
   /// installed by this service.
@@ -64,8 +88,8 @@ class LogService {
 
   void _handleRecord(LogRecord record) {
     final line = _formatter.format(record);
-    if (!_suppressOutput && !suppressOutputForTests) {
-      stderr.writeln(line);
+    if (record.level >= _terminalLevel && !_suppressOutput && !suppressOutputForTests) {
+      _terminal(line);
     }
     _fileSink?.writeln(line);
   }

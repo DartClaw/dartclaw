@@ -1,3 +1,4 @@
+// Optional item fields are nullable: a plan that sets none reports them as null.
 const storySpecsSchemaBody = {
   'additionalProperties': false,
   'required': ['items'],
@@ -21,23 +22,35 @@ const storySpecsSchemaBody = {
             'description': 'Ordered prerequisite story IDs for dependency-aware fan-out.',
             'items': {'type': 'string'},
           },
-          'parallel': {'type': 'boolean', 'description': 'Whether this story may run in parallel with wave siblings.'},
-          'wave': {'type': 'string', 'description': 'Wave identifier from the source plan.'},
-          'phase': {'type': 'string', 'description': 'Phase identifier from the source plan.'},
+          'parallel': {
+            'type': ['boolean', 'null'],
+            'description': 'Whether this story may run in parallel with wave siblings.',
+          },
+          'wave': {
+            'type': ['string', 'null'],
+            'description': 'Wave identifier from the source plan.',
+          },
+          'phase': {
+            'type': ['string', 'null'],
+            'description': 'Phase identifier from the source plan.',
+          },
           'risk': {
-            'type': 'string',
-            'enum': ['low', 'medium', 'high'],
+            'type': ['string', 'null'],
+            'enum': ['low', 'medium', 'high', null],
             'description': 'Risk level from the source plan.',
           },
-          'status': {'type': 'string', 'description': 'Lifecycle status from the source plan; opaque to the engine.'},
+          'status': {
+            'type': ['string', 'null'],
+            'description': 'Lifecycle status from the source plan; opaque to the engine.',
+          },
           'spec_source': {
-            'type': 'string',
+            'type': ['string', 'null'],
             'description':
                 'How the story spec was obtained; conventionally "existing" (reused from disk) or "synthesized" '
                 '(produced by the authoring step).',
           },
           'spec_confidence': {
-            'type': 'integer',
+            'type': ['integer', 'null'],
             'minimum': 0,
             'maximum': 10,
             'description':

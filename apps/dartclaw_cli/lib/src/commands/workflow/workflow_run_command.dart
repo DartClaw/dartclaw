@@ -248,7 +248,8 @@ class WorkflowRunCommand extends Command<void> {
     final dataDir = config.server.dataDir;
     Directory(dataDir).createSync(recursive: true);
 
-    final logService = installStandaloneLogging(config);
+    final liveStatusLine = LiveStatusLine.forStdout(jsonOutput: jsonOutput);
+    final logService = installStandaloneLogging(config, liveStatusLine: liveStatusLine);
 
     final environment = _environment ?? Platform.environment;
     try {
@@ -311,7 +312,7 @@ class WorkflowRunCommand extends Command<void> {
         workflowName: definition.name,
         writeLine: _stdoutLine,
         standalone: true,
-        liveStatusLine: LiveStatusLine.forStdout(jsonOutput: jsonOutput),
+        liveStatusLine: liveStatusLine,
       );
 
       final finalRun = await driveStandaloneWorkflowRun(

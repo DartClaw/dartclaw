@@ -2,11 +2,34 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:dartclaw_cli/src/commands/config_loader.dart';
+import 'package:dartclaw_cli/src/commands/workflow/live_status_line.dart';
 import 'package:dartclaw_cli/src/commands/workflow/standalone_lifecycle_support.dart';
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DartclawConfig;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show LogService;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import '../../helpers/capturing_stdout.dart';
+
+DartclawConfig _configFrom(String yaml) =>
+    loadCliConfig(configPath: '/tmp/dartclaw.yaml', env: const {'HOME': '/home/testuser'}, fileReader: (_) => yaml);
+
+/// Installs standalone logging with real stderr swapped for a capture, emits
+/// [emit], and returns what reached the terminal sink.
+Future<List<String>> _captureStandaloneStderr(
+  DartclawConfig config,
+  void Function() emit, {
+  LiveStatusLine? liveStatusLine,
+}) async {
+  final stderrLines = <String>[];
+  await IOOverrides.runZoned(() async {
+    final logService = installStandaloneLogging(config, liveStatusLine: liveStatusLine);
+    emit();
+    await logService.dispose();
+  }, stderr: () => CapturingStdout(stderrLines));
+  return stderrLines;
+}
 
 void main() {
   group('standalone', () {
@@ -96,5 +119,79 @@ logging:
     await logService.dispose();
 
     expect(File(logFile).readAsStringSync(), contains('[claude stderr]'));
+  });
+
+  group('terminal level', () {
+    test('defaults to WARNING when the config sets no level, while the file keeps INFO', () async {
+      final dir = Directory.systemTemp.createTempSync('standalone_logging_default_level');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final logFile = '${dir.path}/dartclaw.log';
+      final config = _configFrom('''
+logging:
+  file: $logFile
+''');
+
+      final terminal = await _captureStandaloneStderr(config, () {
+        Logger('ProjectService').info('Loaded 3 projects');
+        Logger('ClaudeCodeHarness').warning('[claude stderr] rate limited');
+      });
+
+      expect(terminal.join('\n'), contains('[claude stderr] rate limited'));
+      expect(terminal.join('\n'), isNot(contains('Loaded 3 projects')));
+      final file = File(logFile).readAsStringSync();
+      expect(file, contains('Loaded 3 projects'));
+      expect(file, contains('[claude stderr] rate limited'));
+    });
+
+    test('an explicitly configured level still reaches the terminal', () async {
+      final config = _configFrom('''
+logging:
+  level: INFO
+''');
+
+      final terminal = await _captureStandaloneStderr(config, () => Logger('ProjectService').info('Loaded 3 projects'));
+
+      expect(terminal.join('\n'), contains('Loaded 3 projects'));
+    });
+  });
+
+  group('live status line', () {
+    test('an active spinner receives each record as a whole permanent line above it', () async {
+      final written = <String>[];
+      final live = LiveStatusLine(write: written.add, enabled: true, color: false, columns: () => 200);
+      addTearDown(live.stop);
+      live.addStep('step-4', '[step 4/17] implement[S01] (claude)');
+
+      final terminal = await _captureStandaloneStderr(
+        _configFrom('logging:\n  format: human\n'),
+        () => Logger('ClaudeCodeHarness').warning('[claude stderr] rate limited'),
+        liveStatusLine: live,
+      );
+
+      expect(terminal, isEmpty, reason: 'a record written beside the spinner lands on its half-drawn line');
+      final recordIndex = written.indexWhere((chunk) => chunk.contains('[claude stderr] rate limited'));
+      expect(recordIndex, greaterThan(0));
+      expect(written[recordIndex - 1], '\r\x1b[2K', reason: 'the spinner line is erased before the record');
+      expect(written[recordIndex], endsWith('[claude stderr] rate limited\n'));
+      expect(
+        written[recordIndex + 1],
+        contains('[step 4/17] implement[S01] (claude)'),
+        reason: 'spinner redrawn below',
+      );
+    });
+
+    test('a disabled line (--json or no TTY) leaves records on stderr', () async {
+      final written = <String>[];
+      final live = LiveStatusLine(write: written.add, enabled: false);
+
+      final terminal = await _captureStandaloneStderr(
+        _configFrom('logging:\n  format: human\n'),
+        () => Logger('ClaudeCodeHarness').warning('[claude stderr] rate limited'),
+        liveStatusLine: live,
+      );
+
+      expect(written, isEmpty);
+      expect(terminal.join('\n'), contains('[claude stderr] rate limited'));
+    });
   });
 }

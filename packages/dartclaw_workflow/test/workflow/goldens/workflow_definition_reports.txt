@@ -7,7 +7,7 @@
 [maintainer/implement-prd-inline]
 <clean>
 [maintainer/implement-story-inline]
-contextInconsistency|||Output "spec_path" is produced by multiple steps with different descriptions (detect-spec-input, spec). The first producer wins in context-summary rendering.
+<clean>
 [maintainer/review-and-remediate-inline]
 <clean>
 [maintainer/multi-agent-review-inline]

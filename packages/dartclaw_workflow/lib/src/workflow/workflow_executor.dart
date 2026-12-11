@@ -1005,7 +1005,8 @@ class WorkflowExecutor {
       }
       final publishError = await _runDeterministicPublish(run, definition, context);
       if (publishError != null) {
-        await _failRun(run, publishError, cleanupWorkflowGit: false);
+        // Publish persisted its `publish.*` keys; failing the stale [run] would write over them.
+        await _failRun((await _repository.getById(run.id)) ?? run, publishError, cleanupWorkflowGit: false);
         return;
       }
       final hold = context.executionSurfaceHold;

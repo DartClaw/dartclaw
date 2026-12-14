@@ -265,6 +265,11 @@ A forced Claude credential that is unavailable produces `environment` before the
 that declare `credentials_required: false` can still use their own authentication.
 A successful CLI exit with an unreadable or unrecognised answer produces `invalid_label` and always blocks.
 
+When Codex is the classifier, provider throttling can make a check exceed the 15-second deadline even for benign
+content. With the default fail-closed policy, the content is blocked and Content Guard health records `timeout`.
+If you have an authenticated Claude provider, set `guards.content.provider` to its provider ID, remove any Codex
+model from `guards.content.model` to use Haiku, and restart. `agent.provider` can stay on Codex.
+
 #### Failure alert and health row
 
 Every failed classification raises one critical `content_classifier_failure` alert: a blocked one, one passed

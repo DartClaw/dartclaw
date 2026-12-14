@@ -26,6 +26,20 @@ Last reviewed: 2026-11-20
 ## Medium
 <!-- Severity: maintainability, clarity, or non-critical correctness. Schedule deliberately. -->
 
+### TD-153 – Codex classifier retries can exceed the content check deadline
+
+**Impact**: availability – a timed-out classifier blocks even benign content under the default fail-closed policy.
+**Found**: 2026-12-11, 0.29.1 classifier release qualification.
+**Affects**: `CliContentClassifier`, `ContentScan`, and the live classifier benchmark.
+
+**Context**: three 20-sample `gpt-6-luna` runs on Codex CLI 0.175.0 and 0.177.0 recorded p95 of 42.0–52.3 s. Eleven of 60 checks exceeded 15 s. Both slow calls in a separate trace reported HTTP 429. Six benign probes on 0.177.4 finished in 3.0–4.2 s, which leaves performance under shared load unqualified. The owner accepted this limitation for 0.29.1.
+
+**Needs decision**: after comparing verdict accuracy and latency at lower reasoning effort and available speed tiers under representative shared load, decide whether to retain the 15 s deadline or offer a longer bounded deadline for Codex-only deployments. Keep fail-closed as the default. Make qualification assert the chosen p95 target, because the current benchmark only prints it.
+
+**Trigger**: before changing classifier defaults or extending the deadline.
+
+Last reviewed: 2026-12-14
+
 ### TD-150 – Nothing produces `TaskStatus.interrupted`; a task left `running` stays `running`
 
 **Impact**: correctness – orphaned tasks never settle; a reserved status and its UI are unreachable

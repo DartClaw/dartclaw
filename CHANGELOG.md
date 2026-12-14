@@ -65,6 +65,10 @@ loader *currently* tolerates is a live inventory, not history, and lives in *Dep
 
 - The content guard starts the CLI executable checked during startup. First-party Claude spawns drop the host's Codex login path, and Claude probes refuse an unavailable forced credential before starting. A classifier that exits successfully with unreadable output blocks the scan even with `guards.content.fail_open` enabled. Timeout handling waits up to one second for the child to exit after sending SIGKILL and reports when exit cannot be confirmed. Classifier cleanup releases both output pipes.
 
+### Known issues
+
+- **Codex content checks can time out during provider throttling.** In three 20-sample runs with `gpt-6-luna`, 11 checks took longer than the 15-second deadline. By default, a timeout blocks the content and appears in Content Guard health. Codex-only deployments can still use the guard. If you have an authenticated Claude provider, you can select it for content checks while your agents keep using Codex. [Content classifier](docs/guide/security.md#content-classifier)
+
 ## [0.29.0] - 2026-12-09
 
 ### Added

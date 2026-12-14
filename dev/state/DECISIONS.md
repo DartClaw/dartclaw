@@ -160,3 +160,4 @@
      recommendation hasn't yet been accepted as an ADR. Proposed *ADRs* are
      indexed above under Current ADRs, not here. -->
 
+- _None._

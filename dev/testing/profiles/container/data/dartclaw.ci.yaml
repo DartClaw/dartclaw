@@ -20,6 +20,9 @@ gateway:
 
 guards:
   enabled: true
+  content:
+    # Crash recovery issues no model turn and must run without a host CLI.
+    enabled: false
 
 scheduling:
   heartbeat:

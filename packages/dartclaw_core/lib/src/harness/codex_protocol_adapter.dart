@@ -1,9 +1,11 @@
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show HistoryConfig;
 import 'package:logging/logging.dart';
 
 import 'agent_harness.dart' show ModelCatalogue, ModelCatalogueEntry;
 import 'canonical_tool.dart';
 import 'base_protocol_adapter.dart';
 import 'codex_protocol_utils.dart';
+import 'conversation_history.dart';
 import 'protocol_message.dart';
 
 part 'codex_protocol_adapter_messages.dart';
@@ -22,6 +24,7 @@ class CodexProtocolAdapter extends BaseProtocolAdapter {
   static const String _clientVersion = '0.9.0';
 
   final Map<String, CanonicalTool> _ownMcpToolCanonicals;
+  final HistoryConfig _historyConfig;
   final Map<String, _ApprovalResponseKind> _approvalResponseKinds = {};
   final Map<String, _CommandDenial> _commandDenials = {};
   final Map<String, Object> _approvalWireIds = {};
@@ -38,8 +41,11 @@ class CodexProtocolAdapter extends BaseProtocolAdapter {
 
   static final _log = Logger('CodexProtocolAdapter');
 
-  new({Map<String, CanonicalTool> ownMcpToolCanonicals = const {}})
-    : _ownMcpToolCanonicals = Map.unmodifiable(ownMcpToolCanonicals);
+  new({
+    Map<String, CanonicalTool> ownMcpToolCanonicals = const {},
+    HistoryConfig historyConfig = const HistoryConfig.defaults(),
+  }) : _ownMcpToolCanonicals = Map.unmodifiable(ownMcpToolCanonicals),
+       _historyConfig = historyConfig;
 
   @override
   ProtocolMessage? parseLine(String line) {
@@ -121,6 +127,8 @@ class CodexProtocolAdapter extends BaseProtocolAdapter {
   /// constrains the final assistant message to it, and no other provider takes
   /// a schema on the turn request. [images] likewise: each `{mediaType, data}` entry is an `image` input item after the
   /// text item, carried as a `data:` URL so the process needs no file it can see.
+  ///
+  /// Replay [history] in the text input because `turn/start` has no history field.
   @override
   Map<String, dynamic> buildTurnRequest({
     required String message,
@@ -131,17 +139,14 @@ class CodexProtocolAdapter extends BaseProtocolAdapter {
     Map<String, dynamic>? outputSchema,
     List<Map<String, dynamic>>? images,
   }) {
+    final replay = history == null ? '' : buildReplaySafeHistory(history, _historyConfig);
     final params = <String, dynamic>{
       'input': [
-        {'type': 'text', 'text': message},
+        {'type': 'text', 'text': replay.isEmpty ? message : '$replay\n\n$message'},
         for (final image in images ?? const <Map<String, dynamic>>[])
           {'type': 'image', 'url': 'data:${image['mediaType']};base64,${image['data']}'},
       ],
     };
-    final previousResponseItems = _buildPreviousResponseItems(history);
-    if (previousResponseItems.isNotEmpty) {
-      params['previousResponseItems'] = previousResponseItems;
-    }
     if (settings != null) {
       for (final entry in settings.entries) {
         if (entry.value == null) continue;
@@ -170,36 +175,6 @@ class CodexProtocolAdapter extends BaseProtocolAdapter {
       params['outputSchema'] = outputSchema;
     }
     return {'method': 'turn/start', 'params': params};
-  }
-
-  List<Map<String, dynamic>> _buildPreviousResponseItems(List<Map<String, dynamic>>? history) {
-    if (history == null || history.isEmpty) {
-      return const <Map<String, dynamic>>[];
-    }
-
-    final items = <Map<String, dynamic>>[];
-    for (final message in history) {
-      final role = _mapHistoryRole(message['role']);
-      if (role == null) continue;
-
-      final text = stringifyMessageContent(message['content']);
-      items.add({
-        'type': 'message',
-        'role': role,
-        'content': [
-          {'type': role == 'assistant' ? 'output_text' : 'input_text', 'text': text},
-        ],
-      });
-    }
-    return items;
-  }
-
-  String? _mapHistoryRole(Object? role) {
-    return switch (stringValue(role)) {
-      'human' || 'user' => 'user',
-      'assistant' => 'assistant',
-      _ => null,
-    };
   }
 
   @override

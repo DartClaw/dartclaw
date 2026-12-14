@@ -233,7 +233,12 @@ class ServerWebDeps {
   final WorkflowRunControl? workflowRunControl;
   final WorkflowDefinitionSource? workflowDefinitionSource;
   final TemporalKnowledgeGraphService? kgService;
-  final bool contentGuardApiKeyConfigured;
+
+  /// The provider the content classifier runs on; null while the guard is disabled.
+  final String? contentGuardProvider;
+
+  /// The model the content classifier uses; null while the guard is disabled.
+  final String? contentGuardModel;
   final bool contentGuardFailOpen;
   final List<Map<String, dynamic>> schedulingJobs;
   final List<String> systemJobNames;
@@ -246,7 +251,8 @@ class ServerWebDeps {
     this.workflowRunControl,
     this.workflowDefinitionSource,
     this.kgService,
-    this.contentGuardApiKeyConfigured = false,
+    this.contentGuardProvider,
+    this.contentGuardModel,
     this.contentGuardFailOpen = false,
     this.schedulingJobs = const [],
     this.systemJobNames = const [],

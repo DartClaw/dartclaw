@@ -9,20 +9,6 @@
 ## High
 <!-- Severity: blocks correctness, security, or critical workflow. Address with priority. -->
 
-### TD-148 – `TaskFileGuard` registers task worktrees but enforces nothing
-
-**Impact**: security – a task's file access is not confined to its worktree by DartClaw
-**Found**: 2026-10-20, architecture-doc verification (security-architecture.md, task-execution-architecture.md)
-**Affects**: `packages/dartclaw_runtime/lib/src/task/task_file_guard.dart`, `task_executor.dart` (register), `worktree_cleanup.dart` (deregister), ADR-017
-
-**Context**: `TaskExecutor` registers each declared worktree and cleanup deregisters it, but `TaskFileGuard.isAllowed` has no production caller, so the registry is bookkeeping only. ADR-017 still says "`TaskFileGuard` enforces per-task scoping at the application layer". Containment today comes from the execution directory being the worktree, provider writable roots, container mounts, `FileGuard` for sensitive paths and `TaskToolFilterGuard`; legacy owner profiles still mount `/projects:ro`, so a task can read every project clone.
-
-**Needs decision**: wire `isAllowed` into the guard chain as a task-scoped file guard (which reads count as escapes, how `/projects:ro` and shared workflow worktrees are treated), or delete the registry and amend ADR-017 to name the boundaries that actually hold.
-
-**Trigger**: any work on task isolation, multi-project mounts or ADR-017.
-
-Last reviewed: 2026-10-20
-
 ### TD-151 – Agents can write the worktree root and the workspace repository's gitdir
 
 **Impact**: security – a racing container process can redirect host Git in a task worktree; workspace git sync is off under containers
@@ -39,6 +25,20 @@ Last reviewed: 2026-11-20
 
 ## Medium
 <!-- Severity: maintainability, clarity, or non-critical correctness. Schedule deliberately. -->
+
+### TD-153 – Codex classifier retries can exceed the content check deadline
+
+**Impact**: availability – a timed-out classifier blocks even benign content under the default fail-closed policy.
+**Found**: 2026-12-11, 0.29.1 classifier release qualification.
+**Affects**: `CliContentClassifier`, `ContentScan`, and the live classifier benchmark.
+
+**Context**: three 20-sample `gpt-6-luna` runs on Codex CLI 0.175.0 and 0.177.0 recorded p95 of 42.0–52.3 s. Eleven of 60 checks exceeded 15 s. Both slow calls in a separate trace reported HTTP 429. Six benign probes on 0.177.4 finished in 3.0–4.2 s, which leaves performance under shared load unqualified. The owner accepted this limitation for 0.29.1.
+
+**Needs decision**: after comparing verdict accuracy and latency at lower reasoning effort and available speed tiers under representative shared load, decide whether to retain the 15 s deadline or offer a longer bounded deadline for Codex-only deployments. Keep fail-closed as the default. Make qualification assert the chosen p95 target, because the current benchmark only prints it.
+
+**Trigger**: before changing classifier defaults or extending the deadline.
+
+Last reviewed: 2026-12-14
 
 ### TD-150 – Nothing produces `TaskStatus.interrupted`; a task left `running` stays `running`
 

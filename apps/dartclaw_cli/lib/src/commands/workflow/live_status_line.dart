@@ -199,10 +199,13 @@ class LiveStatusLine {
   bool get colorEnabled => _color;
 
   /// Stops the animation, clears the live line, and restores the cursor. Safe
-  /// to call repeatedly.
+  /// to call repeatedly. Steps still registered are dropped, so a later
+  /// [writePermanent] (runtime log records during shutdown) prints only its
+  /// line instead of redrawing a frozen spinner.
   void stop() {
     _timer?.cancel();
     _timer = null;
+    _active.clear();
     _clear();
     // The cursor stays hidden for the whole run (no inter-step flicker); it is
     // restored only here, once, at the end.

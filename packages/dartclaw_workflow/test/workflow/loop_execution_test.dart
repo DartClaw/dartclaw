@@ -1,6 +1,8 @@
 @Tags(['component'])
 library;
 
+import 'dart:io';
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
@@ -11,6 +13,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowContext,
         WorkflowDefinition,
         WorkflowDefinitionParser,
+        WorkflowDefinitionValidator,
         WorkflowExecutionCursor,
         WorkflowLoop,
         WorkflowStep,
@@ -773,5 +776,123 @@ void main() {
 
     final finalRun = await h.repository.getById('run-1');
     expect(finalRun?.status, equals(WorkflowRunStatus.completed));
+  });
+
+  test('a fix step reads the failing check and the latest re-check output each iteration', () async {
+    final counter = File('${h.tempDir.path}/rechecks')..writeAsStringSync('0');
+    final definition = WorkflowDefinitionParser().parse(
+      r'''
+name: verify-remediate
+description: check, then fix until the re-check passes
+steps:
+  - id: check
+    name: Check
+    type: bash
+    script: printf 'check failed'; exit 2
+    onError: continue
+  - id: check-fix
+    name: Check Fix
+    type: loop
+    maxIterations: 3
+    entryGate: "check.exitCode != 0"
+    exitGate: "recheck.exitCode == 0"
+    steps:
+      - id: fix
+        name: Fix
+        prompt: Fix the failing check.
+        inputs: [check.stdout, recheck.stdout, recheck.exitCode]
+      - id: recheck
+        name: Recheck
+        type: bash
+        script: >-
+          n=$(($(cat COUNTER) + 1)); echo $n > COUNTER;
+          printf 'recheck %s failed' $n; [ $n -ge 2 ] || exit 3
+        onError: continue
+'''
+          .replaceAll('COUNTER', counter.path),
+    );
+    expect(WorkflowDefinitionValidator().validate(definition).errors, isEmpty);
+    final run = h.makeRun(definition);
+    await h.repository.insert(run);
+    final context = WorkflowContext();
+
+    final fixPrompts = <String>[];
+    final sub = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
+      e,
+    ) async {
+      await Future<void>.delayed(Duration.zero);
+      fixPrompts.add((await h.taskService.get(e.taskId))!.description);
+      await h.completeTask(e.taskId);
+    });
+
+    await h.executor.execute(run, definition, context);
+    await sub.cancel();
+
+    expect((await h.repository.getById(run.id))?.status, WorkflowRunStatus.completed);
+    expect(fixPrompts, hasLength(2));
+    expect(fixPrompts[0], contains('<check_stdout>\ncheck failed\n</check_stdout>'));
+    expect(fixPrompts[0], contains('<recheck_stdout>\n_(empty)_\n</recheck_stdout>'));
+    expect(fixPrompts[1], contains('<recheck_stdout>\nrecheck 1 failed\n</recheck_stdout>'));
+    expect(fixPrompts[1], contains('<recheck_exitCode>\n3\n</recheck_exitCode>'));
+    expect(context['recheck.exitCode'], 0);
+  });
+
+  test('in a foreach body, a loop that re-runs the check gives the fix step the latest check output', () async {
+    final counter = File('${h.tempDir.path}/checks')..writeAsStringSync('0');
+    final definition = WorkflowDefinitionParser().parse(
+      r'''
+name: per-item-verify-remediate
+description: per item, check and fix until the check passes
+steps:
+  - id: items
+    name: Items
+    type: foreach
+    map_over: items
+    onFailure: fail
+    steps:
+      - id: check-fix
+        name: Check Fix
+        type: loop
+        maxIterations: 3
+        exitGate: "check.exitCode == 0"
+        steps:
+          - id: check
+            name: Check
+            type: bash
+            script: >-
+              n=$(($(cat COUNTER) + 1)); echo $n > COUNTER;
+              printf 'check %s failed' $n; [ $((n % 3)) -eq 0 ] || exit 4
+            onError: continue
+          - id: fix
+            name: Fix
+            entryGate: "check.exitCode != 0"
+            prompt: Fix the failing check.
+            inputs: [check.stdout, check.exitCode]
+'''
+          .replaceAll('COUNTER', counter.path),
+    );
+    final run = h.makeRun(definition);
+    await h.repository.insert(run);
+    final context = WorkflowContext()..['items'] = ['A', 'B'];
+
+    final fixPrompts = <String>[];
+    final sub = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
+      e,
+    ) async {
+      await Future<void>.delayed(Duration.zero);
+      fixPrompts.add((await h.taskService.get(e.taskId))!.description);
+      await h.completeTask(e.taskId);
+    });
+
+    await h.executor.execute(run, definition, context);
+    await sub.cancel();
+
+    expect((await h.repository.getById(run.id))?.status, WorkflowRunStatus.completed);
+    // Item A fails checks 1 and 2 and passes 3; item B fails 4 and 5 and passes 6.
+    expect(
+      [for (final prompt in fixPrompts) RegExp(r'<check_stdout>\n(.*)\n</check_stdout>').firstMatch(prompt)![1]],
+      ['check 1 failed', 'check 2 failed', 'check 4 failed', 'check 5 failed'],
+    );
+    expect(fixPrompts, everyElement(contains('<check_exitCode>\n4\n</check_exitCode>')));
   });
 }

@@ -101,6 +101,13 @@ Set once by `WorkflowService.start` when the run is created.
 |-----|------|-----------|
 | `_workflow.approvals` | `String` | Effective approval-resolution policy for this run: `manual`, `auto-on-stall`, or `auto`. Persisted so resume uses the same policy instead of re-reading process config or invocation flags |
 
+### `_pause.stopPending`
+
+Connected pause saves `true` with `paused` while it drains dispatch and stops agent tasks. When the sweep finishes,
+it removes the marker on success or replaces it with the list of task IDs whose stops remain unconfirmed. A later
+explicit resume clears the list with the transition to `running` if the task executor can confirm every named stop.
+A server restart does not supply that confirmation.
+
 ### `_approval.pending.*`
 
 Set by `_transitionStepAwaitingApproval` in `parallel_group_and_step_outcome_runner.dart`.

@@ -4,7 +4,10 @@ import 'dart:io';
 /// [Stdout] members via [noSuchMethod].
 class CapturingStdout implements Stdout {
   final List<String> lines;
-  new(this.lines);
+  @override
+  final bool hasTerminal;
+
+  new(this.lines, {this.hasTerminal = false});
 
   @override
   void writeln([Object? object = '']) => lines.add(object.toString());

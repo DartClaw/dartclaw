@@ -56,6 +56,7 @@ export 'src/workflow/workflow_definition.dart'
 export 'src/workflow/workflow_run.dart'
     show WorkflowExecutionCursor, WorkflowExecutionCursorNodeType, WorkflowRun, WorkflowWorktreeBinding;
 export 'src/workflow/workflow_gate_feedback.dart' show workflowRunProjectId;
+export 'src/workflow/workflow_cleanup_policy.dart' show workflowCleanupEnabledForRun;
 export 'src/workflow/workflow_asset_source_resolver.dart' show WorkflowAssetSourceResolver;
 export 'src/workflow/workflow_materializer.dart' show WorkflowMaterializer;
 export 'src/workflow/workflow_run_repository.dart' show WorkflowRunRepository, WorkflowRunChangeSource;
@@ -209,6 +210,17 @@ export 'src/workflow/workflow_approval_interaction.dart'
         WorkflowApprovalSource,
         workflowApprovalInteractionContextKey,
         workflowRevisionContextKey;
+export 'src/workflow/workflow_pull_request.dart'
+    show
+        WorkflowPullRequest,
+        WorkflowPullRequestAttachment,
+        WorkflowPullRequestHandoff,
+        pullRequestAttachmentExtensions,
+        pullRequestAttachmentMaxBytes,
+        pullRequestAttachmentMaxCount,
+        pullRequestHandoffFileName,
+        readPullRequestHandoff,
+        workflowPullRequestFrom;
 export 'src/workflow/workflow_service.dart'
     show WorkflowService, missingRequiredWorkflowVariables, missingRequiredWorkflowVariablesMessage;
 export 'src/workflow/workflow_service_deps.dart'
@@ -225,7 +237,6 @@ export 'src/workflow/workflow_turn_adapter.dart'
         WorkflowGitPromotionSuccess,
         WorkflowGitPublishResult,
         WorkflowPublishStatus,
-        WorkflowPullRequest,
         WorkflowStartResolution,
         WorkflowTurnAdapter,
         WorkflowTurnOutcome; // retained: host-injected workflow turn/git bridge seam

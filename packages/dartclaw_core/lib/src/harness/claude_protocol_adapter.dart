@@ -12,6 +12,12 @@ class ClaudeProtocolAdapter extends BaseProtocolAdapter {
 
   static const _ownMcpPrefix = 'mcp__${dartclawMcpServerName}__';
 
+  /// Claude built-ins with no canonical category whose `claude:<name>` fallback
+  /// is the name guards match them by (`TaskToolFilterGuard` admits each under
+  /// any allowlist), so evaluating them under it is expected rather than a gap
+  /// in the taxonomy.
+  static const expectedFallbackToolNames = {'Skill', 'ToolSearch', 'StructuredOutput'};
+
   final Map<String, CanonicalTool> _ownMcpToolCanonicals;
 
   new({Map<String, CanonicalTool> ownMcpToolCanonicals = const {}})
@@ -76,12 +82,7 @@ class ClaudeProtocolAdapter extends BaseProtocolAdapter {
 
   /// Builds a Claude JSONL turn request.
   ///
-  /// The [history] parameter is intentionally unused here — the Claude CLI
-  /// stream-json protocol has no `previousResponseItems` equivalent. History
-  /// replay is handled by [ClaudeCodeHarness] via user-message injection on
-  /// cold-process turns. [CodexProtocolAdapter] actively uses [history] for
-  /// `previousResponseItems`; the parameter remains on the [ProtocolAdapter]
-  /// interface so Codex call sites are unaffected.
+  /// [ClaudeCodeHarness] adds replay to [message] on cold-process turns.
   ///
   /// [images] extends the [ProtocolAdapter] signature: each `{mediaType, data}` entry becomes a base64 `image` content
   /// block after the text block. Without images `content` stays the plain string.
@@ -200,6 +201,10 @@ class ClaudeProtocolAdapter extends BaseProtocolAdapter {
       _ => null,
     };
 
+    if (canonical == null && expectedFallbackToolNames.contains(providerToolName)) {
+      _log.fine('Claude tool $providerToolName evaluates under its claude:$providerToolName fallback');
+      return null;
+    }
     return warnOnUnmappedToolName(_log, 'Claude', providerToolName, canonical);
   }
 }

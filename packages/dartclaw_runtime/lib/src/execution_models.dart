@@ -26,6 +26,7 @@ final class ExecutionRequest {
     this.allowedTools,
     this.artifactsDir,
     this.spawnEnvironment,
+    this.onWorkerTeardown,
   });
 
   final ExecutionSurface surface;
@@ -77,6 +78,9 @@ final class ExecutionRequest {
   final String? artifactsDir;
   final Map<String, String>? spawnEnvironment;
 
+  /// Receives the worker's teardown result, including teardown before acquisition returns.
+  final void Function(TurnRunner runner, bool quarantined)? onWorkerTeardown;
+
   bool get hasExecutionScopedConstructionInputs =>
       surface == ExecutionSurface.workflow || allowedTools != null || artifactsDir != null || spawnEnvironment != null;
 
@@ -96,6 +100,7 @@ final class ExecutionRequest {
       allowedTools: allowedTools,
       artifactsDir: artifactsDir,
       spawnEnvironment: spawnEnvironment,
+      onWorkerTeardown: onWorkerTeardown,
     );
   }
 }

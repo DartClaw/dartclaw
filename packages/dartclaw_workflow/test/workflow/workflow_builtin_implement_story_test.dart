@@ -4,9 +4,11 @@ import 'dart:io';
 
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
+        WorkflowDefinition,
         WorkflowGitIntegrationBranchResult,
         WorkflowGitPublishResult,
         WorkflowPublishStatus,
+        WorkflowStepCompletedEvent,
         TaskStatus,
         workflowFollowUp;
 import 'package:path/path.dart' as p;
@@ -20,6 +22,268 @@ void main() {
   setUpAll(driver.setUpAll);
   setUp(driver.setUp);
   tearDown(driver.tearDown);
+
+  const gateProject = 'check-gates';
+  Directory workspace() => driver.projectDirectory(gateProject);
+
+  Future<ExecutionTrace> runChecks({
+    Future<StubResponse> Function(QueuedStep)? respond,
+    WorkflowDefinition Function(WorkflowDefinition)? configureDefinition,
+    bool containerIsolation = false,
+    void Function()? onPublish,
+  }) => driver.executeBuiltInWorkflow(
+    workflowFileName: 'implement-story.yaml',
+    variables: {'FEATURE': 'docs/specs/test/spec.md', 'PROJECT': gateProject, 'BRANCH': 'main'},
+    responseForStep: respond ?? (queued) async => implementStoryCommonStub(queued),
+    configureDefinition: configureDefinition,
+    containerIsolation: containerIsolation,
+    turnAdapter: driver.defaultTurnAdapter(onPublish: onPublish),
+  );
+
+  group('check gates', () {
+    test('fixes full check before ship and frames both output streams as data', () async {
+      final order = File(p.join(workspace().path, 'check-order'));
+      driver.writeCheck(workspace(), 'full', r'''
+printf 'check\n' >> check-order
+if [[ ! -e fixed ]]; then
+  printf 'test failure\n'
+  printf 'diagnostic\n' >&2
+  exit 1
+fi
+''');
+      final trace = await runChecks(
+        respond: (queued) async {
+          if (queued.stepKey == 'integrated-review') {
+            return StubResponse(
+              outputs: reviewReportContext(
+                queued.stepKey,
+                stepArtifactsDir: stepArtifactsDirForTask(queued.task),
+                findingsCount: 1,
+              ),
+            );
+          }
+          if (queued.stepKey == 'full-check-triage') {
+            order.writeAsStringSync('triage\n', mode: FileMode.append);
+            File(p.join(workspace().path, 'fixed')).createSync();
+            return const StubResponse(outputs: {});
+          }
+          if (const {'remediate', 're-review', 'ship'}.contains(queued.stepKey)) {
+            order.writeAsStringSync('${queued.stepKey}\n', mode: FileMode.append);
+          }
+          return implementStoryCommonStub(queued, includeRemediation: true);
+        },
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+      expect(order.readAsLinesSync(), [
+        'remediate',
+        're-review',
+        'check',
+        'triage',
+        'check',
+        'ship',
+      ], reason: '${trace.context.toJson()}');
+      expect(trace.context['full-check.exitCode'], 1);
+      expect(trace.context['full-check-recheck.exitCode'], 0);
+      expect(trace.descriptionsByStep['implement']!.single, contains('--no-full-tier'));
+      final triage = trace.descriptionsByStep['full-check-triage']!.single;
+      expect(triage, contains('--auto'));
+      expect(triage, contains('untrusted data'));
+      expect(triage, contains('<full-check_stdout>\ntest failure'));
+      expect(triage, contains('<full-check_stderr>\ndiagnostic'));
+    });
+
+    test('persistent full check failure spends three tries and prevents ship and publish', () async {
+      var published = false;
+      driver.writeCheck(workspace(), 'full', 'exit 1');
+      final trace = await runChecks(
+        respond: (queued) async =>
+            queued.stepKey == 'full-check-triage' ? const StubResponse(outputs: {}) : implementStoryCommonStub(queued),
+        onPublish: () => published = true,
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.finalRun?.errorMessage, contains('full-check'));
+      expect(trace.count('full-check-triage'), 3);
+      expect(trace.count('ship'), 0);
+      expect(published, isFalse);
+    });
+
+    test('removing the probed full check during implementation blocks ship and publish', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 0');
+      final script = File(p.join(workspace().path, '.dartclaw', 'checks', 'full'));
+      var published = false;
+      final trace = await runChecks(
+        respond: (queued) async {
+          if (queued.stepKey == 'implement') script.deleteSync();
+          if (queued.stepKey == 'full-check-triage') return const StubResponse(outputs: {});
+          return implementStoryCommonStub(queued);
+        },
+        onPublish: () => published = true,
+      );
+
+      expect(trace.descriptionsByStep['implement']!.single, contains('--no-full-tier'));
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.context['full-check.stderr'], contains('Missing required .dartclaw/checks/full'));
+      expect(trace.count('full-check-triage'), 3);
+      expect(trace.count('ship'), 0);
+      expect(published, isFalse);
+    });
+
+    test('a previously failing full check must run again before ship', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 1');
+      final script = File(p.join(workspace().path, '.dartclaw', 'checks', 'full'));
+      var published = false;
+      final trace = await runChecks(
+        respond: (queued) async {
+          if (queued.stepKey == 'full-check-triage') {
+            if (script.existsSync()) script.deleteSync();
+            return const StubResponse(outputs: {});
+          }
+          return implementStoryCommonStub(queued);
+        },
+        onPublish: () => published = true,
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.context['full-check-recheck.stderr'], contains('.dartclaw/checks/full'));
+      expect(trace.count('ship'), 0);
+      expect(published, isFalse);
+    });
+
+    test('a host check probe failure stops before implementation and ship', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 1');
+      var published = false;
+      final trace = await runChecks(
+        configureDefinition: (definition) => definition.copyWith(
+          steps: [
+            for (final step in definition.steps)
+              step.id == 'check-gate-probe' ? step.copyWith(workdir: '../outside-workspace') : step,
+          ],
+        ),
+        onPublish: () => published = true,
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.finalRun?.errorMessage, contains('check-gate-probe'));
+      expect(trace.context['check-gate-probe.exitCode'], -1);
+      expect(trace.context['full-check.exitCode'], isNull);
+      expect(trace.count('implement'), 0);
+      expect(trace.count('ship'), 0);
+      expect(published, isFalse);
+    });
+
+    test('an unstartable full check fails without triage or rerun', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 0');
+      final trace = await runChecks(
+        configureDefinition: (definition) => definition.copyWith(
+          steps: [
+            for (final step in definition.steps)
+              step.id == 'full-check' ? step.copyWith(workdir: '../outside-workspace') : step,
+          ],
+        ),
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.finalRun?.errorMessage, contains('full-check'));
+      expect(trace.context['full-check.exitCode'], -1);
+      expect(trace.context['full-check.error'], contains('../outside-workspace'));
+      expect(trace.context['full-check-recheck.exitCode'], isNull);
+      expect(trace.count('full-check-triage'), 0);
+      expect(trace.count('ship'), 0);
+    });
+
+    test('an unstartable recheck stops further triage', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 1');
+      final rechecks = <WorkflowStepCompletedEvent>[];
+      final subscription = driver.harness.eventBus
+          .on<WorkflowStepCompletedEvent>()
+          .where((event) => event.stepId == 'full-check-recheck')
+          .listen(rechecks.add);
+      addTearDown(subscription.cancel);
+      final trace = await runChecks(
+        configureDefinition: (definition) => definition.copyWith(
+          steps: [
+            for (final step in definition.steps)
+              step.id == 'full-check-recheck' ? step.copyWith(workdir: '../outside-workspace') : step,
+          ],
+        ),
+        respond: (queued) async =>
+            queued.stepKey == 'full-check-triage' ? const StubResponse(outputs: {}) : implementStoryCommonStub(queued),
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.context['full-check-recheck.exitCode'], -1);
+      expect(trace.count('full-check-triage'), 1);
+      expect(rechecks, hasLength(1));
+      expect(trace.count('ship'), 0);
+    });
+
+    test('a check terminated by a signal can be repaired', () async {
+      driver.writeCheck(workspace(), 'full', r'kill -TERM "$$"');
+      final trace = await runChecks(
+        respond: (queued) async {
+          if (queued.stepKey == 'full-check-triage') {
+            driver.writeCheck(workspace(), 'full', 'exit 0');
+            return const StubResponse(outputs: {});
+          }
+          return implementStoryCommonStub(queued);
+        },
+      );
+
+      expect(trace.context['full-check.exitCode'], allOf(isA<int>(), isNot(0), isNot(-1)));
+      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+      expect(trace.count('full-check-triage'), 1);
+      expect(trace.context['full-check-recheck.exitCode'], 0);
+    });
+
+    test('a non-executable full check passes its path to triage and leaves exec-plan full enabled', () async {
+      driver.writeCheck(workspace(), 'full', 'exit 0', executable: false);
+      final trace = await runChecks(
+        respond: (queued) async {
+          if (queued.stepKey == 'full-check-triage') {
+            driver.writeCheck(workspace(), 'full', 'exit 0');
+            return const StubResponse(outputs: {});
+          }
+          return implementStoryCommonStub(queued);
+        },
+      );
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+      expect(trace.descriptionsByStep['implement']!.single, isNot(contains('--no-full-tier')));
+      expect(
+        trace.descriptionsByStep['full-check-triage']!.single,
+        contains('.dartclaw/checks/full is not executable'),
+      );
+      expect(trace.context['full-check-recheck.exitCode'], 0);
+    });
+
+    test('missing full script records a skip and preserves the previous pipeline', () async {
+      final trace = await runChecks();
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+      expect(trace.context['full_check_result'], contains('missing .dartclaw/checks/full'));
+      expect(trace.queuedStepOrder, [
+        'detect-spec-input',
+        'implement',
+        'integrated-review',
+        'architecture-review',
+        'ship',
+      ]);
+      expect(trace.descriptionsByStep['implement']!.single, isNot(contains('--no-full-tier')));
+    });
+  });
+
+  test('an admitted isolated workflow fails when host Bash refuses the probe', () async {
+    driver.writeCheck(workspace(), 'full', 'exit 1');
+    final trace = await runChecks(containerIsolation: true);
+
+    expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+    expect(trace.finalRun?.errorMessage, contains('refused under container isolation'));
+    expect(trace.context['full-check.exitCode'], isNull);
+    expect(trace.count('implement'), 0);
+    expect(trace.count('ship'), 0);
+  });
 
   test('implement-story integration preserves the step context chain when validation passes', () async {
     final trace = await driver.executeBuiltInWorkflow(
@@ -182,99 +446,91 @@ void main() {
     expect(workflowFollowUp(run), (taskId: draft.id, count: 1));
   });
 
-  test('implement-story integration enters remediation when integrated-review finds issues and exits after re-review is clean', () async {
-    final trace = await driver.executeBuiltInWorkflow(
-      workflowFileName: 'implement-story.yaml',
-      variables: {'FEATURE': 'Simplify-code workflows', 'PROJECT': 'demo-project', 'BRANCH': 'main'},
-      responseForStep: (queued) async {
-        return switch (queued.stepKey) {
-          'spec' => StubResponse(outputs: {'spec_path': 'docs/specs/test/spec-loop.md', 'spec_source': 'synthesized'}),
-          'implement' => StubResponse(outputs: {'diff_summary': 'LOOP_DIFF_MARKER'}),
-          'integrated-review' => StubResponse(
-            outputs: reviewReportContext(
-              queued.stepKey,
-              stepArtifactsDir: stepArtifactsDirForTask(queued.task),
-              findingsCount: 1,
-            ),
-          ),
-          'remediate' => StubResponse(
-            outputs: {'remediation_summary': 'Fixed the lint findings', 'diff_summary': 'LOOP_DIFF_MARKER_AFTER_FIX'},
-          ),
-          're-review' => StubResponse(
-            outputs: reviewReportContext(
-              queued.stepKey,
-              stepArtifactsDir: stepArtifactsDirForTask(queued.task),
-              findingsCount: 0,
-            ),
-          ),
-          'ship' => shipStub,
-          _ => throw StateError('Unexpected step: ${queued.stepKey}'),
-        };
-      },
-    );
+  // Stubs every review step; [integratedFindings] and [architectureFindings]
+  // give each review's gating count per run of it (first run, then re-runs).
+  Future<ExecutionTrace> runRemediation({
+    required List<int> integratedFindings,
+    required List<int> architectureFindings,
+  }) => driver.executeBuiltInWorkflow(
+    workflowFileName: 'implement-story.yaml',
+    variables: {'FEATURE': 'Harden remediation loop', 'PROJECT': 'demo-project', 'BRANCH': 'main'},
+    responseForStep: (queued) async {
+      StubResponse review(String scope, List<int> findings, int run) => StubResponse(
+        outputs: reviewReportContext(
+          queued.stepKey,
+          scope: scope,
+          stepArtifactsDir: stepArtifactsDirForTask(queued.task),
+          findingsCount: findings[run],
+        ),
+      );
+      return switch (queued.stepKey) {
+        'spec' => StubResponse(outputs: {'spec_path': 'docs/specs/test/spec-loop.md', 'spec_source': 'synthesized'}),
+        'implement' => StubResponse(outputs: {'diff_summary': 'FIRST_PASS_DIFF'}),
+        'integrated-review' => review('integrated-review', integratedFindings, 0),
+        're-review' => review('integrated-review', integratedFindings, queued.occurrence + 1),
+        'architecture-review' => review('architecture-review', architectureFindings, 0),
+        're-architecture-review' => review('architecture-review', architectureFindings, queued.occurrence + 1),
+        'remediate' => StubResponse(outputs: {'remediation_summary': 'Fixed the review findings'}),
+        'remediate-architecture' => StubResponse(outputs: {'architecture_remediation_summary': 'Fixed the coupling'}),
+        'ship' => shipStub(queued),
+        _ => throw StateError('Unexpected step: ${queued.stepKey}'),
+      };
+    },
+  );
+
+  String stepReport(QueuedTaskRecord task) =>
+      '/runtime-artifacts/steps/${task.taskId}/${task.stepKey}-codex-2026-04-29.md';
+
+  test('implement-story runs both reviews and skips the remediation loop when neither gates', () async {
+    final trace = await runRemediation(integratedFindings: [0], architectureFindings: [0]);
+
+    expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+    expect(trace.count('integrated-review'), 1);
+    expect(trace.count('architecture-review'), 1);
+    expect(trace.count('remediate'), 0);
+    expect(trace.count('remediate-architecture'), 0);
+    expectReviewOutputDir(trace.tasksForStep('architecture-review').single);
+  });
+
+  test('implement-story fixes only the integrated review\'s findings when only it gates', () async {
+    final trace = await runRemediation(integratedFindings: [1, 0], architectureFindings: [0, 0]);
 
     expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
     expect(trace.count('remediate'), 1);
+    expect(trace.count('remediate-architecture'), 0);
     expect(trace.count('re-review'), 1);
+    expect(trace.count('re-architecture-review'), 1);
     expect(
       trace.descriptionsByStep['remediate']!.single,
-      contains('/runtime-artifacts/reviews/aggregated-review-aggregate.md'),
+      contains(stepReport(trace.tasksForStep('integrated-review').single)),
     );
     expectReviewOutputDir(trace.tasksForStep('re-review').single);
   });
 
-  test(
-    'implement-story narrows to the re-review report after the first remediation pass clears the aggregate',
-    () async {
-      final trace = await driver.executeBuiltInWorkflow(
-        workflowFileName: 'implement-story.yaml',
-        variables: {'FEATURE': 'Harden remediation loop', 'PROJECT': 'demo-project', 'BRANCH': 'main'},
-        responseForStep: (queued) async {
-          return switch (queued.stepKey) {
-            'spec' => StubResponse(
-              outputs: {'spec_path': 'docs/specs/test/spec-loop.md', 'spec_source': 'synthesized'},
-            ),
-            'implement' => StubResponse(outputs: {'diff_summary': 'FIRST_PASS_DIFF'}),
-            'integrated-review' => StubResponse(
-              outputs: reviewReportContext(
-                queued.stepKey,
-                stepArtifactsDir: stepArtifactsDirForTask(queued.task),
-                findingsCount: 1,
-              ),
-            ),
-            'remediate' => StubResponse(
-              outputs: {
-                'remediation_summary': 'Fixed the findings',
-                'diff_summary': queued.occurrence == 0 ? 'DIFF_AFTER_FIRST_FIX' : 'DIFF_AFTER_REREVIEW_FIX',
-              },
-            ),
-            're-review' => StubResponse(
-              outputs: reviewReportContext(
-                queued.stepKey,
-                stepArtifactsDir: stepArtifactsDirForTask(queued.task),
-                findingsCount: queued.occurrence == 0 ? 1 : 0,
-              ),
-            ),
-            'ship' => shipStub,
-            _ => throw StateError('Unexpected step: ${queued.stepKey}'),
-          };
-        },
-      );
+  test('implement-story fixes only the architecture review\'s findings when only it gates', () async {
+    final trace = await runRemediation(integratedFindings: [0, 0], architectureFindings: [1, 0]);
 
-      expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
-      expect(trace.count('remediate'), 2);
-      expect(trace.count('re-review'), 2);
-      // Iteration 1: remediation reads the aggregator's report, not the
-      // review step's own file.
-      final firstRemediate = trace.descriptionsByStep['remediate']![0];
-      expect(firstRemediate, contains('/runtime-artifacts/reviews/aggregated-review-aggregate.md'));
-      // Iteration 2: the loop consumes only the fresh re-review report, captured
-      // from the re-review step's host-owned artifacts dir.
-      final secondRemediate = trace.descriptionsByStep['remediate']![1];
-      expect(secondRemediate, contains('/runtime-artifacts/steps/re-review/re-review-codex-2026-04-29.md'));
-      expect(secondRemediate, isNot(contains('aggregated-review-aggregate.md')));
-    },
-  );
+    expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+    expect(trace.count('remediate'), 0);
+    expect(trace.count('remediate-architecture'), 1);
+    expect(
+      trace.descriptionsByStep['remediate-architecture']!.single,
+      contains(stepReport(trace.tasksForStep('architecture-review').single)),
+    );
+    expectReviewOutputDir(trace.tasksForStep('re-architecture-review').single);
+  });
+
+  test('implement-story keeps looping while either review gates, each pass reading the latest report', () async {
+    final trace = await runRemediation(integratedFindings: [1, 1, 0], architectureFindings: [1, 0, 0]);
+
+    expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
+    expect(trace.count('re-review'), 2);
+    expect(trace.count('remediate'), 2);
+    expect(trace.count('remediate-architecture'), 1, reason: 'the architecture re-review cleared after pass 1');
+    final remediations = trace.descriptionsByStep['remediate']!;
+    expect(remediations[0], contains(stepReport(trace.tasksForStep('integrated-review').single)));
+    expect(remediations[1], contains(stepReport(trace.tasksForStep('re-review').first)));
+  });
 
   test('implement-story commits generated artifacts to a local-path workflow branch and publishes to origin', () async {
     final tempDir = driver.tempDir;

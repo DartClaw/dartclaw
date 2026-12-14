@@ -127,10 +127,11 @@ Future<WorkflowSkillPreflightResult> preflightWorkflowSkillRefs({
     }
     missing.sort();
     if (missing.isNotEmpty) {
+      // Keep the recovery instruction visible in the CLI's bounded error line.
       throw WorkflowPreflightException(
+        '${containerSkills == null ? '' : '$_containerSkillsNote '}'
         'Missing skills for provider "$provider": ${missing.join(', ')}. '
-        'Available: ${available.length} skills.'
-        '${containerSkills == null ? '' : ' $_containerSkillsNote'}',
+        'Available: ${available.length} skills.',
       );
     }
     visibleByProviderAndAuthored[provider] = visibleByAuthored;

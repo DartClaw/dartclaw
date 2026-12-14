@@ -15,7 +15,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
 import 'package:logging/logging.dart';
 
 import '../governance/budget_engine.dart';
-import '../turn_runner.dart';
 import 'step_turn_runner.dart';
 import 'task_budget_policy.dart';
 import 'task_event_recorder.dart';
@@ -74,7 +73,7 @@ final class WorkflowOneShotRunner {
 
   Future<TurnOutcome> execute(
     Task task, {
-    required TurnRunner runner,
+    required StepTurnRunner stepRunner,
     required String sessionId,
     required String pendingMessage,
     required String provider,
@@ -92,9 +91,12 @@ final class WorkflowOneShotRunner {
     final followUps = workflowStepExecution?.followUpPrompts ?? const <String>[];
     final structuredSchema = workflowStepExecution?.structuredSchema;
     String? providerSessionId = workflowStepExecution?.providerSessionId;
-    final supportsDurableSession = runner.harness.supportsProviderSessionResume;
-    final hasLiveContinuity = !supportsDurableSession && runner.harness.supportsSessionContinuity;
-    AgentHarness.requireProviderSessionResumeSupport(runner.harness, providerSessionId, false);
+    final harness = stepRunner.harness;
+    final supportsDurableSession = harness.supportsProviderSessionResume;
+    final canFinalizeLive =
+        harness.supportsSessionContinuity && (!supportsDurableSession || harness is HarnessLiveTurnOverrides);
+    final needsProviderSession = structuredSchema != null && supportsDurableSession && !canFinalizeLive;
+    AgentHarness.requireProviderSessionResumeSupport(harness, providerSessionId, false);
     final stepTimeout = switch (task.configJson[WorkflowTaskConfig.workflowTurnTimeoutSeconds]) {
       final int seconds when seconds >= 0 => Duration(seconds: seconds),
       final num seconds when seconds >= 0 => Duration(seconds: seconds.toInt()),
@@ -108,7 +110,6 @@ final class WorkflowOneShotRunner {
     var tokenUsageComplete = true;
     String? latestTurnId;
     var turnIndex = 0;
-    final stepRunner = StepTurnRunner(runner);
 
     void accumulateUsage(TurnOutcome outcome) {
       providerSessionId = outcome.providerSessionId?.isNotEmpty == true ? outcome.providerSessionId : providerSessionId;
@@ -165,12 +166,7 @@ final class WorkflowOneShotRunner {
       await _messages.insertMessage(sessionId: sessionId, role: 'user', content: prompt);
       final messages = await _sessionHistory(sessionId);
       if ((await _tasks.get(task.id))?.status == TaskStatus.cancelled) {
-        return TurnOutcome(
-          turnId: 'workflow-oneshot-cancelled',
-          sessionId: sessionId,
-          status: TurnStatus.cancelled,
-          completedAt: DateTime.now(),
-        );
+        return StepTurnRunner.cancelledOutcome(sessionId);
       }
       final outcome = await stepRunner.runStepTurn(
         sessionId: sessionId,
@@ -184,7 +180,7 @@ final class WorkflowOneShotRunner {
         maxTurns: maxTurns,
         outputSchema: outputSchema,
         providerSessionId: providerSessionId,
-        requestProviderSessionResume: structuredSchema != null && providerSessionId == null && supportsDurableSession,
+        requestProviderSessionResume: needsProviderSession && providerSessionId == null,
         turnTimeout: stepTimeout,
         provenance: provenance,
       );
@@ -228,7 +224,7 @@ final class WorkflowOneShotRunner {
     if (structuredSchema != null) {
       final declaredKeys = executionEnvelopeDeclaredOutputKeys(structuredSchema);
       final eventKey = declaredKeys.isEmpty ? executionEnvelopeOutputsKey : declaredKeys.first;
-      if ((providerSessionId == null || providerSessionId!.isEmpty) && !hasLiveContinuity) {
+      if (providerSessionId?.isNotEmpty != true && !canFinalizeLive) {
         finalizerFailureReason = 'missing_provider_session';
       } else {
         final finalizerPrompt = buildFinalizerPrompt(structuredSchema);

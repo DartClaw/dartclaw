@@ -63,6 +63,7 @@ class HealthDashboardPage extends DashboardPage {
       restartBannerHtml: context.restartBannerHtml(),
       appName: context.appName,
       pubsubHealth: pubsubHealth,
+      contentGuardHealth: status['content_guard'] as Map<String, dynamic>?,
     );
 
     return Response.ok(page, headers: htmlHeaders);

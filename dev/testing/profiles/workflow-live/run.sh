@@ -32,7 +32,7 @@ Modes:
                        tag: live-e2e).
   --canary <name>      Single targeted canary (see below).
   --skip-preflight     Skip the fail-fast provider preflight (version, codex
-                       bundled-tool quarantine check, pinned role-model
+                       bundled-tool run check, pinned role-model
                        round-trips). Combines with any execute mode.
 
 Canaries:
@@ -385,25 +385,22 @@ run_preflight() {
     exit 1
   }
 
-  # Codex bundles unsigned tools (e.g. `rg`) next to the real binary; brew cask
-  # upgrades can re-quarantine them, silently breaking agent turns.
+  # Codex runs its bundled tools (e.g. `rg`) next to the real binary. Running each one is the check: a tool macOS
+  # blocks, or one left non-executable, fails here instead of silently breaking agent turns. The quarantine mark
+  # Homebrew adds on every cask upgrade is not checked, because OpenAI signs these tools and they run with it.
   if [ "${PROVIDER}" = "codex" ]; then
-    local resolved tool_dir tool
+    local resolved tool_dir tool tool_output
     resolved="$(readlink -f "$(command -v codex)" 2>/dev/null || command -v codex)"
     tool_dir="$(dirname "${resolved}")/../codex-path"
     if [ -d "${tool_dir}" ]; then
       for tool in "${tool_dir}"/*; do
         [ -f "${tool}" ] || continue
-        if [ ! -x "${tool}" ]; then
-          echo "Preflight: bundled codex tool is not executable: ${tool}" >&2
-          echo "  Fix: chmod +x '${tool}' or 'brew reinstall --cask codex --no-quarantine'." >&2
+        tool_output="$("${tool}" --version 2>&1)" || {
+          echo "Preflight: bundled codex tool does not run: ${tool}" >&2
+          echo "${tool_output}" >&2
+          echo "  Fix: brew reinstall --cask codex; if macOS blocks it: xattr -d com.apple.quarantine \"${tool}\"" >&2
           exit 1
-        fi
-        if [ "$(uname)" = "Darwin" ] && xattr -p com.apple.quarantine "${tool}" >/dev/null 2>&1; then
-          echo "Preflight: bundled codex tool is quarantined: ${tool}" >&2
-          echo "  Fix: xattr -d com.apple.quarantine '${tool}' or 'brew reinstall --cask codex --no-quarantine'." >&2
-          exit 1
-        fi
+        }
       done
     fi
   fi

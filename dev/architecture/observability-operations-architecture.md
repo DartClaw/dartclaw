@@ -2,7 +2,7 @@
 
 How a running DartClaw reports on itself: alerts, health, audit log, usage accounting, structured logs, SSE streams, context and compaction tracking, scheduled operations, and the observable side of governance. Enforcement of rate limits, budgets, loop detection and emergency controls is owned by [Security Architecture](security-architecture.md); this document covers only what those controls emit. Event-bus mechanics are in [Session & State Architecture](session-state-architecture.md), task events and turn traces in [Task & Execution Architecture](task-execution-architecture.md), and stores in [Data Model & Persistence](data-model.md).
 
-**Current through**: 0.29.0
+**Current through**: 0.29.1
 
 ---
 
@@ -57,6 +57,7 @@ A pure function returning alert type, severity, body and detail fields together;
 | `EmergencyStopEvent` | `emergency_stop` | critical |
 | `CredentialHealthChangedEvent` `nearing-expiry` / `refresh-failure` | `credential_expiry` / `credential_refresh_failure` | warning |
 | `CredentialHealthChangedEvent` `reauth-required` / `contract-break` | `credential_reauth_required` / `credential_contract_break` | critical |
+| `ContentClassifierFailureEvent` (any reason code, blocked or passed unscanned) | `content_classifier_failure` | critical |
 
 `healthy` and `unknown` credential states are recorded but never alerted: a recovery message is noise and an uncheckable credential is not a fault. The daily token budget does not appear here: it has no EventBus event, only an SSE broadcast and a channel notification (§11).
 
@@ -96,8 +97,9 @@ Sources: `packages/dartclaw_runtime/lib/src/alerts/` (`alert_classifier.dart`, `
 | `artifact_disk_bytes` | recursive size of `tasks/*/artifacts` |
 | `daily_usage` | `UsageTracker.dailySummary()`, when present |
 | `pubsub`, `slack` | `PubSubHealthReporter` (`dartclaw_google_chat`), `SlackHealthReporter` (`dartclaw_slack`), when the channel is configured |
+| `content_guard` | `ContentGuardMonitor` (`health/content_guard_monitor.dart`), while `guards.content.enabled`: `provider`, `last_pass_at`, `last_failure_at`, `consecutive_failures`, `last_failure_reason`; the dashboard renders it as the Content Guard card |
 
-`/health` is unauthenticated, so reporters expose counters, timestamps and reason codes only, never IDs, secrets or message content. `PubSubHealthReporter` always returns a map (`status: disabled` when unconfigured) so the dashboard can render "Not configured".
+`/health` is unauthenticated. Reporter fields are operational status, counters, timestamps and reason codes, plus the content guard's configured provider ID. Reporters exclude secrets, session and message IDs, and message content. `PubSubHealthReporter` always returns a map (`status: disabled` when unconfigured) so the dashboard can render "Not configured".
 
 `healthStatusForWorkerState` is the only worker-state to health-string mapping in the workspace. Every `WorkerState` is named so a new state fails to compile instead of reading as healthy.
 
@@ -111,6 +113,10 @@ The single writer of per-provider credential health (`alerts/credential_health_m
 
 Producers must call `report()`; firing the event directly would reintroduce divergent per-path reports. Credential mechanics are in [Security Architecture](security-architecture.md).
 
+### ContentGuardMonitor
+
+The single writer of the content guard's health row and the only producer of `ContentClassifierFailureEvent`. `SecurityWiring` builds it with the resolved classifier provider and passes it to the one `ContentScan` as its outcome observer; `HarnessWiring` sets it on the `HealthService` it builds (a late setter, as for `slackReporter`). A returned label of any kind sets `last_pass_at` and resets the counter; a failure sets the failure time and reason, increments the counter, and fires one event on every failure, not only on a transition, because `AlertThrottle` is what collapses repeats. It logs nothing: `ContentScan`'s warning line carries the full error. The row and the event hold the provider id, timestamps, the counter and the reason wire name only, since `/health` is unauthenticated and the failure detail can echo the untrusted content. It is in memory, and the top-level `status` never reads it.
+
 ### Container health
 
 `ContainerHealthMonitor` polls each watched container (default every 10 s, 5 s per check) and fires `ContainerCrashedEvent` on a running-to-not-running transition and `ContainerStartedEvent` on recovery. An `unknown` result (daemon blip) holds the last state. An authority is unwatched before its teardown, so a normal release is never reported as a crash. See [Security Architecture](security-architecture.md#health-and-reclamation).
@@ -123,7 +129,7 @@ Guard verdicts and Claude permission denials reach the logger through `GuardAudi
 
 ### GuardAuditLogger
 
-`GuardAuditLogger` (`dartclaw_kernel`) writes every entry to the logger (INFO pass, WARNING warn, SEVERE block) and, when `dataDir` is set, appends an NDJSON line to the partition for the entry's date. All appends share one `_pendingWrite` future chain, which serializes them and is reset after a failed awaited write so one failure cannot silence the trail.
+`GuardAuditLogger` (`dartclaw_kernel`) writes every entry to the logger (INFO pass, WARNING warn and block; a failing guard logs SEVERE in `GuardChain`) and, when `dataDir` is set, appends an NDJSON line to the partition for the entry's date. All appends share one `_pendingWrite` future chain, which serializes them and is reset after a failed awaited write so one failure cannot silence the trail.
 
 | Method | Write | Used by |
 |--------|-------|---------|
@@ -131,7 +137,7 @@ Guard verdicts and Claude permission denials reach the logger through `GuardAudi
 | `writeEntry` | awaited, failure propagates | producers that must fail closed: outbound MCP and egress, knowledge writes, review and run-approval gates, refusal audits, Slack webhook, database egress |
 | `flush()` | awaits appends queued at call time | shutdown; never throws |
 
-`AuditEntry` carries `timestamp`, `guard`, `hook`, `verdict`, optional `reason`, `rawProviderToolName`, `agentId`, `sessionId`, `channel`, `peerId`, `server`, `tool`, `decision`, `principal`, `credentialRef` (a reference name, never a value), `runId` and `stepId`. Null fields are omitted from the JSON, so older lines parse unchanged. Guard verdicts keep the logical agent, canonical tool and provider-native tool name end to end.
+`AuditEntry` carries `timestamp`, `guard`, `hook`, `verdict`, optional `reason`, `rawProviderToolName`, `agentId`, `sessionId`, `channel`, `peerId`, `server`, `tool`, `decision`, `principal`, `credentialRef` (a reference name, never a value), `runId`, `stepId` and `command` (a `shell` call's command, redacted by the deployment `MessageRedactor`, then cut to 2048 characters). Null fields are omitted from the JSON, so older lines parse unchanged. Guard verdicts keep the logical agent, canonical tool and provider-native tool name end to end.
 
 **Run-resolution entries.** `WorkflowRunControl` writes one entry per attempt to resolve a workflow approval: guard `RunApprovalGate`, `runId`/`stepId` set, no nonce. Filter the audit table by that guard to list them. The rule and the entry fields are in [Security Architecture](security-architecture.md) § Run approval gate.
 
@@ -208,7 +214,7 @@ Sources: `packages/dartclaw_runtime/lib/src/observability/usage_tracker.dart`, `
 
 ## 6. Structured Logging
 
-Records flow `Logger.root.onRecord` → `LogService` → `LogFormatter` → `LogRedactor` → stderr (always) and the optional file sink (append).
+Records flow `Logger.root.onRecord` → `LogService` → `LogFormatter` → `LogRedactor` → the configured terminal and file sinks.
 
 - **`LogService.fromConfig`** builds the formatter from `logging.*`, sets the root level, and opens the optional file sink. It is installed by `serve` and by the standalone workflow lifecycle.
 - **`HumanFormatter`**: `LEVEL: timestamp [session=X turn=Y] Logger: message`, ANSI-colored by level and per logger name only when stderr is a terminal. **`JsonFormatter`**: one NDJSON object per record (`level`, `time`, `logger`, `message`, optional `sessionId`, `turnId`, `error`, `stackTrace`).
@@ -221,8 +227,10 @@ Codex native questions DartClaw cannot answer are surfaced only as a WARNING thr
 |-----|---------|
 | `logging.format` | `human` (`json`) |
 | `logging.level` | `INFO` |
-| `logging.file` | unset (stderr only) |
+| `logging.file` | unset (serve uses stderr only; standalone workflows append to `<data_dir>/logs/workflow.log`) |
 | `logging.redact_patterns` | empty |
+
+Standalone workflow runtime commands write at `logging.level` to the file. Runtime records at `SEVERE` and above appear above the progress line, or on stderr when the progress line is disabled.
 
 Sources: `packages/dartclaw_runtime/lib/src/logging/`, `packages/dartclaw_kernel/lib/src/logging_config.dart`, `message_redactor.dart`.
 

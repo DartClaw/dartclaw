@@ -62,7 +62,19 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
       context.remove('step.${step.id}.outcome.reason');
     }
     if (step.taskType == WorkflowTaskType.bash) {
-      return _executeBashStep(run, step, context);
+      return _executeBashStep(
+        run,
+        step,
+        context,
+        resolveWorkspaceRoot: () => _resolveBashWorkspaceRoot(
+          run,
+          definition,
+          step,
+          context,
+          mapCtx: mapCtx,
+          enclosingMaxParallel: enclosingMaxParallel,
+        ),
+      );
     }
 
     if (step.taskType == WorkflowTaskType.approval) {
@@ -284,6 +296,7 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
         );
       },
       dispatchAttempt: (attemptIndex) async {
+        if ((await _repository.getById(run.id))?.executionStopPending == true) return null;
         if (attemptIndex > 0 && definition.maxTokens != null && !tokenUsageComplete) {
           return null;
         }
@@ -419,6 +432,7 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
             '${validationFailure.reason}',
           );
         }
+        if ((await _repository.getById(run.id))?.executionStopPending == true) return null;
         final retryFailure = _stepRetryFailure(
           outcome: effectiveOutcome,
           reason: effectiveReason,
@@ -555,20 +569,26 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
     );
   }
 
-  Future<StepOutcome> _executeBashStep(WorkflowRun run, WorkflowStep step, WorkflowContext context) =>
-      bash_step_runner.executeBashStep(
-        run: run,
-        step: step,
-        context: context,
-        dataDir: _dataDir,
-        templateEngine: _templateEngine,
-        hostEnvironment: _hostEnvironment,
-        envAllowlist: _bashStepEnvAllowlist,
-        extraStripPatterns: _bashStepExtraStripPatterns,
-        capabilities: _executionContext.platformCapabilities,
-        executableLookup: _executionContext.executableLookupExecutor,
-        processOwner: _executionContext.bashProcessOwner,
-      );
+  Future<StepOutcome> _executeBashStep(
+    WorkflowRun run,
+    WorkflowStep step,
+    WorkflowContext context, {
+    required Future<String?> Function() resolveWorkspaceRoot,
+  }) => bash_step_runner.executeBashStep(
+    run: run,
+    step: step,
+    context: context,
+    dataDir: _dataDir,
+    templateEngine: _templateEngine,
+    hostEnvironment: _hostEnvironment,
+    envAllowlist: _bashStepEnvAllowlist,
+    extraStripPatterns: _bashStepExtraStripPatterns,
+    capabilities: _executionContext.platformCapabilities,
+    executableLookup: _executionContext.executableLookupExecutor,
+    processOwner: _executionContext.bashProcessOwner,
+    resolveWorkspaceRoot: resolveWorkspaceRoot,
+    stepsRunInContainer: _skillPreflightConfig.stepsRunInContainer,
+  );
 
   Future<bool> _executeApprovalStep(
     WorkflowRun run,

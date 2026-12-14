@@ -192,7 +192,7 @@
     <text class="sub" x="678" y="499">leased TurnRunner</text>
     <g class="chip k-neu"><rect x="678" y="506" width="126" height="16" rx="8"/><text x="685" y="518">ordinary: one turn</text></g>
     <g class="chip k-host"><rect x="810" y="506" width="163" height="16" rx="8"/><text x="817" y="518">workflow: one-shot chain</text></g>
-    <g class="d"><text class="p1" x="36" y="740"><tspan class="b">_executeCore</tspan> · project and base ref, worktree, execution directory, preconditions, pre-turn budget check, prompt, then the turn</text><text class="p2" x="36" y="760">Workflow-owned tasks run WorkflowOneShotRunner on the same lease and record no tokenUpdate or toolCalled events and no trace.</text></g>
+    <g class="d"><text class="p1" x="36" y="740"><tspan class="b">_executeCore</tspan> · project and base ref, worktree, execution directory, preconditions, pre-turn budget check, prompt, then the turn</text><text class="p2" x="36" y="760">Workflow-owned tasks run WorkflowOneShotRunner on the same lease: no tokenUpdate or toolCalled events; traces use the same _persistTrace.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#34-execution-core"><g class="n tint k-host" id="s7">
     <rect class="box" x="345" y="426" width="240" height="104" rx="9"/>

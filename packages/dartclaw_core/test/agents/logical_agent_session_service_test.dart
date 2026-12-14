@@ -375,5 +375,6 @@ class _RecordingAuditLogger extends GuardAuditLogger {
     String? decision,
     String? principal,
     String? credentialRef,
+    String? command,
   }) => records.add('${verdict.isBlock ? 'block' : 'pass'} $guardName $hookPoint');
 }

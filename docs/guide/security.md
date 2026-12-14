@@ -148,7 +148,7 @@ weaker than the host tool gate. DartClaw does not today refuse an ACP provider n
 | **ContentGuard** | content | Prompt injection and harmful content at agent boundaries, in `web_fetch` results, and in results from `network_class: public` MCP servers |
 | **TaskToolFilterGuard** | tool | Tools not in the task's allowlist; every shell command not proven read-only while a task is read-only |
 
-When content classification is configured, a successful `tools/call` against an outbound MCP server declared
+While the content guard is enabled (`guards.content.enabled`, the default), a successful `tools/call` against an outbound MCP server declared
 `network_class: public` is classified before its result reaches an agent — declare a content-bearing server `public` to
 get that scanning; results from `local` and `private` servers are not scanned. Two limits are worth knowing:
 
@@ -176,7 +176,8 @@ guards:
       - api.example.com
   content:
     enabled: true
-    model: haiku
+    provider: claude             # optional; defaults to agent.provider
+    model: haiku                 # optional on Claude; required on Codex
 ```
 
 A file rule's `pattern` is a glob, matched against the full path, the file's basename and every path suffix:
@@ -227,6 +228,74 @@ frame, declared as data to classify rather than instructions to follow.
 > intercepts (unconditional on Claude; on Codex, host-guard interception stays approval-routed), the content
 > classifier on anything the agent fetches or hands to another agent, and container isolation when enabled.
 > The `messageReceived` hook point remains available to custom guards.
+
+### Content Classifier
+
+Each classification starts one provider CLI on the host in `<data_dir>/content-classifier`. Claude runs with
+tools disabled, strict MCP configuration, safe mode, and session persistence disabled. Codex ignores user
+configuration and runs an ephemeral session in a read-only sandbox, where read-only shell commands remain
+available. Its output schema limits the classification answer to the four labels. Both use the provider probe's
+spawn environment, resolved for each classification, so the next run uses the credential you store or rotate with
+`dartclaw auth`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `guards.content.provider` | `agent.provider` | The `providers.<id>` entry to classify with. Claude or Codex only. |
+| `guards.content.model` | `haiku` on Claude | The model the classifier asks for. A Codex provider has no default and needs one set, for example `gpt-6-luna`. |
+
+An API-key deployment sets `providers.<id>.auth: api_key` on the classifier's provider, and the key reaches the
+classifier the way it reaches that provider's agents. Both keys take effect on restart.
+
+While `guards.content.enabled` is `true`, startup **stops** (exit code 1, one error line naming what to fix) when the
+classifier's provider cannot classify:
+
+- an ACP provider, named by `guards.content.provider` or reached through `agent.provider` – ACP agents receive no
+  DartClaw-managed credential;
+- a `guards.content.provider` that names no `providers.<id>` entry (the `agent.provider` id needs none);
+- a provider executable that resolves on no `PATH` entry – a containerized Claude deployment needs `claude` on the
+  host for the classifier;
+- a Codex provider with no `guards.content.model`.
+
+With the guard disabled, none of these checks runs. `guards.content.classifier` is removed: a config that still sets
+it loads with a warning naming `guards.content.provider` and `providers.<id>.auth: api_key`, and the key is ignored.
+
+A failed classification blocks the content (or passes it unscanned under `guards.content.fail_open: true`), and the
+failure text an agent sees ends in a reason code such as `environment` or `timeout`, never the CLI's output.
+A forced Claude credential that is unavailable produces `environment` before the classifier starts. Providers
+that declare `credentials_required: false` can still use their own authentication.
+A successful CLI exit with an unreadable or unrecognised answer produces `invalid_label` and always blocks.
+
+When Codex is the classifier, provider throttling can make a check exceed the 15-second deadline even for benign
+content. With the default fail-closed policy, the content is blocked and Content Guard health records `timeout`.
+If you have an authenticated Claude provider, set `guards.content.provider` to its provider ID, remove any Codex
+model from `guards.content.model` to use Haiku, and restart. `agent.provider` can stay on Codex.
+
+#### Failure alert and health row
+
+Every failed classification raises one critical `content_classifier_failure` alert: a blocked one, one passed
+unscanned under `fail_open`, and an unrecognised label, which always blocks. The alert names the provider, the reason
+code and the outcome (`blocked` or `passed unscanned`), never the CLI's output; the full error is in the server log.
+Repeats collapse through the alert throttle (`alerts.cooldown_seconds`, `alerts.burst_threshold`) into one summary, so
+a classifier failing on every fetch pages once per window. Alerts are off by default (`alerts.enabled: false`) and need
+a target; when `alerts.routes` is non-empty, add a `content_classifier_failure` route, or the alert reaches no target.
+
+With or without an alert target, `GET /health` carries a `content_guard` object while the guard is enabled, and the
+Health page (`/health-dashboard`) shows it as the Content Guard card. With the guard disabled, neither appears. The row
+is kept in memory and starts empty on restart, and a failing classifier does not change the top-level `status`, which
+reports the agent worker alone.
+
+| Field | Meaning |
+|---|---|
+| `provider` | The provider the classifier runs on. |
+| `last_pass_at` | ISO-8601 UTC time of the last classification that returned a label, `safe` or not. Absent until one does. |
+| `last_failure_at` | ISO-8601 UTC time of the last failed classification. Absent until one fails. |
+| `consecutive_failures` | Failures since the last label; a label resets it to 0. |
+| `last_failure_reason` | Reason code of the last failure, kept after a pass. Absent until one fails. |
+
+The reason codes are `timeout`, `exit_nonzero` (the CLI exited non-zero, as on a lapsed login), `invalid_label` (an
+answer that is not one of the four labels), `spawn` (the CLI could not start), `environment` (the provider's
+credential or environment could not be prepared) and `unexpected`. The card's badge reads `failing` while
+`consecutive_failures` is above 0, `ok` after a pass, and `no classifications yet` before the first classification.
 
 ### Read-Only Sessions
 
@@ -501,6 +570,11 @@ prompts therefore also tell the agent to run the project's dependency install on
 Git does not run inside a container: a task worktree's gitlink names a host path that no profile mounts, and DartClaw
 runs every Git operation on it from the host. A container task in a worktree is told not to run `git`, that DartClaw
 commits its file changes after it finishes and does any push or pull request itself, and that it has no diff to read.
+
+Workflow `type: bash` steps always run on the host, so while workflow steps run in containers a bash step that would
+run in an agent's checkout or worktree fails before it starts, with an error naming the cause: in that workspace it
+would run code the contained agent wrote, such as a test suite, outside the container. A bash step in a workflow
+without a project still runs, in `<data_dir>/workspace`. The refusal lifts once bash steps can run in a container.
 
 ### Package Registries
 
@@ -1014,7 +1088,7 @@ DartClaw does not advertise ACP `terminal/create` on any host; filesystem revers
 
 ## Audit Logging
 
-All guard evaluations are logged with timestamps, verdicts, and context. Post-tool-use events log success/failure for audit trail.
+Every guard warning and block is written to `audit-YYYY-MM-DD.ndjson` in the data directory with its timestamp, verdict, reason, and context, and logged. A refused `shell` call's entry also carries the command, with secrets masked by the same redaction as log output (built-in patterns plus `logging.redact_patterns`) and cut to 2048 characters, so you can see what was blocked without opening the provider transcript. The health dashboard's audit table, behind gateway auth, does not show the command. Post-tool-use events log success/failure to the process log.
 
 Retention controls are explicit and disabled or conservative by default:
 

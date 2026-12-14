@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show dartclawVersion;
 
 import 'commands/auth/auth_command.dart';
 import 'commands/config/config_command.dart';
+import 'commands/config_loader.dart' show ConfigLoadException;
 import 'commands/doctor_command.dart';
 import 'commands/feedback/feedback_command.dart';
 import 'commands/google_auth_command.dart';
@@ -31,6 +34,26 @@ import 'commands/workflow/api_workflow_connection.dart';
 /// Registration lives here rather than in `bin/dartclaw.dart` so the command
 /// set a release actually exposes is reachable from a test; `main` does nothing
 /// but call this and dispatch.
+/// Runs [runner] for a CLI entry point: a usage error prints and exits 64, a
+/// config the CLI refused to load prints its one-line reason and exits 1.
+Future<void> runCliMain(
+  DartclawRunner runner,
+  List<String> args, {
+  void Function(String line)? stderrLine,
+  Never Function(int code) exitFn = exit,
+}) async {
+  final writeError = stderrLine ?? stderr.writeln;
+  try {
+    await runner.run(args);
+  } on UsageException catch (e) {
+    writeError('$e');
+    exitFn(64); // EX_USAGE
+  } on ConfigLoadException catch (e) {
+    writeError(e.message);
+    exitFn(1);
+  }
+}
+
 DartclawRunner buildDartclawRunner() => DartclawRunner()
   ..addCommand(RunnersCommand())
   ..addCommand(AuthCommand())

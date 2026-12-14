@@ -23,6 +23,11 @@ class WorkflowWorktreeBinding {
   /// Creates a [WorkflowWorktreeBinding] value.
   const new({required this.key, required this.path, required this.branch, required this.workflowRunId});
 
+  /// The [key] of a run's shared worktree, or of one map/foreach item's
+  /// worktree when [mapIterationIndex] is given.
+  static String keyFor(String workflowRunId, {int? mapIterationIndex}) =>
+      mapIterationIndex == null ? workflowRunId : '$workflowRunId:map:$mapIterationIndex';
+
   /// Returns a copy of this binding with the given fields replaced.
   WorkflowWorktreeBinding copyWith({String? key, String? path, String? branch, String? workflowRunId}) =>
       WorkflowWorktreeBinding(
@@ -67,7 +72,7 @@ class WorkflowExecutionCursor {
   /// Active loop step ID when resuming a loop node.
   final String? stepId;
 
-  /// Active loop iteration when resuming a loop node.
+  /// Active loop iteration, or the first iteration beyond the cap on terminal exhaustion.
   final int? iteration;
 
   /// Total item count when resuming a foreach node.
@@ -184,6 +189,17 @@ class WorkflowExecutionCursor {
 
 /// Runtime representation of a workflow execution.
 class WorkflowRun {
+  static const stopPendingKey = '_pause.stopPending';
+
+  /// Whether a connected pause still lacks confirmation from the task executor.
+  bool get executionStopPending => contextJson.containsKey(stopPendingKey);
+
+  /// Task stops awaiting confirmation after a completed pause request.
+  List<String> get unconfirmedStopTaskIds => switch (contextJson[stopPendingKey]) {
+    final List<Object?> ids => ids.cast<String>(),
+    _ => const [],
+  };
+
   /// Unique identifier for this run.
   final String id;
 

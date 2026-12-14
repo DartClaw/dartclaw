@@ -519,7 +519,7 @@ void main() {
       // nothing else in the pipeline refuses them either.
       const ownedElsewhere = {
         'guards.content.model': 'The guard editor on the Security tab',
-        'guards.content.classifier': 'The guard editor on the Security tab',
+        'guards.content.provider': 'The guard editor on the Security tab',
       };
 
       for (final entry in ownedElsewhere.entries) {

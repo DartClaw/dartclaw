@@ -112,7 +112,7 @@
     <g class="e dash f-dc t-embed"><path d="M328,604 H212"/><text class="el" x="270" y="585" text-anchor="middle">HTTPS: model</text><text class="el" x="270" y="598" text-anchor="middle">download, embed</text></g>
     <g class="e  f-dc t-prov"><path d="M672,228 H788"/><text class="el" x="730" y="204" text-anchor="middle">stdio: JSONL,</text><text class="el" x="730" y="217" text-anchor="middle">JSON-RPC</text></g>
     <g class="e  f-prov t-dc"><path d="M788,260 H672"/><text class="el" x="730" y="277" text-anchor="middle">MCP calls to /mcp</text></g>
-    <g class="e  f-dc t-apis"><path d="M672,334 H788"/><text class="el" x="730" y="315" text-anchor="middle">HTTPS: container</text><text class="el" x="730" y="328" text-anchor="middle">gateway, classifier</text></g>
+    <g class="e  f-dc t-apis"><path d="M672,334 H788"/><text class="el" x="730" y="315" text-anchor="middle">HTTPS: container</text><text class="el" x="730" y="328" text-anchor="middle">gateway</text></g>
     <g class="e  f-dc t-git"><path d="M672,424 H788"/><text class="el" x="730" y="405" text-anchor="middle">git CLI,</text><text class="el" x="730" y="418" text-anchor="middle">GitHub REST</text></g>
     <g class="e  f-dc t-web"><path d="M672,514 H788"/><text class="el" x="730" y="495" text-anchor="middle">HTTPS: fetch,</text><text class="el" x="730" y="508" text-anchor="middle">search, webhook</text></g>
     <g class="e dash f-dc t-omcp"><path d="M672,604 H788"/><text class="el" x="730" y="598" text-anchor="middle">stdio or HTTP</text></g>
@@ -188,7 +188,7 @@
     <text class="name" x="802" y="235">Provider binaries</text>
     <text class="sub" x="802" y="253">claude · codex</text>
     <text class="sub" x="802" y="269">ACP agents</text>
-    <g class="d"><text class="p1" x="36" y="742"><tspan class="b">Provider binaries</tspan> · claude, codex and configured ACP agents, spawned as child processes by the host</text><text class="p2" x="36" y="762">Container or host for claude and codex, host only for ACP; the wire formats are in Control Protocol.</text></g>
+    <g class="d"><text class="p1" x="36" y="742"><tspan class="b">Provider binaries</tspan> · claude, codex and configured ACP agents, spawned as child processes by the host</text><text class="p2" x="36" y="762">Container or host for claude and codex, host only for ACP; the content classifier is a locked-down claude --print or codex exec.</text></g>
   </g></a>
   <a href="../security-architecture.md#host-owned-provider-mediation"><g class="n tint k-chan" id="apis">
     <rect class="box" x="790" y="302" width="180" height="64" rx="9"/>

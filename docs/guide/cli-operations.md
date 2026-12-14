@@ -54,7 +54,7 @@ A standalone run is legible at the console. When a step fails or holds, the live
 
 When a run settles (completed / paused / awaiting-approval / failed / cancelled), a per-story digest prints: one row per step with its final status, reason, tokens and duration, followed by the concrete next-action commands for this run id (`resume` / `cancel` / `retry --standalone`). In `--json` mode the same digest is emitted as a single structured `workflow_run_digest` object — a per-story array plus `nextActions`, parseable without scraping human text.
 
-**Blocked vs failed.** A `foreach` story that emits `needsInput` (for example, "Docker Desktop must be started…") is recorded as **blocked** — a recoverable, retryable hold — distinct from a hard **failed**. When a still-open story depends on a blocked or failed story, the run pauses for a human (exit `2`) and the pause message names both the blocker and the blocked-on dependent. When nothing still-open depends on it, independent stories continue and the blocked/failed item is reported in the settle-time digest rather than pausing the whole run.
+**Blocked vs failed.** A `foreach` story that emits `needsInput` (for example, "Docker Desktop must be started…") is recorded as **blocked** — a recoverable, retryable hold — distinct from a hard **failed**. When a still-open story depends on a blocked or failed story, the run pauses for a human (exit `2`) and the pause message names both the blocker and the blocked-on dependent. When nothing still-open depends on it, independent stories continue; a blocked item is then reported in the settle-time digest rather than pausing the whole run, and a failed one fails the run once they settle, unless the `foreach` sets `onFailure: continue`.
 
 ### Inline runs (`--inline`)
 
@@ -204,6 +204,10 @@ Per-command `--json` remains local to individual command surfaces.
 | You need direct local workflow DB inspection | Standalone |
 
 ## Common Flows
+
+After a connected pause succeeds, you can edit the inline checkout or shared worktree and send a new resume request.
+If pause fails with an unconfirmed stop, the message names the affected tasks. Resume requires confirmation that
+they stopped. If the running server later confirms container removal, send a new resume request.
 
 ```bash
 # Run a workflow against the live server

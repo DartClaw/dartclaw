@@ -432,6 +432,8 @@ void main() {
     expect(worktreeManager.createCallCount, 0);
     expect(task?.worktreeJson?['path'], localRepo.path);
     expect(task?.worktreeJson?['branch'], integrationBranch);
+    // Diff collection and review read the record back as a WorktreeInfo.
+    expect(WorktreeInfo.fromJson(task!.worktreeJson!).path, localRepo.path);
     expect((head.stdout as String).trim(), integrationBranch);
   });
 

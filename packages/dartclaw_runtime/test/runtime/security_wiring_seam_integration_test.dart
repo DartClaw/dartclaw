@@ -5,7 +5,11 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:test/test.dart';
 
-const _baseSecurityConfig = SecurityConfig(guards: GuardConfig(enabled: true, failOpen: false));
+// No test here classifies content, so the content guard stays off.
+const _baseSecurityConfig = SecurityConfig(
+  guards: GuardConfig(enabled: true, failOpen: false),
+  contentGuardEnabled: false,
+);
 const _baseConfig = DartclawConfig(security: _baseSecurityConfig);
 
 /// Builds a [SecurityWiring] registered with [configNotifier] so that
@@ -26,6 +30,7 @@ SecurityWiring _buildRegisteredWiring({
     configNotifier: configNotifier,
     messageRedactor: messageRedactor,
     auditLogger: auditLogger ?? GuardAuditLogger(dataDir: dataDir),
+    providerProbeEnvironment: (_) => throw UnimplementedError('this test classifies no content'),
   );
 }
 
@@ -109,6 +114,36 @@ void main() {
       expect(events.single.toolName, 'shell');
       expect(events.single.rawProviderToolName, 'Bash');
       expect(events.single.sessionId, 'logical-agent-session');
+    });
+
+    test('a blocked shell call carries its command to the event; other tools carry none', () async {
+      final wiring = _buildRegisteredWiring(
+        dataDir: dataDir,
+        eventBus: eventBus,
+        configNotifier: ConfigNotifier(_baseConfig),
+      );
+      await wiring.wire(
+        agentDefs: const [
+          AgentDefinition(id: 'search', description: 'Search', prompt: 'Search', allowedTools: {'web_search'}),
+        ],
+      );
+      addTearDown(wiring.dispose);
+      final events = <GuardBlockEvent>[];
+      final subscription = eventBus.on<GuardBlockEvent>().listen(events.add);
+      addTearDown(subscription.cancel);
+
+      const command = "perl -e 'print 1'";
+      final shellVerdict = await wiring.guardChain!.evaluateBeforeToolCall('shell', const {'command': command});
+      // The agent's allowlist refuses the file write; the stray `command` key is not a shell command.
+      final fileVerdict = await wiring.guardChain!.evaluateBeforeToolCall('file_write', const {
+        'file_path': 'notes.md',
+        'command': command,
+      }, agentId: 'search');
+      await pumpEventQueue();
+
+      expect(shellVerdict, isA<GuardBlock>());
+      expect(fileVerdict, isA<GuardBlock>());
+      expect(events.map((event) => event.command), [command, null]);
     });
 
     test('ConfigNotifier.reload with changed security config triggers SecurityWiring via watchKeys', () async {

@@ -1,5 +1,5 @@
 {
-  "$id": "https://raw.githubusercontent.com/DartClaw/dartclaw/v0.29.0/schemas/dartclaw.schema.json",
+  "$id": "https://raw.githubusercontent.com/DartClaw/dartclaw/v0.29.1/schemas/dartclaw.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -1884,14 +1884,6 @@
         "content": {
           "additionalProperties": false,
           "properties": {
-            "classifier": {
-              "description": "Which classifier runs: the local Claude binary, or the Anthropic API. (restart required)",
-              "enum": [
-                "anthropic_api",
-                "claude_binary"
-              ],
-              "type": "string"
-            },
             "enabled": {
               "description": "Classify model-visible content before it reaches the agent. (restart required)",
               "type": "boolean"
@@ -1906,8 +1898,18 @@
               "type": "integer"
             },
             "model": {
-              "description": "Model the classifier uses. A cheaper one lowers the cost of every scan. (restart required)",
-              "type": "string"
+              "description": "Model the classifier uses. Null means haiku on a Claude provider; a Codex provider needs one set, or startup stops. (restart required)",
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "provider": {
+              "description": "Provider entry the classifier runs on, with that provider's own credential. Claude or Codex only; null uses agent.provider. (restart required)",
+              "type": [
+                "null",
+                "string"
+              ]
             }
           },
           "type": [
@@ -2197,7 +2199,7 @@
       "additionalProperties": false,
       "properties": {
         "file": {
-          "description": "Path written in addition to stdout. Null logs to stdout only. (restart required)",
+          "description": "Log file path. Unset, standalone workflow commands use <data_dir>/logs/workflow.log; serve logs to stderr only. (restart required)",
           "type": [
             "null",
             "string"
@@ -2212,7 +2214,7 @@
           "type": "string"
         },
         "level": {
-          "description": "Lowest severity written out. FINE includes per-turn detail and is noisy in production. (restart required)",
+          "description": "Lowest severity written out, INFO by default. Standalone workflow commands write warnings to the log file and show SEVERE and above in the terminal. FINE includes per-turn detail. (restart required)",
           "enum": [
             "FINE",
             "INFO",

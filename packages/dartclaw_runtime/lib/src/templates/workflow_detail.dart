@@ -2,6 +2,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' show humanizeSpan;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
+        WorkflowExecutionCursor,
         WorkflowExecutionSurfaceHold,
         WorkflowFollowUpLabel,
         WorkflowRevisionState,
@@ -161,6 +162,9 @@ String workflowDetailPageTemplate({
     definitionName: definitionName,
     status: runStatus,
     contextJson: Map<String, dynamic>.from(run['contextJson'] as Map? ?? const {}),
+    definitionJson: Map<String, dynamic>.from(run['definitionJson'] as Map? ?? const {}),
+    executionCursor: run['executionCursor'] as WorkflowExecutionCursor?,
+    errorMessage: run['errorMessage'] as String?,
     variablesJson: const {},
     startedAt: DateTime.now(),
     updatedAt: DateTime.now(),
@@ -174,6 +178,9 @@ String workflowDetailPageTemplate({
   final canPause = statusName == 'running';
   final canResume = workflowCanResume(workflowRun);
   final canRetry = workflowCanRetry(workflowRun);
+  final errorMessage = workflowRun.errorMessage;
+  final needsLegacyRestartHint =
+      hasStepCount && runStatus == WorkflowRunStatus.failed && !canRetry && workflowRun.executionCursor == null;
   final canCancel = statusName == 'running' || statusName == 'paused' || statusName == 'awaitingApproval';
   final canApprove = workflowCanApprove(workflowRun);
   final canReject = workflowCanReject(workflowRun);
@@ -229,9 +236,8 @@ String workflowDetailPageTemplate({
     // A complete pause banner owns the hold reason. Preserve the error fallback
     // for malformed approval records that cannot produce that banner.
     'hasError':
-        run['errorMessage'] != null &&
-        (statusName == 'failed' || (statusName == 'awaitingApproval' && pauseBanner == null)),
-    'errorMessage': run['errorMessage'],
+        errorMessage != null && (statusName == 'failed' || (statusName == 'awaitingApproval' && pauseBanner == null)),
+    'errorMessage': needsLegacyRestartHint ? '$errorMessage. Correct the failure and start a new run.' : errorMessage,
     'progressPercent': progress.progressPercent,
     'meterFillClass': progress.meterFillClass,
     'percentageClass': progress.percentageClass,

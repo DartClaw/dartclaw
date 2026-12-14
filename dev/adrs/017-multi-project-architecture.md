@@ -1,6 +1,6 @@
 # ADR-017: Multi-Project Architecture
 
-**Status:** Accepted (implemented in 0.14.2; general-chat amendment accepted 2026-09-25, implementation pending in 0.27)
+**Status:** Accepted (implemented in 0.14.2; general-chat amendment accepted 2026-09-25, implementation pending in 0.27. Task file-access amendment accepted 2026-12-11, registry removal pending)
 
 ## Context
 
@@ -62,20 +62,41 @@ When no `projects:` section exists in config (and no projects have been created 
 
 The moment a user adds any project (via config or API), the implicit project is still available but no longer the default — the first registered project (or one marked `default: true`) takes precedence.
 
-### 4. Container mount strategy: parent-directory mount
+### 4. Project visibility and task file access (amended 2026-12-11)
 
-The parent directory `<dataDir>/projects/` is mounted as a single read-only volume in workspace-profile containers:
+With container isolation enabled, the legacy owner workspace profile mounts the project clone collection at
+`/projects:ro`. A project added to the collection becomes visible without a container restart. A task in that
+profile can read sibling clones. The operator accepts this visibility. A managed agent's workspace profile omits
+the collection and mounts its own workspace plus its admitted execution directory, when present.
 
-```
-/projects:ro                 — parent directory containing all project clones
-/workspace:rw                — behavior files (unchanged)
-```
+A worktree-backed task starts in its assigned worktree. The working directory alone permits reads elsewhere.
+Container mounts determine which host paths the process can reach under isolation. Provider-native writable
+roots constrain writes where the provider honors them. On mediated tool calls, `FileGuard` applies sensitive-path
+rules and `TaskToolFilterGuard` controls the task's tool set and read-only mode. With isolation disabled, host OS
+permissions and the applicable provider and tool controls govern access.
 
-The legacy `/project:ro` mount is maintained as an alias for the default project's mount, for backward compatibility with existing containerized agents.
+Workflow steps assigned to the same worktree intentionally see earlier steps' files. Under isolation,
+[ADR-068](068-no-host-bash-in-agent-workspaces-under-container-isolation.md)'s host-bash refusal applies until
+[ADR-069](069-standing-workflow-container-with-bash-and-git-inside.md) lands. ADR-069 gives each run a writable
+clone and places runs in a shared standing container by default. A separate checkout carries no promise of
+confidentiality between runs sharing that container.
 
-**Why parent-directory, not per-project**: Mounting the parent directory means new projects added via API are immediately accessible inside the container without restart. Per-project mounts would require container restart on every project add (Docker cannot add mounts to a running container). The trade-off is that the agent can see all project clones at the OS level, but `TaskFileGuard` enforces per-task scoping at the application layer — the agent is constrained to its assigned project's directory.
+**Decision (TD-148).** Delete `TaskFileGuard`. Only its tests call `isAllowed`. Wiring it into tool mediation would duplicate
+file policy and still leave a process able to read any clone mounted for its owner. A future requirement to keep
+sibling clones confidential belongs in mount admission. The maintainer is currently the sole user and accepts
+removal of the runtime export and constructor arguments in one change. This follows the
+[Product decision rules](../state/PRODUCT.md#deciding) and [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md).
 
-**Consequence**: No container restart needed when projects are added or removed. The agent has read access to all clones under `/projects/`, with `TaskFileGuard` enforcing per-task isolation. This is acceptable for DartClaw's single-user product scope. If stricter OS-level isolation is needed in future, per-project mounts with restart can be revisited.
+**Implementation plan (one 0.29.1 cleanup).**
+
+1. Remove the runtime registry, export, startup requirement, and dependency passed through server, route and service
+   wiring. Remove registration in `TaskExecutor` and deregistration in `cleanupWorktree`. Preserve the persisted
+   worktree binding, workflow ownership, and cleanup's existing error and branch-retention behavior.
+2. Remove registry-only tests, fixtures and assertions. Retain the tests for actual effects through executor,
+   review, cancel and project deletion. Update package and architecture references when the code lands.
+3. Run the executor worktree, workflow worktree binder, review and affected route suites. Verify that successive
+   steps reuse their assigned tree and cleanup still targets the correct task and project. Check for remaining
+   Dart references by type, field and export filename, then run the repository CI-equivalent gate.
 
 ### 5. Task→Project binding via first-class field
 
@@ -190,7 +211,7 @@ This amendment is a target contract, not an assertion that the running release i
 - Per-project config (base ref, merge strategy, PR strategy) supports diverse repo needs
 - The original 0.14.2 rollout preserved single-project defaults; the 0.27 amendment changes owner web-chat defaults
 - First-class `projectId` on tasks enables project-scoped queries, dashboards, and cost attribution
-- Security model cleanly extends — per-project mounts, credential isolation, file guard scoping
+- The owner can read newly added clones immediately through the read-only collection mount (§4).
 
 ### Negative
 

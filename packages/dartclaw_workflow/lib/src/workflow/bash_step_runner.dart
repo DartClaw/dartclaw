@@ -106,6 +106,9 @@ Future<StepOutcome> bashStepRun(ActionNode node, StepExecutionContext ctx) async
 }
 
 /// Executes a `type: bash` step on the host via [SafeProcess.start].
+///
+/// When [stepsRunInContainer], a step whose workspace root is an agent's
+/// checkout or worktree fails without running (ADR-068).
 Future<StepOutcome> executeBashStep({
   required WorkflowRun run,
   required WorkflowStep step,
@@ -118,17 +121,35 @@ Future<StepOutcome> executeBashStep({
   PlatformCapabilities? capabilities,
   ExecutableLookupExecutor? executableLookup,
   BashProcessOwner? processOwner,
+  Future<String?> Function()? resolveWorkspaceRoot,
+  bool stepsRunInContainer = false,
 }) async {
   assert(step.taskType == WorkflowTaskType.bash, 'bash runner received non-bash step ${step.id}');
   final String workDir;
   try {
-    workDir = resolveBashWorkdir(step: step, context: context, dataDir: dataDir, templateEngine: templateEngine);
+    final workspaceRoot = await resolveWorkspaceRoot?.call();
+    if (stepsRunInContainer && workspaceRoot != null) {
+      // Bash steps run on the host; under isolation that would run agent-written code outside the container.
+      return _bashFailure(
+        step,
+        'refused under container isolation: bash steps run on the host, and this one would run in the agent '
+        'workspace ${p.normalize(p.absolute(workspaceRoot))}; run it in a workflow without a project, '
+        'or turn container isolation off',
+      );
+    }
+    workDir = resolveBashWorkdir(
+      step: step,
+      context: context,
+      dataDir: dataDir,
+      templateEngine: templateEngine,
+      workspaceRoot: workspaceRoot,
+    );
   } catch (e) {
-    return bashFailure(step, 'workdir resolution failed: $e');
+    return _bashFailure(step, 'workdir resolution failed: $e');
   }
 
   if (!Directory(workDir).existsSync()) {
-    return bashFailure(step, 'workdir does not exist: $workDir');
+    return _bashFailure(step, 'workdir does not exist: $workDir');
   }
 
   final rawCommand = step.prompts?.firstOrNull ?? '';
@@ -137,7 +158,7 @@ Future<StepOutcome> executeBashStep({
     validateBashCommandTemplate(rawCommand);
     resolvedCommand = resolveBashCommand(rawCommand, context, templateEngine: templateEngine);
   } catch (e) {
-    return bashFailure(step, 'command substitution failed: $e');
+    return _bashFailure(step, 'command substitution failed: $e');
   }
 
   final timeoutSeconds = step.timeoutSeconds ?? 60;
@@ -145,7 +166,7 @@ Future<StepOutcome> executeBashStep({
   final owner = processOwner ?? sharedBashProcessOwner;
   await retryOwnedBashProcesses(owner, platformCapabilities);
   if (owner.cleanupPendingProcesses.isNotEmpty) {
-    return bashFailure(step, 'prior Bash process-tree cleanup remains unconfirmed');
+    return _bashFailure(step, 'prior Bash process-tree cleanup remains unconfirmed');
   }
   final BashShellInvocation shell;
   try {
@@ -159,7 +180,7 @@ Future<StepOutcome> executeBashStep({
       executableLookup: executableLookup,
     );
   } on UnsupportedCapabilityError catch (e) {
-    return bashFailure(step, e.toString());
+    return _bashFailure(step, e.toString());
   }
   late Process process;
   try {
@@ -175,7 +196,7 @@ Future<StepOutcome> executeBashStep({
       runInShell: false,
     );
   } catch (e) {
-    return bashFailure(step, 'process execution failed: $e');
+    return _bashFailure(step, 'process execution failed: $e');
   }
   owner.track(process);
   final stdoutCollector = _BoundedOutputCollector(process.stdout, _bashStdoutMaxBytes);
@@ -210,13 +231,17 @@ Future<StepOutcome> executeBashStep({
     );
     if (exitConfirmed) owner.confirmExit(process);
     final cancelledOutputs = await Future.wait([stdoutCollector.cancel(), stderrCollector.cancel()]);
-    final stderr = cancelledOutputs[1];
-    return bashFailure(step, 'timed out after ${timeoutSeconds}s', stderr: stderr.text);
+    return _bashFailure(
+      step,
+      'timed out after ${timeoutSeconds}s',
+      stdout: cancelledOutputs[0],
+      stderr: cancelledOutputs[1],
+    );
   }
   await descendantTracking;
   if (owner.unidentifiedDescendantCleanup(process)) {
     owner.markCleanupPending(process);
-    return bashFailure(step, 'process-tree inspection failed; cleanup remains unconfirmed');
+    return _bashFailure(step, 'process-tree inspection failed; cleanup remains unconfirmed');
   }
   final descendantIdentities = owner.descendantIdentitiesOf(process);
   if (descendantIdentities.isNotEmpty) {
@@ -232,28 +257,34 @@ Future<StepOutcome> executeBashStep({
         rootExitAlreadyObserved: true,
       ),
     );
-    if (!cleanupConfirmed) return bashFailure(step, 'process-tree cleanup remains unconfirmed');
+    if (!cleanupConfirmed) return _bashFailure(step, 'process-tree cleanup remains unconfirmed');
   }
   owner.confirmExit(process);
 
   final stdoutResult = outputResults[0];
   final stderrResult = outputResults[1];
-  final stdout = stdoutResult.truncated ? '${stdoutResult.text}[truncated]' : stdoutResult.text;
-  final stderr = stderrResult.truncated ? '${stderrResult.text}[truncated]' : stderrResult.text;
+  final stdout = stdoutResult.markedText;
+  final stderr = stderrResult.markedText;
 
   if (exitCode != 0) {
     _log.warning(
       "Workflow '${run.id}': bash step '${step.id}' exited $exitCode"
       "${stderr.isNotEmpty ? ': ${stderr.trim()}' : ''}",
     );
-    return bashFailure(step, 'exited with code $exitCode', stderr: stderr);
+    return _bashFailure(
+      step,
+      'exited with code $exitCode',
+      exitCode: exitCode,
+      stdout: stdoutResult,
+      stderr: stderrResult,
+    );
   }
 
   final Map<String, dynamic> outputs;
   try {
     outputs = extractBashOutputs(step, stdout);
   } on FormatException catch (e) {
-    return bashFailure(step, e.message, stderr: stderr);
+    return _bashFailure(step, e.message, stdout: stdoutResult, stderr: stderrResult);
   }
 
   return StepOutcome(
@@ -274,12 +305,20 @@ Future<StepOutcome> executeBashStep({
 }
 
 /// Resolves the working directory for a bash step.
+///
+/// [workspaceRoot] is the step's active workspace (the project checkout or
+/// worktree an agent step at the same position would use): the default
+/// working directory, the base of a relative `workdir`, and the root a
+/// `workdir` must stay inside. Without one the step runs in
+/// `<dataDir>/workspace`, and a `workdir` must stay inside [dataDir].
 String resolveBashWorkdir({
   required WorkflowStep step,
   required WorkflowContext context,
   required String dataDir,
   required WorkflowTemplateEngine templateEngine,
+  String? workspaceRoot,
 }) {
+  final activeRoot = workspaceRoot == null ? null : p.normalize(p.absolute(workspaceRoot));
   if (step.workdir != null) {
     if (step.workdir!.contains(RegExp(r'\{\{\s*context\.'))) {
       throw ArgumentError('workdir must not reference context values');
@@ -288,11 +327,26 @@ String resolveBashWorkdir({
     if (resolved.isEmpty) {
       throw ArgumentError('workdir resolved to an empty path');
     }
-    return _containedWorkdir(resolved, dataDir: dataDir);
+    if (activeRoot != null) {
+      return _containedWorkdir(
+        resolved,
+        root: activeRoot,
+        base: activeRoot,
+        rootLabel: 'the step workspace $activeRoot',
+      );
+    }
+    final dataDirRoot = p.normalize(p.absolute(dataDir));
+    return _containedWorkdir(
+      resolved,
+      root: dataDirRoot,
+      base: DartclawConfig.workspaceDirFor(dataDirRoot),
+      rootLabel: 'dataDir',
+    );
   }
-  final workspaceRoot = DartclawConfig.workspaceDirFor(dataDir);
-  Directory(workspaceRoot).createSync(recursive: true);
-  return p.normalize(p.absolute(workspaceRoot));
+  if (activeRoot != null) return activeRoot;
+  final dataDirWorkspace = DartclawConfig.workspaceDirFor(dataDir);
+  Directory(dataDirWorkspace).createSync(recursive: true);
+  return p.normalize(p.absolute(dataDirWorkspace));
 }
 
 /// Resolves template references in a shell command.
@@ -366,14 +420,10 @@ Never _throwUnsafeBashInterpolation() {
   );
 }
 
-String _containedWorkdir(String resolved, {required String dataDir}) {
-  final dataDirRoot = p.normalize(p.absolute(dataDir));
-  final workspaceRoot = DartclawConfig.workspaceDirFor(dataDirRoot);
-  final candidate = p.isAbsolute(resolved)
-      ? p.normalize(p.absolute(resolved))
-      : p.normalize(p.join(workspaceRoot, resolved));
-  if (candidate != dataDirRoot && !p.isWithin(dataDirRoot, candidate)) {
-    throw ArgumentError('workdir escapes dataDir: $resolved');
+String _containedWorkdir(String resolved, {required String root, required String base, required String rootLabel}) {
+  final candidate = p.isAbsolute(resolved) ? p.normalize(p.absolute(resolved)) : p.normalize(p.join(base, resolved));
+  if (candidate != root && !p.isWithin(root, candidate)) {
+    throw ArgumentError('workdir escapes $rootLabel: $resolved');
   }
 
   // Materialize the workdir up front so the realpath check has something to
@@ -384,10 +434,10 @@ String _containedWorkdir(String resolved, {required String dataDir}) {
   if (!dir.existsSync()) {
     dir.createSync(recursive: true);
   }
-  final rootReal = Directory(dataDirRoot).resolveSymbolicLinksSync();
+  final rootReal = Directory(root).resolveSymbolicLinksSync();
   final candidateReal = Directory(candidate).resolveSymbolicLinksSync();
   if (candidateReal != rootReal && !p.isWithin(rootReal, candidateReal)) {
-    throw ArgumentError('workdir resolves outside dataDir: $resolved');
+    throw ArgumentError('workdir resolves outside $rootLabel: $resolved');
   }
   return candidate;
 }
@@ -427,17 +477,38 @@ Map<String, dynamic> extractBashOutputs(WorkflowStep step, String stdout) {
   return outputs;
 }
 
-/// Returns a failed [StepOutcome] for a bash step.
-StepOutcome bashFailure(WorkflowStep step, String reason, {String? stderr}) {
+/// Context keys a bash step writes about its own run, readable by later steps without an `outputs:`
+/// declaration: `status` and `exitCode` always, `stdout` and `error` on failure, `stderr` on failure
+/// and on a success that wrote to it.
+List<String> bashStepMetadataKeys(String stepId) => [
+  for (final key in const ['status', 'exitCode', 'stdout', 'stderr', 'error']) '$stepId.$key',
+];
+
+const _noOutput = _BoundedOutput('', truncated: false);
+
+// -1 stands for "no trustworthy exit status": the command never started, timed out, left
+// process-tree cleanup unconfirmed, or exited 0 with stdout its declared outputs could not parse.
+// stdout and stderr are always written, empty when nothing was captured, so a loop never shows a
+// previous iteration's output as the current one's.
+StepOutcome _bashFailure(
+  WorkflowStep step,
+  String reason, {
+  int exitCode = -1,
+  _BoundedOutput stdout = _noOutput,
+  _BoundedOutput stderr = _noOutput,
+}) {
   _log.info("Bash step '${step.id}' failed: $reason");
   return StepOutcome(
     step: step,
     outputs: {
       '${step.id}.status': 'failed',
-      '${step.id}.exitCode': -1,
+      '${step.id}.exitCode': exitCode,
       '${step.id}.tokenCount': 0,
       '${step.id}.error': reason,
-      if (stderr != null && stderr.isNotEmpty) '${step.id}.stderr': stderr,
+      '${step.id}.stdout': stdout.markedText,
+      '${step.id}.stderr': stderr.markedText,
+      if (stdout.truncated) '${step.id}.stdoutTruncated': true,
+      if (stderr.truncated) '${step.id}.stderrTruncated': true,
     },
     tokenCount: 0,
     success: false,

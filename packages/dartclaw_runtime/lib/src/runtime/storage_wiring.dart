@@ -349,6 +349,7 @@ class StorageWiring {
         final reviewFeedback = _reviewFeedbackRepository = _standaloneMode
             ? null
             : _reviewFeedbackRepositoryFactory?.call(backend) ?? ReviewFeedbackRepository(backend);
+        _workflowRunRepository = _workflowRunRepositoryFactory?.call(backend) ?? DatabaseWorkflowRunRepository(backend);
         _taskService = TaskService(
           _taskRepository,
           agentExecutionRepository: _agentExecutionRepository,
@@ -356,8 +357,8 @@ class StorageWiring {
           eventBus: _eventBus,
           eventRecorder: _taskEventRecorder,
           reviewFeedback: reviewFeedback,
+          workflowRuns: _workflowRunRepository,
         );
-        _workflowRunRepository = _workflowRunRepositoryFactory?.call(backend) ?? DatabaseWorkflowRunRepository(backend);
 
         _promptJobRuns = PromptJobRunRepository(backend);
       }
@@ -433,14 +434,15 @@ class StorageWiring {
     _traceService = TurnTraceService.file(store);
     _taskEventService = TaskEventService.file(store);
     _taskEventRecorder = TaskEventRecorder(eventService: _taskEventService, eventBus: _eventBus);
+    _workflowRunRepository = FileWorkflowRunRepository(store);
     _taskService = TaskService(
       _taskRepository,
       agentExecutionRepository: _agentExecutionRepository,
       executionTransactor: _executionRepositoryTransactor,
       eventBus: _eventBus,
       eventRecorder: _taskEventRecorder,
+      workflowRuns: _workflowRunRepository,
     );
-    _workflowRunRepository = FileWorkflowRunRepository(store);
   }
 
   Future<void> _wirePersonalMemoryBeforeTaskStorage() async {

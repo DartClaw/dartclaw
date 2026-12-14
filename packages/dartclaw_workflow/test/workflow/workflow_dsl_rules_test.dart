@@ -567,6 +567,7 @@ void main() {
       '_validateMapStepConstraints',
       '_validateAggregateReviewsConstraints',
       '_validateAggregateReviewsPlacement',
+      '_validateBashCommandTemplates',
       '_validateReviewSourcePrefixing',
       '_validateMultiPromptProviders',
       '_validateHybridStepRules',

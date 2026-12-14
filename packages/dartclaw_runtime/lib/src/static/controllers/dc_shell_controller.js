@@ -86,7 +86,8 @@ export default class DcShellController extends Stimulus.Controller {
     document.body.addEventListener('dartclaw:server-event', this.handleServerEvent);
     document.body.addEventListener('dartclaw:authorization-revoked', this.handleAuthorizationRevoked);
     document.body.addEventListener('dartclaw:conversation-changed', this.handleConversationChanged);
-    document.body.addEventListener('htmx:response:error', this.handleHtmxResponseError);
+    // HTMX dispatches on document when a refresh has removed the request source.
+    document.addEventListener('htmx:response:error', this.handleHtmxResponseError);
     document.body.addEventListener('htmx:error', this.handleHtmxError);
     document.addEventListener('click', this.handleDocumentClick);
     document.addEventListener('keydown', this.handleDocumentKeydown);
@@ -116,7 +117,7 @@ export default class DcShellController extends Stimulus.Controller {
     document.body.removeEventListener('dartclaw:server-event', this.handleServerEvent);
     document.body.removeEventListener('dartclaw:authorization-revoked', this.handleAuthorizationRevoked);
     document.body.removeEventListener('dartclaw:conversation-changed', this.handleConversationChanged);
-    document.body.removeEventListener('htmx:response:error', this.handleHtmxResponseError);
+    document.removeEventListener('htmx:response:error', this.handleHtmxResponseError);
     document.body.removeEventListener('htmx:error', this.handleHtmxError);
     document.removeEventListener('click', this.handleDocumentClick);
     document.removeEventListener('keydown', this.handleDocumentKeydown);

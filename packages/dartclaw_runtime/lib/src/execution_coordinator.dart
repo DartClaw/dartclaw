@@ -440,9 +440,9 @@ final class ExecutionCoordinator {
     return ExecutionLease._(this, executionId, request, runner, runnerId);
   }
 
-  Future<void> _release(int executionId) async {
-    final active = _active[executionId];
-    if (active == null) return;
+  Future<bool> _release(int executionId) async {
+    final active = _active[executionId]!;
+
     final runner = active.runner;
     var quarantine = false;
     var retainedPermit = false;
@@ -479,6 +479,7 @@ final class ExecutionCoordinator {
       _emit(ExecutionEventKind.released, active.request, active.lane, runner: runner);
       _completeDrainIfIdle();
     }
+    return quarantine;
   }
 
   Future<void> resetSessionContinuity(String sessionId, {bool workersOnly = false}) =>
@@ -499,8 +500,16 @@ final class ExecutionLease {
   final TurnRunner runner;
   final int runnerId;
   Future<void>? _releaseFuture;
+  bool _isQuarantined = false;
 
-  Future<void> release() => _releaseFuture ??= _coordinator._release(_executionId);
+  /// Whether release could not confirm teardown and quarantined the worker.
+  bool get isQuarantined => _isQuarantined;
+
+  Future<void> release() => _releaseFuture ??= _release();
+
+  Future<void> _release() async {
+    _isQuarantined = await _coordinator._release(_executionId);
+  }
 }
 
 final class _ActiveExecution {

@@ -56,6 +56,7 @@ extension TurnRunnerCancellation on TurnRunner {
     String turnId,
     TurnCancelReason reason, {
     bool enforceCanCancel = true,
+    bool restartWorker = true,
     TurnLimitBreach? limitBreach,
     Duration? limitBudget,
   }) async {
@@ -119,7 +120,7 @@ extension TurnRunnerCancellation on TurnRunner {
       rethrow;
     }
     unawaited(
-      _restartWorkerAfterAcceptedCancel(turnId).then(
+      _stopWorkerAfterAcceptedCancel(turnId, restartWorker: restartWorker).then(
         (_) => recoveryCompleter.complete(),
         onError: (Object e, StackTrace st) => recoveryCompleter.completeError(e, st),
       ),
@@ -130,13 +131,16 @@ extension TurnRunnerCancellation on TurnRunner {
     );
   }
 
-  Future<void> _restartWorkerAfterAcceptedCancel(String turnId) async {
+  Future<void> _stopWorkerAfterAcceptedCancel(String turnId, {required bool restartWorker}) async {
     try {
       await _worker.cancel();
       await _worker.stop();
-      await _worker.start();
+      if (!_worker.isRootProcessTerminationConfirmed) {
+        throw StateError('Worker process termination was not confirmed');
+      }
+      if (restartWorker) await _worker.start();
     } catch (e, st) {
-      TurnRunner._log.warning('Failed to restart worker after accepted cancel for turn $turnId', e, st);
+      TurnRunner._log.warning('Failed to stop or restart worker after accepted cancel for turn $turnId', e, st);
       rethrow;
     }
   }

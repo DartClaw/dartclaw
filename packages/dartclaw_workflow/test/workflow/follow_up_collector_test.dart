@@ -87,15 +87,13 @@ void main() {
       expect(_locations(findings), ['story1.dart:1', 'plan.dart:9']);
     });
 
-    test('implement-prd: a remediated plan review is superseded by the bare re-review verdict', () {
+    test('implement-prd: the re-review\'s verdict, which overwrites plan-review\'s keys, is listed once', () {
       final findings = collectFollowUpFindings(
         _builtIn('implement-prd.yaml'),
         _context({
           'story_results': <Object?>[],
-          'plan-review.verdict': _verdict([_finding('high', 'plan.dart:1')]),
-          'plan-review.gating_findings_count': 1,
-          'verdict': _verdict([_finding('low', 'plan.dart:2')]),
-          'gating_findings_count': 0,
+          'plan-review.verdict': _verdict([_finding('low', 'plan.dart:2')]),
+          'plan-review.gating_findings_count': 0,
         }),
       );
 
@@ -160,6 +158,52 @@ steps:
       );
 
       expect(_locations(findings), ['a:1']);
+    });
+
+    test('two foreach children declaring the same verdict key are each read from their own slot', () {
+      final definition = WorkflowDefinitionParser().parse('''
+name: two-item-reviews
+description: Two reviews per item.
+steps:
+  - id: items
+    name: Items
+    type: foreach
+    map_over: things
+    outputs:
+      results:
+        format: json
+    steps:
+      - id: first-review
+        name: First Review
+        skill: andthen:review
+        prompt: review it
+        outputs:
+          verdict: verdict
+      - id: second-review
+        name: Second Review
+        skill: andthen:review
+        prompt: review it again
+        outputs:
+          verdict: verdict
+''');
+
+      final findings = collectFollowUpFindings(
+        definition,
+        _context({
+          'results': [
+            {
+              'first-review': {
+                'verdict': _verdict([_finding('low', 'first:1')]),
+              },
+              'second-review': {
+                'verdict': _verdict([_finding('low', 'second:1')]),
+              },
+            },
+          ],
+        }),
+      );
+
+      expect(_locations(findings), ['first:1', 'second:1']);
     });
   });
 }

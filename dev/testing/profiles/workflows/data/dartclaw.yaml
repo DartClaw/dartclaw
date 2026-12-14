@@ -23,6 +23,8 @@ gateway:
 
 guards:
   enabled: true
+  content:
+    model: gpt-5.6-sol
 
 providers:
   codex:

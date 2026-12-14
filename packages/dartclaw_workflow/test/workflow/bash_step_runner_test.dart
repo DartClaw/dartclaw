@@ -18,7 +18,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         TaskStatus,
         TaskStatusChangedEvent,
         WorkflowContext,
-        WorkflowDefinitionParser,
         WorkflowStep,
         WorkflowTaskType;
 import 'package:dartclaw_workflow/src/workflow/bash_step_runner.dart';
@@ -28,7 +27,6 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'workflow_executor_test_support.dart';
-import '_support/workflow_test_paths.dart';
 
 void main() {
   group('bash_step_runner unit', () {
@@ -424,39 +422,34 @@ void main() {
     setUp(h.setUp);
     tearDown(h.tearDown);
 
-    test('maintained inline verification commands pass the substituted artifacts path as one argument', () async {
-      final customDir = findAncestorDir(['.dartclaw/workflows/custom']);
-      for (final file in const [
-        'implement-story-inline.yaml',
-        'implement-prd-inline.yaml',
-        'review-and-remediate-inline.yaml',
-      ]) {
-        final definition = WorkflowDefinitionParser().parse(File(p.join(customDir, file)).readAsStringSync());
-        for (final id in const ['verify-all', 'verify-recheck']) {
-          final authored = definition.steps.singleWhere((step) => step.id == id).prompts!.single;
-          const executable = '../workflows/custom/scripts/verify-gate.sh';
-          expect(authored, startsWith('$executable all '));
-          final step = WorkflowStep(
-            id: id,
-            name: id,
-            taskType: WorkflowTaskType.bash,
-            prompts: [authored.replaceFirst(executable, "printf '%s\\n'")],
-            outputs: const {'out': OutputConfig()},
-          );
-          final run = h.makeRun(h.makeDefinition(steps: [step]));
-          final artifactsDir = p.join(h.tempDir.path, 'artifacts with spaces');
-          final outcome = await executeBashStep(
-            run: run,
-            step: step,
-            context: WorkflowContext(systemVariables: {'workflow.runtime_artifacts_dir': artifactsDir}),
-            dataDir: h.tempDir.path,
-            templateEngine: WorkflowTemplateEngine(),
-            capabilities: PlatformCapabilities(operatingSystem: 'linux'),
-          );
-          expect(outcome.success, isTrue, reason: '$file $id: ${outcome.error}');
-          expect(outcome.outputs['out'], 'all\n$artifactsDir\n');
-        }
-      }
+    test('a check script receives a substituted artifacts path as one argument', () async {
+      final workspace = Directory(p.join(h.tempDir.path, 'project workspace'));
+      final executable = File(p.join(workspace.path, '.dartclaw', 'checks', 'full'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(r'''#!/usr/bin/env bash
+printf '%s\n' "$#" "$1"
+''');
+      expect(Process.runSync('chmod', ['+x', executable.path]).exitCode, 0);
+      const step = WorkflowStep(
+        id: 'check',
+        name: 'Check',
+        taskType: WorkflowTaskType.bash,
+        prompts: ['.dartclaw/checks/full {{workflow.runtime_artifacts_dir}}'],
+        outputs: {'out': OutputConfig()},
+      );
+      final run = h.makeRun(h.makeDefinition(steps: [step]));
+      final artifactsDir = p.join(h.tempDir.path, 'artifacts with spaces');
+      final outcome = await executeBashStep(
+        run: run,
+        step: step,
+        context: WorkflowContext(systemVariables: {'workflow.runtime_artifacts_dir': artifactsDir}),
+        dataDir: h.tempDir.path,
+        templateEngine: WorkflowTemplateEngine(),
+        resolveWorkspaceRoot: () async => workspace.path,
+      );
+
+      expect(outcome.success, isTrue, reason: outcome.error);
+      expect(outcome.outputs['out'], '1\n$artifactsDir\n');
     });
 
     test('POSIX bash step executes through /bin/sh and captures stdout', () async {
@@ -484,6 +477,45 @@ void main() {
       expect((outcome.outputs['out'] as String).trim(), 'hello');
     });
 
+    Future<Map<String, Object?>> failedOutputs(String command) async {
+      final step = WorkflowStep(
+        id: 'check',
+        name: 'Check',
+        taskType: WorkflowTaskType.bash,
+        prompts: [command],
+        outputs: const {'out': OutputConfig()},
+      );
+      final outcome = await executeBashStep(
+        run: h.makeRun(h.makeDefinition(steps: [step])),
+        step: step,
+        context: WorkflowContext(),
+        dataDir: h.tempDir.path,
+        templateEngine: WorkflowTemplateEngine(),
+        capabilities: PlatformCapabilities(operatingSystem: 'linux'),
+      );
+      expect(outcome.success, isFalse);
+      return outcome.outputs;
+    }
+
+    test('non-zero exit keeps the real exit code and captured output, and extracts no declared output', () async {
+      expect(await failedOutputs("printf 'FAILED: parser_test\\n'; printf 'warn\\n' >&2; exit 3"), {
+        'check.status': 'failed',
+        'check.exitCode': 3,
+        'check.tokenCount': 0,
+        'check.error': 'exited with code 3',
+        'check.stdout': 'FAILED: parser_test\n',
+        'check.stderr': 'warn\n',
+      });
+    });
+
+    test('failing stdout is capped like successful stdout, with the [truncated] marker', () async {
+      final outputs = await failedOutputs('yes x | head -c 70000; exit 1');
+      expect(outputs['check.exitCode'], 1);
+      expect(outputs['check.stdoutTruncated'], isTrue);
+      expect(outputs['check.stdout'], hasLength(64 * 1024 + '[truncated]'.length));
+      expect(outputs['check.stdout'], endsWith('x\n[truncated]'));
+    });
+
     test('missing Git Bash returns a failed outcome, never success', () async {
       const step = WorkflowStep(id: 'bash1', name: 'Bash 1', taskType: WorkflowTaskType.bash, prompts: ['echo hello']);
       final run = h.makeRun(h.makeDefinition(steps: [step]));
@@ -502,6 +534,8 @@ void main() {
       expect(outcome.outputs['bash1.status'], 'failed');
       expect(outcome.outputs['bash1.error'], contains('bash steps require Git Bash on Windows'));
       expect(outcome.outputs['bash1.status'], isNot('success'));
+      expect(outcome.outputs['bash1.exitCode'], -1);
+      expect(outcome.outputs['bash1.stdout'], isEmpty);
     });
 
     test('bashStepRun resolves Git Bash through the supplied Windows capabilities', () async {
@@ -714,7 +748,7 @@ void main() {
             id: 'bash1',
             name: 'Bash 1',
             taskType: WorkflowTaskType.bash,
-            prompts: ['exit 42'],
+            prompts: ["printf 'diagnostics'; exit 42"],
             onError: OnErrorPolicy.continueWorkflow,
           ),
           const WorkflowStep(id: 'step2', name: 'Step 2', prompts: ['Do step 2']),
@@ -738,6 +772,8 @@ void main() {
       final finalRun = await h.repository.getById('run-1');
       expect(finalRun?.status, equals(WorkflowRunStatus.completed));
       expect(context['bash1.status'], equals('failed'));
+      expect(context['bash1.exitCode'], 42);
+      expect(context['bash1.stdout'], 'diagnostics');
     });
 
     test('bash step uses workdir from context when template-referenced', () async {
@@ -886,7 +922,7 @@ void main() {
               id: 'bash1',
               name: 'Bash 1',
               taskType: WorkflowTaskType.bash,
-              prompts: ['sleep 10'],
+              prompts: ["printf 'partial'; sleep 10"],
               timeoutSeconds: 1,
             ),
           ],
@@ -900,6 +936,9 @@ void main() {
 
         final finalRun = await h.repository.getById('run-1');
         expect(finalRun?.status, equals(WorkflowRunStatus.failed));
+        expect(context['bash1.exitCode'], -1);
+        expect(context['bash1.error'], 'timed out after 1s');
+        expect(context['bash1.stdout'], startsWith('partial'));
       },
       tags: 'slow',
       timeout: const Timeout(Duration(seconds: 10)),

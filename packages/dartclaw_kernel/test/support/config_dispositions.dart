@@ -33,7 +33,6 @@ Iterable<String> _pathsRuled(_Disposition disposition) => _registryDispositions
 
 const _derivedMembershipSources = <String, String>{
   'search.backend': 'config_parser_providers.dart',
-  'guards.content.classifier': 'config_parser_security.dart',
   'gateway.reload.mode': 'config_parser.dart',
   'gateway.auth_mode': 'config_parser.dart',
   'sessions.maintenance.mode': 'config_parser.dart',
@@ -266,7 +265,7 @@ void _registerConfigMembershipDispositionTests() {
         expect(source.substring(start, end), contains('FieldConstraints.evaluate('), reason: entry.key);
       }
     }
-    expect(_derivedMembershipDeclarations, hasLength(22));
+    expect(_derivedMembershipDeclarations, hasLength(21));
     expect(_membershipResiduals, hasLength(19));
     expect(_membershipResidualReasons.values, everyElement(isNotEmpty));
     final ruled = _registryDispositions.expand((section) => section.keys).toList();

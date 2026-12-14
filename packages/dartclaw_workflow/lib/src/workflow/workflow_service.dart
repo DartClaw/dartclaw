@@ -44,6 +44,7 @@ import 'step_config_resolver.dart';
 import 'workflow_executor.dart';
 import 'workflow_context_persistence.dart';
 import 'workflow_gate_feedback.dart';
+import 'workflow_failure.dart' show workflowExhaustedLoop;
 import 'workflow_run_paths.dart';
 import 'workflow_service_deps.dart';
 import 'workflow_view_helpers.dart' show WorkflowRevisionState, workflowRevisionState;
@@ -81,6 +82,9 @@ class WorkflowService {
 
   final WorkflowRunRepository _repository;
   final WorkflowTaskService _taskService;
+  final Future<void> Function(Task task)? _stopWorkflowTask;
+  final bool Function(String taskId)? _isWorkflowTaskStopConfirmed;
+  final _pausingRuns = <String>{};
   final MessageService _messageService;
   final WorkflowTurnAdapter? _turnAdapter;
   final WorkflowGitContext? _gitContext;
@@ -104,8 +108,8 @@ class WorkflowService {
   // Cancellation tokens per run ID.
   final _cancelFlags = <String, bool>{};
 
-  // Active executor futures per run ID.
-  final Map<String, Future<void>> _activeExecutors;
+  // A run can resume while the previous executor is still closing its status watcher.
+  final Map<String, Set<Future<void>>> _activeExecutors;
 
   // Approval timeout timers keyed by "<runId>:<stepId>".
   final _approvalTimeoutTimers = <String, Timer>{};
@@ -187,9 +191,11 @@ class WorkflowService {
     // awaits it before returning.
     Map<String, Future<void>>? debugSeedActiveExecutors,
     BashProcessOwner? debugBashProcessOwner,
-  }) : _activeExecutors = {...?debugSeedActiveExecutors},
+  }) : _activeExecutors = debugSeedActiveExecutors?.map((runId, future) => MapEntry(runId, {future})) ?? {},
        _repository = repository,
        _taskService = taskService,
+       _stopWorkflowTask = options.stopWorkflowTask,
+       _isWorkflowTaskStopConfirmed = options.isWorkflowTaskStopConfirmed,
        _messageService = messageService,
        _turnAdapter = turnAdapter,
        _gitContext = gitContext,
@@ -310,43 +316,107 @@ class WorkflowService {
     );
     await _repository.insert(run);
 
-    // Transition to running.
-    run = run.copyWith(status: WorkflowRunStatus.running, updatedAt: DateTime.now());
-    if (!await _repository.update(run, expectedStatus: WorkflowRunStatus.pending)) {
-      throw StateError('Workflow status changed before start: $runId');
-    }
+    return _withRunLock(runId, () async {
+      run = run.copyWith(status: WorkflowRunStatus.running, updatedAt: DateTime.now());
+      if (!await _repository.update(run, expectedStatus: WorkflowRunStatus.pending)) {
+        throw StateError('Workflow status changed before start: $runId');
+      }
 
-    // Persist initial (empty) context.
-    await persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
+      await persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
 
-    // Fire status changed event.
-    _fireStatusChanged(
-      runId: runId,
-      definitionName: definition.name,
-      oldStatus: WorkflowRunStatus.pending,
-      newStatus: WorkflowRunStatus.running,
-    );
+      _fireStatusChanged(
+        runId: runId,
+        definitionName: definition.name,
+        oldStatus: WorkflowRunStatus.pending,
+        newStatus: WorkflowRunStatus.running,
+      );
 
-    // Spawn executor in background.
-    _spawnExecutor(run, effectiveDefinition, context);
+      _spawnExecutor(run, effectiveDefinition, context);
 
-    return run;
+      return run;
+    });
   }
 
-  /// Pauses a running workflow by setting the cancellation flag.
+  /// Holds the checkpoint and, for connected runs, confirms task execution has stopped.
   Future<WorkflowRun> pause(String runId) async {
-    final run = await _requireRun(runId);
-    if (run.status != WorkflowRunStatus.running) {
-      throw StateError('Cannot pause workflow in ${run.status.name} state (only running workflows can be paused)');
-    }
+    final stopTask = _stopWorkflowTask;
+    if (stopTask == null) return _hold(runId);
+    _requirePauseConfirmed(runId);
+    _pausingRuns.add(runId);
+    try {
+      await _withRunLock(runId, () => _hold(runId, confirmStop: true));
 
-    final paused = await _repository.transitionStatus(
-      runId,
-      expectedStatus: WorkflowRunStatus.running,
-      status: WorkflowRunStatus.paused,
-    );
+      final stoppingTaskIds = <String>{};
+      final unconfirmedTaskIds = <String>{};
+      Future<void> stopKnownTasks() async {
+        final tasks = (await _taskService.listByWorkflowRunIds([runId])).toList()
+          ..sort((first, second) => first.createdAt.compareTo(second.createdAt));
+        await Future.wait(
+          tasks.where((task) => stoppingTaskIds.add(task.id)).map((task) async {
+            try {
+              await stopTask(task);
+            } catch (error, stackTrace) {
+              _log.warning('Could not confirm stop for workflow task ${task.id}', error, stackTrace);
+              unconfirmedTaskIds.add(task.id);
+            }
+          }),
+        );
+      }
+
+      // Stop existing tasks even if a Bash sibling keeps the executor busy.
+      // Its drain closes the race with a dispatch still inserting a task.
+      final stopping = stopKnownTasks();
+      final executors = _activeExecutors[runId];
+      await Future.wait([
+        stopping,
+        if (executors != null) Future.wait(executors).then((_) => stopKnownTasks()),
+      ], eagerError: true);
+      // A stopping task can finish binding its worktree after the hold.
+      final paused = await _requireRun(runId);
+      if (paused.status != WorkflowRunStatus.paused || !paused.executionStopPending) {
+        throw StateError('Workflow status changed before pause stop was recorded: $runId');
+      }
+      final pendingIds = unconfirmedTaskIds.toList()..sort();
+      final contextJson = {...paused.contextJson}..remove(WorkflowRun.stopPendingKey);
+      if (pendingIds.isNotEmpty) contextJson[WorkflowRun.stopPendingKey] = pendingIds;
+      final settled = paused.copyWith(contextJson: contextJson, updatedAt: DateTime.now());
+      if (!await _repository.update(settled, expectedStatus: paused.status, expectedUpdatedAt: paused.updatedAt)) {
+        throw StateError('Workflow status changed before pause stop was recorded: $runId');
+      }
+      if (pendingIds.isNotEmpty) {
+        throw StateError('Workflow run remains paused. Could not confirm stop for tasks ${pendingIds.join(', ')}.');
+      }
+      return settled;
+    } finally {
+      _pausingRuns.remove(runId);
+    }
+  }
+
+  Future<WorkflowRun> _hold(String runId, {bool confirmStop = false}) async {
+    var run = await _requireRun(runId);
+    WorkflowRun? paused;
+    while (run.status == WorkflowRunStatus.running) {
+      if (!confirmStop) {
+        paused = await _repository.transitionStatus(
+          runId,
+          expectedStatus: WorkflowRunStatus.running,
+          status: WorkflowRunStatus.paused,
+        );
+        break;
+      }
+      final pending = run.copyWith(
+        status: WorkflowRunStatus.paused,
+        contextJson: {...run.contextJson, WorkflowRun.stopPendingKey: true},
+        updatedAt: DateTime.now(),
+      );
+      if (await _repository.update(pending, expectedStatus: run.status, expectedUpdatedAt: run.updatedAt)) {
+        paused = pending;
+        break;
+      }
+      run = await _requireRun(runId);
+    }
     if (paused == null) {
-      throw StateError('Workflow status changed before pause: $runId');
+      throw StateError('Cannot pause workflow in ${run.status.name} state (only running workflows can be paused)');
     }
     _cancelFlags[runId] = true;
     _fireStatusChanged(
@@ -379,10 +449,25 @@ class WorkflowService {
     WorkflowApprovalExpectation? expect,
     WorkflowApprovalResolver? resolver,
     String? executionSurfaceCandidate,
-  }) => _withRunLock(
-    runId,
-    () => _resume(runId, expect: expect, resolver: resolver, executionSurfaceCandidate: executionSurfaceCandidate),
-  );
+  }) async {
+    _requirePauseConfirmed(runId, approvalResolution: expect != null || resolver != null);
+    return _withRunLock(
+      runId,
+      () => _resume(runId, expect: expect, resolver: resolver, executionSurfaceCandidate: executionSurfaceCandidate),
+    );
+  }
+
+  void _requirePauseConfirmed(String runId, {WorkflowRun? run, bool approvalResolution = false}) {
+    if (!_pausingRuns.contains(runId)) {
+      if (run == null || !run.executionStopPending) return;
+      final isConfirmed = _isWorkflowTaskStopConfirmed;
+      final pendingIds = run.unconfirmedStopTaskIds;
+      if (isConfirmed != null && pendingIds.isNotEmpty && pendingIds.every(isConfirmed)) return;
+    }
+    const message = 'Workflow is waiting for execution stop confirmation. Retry resume after the stop is confirmed.';
+    if (approvalResolution) throw const WorkflowApprovalRefused(WorkflowApprovalRefusal.stopUnconfirmed, message);
+    throw StateError(message);
+  }
 
   Future<WorkflowRun> _resume(
     String runId, {
@@ -391,6 +476,7 @@ class WorkflowService {
     String? executionSurfaceCandidate,
   }) async {
     var run = await _requireRun(runId);
+    _requirePauseConfirmed(runId, run: run, approvalResolution: expect != null || resolver != null);
     if (expect != null) _checkExpectation(run, expect);
     if (run.status != WorkflowRunStatus.paused && run.status != WorkflowRunStatus.awaitingApproval) {
       final message =
@@ -445,6 +531,7 @@ class WorkflowService {
         run.contextJson,
         context,
         removeFlatKeys: {
+          WorkflowRun.stopPendingKey,
           if (clearFailedStep) '$failingStepId.status',
           if (clearFailedStep) '$failingStepId.error',
           if (clearFailedStep) 'step.$failingStepId.outcome',
@@ -509,6 +596,11 @@ class WorkflowService {
     }
 
     final definition = WorkflowDefinition.fromJson(run.definitionJson);
+    if (workflowExhaustedLoop(run, definition) case final exhausted?) {
+      throw StateError(
+        'Cannot retry after loop "${exhausted.id}" reached its iteration limit. Correct the failure and start a new run.',
+      );
+    }
     _ensureTaskPersistenceAvailable(_persistencePorts, definition);
     final executionCursor = _resumeCursor(run, definition);
     final context = await _loadResumeContext(run, executionCursor);
@@ -1054,7 +1146,7 @@ class WorkflowService {
     }
 
     // Wait for active executors to finish.
-    await Future.wait(_activeExecutors.values);
+    await Future.wait(_activeExecutors.values.expand((executors) => executors));
     await retryOwnedBashProcesses(_bashProcessOwner, PlatformCapabilities());
     _activeExecutors.clear();
     _cancelFlags.clear();
@@ -1238,12 +1330,16 @@ class WorkflowService {
       } finally {
         await externalStatus?.cancel();
         executor.dispose();
-        _activeExecutors.remove(run.id); // ignore: unawaited_futures
       }
     }
 
-    final future = executeFn();
-    _activeExecutors[run.id] = future;
+    final executors = _activeExecutors.putIfAbsent(run.id, () => {});
+    late final Future<void> future;
+    future = executeFn().whenComplete(() {
+      executors.remove(future);
+      if (executors.isEmpty) _activeExecutors.remove(run.id);
+    });
+    executors.add(future);
   }
 
   Future<WorkflowRun> _requireRun(String runId) async {

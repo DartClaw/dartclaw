@@ -27,6 +27,7 @@ class TaskExecutorServices {
     this.kvService,
     this.eventBus,
     this.policyResolver,
+    this.taskContainerStopProof,
   });
 
   final TaskService tasks;
@@ -47,4 +48,7 @@ class TaskExecutorServices {
   /// Absent in single-harness compositions, which follow the primary runner.
   final ExecutionPolicyResolver? policyResolver;
   final EventBus? eventBus;
+
+  /// Captures an exact container teardown receipt. The returned function never waits.
+  final bool Function()? Function(String taskId)? taskContainerStopProof;
 }

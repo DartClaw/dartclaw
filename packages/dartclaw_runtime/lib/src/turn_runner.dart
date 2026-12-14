@@ -623,6 +623,25 @@ class TurnRunner implements core.TurnRunner {
     }
   }
 
+  /// Stops the exact execution, surfacing a failed cancellation even if its turn is still running.
+  Future<void> stopTaskTurn(String sessionId, String turnId) async {
+    if (isActiveTurn(sessionId, turnId)) {
+      try {
+        await cancelTurnById(
+          sessionId,
+          turnId,
+          TurnCancelReason.operatorCancel,
+          enforceCanCancel: false,
+          restartWorker: false,
+        );
+      } on TurnCancelException catch (error) {
+        if (error.code != 'TURN_NOT_CANCELLABLE') rethrow;
+      }
+    }
+    await _awaitAcceptedCancelRecovery(sessionId);
+    await waitForExecutionSettled(sessionId, turnId);
+  }
+
   @override
   Future<void> waitForCompletion(String sessionId, {Duration timeout = const Duration(seconds: 10)}) async {
     final turnId = _activeTurns[sessionId]?.turnId;

@@ -20,6 +20,7 @@ import 'artifact_collector.dart';
 import 'delegated_turn_provenance.dart';
 import 'goal_service.dart';
 import 'host_worktree_git.dart' show TamperedWorktreeException;
+import 'step_turn_runner.dart';
 import 'task_budget_policy.dart';
 import 'task_config_view.dart';
 import 'task_event_recorder.dart';
@@ -62,6 +63,7 @@ class TaskExecutor {
        _eventRecorder = services.eventRecorder,
        _workflowStepExecutionRepository = services.workflowStepExecutionRepository,
        _workflowRunRepository = services.workflowRunRepository,
+       _taskContainerStopProof = services.taskContainerStopProof,
        _onAutoAccept = onAutoAccept,
        _projectService = services.projectService,
        _workspaceRoot = workspaceRoot,
@@ -95,6 +97,7 @@ class TaskExecutor {
   final TaskEventRecorder? _eventRecorder;
   final WorkflowStepExecutionRepository? _workflowStepExecutionRepository;
   final WorkflowRunRepository? _workflowRunRepository;
+  final bool Function()? Function(String taskId)? _taskContainerStopProof;
   final Future<void> Function(String taskId)? _onAutoAccept;
   final ProjectService? _projectService;
   final String? _workspaceRoot;
@@ -148,7 +151,9 @@ class TaskExecutor {
   Timer? _timer;
   Future<bool>? _inFlightPoll;
   final Set<Future<void>> _activeExecutionTasks = <Future<void>>{};
-  final Map<String, ({TurnRunner runner, String sessionId})> _activeTaskTurns = {};
+  final _activeTaskExecutions = <String, _TaskExecution>{};
+  final _workflowAdmissions = <String, Completer<void>>{};
+  final _workflowStops = <String, _WorkflowRunStopState>{};
   final Set<String> _providerUnavailableTaskIds = <String>{};
 
   void hydrateWorkflowSharedWorktreeBinding(WorkflowWorktreeBinding binding) {
@@ -171,7 +176,7 @@ class TaskExecutor {
 
   Future<void> cancelActive() async {
     await _inFlightPoll;
-    final activeTasks = Map<String, ({TurnRunner runner, String sessionId})>.of(_activeTaskTurns);
+    final activeTasks = Map.of(_activeTaskExecutions);
     await Future.wait(
       activeTasks.entries.map((entry) async {
         try {
@@ -191,6 +196,65 @@ class TaskExecutor {
       }),
       eagerError: false,
     );
+  }
+
+  /// Cancels a child in its normal lifecycle and waits for its leased execution to stop.
+  Future<void> stopWorkflowTask(Task child) async {
+    final taskId = child.id;
+    final runId = child.workflowRunId;
+    final stopState = runId == null ? null : _workflowStops.putIfAbsent(runId, _WorkflowRunStopState.new);
+    if (stopState != null && !stopState.startedHere) {
+      // Recovered runs can have writers from before this runtime owned admission.
+      stopState.uncontainedTaskId ??= taskId;
+    }
+    Task? task = child;
+    while (task != null && (task.status == TaskStatus.running || task.status == TaskStatus.queued)) {
+      try {
+        await _tasks.transition(taskId, TaskStatus.cancelled, trigger: WorkflowTaskService.connectedPauseTrigger);
+        break;
+      } on StateError {
+        task = await _tasks.get(taskId);
+      } on VersionConflictException {
+        task = await _tasks.get(taskId);
+      }
+    }
+    await _workflowAdmissions[taskId]?.future;
+    final containerStopped = _taskContainerStopProof?.call(taskId);
+    try {
+      final execution = _activeTaskExecutions[taskId];
+      if (execution != null) {
+        await Future.wait([execution.stepTurns!.stop(), execution.released.future], eagerError: true);
+      }
+      if (stopState?.uncontainedTaskId == taskId || (containerStopped != null && !containerStopped())) {
+        throw StateError('Worker termination was not confirmed');
+      }
+    } catch (_) {
+      if (containerStopped != null) stopState?.failedContainerStops[taskId] = containerStopped;
+      rethrow;
+    }
+  }
+
+  /// Confirms a previously refused task only from this runtime's teardown receipt.
+  bool isWorkflowTaskStopConfirmed(String taskId) {
+    final admissionPending = _workflowAdmissions.containsKey(taskId);
+    if (admissionPending || _activeTaskExecutions.containsKey(taskId)) return false;
+    return _workflowStops.values.any(
+      (state) => state.uncontainedTaskId != taskId && (state.failedContainerStops[taskId]?.call() ?? false),
+    );
+  }
+
+  /// Retires in-memory stop evidence when a run no longer needs it.
+  void onWorkflowRunStatusChanged(WorkflowRunStatusChangedEvent event) {
+    switch (event.newStatus) {
+      case WorkflowRunStatus.completed || WorkflowRunStatus.cancelled:
+        _workflowStops.remove(event.runId);
+      case WorkflowRunStatus.running when event.oldStatus == WorkflowRunStatus.pending:
+        _workflowStops.putIfAbsent(event.runId, _WorkflowRunStopState.new).startedHere = true;
+      case WorkflowRunStatus.running when event.oldStatus == WorkflowRunStatus.paused:
+        _workflowStops[event.runId]?.failedContainerStops.clear();
+      default:
+        break;
+    }
   }
 
   void stopPolling() {
@@ -318,22 +382,15 @@ class TaskExecutor {
       }
       final isWorkflow = _isWorkflowOrchestrated(preparedTask);
       final workflowInputs = isWorkflow ? WorkflowOneShotRunner.constructionInputs(preparedTask) : null;
-      ExecutionLease? lease;
       try {
-        if (isWorkflow) WorkflowOneShotRunner.createArtifactsDirectory(preparedTask);
-        lease = await _executions.acquire(
-          ExecutionRequest(
-            surface: isWorkflow ? ExecutionSurface.workflow : ExecutionSurface.task,
-            providerId: provider,
-            policy: policy,
-            sessionId: preparedTask.sessionId!,
-            admission: ExecutionAdmission.failFast,
-            taskId: preparedTask.id,
-            allowedTools: _allowedTools(preparedTask),
-            artifactsDir: workflowInputs?.artifactsDir,
-            spawnEnvironment: workflowInputs?.spawnEnvironment,
-          ),
+        final started = await _admitQueuedTask(
+          preparedTask,
+          isWorkflow: isWorkflow,
+          provider: provider,
+          policy: policy,
+          workflowInputs: workflowInputs,
         );
+        didWork = didWork || started;
       } on BusyTurnException {
         admissionCapFull = true;
         continue;
@@ -368,15 +425,6 @@ class TaskExecutor {
         }
         continue;
       }
-      if (lease == null) continue;
-      _providerUnavailableTaskIds.remove(preparedTask.id);
-      final runningTask = await _checkout(preparedTask);
-      if (runningTask == null) {
-        await lease.release();
-        continue;
-      }
-      didWork = true;
-      _trackExecutionTask(_runLeasedTask(runningTask, lease));
     }
     return didWork;
   }
@@ -418,7 +466,7 @@ class TaskExecutor {
   /// Shared task execution logic for coordinated and single-harness paths.
   Future<void> _executeCore(
     Task runningTask, {
-    required TurnRunner runner,
+    required StepTurnRunner? stepTurns,
     required int runnerIndex,
     String? provider,
     ExecutionPolicy? runnerPolicy,
@@ -543,7 +591,11 @@ class TaskExecutor {
           }
           task = (await _tasks.updateFields(
             task.id,
-            worktreeJson: {'path': project.localPath, 'branch': inlineBaseRef},
+            worktreeJson: WorktreeInfo(
+              path: project.localPath,
+              branch: inlineBaseRef,
+              createdAt: DateTime.now(),
+            ).toJson(),
           )).copyWith(workflowStepExecution: task.workflowStepExecution);
         }
       }
@@ -661,7 +713,7 @@ class TaskExecutor {
         try {
           outcome = await _workflowOneShotRunner.execute(
             task,
-            runner: runner,
+            stepRunner: stepTurns!,
             sessionId: session.id,
             pendingMessage: pendingMessage,
             provider: workflowProvider,
@@ -686,6 +738,7 @@ class TaskExecutor {
             },
           );
         } on StateError catch (error, stackTrace) {
+          if (stepTurns!.isStopping) return;
           // A workflow turn failure must win even when dispose
           // already raced this task to cancelled. Scope the cancelled->failed
           // correction to this workflow surface so generic cancellation (below,
@@ -965,3 +1018,19 @@ class TaskExecutor {
 }
 
 enum _QueuedTaskDisposition { ready, waiting, handled }
+
+final class _TaskExecution {
+  new(this.runner, this.sessionId, this.stepTurns);
+
+  final TurnRunner runner;
+  final String sessionId;
+  final StepTurnRunner? stepTurns;
+  final released = Completer<void>();
+}
+
+final class _WorkflowRunStopState {
+  bool startedHere = false;
+  // One uncontained worker suffices to refuse a handoff for this run.
+  String? uncontainedTaskId;
+  final failedContainerStops = <String, bool Function()>{};
+}

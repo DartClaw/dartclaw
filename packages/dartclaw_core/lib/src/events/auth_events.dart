@@ -74,6 +74,9 @@ final class GuardBlockEvent extends DartclawEvent {
   /// Peer identifier associated with the event, if any.
   final String? peerId;
 
+  /// Shell command of the evaluated tool call, if any, unredacted: a sink redacts it before it leaves the process.
+  final String? command;
+
   @override
   /// Timestamp when the guard verdict was produced.
   final DateTime timestamp;
@@ -92,6 +95,7 @@ final class GuardBlockEvent extends DartclawEvent {
     this.sessionId,
     this.channel,
     this.peerId,
+    this.command,
     required this.timestamp,
   });
 

@@ -92,6 +92,23 @@ void main() {
       expect(SecurityConfig.defaults(), config.security.copyWith(guardsYaml: const {}));
     });
 
+    test('a removed guards.content.classifier loads with one warning naming its replacement', () {
+      final legacy = loadYaml(
+        'agent:\n  provider: claude\nproviders:\n  claude:\n    executable: claude\n    auth: api_key\n'
+        'guards:\n  content:\n    classifier: anthropic_api\n',
+      );
+      expect(legacy.warnings, hasLength(1));
+      expect(legacy.warnings.single, contains('guards.content.provider'));
+      expect(legacy.warnings.single, contains('providers.<id>.auth: api_key'));
+      expect(legacy.security.contentGuardProvider, isNull);
+      expect(legacy.security.contentGuardModel, isNull);
+
+      final configured = loadYaml('guards:\n  content:\n    provider: claude-work\n    model: sonnet\n');
+      expect(configured.warnings, isEmpty);
+      expect(configured.security.contentGuardProvider, 'claude-work');
+      expect(configured.security.contentGuardModel, 'sonnet');
+    });
+
     test('guards: non-map type produces warning, defaults used', () {
       final config = loadYaml('guards: true\n');
       expect(config.security.guards.failOpen, isFalse);

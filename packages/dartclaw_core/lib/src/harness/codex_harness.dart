@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -58,7 +59,8 @@ class CodexHarness extends BaseHarness
         HarnessToolApprovalResponder,
         EffectiveContextCapabilityProvider,
         ModelCatalogueProvider,
-        NativeSkillCapabilityProvider {
+        NativeSkillCapabilityProvider,
+        HarnessLiveTurnOverrides {
   /// Codex executable path or name.
   final String executable;
 
@@ -103,7 +105,12 @@ class CodexHarness extends BaseHarness
       'If clarification is necessary, ask in your final reply so the user can answer in a subsequent turn. '
       'A queued acknowledgement or recommended option is not a user answer.';
 
-  final Map<String, ({String threadId, String? instructions})> _threads = {};
+  final Map<String, ({String threadId, String? instructions, bool durable})> _threads = {};
+
+  /// The most recent stderr lines, reported only if the process exits unexpectedly: Codex writes routine noise there
+  /// (a skills-directory race between concurrent processes, a user hook's block), so a healthy process logs it at FINE.
+  final _stderrTail = ListQueue<String>();
+  static const _stderrTailLines = 20;
   String? _activeSessionId;
   String? _activeAgentId;
   int _nextRequestId = 0;
@@ -447,8 +454,11 @@ class CodexHarness extends BaseHarness
       final scopedInstructions = systemPrompt.trim().isEmpty
           ? _userInputGuidance
           : '$systemPrompt\n\n$_userInputGuidance';
+      final durable = providerSessionId != null || requestProviderSessionResume;
       var thread = _threads[sessionId];
       thread = providerSessionId != null && thread?.threadId != providerSessionId ? null : thread;
+      // An ephemeral thread has no rollout, so a turn that must be resumable later needs a durable one.
+      thread = durable && thread?.durable == false ? null : thread;
       if (providerSessionId == null && thread != null && thread.instructions != scopedInstructions) {
         _threads.remove(sessionId);
         thread = null;
@@ -456,21 +466,20 @@ class CodexHarness extends BaseHarness
       final threadId =
           thread?.threadId ??
           await _withinTurnDeadline(
-            _openThread(sessionId, scopedInstructions, providerSessionId),
+            _openThread(sessionId, scopedInstructions, providerSessionId, durable: durable),
             deadline,
             onTimeout: () => _stopAfterTurnTimeout<String>(effectiveTimeout),
           );
       _activeThreadId = threadId;
-      if (providerSessionId != null || requestProviderSessionResume) _activeProviderSessionId = threadId;
+      if (durable) _activeProviderSessionId = threadId;
 
-      final previousMessages = messages.length > 1
-          ? messages.sublist(0, messages.length - 1)
-          : const <Map<String, dynamic>>[];
       final payload = adapter.buildTurnRequest(
         message: stringifyMessageContent(messages.last['content']),
         systemPrompt: systemPrompt.trim().isEmpty ? null : systemPrompt,
         threadId: threadId,
-        history: previousMessages,
+        history: thread == null && providerSessionId == null && messages.length > 1
+            ? messages.sublist(0, messages.length - 1)
+            : null,
         settings: CodexSettings.buildDynamicSettings(
           model: model ?? harnessConfig.model,
           effort: effort ?? harnessConfig.effort,
@@ -750,7 +759,15 @@ class CodexHarness extends BaseHarness
     ];
   }
 
-  Future<String> _openThread(String sessionId, String? developerInstructions, String? providerSessionId) async {
+  /// Opens a thread that writes no rollout unless [durable]: Codex lists every
+  /// rollout in `CODEX_HOME` as a user session, and DartClaw resumes only the
+  /// threads a turn asked to keep.
+  Future<String> _openThread(
+    String sessionId,
+    String? developerInstructions,
+    String? providerSessionId, {
+    required bool durable,
+  }) async {
     final id = ++_nextRequestId;
     final completer = Completer<String>();
     final method = providerSessionId == null ? 'thread/start' : 'thread/resume';
@@ -758,7 +775,7 @@ class CodexHarness extends BaseHarness
     if (providerSessionId != null) {
       _writeLine(adapter.buildThreadResumeRequest(id: id, threadId: providerSessionId));
     } else {
-      final params = <String, dynamic>{'thread_id': '$sessionId-thread-$id'};
+      final params = <String, dynamic>{'thread_id': '$sessionId-thread-$id', if (!durable) 'ephemeral': true};
       if (developerInstructions != null) params['developerInstructions'] = developerInstructions;
       final sandbox = _effectiveSandbox;
       if (sandbox != null) params['sandbox'] = sandbox;
@@ -770,7 +787,7 @@ class CodexHarness extends BaseHarness
     if (providerSessionId != null && threadId != providerSessionId) {
       throw StateError('Codex thread/resume returned $threadId, requested $providerSessionId');
     }
-    _threads[sessionId] = (threadId: threadId, instructions: developerInstructions);
+    _threads[sessionId] = (threadId: threadId, instructions: developerInstructions, durable: durable);
     return threadId;
   }
 
@@ -798,9 +815,8 @@ class CodexHarness extends BaseHarness
         emitEvent(ToolUseEvent(toolName: name, toolId: id, input: input));
 
       case proto.ToolResultMessage(:final toolId, :final output, :final isError):
-        if (isError) {
-          _log.warning('Tool error (id=$toolId)');
-        }
+        // A failed tool call (a test run before its fix, say) is routine agent work, not an operator concern.
+        if (isError) _log.fine('Tool error (id=$toolId)');
         emitEvent(ToolResultEvent(toolId: toolId, output: output, isError: isError));
 
       case proto.ProgressMessage(:final text, :final kind):
@@ -1003,7 +1019,9 @@ class CodexHarness extends BaseHarness
 
   @override
   void handleProcessStderrLine(String line) {
-    _log.warning('stderr: $line');
+    _log.fine('stderr: $line');
+    _stderrTail.addLast(line);
+    if (_stderrTail.length > _stderrTailLines) _stderrTail.removeFirst();
   }
 
   @override
@@ -1011,6 +1029,12 @@ class CodexHarness extends BaseHarness
     if (currentState == WorkerState.stopped || isStopping) {
       return;
     }
+    _log.warning(
+      _stderrTail.isEmpty
+          ? 'Codex process exited unexpectedly with code $exitCode'
+          : 'Codex process exited unexpectedly with code $exitCode; last stderr lines:\n${_stderrTail.join('\n')}',
+    );
+    _stderrTail.clear();
     _threads.clear();
     currentState = WorkerState.crashed;
     crashCount++;

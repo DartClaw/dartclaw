@@ -24,6 +24,7 @@ String healthDashboardTemplate({
   String restartBannerHtml = '',
   String appName = 'DartClaw',
   Map<String, dynamic>? pubsubHealth,
+  Map<String, dynamic>? contentGuardHealth,
 }) {
   final uptimeStr = formatUptime(uptimeSeconds);
   final artifactDiskStr = formatBytes(totalArtifactDiskBytes);
@@ -114,6 +115,8 @@ String healthDashboardTemplate({
     cardDefs.add({'title': 'Pub/Sub', 'variant': pubsubVariant, 'badgeText': pubsubBadgeText, 'rows': pubsubRows});
   }
 
+  if (contentGuardHealth != null) cardDefs.add(_contentGuardCard(contentGuardHealth));
+
   final cardsHtml = cardDefs
       .map(
         (c) => infoCardTemplate(
@@ -154,4 +157,36 @@ String healthDashboardTemplate({
   });
 
   return layoutTemplate(title: 'Health', body: body, appName: appName, scripts: standardShellScripts());
+}
+
+/// The Content Guard card over the `/health` `content_guard` row.
+///
+/// Failing takes the error variant because every failure raises a critical
+/// alert; an absent time is `never`, as on the Pub/Sub card.
+Map<String, dynamic> _contentGuardCard(Map<String, dynamic> row) {
+  final provider = row['provider'] as String? ?? '';
+  final lastPass = row['last_pass_at'] as String?;
+  final lastFailure = row['last_failure_at'] as String?;
+  final failures = row['consecutive_failures'] as int? ?? 0;
+  final reason = row['last_failure_reason'] as String?;
+  String relativeOrNever(String? iso) => iso == null ? 'never' : formatRelativeTimeIso(iso);
+
+  final (variant, badgeText) = switch ((failures, lastPass)) {
+    (> 0, _) => ('error', 'failing'),
+    (_, final _?) => ('success', 'ok'),
+    _ => ('muted', 'no classifications yet'),
+  };
+
+  return {
+    'title': 'Content Guard',
+    'variant': variant,
+    'badgeText': badgeText,
+    'rows': <Map<String, dynamic>>[
+      {'label': 'Provider', 'value': provider, 'valueClass': ''},
+      {'label': 'Last Pass', 'value': relativeOrNever(lastPass), 'valueClass': ''},
+      {'label': 'Last Failure', 'value': relativeOrNever(lastFailure), 'valueClass': ''},
+      {'label': 'Consecutive Failures', 'value': '$failures', 'valueClass': failures > 0 ? 'text-error' : ''},
+      {'label': 'Last Reason', 'value': reason ?? 'none', 'valueClass': reason == null ? 'value-absent' : ''},
+    ],
+  };
 }

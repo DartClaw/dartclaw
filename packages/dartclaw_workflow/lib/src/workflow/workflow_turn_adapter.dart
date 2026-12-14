@@ -1,5 +1,6 @@
 import 'improvement_proposals.dart' show WorkflowRecordImprovementProposals;
 import 'workflow_definition.dart' show WorkflowDefinition;
+import 'workflow_pull_request.dart' show WorkflowPullRequest;
 
 /// Adapter for the turn execution capabilities used by workflow follow-up prompts.
 ///
@@ -74,18 +75,6 @@ class WorkflowGitPromotionSerializeRemaining extends WorkflowGitPromotionResult 
   const new();
 }
 
-/// The pull request a workflow step authored for its own publish, named by
-/// `gitStrategy.publish.pullRequest`.
-class WorkflowPullRequest {
-  /// Pull request title.
-  final String title;
-
-  /// Pull request body, Markdown.
-  final String body;
-
-  const new({required this.title, required this.body});
-}
-
 /// Workflow publish status.
 enum WorkflowPublishStatus {
   success,
@@ -127,6 +116,10 @@ class WorkflowGitPublishResult {
   /// Worktree whose contents make up [heldCandidate], when known.
   final String? heldWorktreePath;
 
+  /// What a successful delivery left undone without failing, such as an attachment it could not upload, one line
+  /// each with its reason.
+  final List<String> warnings;
+
   const new({
     required this.status,
     required this.branch,
@@ -137,6 +130,7 @@ class WorkflowGitPublishResult {
     this.heldCandidate,
     this.heldDestination,
     this.heldWorktreePath,
+    this.warnings = const [],
   });
 }
 

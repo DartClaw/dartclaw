@@ -40,6 +40,10 @@ final class WorkflowSkillPreflightConfig {
     this.containerVisibleSkills,
   });
 
+  /// Whether workflow steps run in containers: the host sets
+  /// [containerVisibleSkills] exactly when they do.
+  bool get stepsRunInContainer => containerVisibleSkills != null;
+
   String? executableFor(String provider) => providerExecutables[provider];
 
   Map<String, dynamic> optionsFor(String provider) => providerOptions[provider] ?? const <String, dynamic>{};

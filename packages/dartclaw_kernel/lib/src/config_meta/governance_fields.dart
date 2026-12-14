@@ -68,20 +68,25 @@ const Map<String, FieldMeta> _governanceFields = {
     mutability: ConfigMutability.restart,
     description: 'Classify model-visible content before it reaches the agent.',
   ),
-  'guards.content.classifier': FieldMeta(
-    yamlPath: 'guards.content.classifier',
-    jsonKey: 'guards.content.classifier',
-    type: ConfigFieldType.enum_,
+  'guards.content.provider': FieldMeta(
+    yamlPath: 'guards.content.provider',
+    jsonKey: 'guards.content.provider',
+    type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Which classifier runs: the local Claude binary, or the Anthropic API.',
-    allowedValues: ['claude_binary', 'anthropic_api'],
+    description:
+        'Provider entry the classifier runs on, with that provider\'s own credential. Claude or Codex only; null uses '
+        'agent.provider.',
+    nullable: true,
   ),
   'guards.content.model': FieldMeta(
     yamlPath: 'guards.content.model',
     jsonKey: 'guards.content.model',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Model the classifier uses. A cheaper one lowers the cost of every scan.',
+    description:
+        'Model the classifier uses. Null means haiku on a Claude provider; a Codex provider needs one set, or '
+        'startup stops.',
+    nullable: true,
   ),
   'guards.content.fail_open': FieldMeta(
     yamlPath: 'guards.content.fail_open',

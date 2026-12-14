@@ -97,6 +97,7 @@ void main() {
       agent: const AgentConfig(provider: 'claude'),
       providers: const ProvidersConfig(entries: {'claude': ProviderEntry(executable: 'claude', poolSize: 1)}),
       database: const DatabaseConfig(url: 'postgresql://127.0.0.1:1/unavailable'),
+      security: const SecurityConfig(contentGuardEnabled: false),
       server: ServerConfig(dataDir: dataDir.path),
       workflow: WorkflowConfig(workspaceDir: dataDir.path),
     );
@@ -174,6 +175,7 @@ void main() {
       agent: const AgentConfig(provider: 'claude'),
       providers: const ProvidersConfig(entries: {'claude': ProviderEntry(executable: 'claude', poolSize: 1)}),
       database: const DatabaseConfig(url: 'postgresql://127.0.0.1:1/unavailable'),
+      security: const SecurityConfig(contentGuardEnabled: false),
       server: ServerConfig(dataDir: dataDir.path),
       workflow: WorkflowConfig(workspaceDir: dataDir.path),
     );
@@ -269,6 +271,7 @@ void main() {
       agent: const AgentConfig(provider: 'claude'),
       providers: const ProvidersConfig(entries: {'claude': ProviderEntry(executable: 'claude', poolSize: 1)}),
       database: const DatabaseConfig(url: 'postgresql://127.0.0.1:1/unavailable'),
+      security: const SecurityConfig(contentGuardEnabled: false),
       server: ServerConfig(dataDir: dataDir.path),
       workflow: WorkflowConfig(workspaceDir: dataDir.path),
     );

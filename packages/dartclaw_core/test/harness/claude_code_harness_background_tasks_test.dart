@@ -170,6 +170,28 @@ void main() {
     expect(result.finalText, 'both agents done');
   });
 
+  test('reports the outstanding count on every change, owed notifications included', () async {
+    final h = harnessWith();
+    await h.start();
+    final turn = startTurn(h);
+    await pumpEventQueue();
+    Iterable<int> counts() => events.whereType<BackgroundTasksOutstandingEvent>().map((e) => e.count);
+
+    emit(_tasksChanged([(id: 'agent-a', type: 'local_agent'), (id: 'bash-1', type: 'local_bash')]));
+    emit(_result('launched'));
+    await pumpEventQueue();
+    expect(counts(), [1], reason: 'a backgrounded shell is not awaited, so it is not work the turn waits for');
+
+    emit(_tasksChanged([(id: 'bash-1', type: 'local_bash')]));
+    await pumpEventQueue();
+    expect(counts(), [1], reason: 'the agent left the list but its notification turn is still owed');
+
+    emit({'type': 'system', 'subtype': 'init', 'session_id': 'sess', 'tools': []});
+    emit(_result('agent-a done'));
+    await turn;
+    expect(counts(), [1, 0]);
+  });
+
   test('a backgrounded shell command does not hold the turn', () async {
     final h = harnessWith();
     await h.start();

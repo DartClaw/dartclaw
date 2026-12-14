@@ -773,7 +773,7 @@ void main() {
         addTearDown(failClosed.close);
         final denied = await _callTool(failClosed, arguments: {'text': 'payload'});
         expect(denied.isSuccess, isFalse);
-        expect(denied.reason, 'Content classification failed (fail-closed)');
+        expect(denied.reason, 'Content classification failed — unexpected');
 
         final failOpen = poolFor(
           _PoolTransport(),

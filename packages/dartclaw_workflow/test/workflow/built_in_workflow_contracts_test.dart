@@ -16,7 +16,8 @@
 //    review steps may write their report artifact, implement/remediate may
 //    write, discovery/classification steps are read-only.
 //  * Prompt minimality: step prompts are compact invocation hints that name
-//    the skill input and automation flags, not long instruction blocks.
+//    the skill input and automation flags, not long instruction blocks
+//    (contracts in built_in_workflow_prompt_contracts_test.dart).
 //  * Variable passthrough: authored input variables (FEATURE/TARGET) leak
 //    into at most the steps that need them.
 library;
@@ -31,43 +32,40 @@ import 'package:dartclaw_workflow/src/workflow/workflow_template_engine.dart' sh
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '_support/built_in_workflow_definitions.dart';
 import '_support/workflow_test_paths.dart';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-WorkflowDefinition _load(String fileName) {
-  final yaml = File(p.join(workflowDefinitionsDir(), fileName)).readAsStringSync();
-  return WorkflowDefinitionParser().parse(yaml);
-}
+/// Each implementation workflow's code review, which runs beside its
+/// `architecture-review`.
+const _codeReviewOf = {'implement-story.yaml': 'integrated-review', 'implement-prd.yaml': 'plan-review'};
+
+/// Each inline maintainer copy, the built-in it keeps in step, and the built-in step its copy starts from (null: the
+/// first). `review-and-remediate-inline` reviews an implemented branch, so it keeps implement-story's review tail.
+const _inlineCopies = {
+  'implement-story-inline.yaml': (builtIn: 'implement-story.yaml', from: null),
+  'implement-prd-inline.yaml': (builtIn: 'implement-prd.yaml', from: null),
+  'review-and-remediate-inline.yaml': (builtIn: 'implement-story.yaml', from: 'integrated-review'),
+};
+
+const _checkProbe = 'check-gate-probe';
+
+bool _isProjectCheck(String id) => id == _checkProbe || id.startsWith('fast-check') || id.startsWith('full-check');
+
+/// What the inline copies leave out with the git strategy: `ship` commits and hands publish its pull request, while an
+/// inline run leaves the commit to the operator; `MAX_PARALLEL` needs per-story worktrees.
+const _builtInOnlySteps = {'ship'};
+const _builtInOnlyVariables = {'MAX_PARALLEL'};
+
+Set<String> _promptFlags(WorkflowStep step) =>
+    RegExp(r'(?<!\S)--[a-z][a-z-]*').allMatches(allPromptText(step)).map((m) => m[0]!).toSet();
+
+String? _promptMode(WorkflowStep step) => RegExp(r'--mode\s+(\S+)').firstMatch(allPromptText(step))?.group(1);
 
 String _loadSource(String fileName) => File(p.join(workflowDefinitionsDir(), fileName)).readAsStringSync();
-
-WorkflowDefinition _loadInline(String fileName) {
-  final dir = findAncestorDir(['.dartclaw/workflows/custom']);
-  final yaml = File(p.join(dir, fileName)).readAsStringSync();
-  return WorkflowDefinitionParser().parse(yaml);
-}
-
-/// All authored steps in a workflow. The parser already flattens foreach/loop
-/// bodies into `def.steps`; nested steps live side-by-side with top-level ones
-/// and are referenced from controllers via `foreachSteps` / `WorkflowLoop.steps`.
-Iterable<WorkflowStep> _flattenedSteps(WorkflowDefinition def) => def.steps;
-
-/// Concatenates a step's prompt plus every `prompts[*]` entry. Used to match
-/// against forbidden/required clauses without caring whether the step is
-/// single- or multi-prompt.
-String _allPromptText(WorkflowStep step) {
-  final buffer = StringBuffer();
-  for (final p in step.prompts ?? const <String>[]) {
-    buffer.writeln(p);
-  }
-  return buffer.toString();
-}
-
-String? _effectiveDescription(OutputConfig? config) =>
-    config == null ? null : PromptAugmenter.effectiveDescription(config);
 
 /// Returns a review step's single review-report path output entry, or null.
 ///
@@ -118,11 +116,6 @@ Set<String> _redundantlyDeclaredKeys({
   };
 }
 
-/// The built-ins that review and remediate; propose-improvements reviews nothing.
-const _reviewingWorkflows = ['implement-story.yaml', 'implement-prd.yaml', 'code-review.yaml'];
-const _builtInWorkflows = [..._reviewingWorkflows, 'propose-improvements.yaml'];
-const _inlineWorkflows = ['implement-story-inline.yaml', 'implement-prd-inline.yaml'];
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -130,8 +123,8 @@ const _inlineWorkflows = ['implement-story-inline.yaml', 'implement-prd-inline.y
 void main() {
   group('Built-in workflow structural invariants', () {
     test('all four built-in definitions parse cleanly', () {
-      for (final file in _builtInWorkflows) {
-        final def = _load(file);
+      for (final file in builtInWorkflows) {
+        final def = loadBuiltInWorkflow(file);
         expect(def.name, isNotEmpty, reason: '$file must declare a name');
         expect(def.steps, isNotEmpty, reason: '$file must declare at least one step');
         final report = WorkflowDefinitionValidator().validate(def);
@@ -141,9 +134,9 @@ void main() {
     });
 
     test('every agent step declares a skill', () {
-      for (final file in _builtInWorkflows) {
-        final def = _load(file);
-        for (final step in _flattenedSteps(def)) {
+      for (final file in builtInWorkflows) {
+        final def = loadBuiltInWorkflow(file);
+        for (final step in flattenedSteps(def)) {
           if (step.taskType != WorkflowTaskType.agent) continue;
           expect(step.skill, isNotNull, reason: '$file → step "${step.id}" is type=agent but has no skill:');
           expect(step.skill, isNotEmpty, reason: '$file → step "${step.id}" skill is empty');
@@ -152,8 +145,8 @@ void main() {
     });
 
     test('every loop declares a bounded maxIterations', () {
-      for (final file in _builtInWorkflows) {
-        final def = _load(file);
+      for (final file in builtInWorkflows) {
+        final def = loadBuiltInWorkflow(file);
         for (final loop in def.loops) {
           expect(
             loop.maxIterations,
@@ -169,11 +162,41 @@ void main() {
       }
     });
 
+    test('check gates use fixed timeouts and pinned triage', () {
+      for (final (file, tiers) in const [
+        ('implement-story.yaml', {'full': 7200}),
+        ('implement-prd.yaml', {'fast': 1800, 'full': 7200}),
+        ('code-review.yaml', {'full': 7200}),
+      ]) {
+        final definition = loadBuiltInWorkflow(file);
+        final steps = {for (final step in flattenedSteps(definition)) step.id: step};
+        for (final MapEntry(key: tier, value: seconds) in tiers.entries) {
+          expect(steps['$tier-check']?.timeoutSeconds, seconds, reason: '$file $tier check');
+          expect(steps['$tier-check-recheck']?.timeoutSeconds, seconds, reason: '$file $tier recheck');
+          expect(steps['$tier-check-triage']?.skill, 'andthen:triage', reason: '$file $tier triage');
+          final repairGate = '$tier-check.exitCode != -1 && $tier-check-recheck.exitCode != -1';
+          expect(steps['$tier-check-triage']?.entryGate, repairGate, reason: '$file $tier triage guard');
+          expect(steps['$tier-check-recheck']?.entryGate, repairGate, reason: '$file $tier recheck guard');
+        }
+        for (final step in steps.values.where((step) => step.skill == 'andthen:triage')) {
+          expect(step.onFailure, OnFailurePolicy.fail, reason: '$file ${step.id} retry policy');
+          expect(step.maxRetries, isNull, reason: '$file ${step.id} retry budget');
+        }
+      }
+    });
+
+    test('implementation check probes fail the workflow on errors', () {
+      for (final file in const ['implement-story.yaml', 'implement-prd.yaml']) {
+        final probe = loadBuiltInWorkflow(file).steps.singleWhere((step) => step.id == _checkProbe);
+        expect(probe.onError ?? OnErrorPolicy.fail, OnErrorPolicy.fail, reason: '$file probe failure');
+      }
+    });
+
     test('built-in workflows do not include a separate update-state step', () {
-      for (final file in _builtInWorkflows) {
-        final def = _load(file);
+      for (final file in builtInWorkflows) {
+        final def = loadBuiltInWorkflow(file);
         expect(
-          _flattenedSteps(def).map((s) => s.id),
+          flattenedSteps(def).map((s) => s.id),
           isNot(contains('update-state')),
           reason:
               '$file should let authoring/remediation steps update state docs as needed instead of dispatching a final update-state task',
@@ -182,7 +205,7 @@ void main() {
     });
 
     test('implement-prd starts with discover-plan-state', () {
-      final def = _load('implement-prd.yaml');
+      final def = loadBuiltInWorkflow('implement-prd.yaml');
       expect(
         def.steps.first.id,
         'discover-plan-state',
@@ -199,7 +222,7 @@ void main() {
       expect(plan.entryGate, isNot(contains('story_specs.items isEmpty')));
       expect(plan.entryGate, "plan == null || plan == '' || story_specs == null || story_specs.items == null");
 
-      final inline = _loadInline('implement-prd-inline.yaml');
+      final inline = loadInlineWorkflow('implement-prd-inline.yaml');
       final inlinePlan = inline.steps.singleWhere((step) => step.id == 'plan');
       expect(inlinePlan.skill, plan.skill);
       expect(inlinePlan.entryGate, isNot(contains('story_specs.items isEmpty')));
@@ -208,9 +231,9 @@ void main() {
 
     test('implement-story and code-review do not include project discovery steps', () {
       for (final file in const ['implement-story.yaml', 'code-review.yaml']) {
-        final def = _load(file);
+        final def = loadBuiltInWorkflow(file);
         expect(
-          _flattenedSteps(def).map((s) => s.id),
+          flattenedSteps(def).map((s) => s.id),
           isNot(contains('discover-project')),
           reason: '$file should let downstream skills navigate the project directly',
         );
@@ -218,19 +241,19 @@ void main() {
     });
 
     test('implement-story and code-review begin with their respective guard/work step', () {
-      expect(_load('implement-story.yaml').steps.first.id, 'detect-spec-input');
-      expect(_load('code-review.yaml').steps.first.id, 'review-code');
+      expect(loadBuiltInWorkflow('implement-story.yaml').steps.first.id, 'detect-spec-input');
+      expect(loadBuiltInWorkflow('code-review.yaml').steps.first.id, 'review-code');
     });
 
     test('spec_path has guard and synthesis producers', () {
-      final def = _load('implement-story.yaml');
+      final def = loadBuiltInWorkflow('implement-story.yaml');
       final producers = def.steps.where((step) => step.outputs?.containsKey('spec_path') ?? false);
 
       expect(producers.map((producer) => producer.id), ['detect-spec-input', 'spec']);
     });
 
     test('implement-prd review of the plan is opt-in: a gate after plan that revises plan, off by default', () {
-      final def = _load('implement-prd.yaml');
+      final def = loadBuiltInWorkflow('implement-prd.yaml');
       final ids = def.steps.map((step) => step.id).toList();
       final gate = def.steps.singleWhere((step) => step.id == 'plan-approval');
 
@@ -245,9 +268,9 @@ void main() {
     });
 
     test('implement-prd runs implement → review → nested loop per story', () {
-      final def = _load('implement-prd.yaml');
-      expect(_flattenedSteps(def).where((step) => step.id == 'refactor'), isEmpty);
-      expect(_flattenedSteps(def).where((step) => step.id == 'simplify-code'), isEmpty);
+      final def = loadBuiltInWorkflow('implement-prd.yaml');
+      expect(flattenedSteps(def).where((step) => step.id == 'refactor'), isEmpty);
+      expect(flattenedSteps(def).where((step) => step.id == 'simplify-code'), isEmpty);
 
       final storyPipeline = def.nodes.whereType<ForeachNode>().singleWhere((node) => node.stepId == 'story-pipeline');
       final stepIds = storyPipeline.childStepIds;
@@ -259,17 +282,17 @@ void main() {
       expect(loop.steps, ['remediate-story', 're-review-story']);
       expect(loop.onMaxIterations, WorkflowLoop.onMaxIterationsEscalate);
       expect(loop.exitGate, 'gating_findings_count == 0');
-      final review = _flattenedSteps(def).singleWhere((step) => step.id == 'review-story');
-      expect(_allPromptText(review), contains('--mode gap,code,security'));
+      final review = flattenedSteps(def).singleWhere((step) => step.id == 'review-story');
+      expect(allPromptText(review), contains('--mode gap,code,security'));
       // The loop controller declares no outputs (no review-key leak to plan level).
-      final loopController = _flattenedSteps(def).singleWhere((step) => step.id == 'story-remediation');
+      final loopController = flattenedSteps(def).singleWhere((step) => step.id == 'story-remediation');
       expect(loopController.outputKeys, isEmpty);
     });
 
     test('implement-story reviews directly after implement', () {
-      final def = _load('implement-story.yaml');
-      expect(_flattenedSteps(def).where((step) => step.id == 'refactor'), isEmpty);
-      expect(_flattenedSteps(def).where((step) => step.id == 'simplify-code'), isEmpty);
+      final def = loadBuiltInWorkflow('implement-story.yaml');
+      expect(flattenedSteps(def).where((step) => step.id == 'refactor'), isEmpty);
+      expect(flattenedSteps(def).where((step) => step.id == 'simplify-code'), isEmpty);
 
       final stepIds = def.steps.map((step) => step.id).toList();
       expect(stepIds.indexOf('integrated-review'), stepIds.indexOf('implement') + 1);
@@ -280,23 +303,71 @@ void main() {
 
     test('both implementation workflows end on an unattended ship whose pull request publish opens', () {
       for (final file in ['implement-prd.yaml', 'implement-story.yaml']) {
-        final def = _load(file);
+        final def = loadBuiltInWorkflow(file);
         final ship = def.steps.last;
         expect(ship.id, 'ship', reason: file);
         expect(ship.skill, 'andthen:ship', reason: file);
-        expect(_allPromptText(ship), startsWith('--auto'), reason: '$file: ship must not wait for a push answer');
+        // --auto: no push question; --no-push: publish, not ship, pushes the reviewed candidate and opens the PR from
+        // the pull-request.json handoff ship writes into the step's artifacts dir.
+        expect(
+          allPromptText(ship),
+          startsWith('--auto --no-push --output-dir "\$DARTCLAW_STEP_ARTIFACTS_DIR"'),
+          reason: file,
+        );
         expect(def.gitStrategy?.publish, isTrue, reason: file);
         expect(def.gitStrategy?.publishPullRequest, 'pull_request', reason: file);
-        final schema = ship.outputs!['pull_request']!.schema as Map;
-        expect(schema['required'], ['title', 'body'], reason: file);
-        expect(ship.inputs, contains('review_report_path'), reason: '$file: ship reads the latest review verdicts');
+        final output = ship.outputs!['pull_request']!;
+        expect(output.format, OutputFormat.path, reason: file);
+        expect((output.resolverOverride as FileSystemOutput?)?.pathPattern, 'pull-request.json', reason: file);
+        expect(
+          ship.inputs,
+          containsAll(['architecture-review.review_report_path', '${_codeReviewOf[file]}.review_report_path']),
+          reason: '$file: ship reads both reviews\' latest reports',
+        );
+      }
+    });
+
+    test('both implementation workflows run two scoped reviews, each with its own fix step', () {
+      for (final MapEntry(key: file, value: codeReview) in _codeReviewOf.entries) {
+        final def = loadBuiltInWorkflow(file);
+        final steps = {for (final s in flattenedSteps(def)) s.id: s};
+        expect(steps.values.where((s) => s.taskType == WorkflowTaskType.aggregateReviews), isEmpty, reason: file);
+        expect(
+          def.nodes.whereType<ParallelGroupNode>().map((node) => node.stepIds),
+          contains(equals([codeReview, 'architecture-review'])),
+          reason: '$file: the first-pass reviews run side by side',
+        );
+        final loop = def.loops.singleWhere((l) => l.id == 'remediation-loop');
+        expect(
+          loop.entryGate,
+          '$codeReview.gating_findings_count > 0 || architecture-review.gating_findings_count > 0',
+          reason: file,
+        );
+        expect(
+          loop.exitGate,
+          '$codeReview.gating_findings_count == 0 && architecture-review.gating_findings_count == 0',
+          reason: file,
+        );
+        for (final (review, fix, reReview) in [
+          (codeReview, 'remediate', 're-review'),
+          ('architecture-review', 'remediate-architecture', 're-architecture-review'),
+        ]) {
+          final keys = ['$review.review_report_path', '$review.findings_count', '$review.gating_findings_count'];
+          expect(steps[review]!.outputKeys, containsAll(keys), reason: '$file → $review');
+          expect(steps[reReview]!.outputKeys, containsAll(keys), reason: '$file → $reReview overwrites $review');
+          expect(steps[fix]!.entryGate, '$review.gating_findings_count > 0', reason: '$file → $fix gate');
+          expect(allPromptText(steps[fix]!).trim(), '--auto {{context.$review.review_report_path}}', reason: fix);
+          expect(loop.steps, containsAll([fix, reReview]), reason: file);
+        }
+        expect(steps['architecture-review']!.skill, 'andthen:architecture', reason: file);
+        expect(allPromptText(steps['architecture-review']!), startsWith('--mode review --auto'), reason: file);
       }
     });
 
     test('inline implement-prd mirrors the per-story nested-loop shape', () {
-      final def = _loadInline('implement-prd-inline.yaml');
-      expect(_flattenedSteps(def).where((step) => step.id == 'refactor'), isEmpty);
-      expect(_flattenedSteps(def).where((step) => step.id == 'simplify-code'), isEmpty);
+      final def = loadInlineWorkflow('implement-prd-inline.yaml');
+      expect(flattenedSteps(def).where((step) => step.id == 'refactor'), isEmpty);
+      expect(flattenedSteps(def).where((step) => step.id == 'simplify-code'), isEmpty);
 
       final storyPipeline = def.nodes.whereType<ForeachNode>().singleWhere((node) => node.stepId == 'story-pipeline');
       final stepIds = storyPipeline.childStepIds;
@@ -306,72 +377,91 @@ void main() {
       final loop = def.loops.singleWhere((l) => l.id == 'story-remediation');
       expect(loop.steps, ['remediate-story', 're-review-story']);
       expect(loop.exitGate, 'gating_findings_count == 0');
-      final loopController = _flattenedSteps(def).singleWhere((step) => step.id == 'story-remediation');
+      final loopController = flattenedSteps(def).singleWhere((step) => step.id == 'story-remediation');
       expect(loopController.outputKeys, isEmpty);
     });
+  });
 
-    test('inline workflows run the full deterministic verification gate', () {
-      for (final file in const [
-        'implement-story-inline.yaml',
-        'implement-prd-inline.yaml',
-        'review-and-remediate-inline.yaml',
-      ]) {
-        final def = _loadInline(file);
-        expect(
-          _flattenedSteps(def)
-              .where((step) => const {'verify-format', 'verify-analyze', 'verify-tests'}.contains(step.id)),
-          isEmpty,
-          reason: '$file should not keep the old split verification gates',
-        );
-        final verifyAll = def.steps.singleWhere((step) => step.id == 'verify-all');
-        expect(_allPromptText(verifyAll), contains('verify-gate.sh all'), reason: '$file initial gate');
+  group('Inline maintainer copies keep their built-in pipelines', () {
+    // Prompt prose may differ (inline reviews scope by the FIS, having no base ref) and mutating inline steps omit
+    // tool grants; the pipeline itself – steps, skills, flags, gates, output keys – may not.
+    for (final MapEntry(key: file, value: (:builtIn, :from)) in _inlineCopies.entries) {
+      test('$file keeps $builtIn\'s steps${from == null ? '' : ' from $from on'}', () {
+        final inline = loadInlineWorkflow(file);
+        final source = loadBuiltInWorkflow(builtIn);
+        final sourceSteps = flattenedSteps(source).toList();
+        final kept = sourceSteps
+            .skip(from == null ? 0 : sourceSteps.indexWhere((s) => s.id == from))
+            .where((s) => !_builtInOnlySteps.contains(s.id))
+            .toList();
+        final copied = flattenedSteps(inline).toList();
 
-        final loop = def.loops.singleWhere((candidate) => candidate.id == 'verify-fix-loop');
-        expect(loop.entryGate, 'verify-all.result == fail', reason: '$file fix-loop entry gate');
-        final loopNode = def.nodes.whereType<LoopNode>().singleWhere((node) => node.loopId == 'verify-fix-loop');
-        expect(loopNode.stepIds, contains('verify-recheck'), reason: '$file fix-loop recheck step');
+        expect(copied.map((s) => s.id), kept.map((s) => s.id), reason: '$file step ids and order');
+        for (final (i, copy) in copied.indexed) {
+          // A review-only workflow never takes over exec-plan's full tier.
+          final original = from != null && copy.id == 'full-check'
+              ? flattenedSteps(loadBuiltInWorkflow('code-review.yaml')).singleWhere((step) => step.id == copy.id)
+              : kept[i];
+          final at = '$file → ${copy.id}';
+          if (_isProjectCheck(copy.id)) {
+            expect(copy.toJson(), original.toJson(), reason: '$at check definition');
+            continue;
+          }
+          expect(copy.skill, original.skill, reason: '$at skill');
+          expect(copy.taskType, original.taskType, reason: '$at type');
+          expect(copy.parallel, original.parallel, reason: '$at parallel');
+          expect(copy.entryGate, original.entryGate, reason: '$at entryGate');
+          expect(copy.onFailure, original.onFailure, reason: '$at onFailure');
+          expect(copy.maxRetries, original.maxRetries, reason: '$at maxRetries');
+          expect(copy.outputKeys.toSet(), original.outputKeys.toSet(), reason: '$at output keys');
+          expect(_promptMode(copy), _promptMode(original), reason: '$at --mode');
+          expect(_promptFlags(copy), _promptFlags(original), reason: '$at flags');
+          if (copy.skill == 'andthen:exec-plan') {
+            expect(allPromptText(copy), allPromptText(original), reason: '$at exec-plan invocation');
+          }
+        }
+        final sourceLoops = {for (final loop in source.loops) loop.id: loop};
+        for (final loop in inline.loops) {
+          final original = sourceLoops[loop.id]!;
+          final at = '$file → ${loop.id}';
+          expect(loop.entryGate, original.entryGate, reason: '$at entryGate');
+          expect(loop.exitGate, original.exitGate, reason: '$at exitGate');
+          expect(loop.steps, original.steps, reason: '$at body');
+          final remediation = loop.id == 'remediation-loop';
+          expect(loop.maxIterations, remediation ? 5 : original.maxIterations, reason: '$at iteration limit');
+          expect(loop.onMaxIterations, remediation ? 'continue' : original.onMaxIterations, reason: '$at exhaustion');
+        }
+        if (from == null) {
+          expect(
+            inline.variables.keys.toSet(),
+            containsAll(source.variables.keys.toSet().difference(_builtInOnlyVariables)),
+            reason: '$file variables',
+          );
+        }
+      });
+    }
 
-        final recheck = _flattenedSteps(def).singleWhere((step) => step.id == 'verify-recheck');
-        expect(_allPromptText(recheck), contains('verify-gate.sh all'), reason: '$file recheck gate');
-      }
-    });
-
-    test('inline remediation-loop opts into onMaxIterations: continue; verify-fix-loop stays fail (TI05)', () {
-      for (final file in const [
-        'implement-story-inline.yaml',
-        'implement-prd-inline.yaml',
-        'review-and-remediate-inline.yaml',
-      ]) {
-        final def = _loadInline(file);
-        final remediation = def.loops.singleWhere((loop) => loop.id == 'remediation-loop');
-        expect(
-          remediation.onMaxIterations,
-          'continue',
-          reason: '$file remediation-loop must fall through to the verify gate on exhaustion',
-        );
-        final verifyFix = def.loops.singleWhere((loop) => loop.id == 'verify-fix-loop');
-        expect(
-          verifyFix.onMaxIterations,
-          'fail',
-          reason: '$file verify-fix-loop is the genuine gate and must keep fail-on-exhaustion',
-        );
-      }
-    });
-
-    test('inline verification all gate does not require a clean working tree', () {
-      final dir = findAncestorDir(['.dartclaw/workflows/custom']);
-      final script = File(p.join(dir, 'scripts/verify-gate.sh')).readAsStringSync();
-      final allCase = RegExp(r'all\)\n([\s\S]*?)\n    ;;').firstMatch(script)!.group(1)!;
-
-      expect(allCase, contains('run_gate whitespace'));
-      expect(allCase, isNot(contains('run_gate status')));
-      expect(script, contains('gate_status()'), reason: 'status remains available as an explicit operator gate');
+    test('multi-agent-review-inline shares code-review’s check steps and loop', () {
+      final inline = loadInlineWorkflow('multi-agent-review-inline.yaml');
+      final source = loadBuiltInWorkflow('code-review.yaml');
+      final remediation = inline.nodes.whereType<LoopNode>().singleWhere((node) => node.loopId == 'remediation-loop');
+      final fullCheck = inline.nodes.whereType<ActionNode>().singleWhere((node) => node.stepId == 'full-check');
+      expect(inline.nodes.indexOf(remediation), lessThan(inline.nodes.indexOf(fullCheck)));
+      expect(
+        flattenedSteps(inline).where((step) => _isProjectCheck(step.id)).map((step) => step.toJson()),
+        flattenedSteps(source).where((step) => _isProjectCheck(step.id)).map((step) => step.toJson()),
+      );
+      expect(
+        inline.loops.singleWhere((loop) => loop.id == 'full-check-fix-loop').toJson(),
+        source.loops.singleWhere((loop) => loop.id == 'full-check-fix-loop').toJson(),
+      );
+      expect(inline.loops.singleWhere((loop) => loop.id == 'remediation-loop').onMaxIterations, 'continue');
     });
   });
 
   group('propose-improvements is propose-only by construction', () {
     test('publish is off and the one agent step reads only through file_read and improvement_signals', () {
-      final def = _load('propose-improvements.yaml');
+      final def = loadBuiltInWorkflow('propose-improvements.yaml');
       expect(def.gitStrategy?.publish, isFalse);
       expect(def.gitStrategy?.integrationBranch, isFalse);
       expect(def.project, '{{PROJECT}}');
@@ -398,9 +488,9 @@ void main() {
     const writeableReviewSteps = <String>{};
 
     test('review steps declare tool access consistent with artifact outputs', () {
-      for (final file in _builtInWorkflows) {
-        final def = _load(file);
-        for (final step in _flattenedSteps(def)) {
+      for (final file in builtInWorkflows) {
+        final def = loadBuiltInWorkflow(file);
+        for (final step in flattenedSteps(def)) {
           if (!step.id.contains('review')) continue;
           if (step.taskType == WorkflowTaskType.aggregateReviews) continue;
           if (writeableReviewSteps.contains(step.id)) continue;
@@ -424,9 +514,9 @@ void main() {
     });
 
     test('implement / remediate steps may write (file_write allowed when declared)', () {
-      for (final file in _builtInWorkflows) {
-        final def = _load(file);
-        for (final step in _flattenedSteps(def)) {
+      for (final file in builtInWorkflows) {
+        final def = loadBuiltInWorkflow(file);
+        for (final step in flattenedSteps(def)) {
           if (step.id != 'implement' && step.id != 'remediate' && step.id != 'remediate-story') continue;
           if (step.allowedTools == null) continue; // default tool policy inherits from skill
           expect(
@@ -450,14 +540,14 @@ void main() {
     test('mutation steps that grant file_write also grant file_edit', () {
       const mutatorSkills = {'andthen:exec-plan', 'andthen:implement-fix', 'andthen:triage'};
       var checked = 0;
-      for (final file in _builtInWorkflows) {
-        final def = _load(file);
-        for (final step in _flattenedSteps(def)) {
+      for (final file in builtInWorkflows) {
+        final def = loadBuiltInWorkflow(file);
+        for (final step in flattenedSteps(def)) {
           final tools = step.allowedTools;
           if (tools == null || !tools.contains('file_write')) continue;
           final mutates =
               mutatorSkills.contains(step.skill) ||
-              (step.skill == 'andthen:review' && _allPromptText(step).contains('--fix'));
+              (step.skill == 'andthen:review' && allPromptText(step).contains('--fix'));
           if (!mutates) continue;
           checked++;
           expect(
@@ -474,7 +564,7 @@ void main() {
 
     test('built-in exec-plan steps permit the Claude reviewer and simplifier subagents', () {
       for (final file in const ['implement-story.yaml', 'implement-prd.yaml']) {
-        final steps = _flattenedSteps(_load(file)).where((step) => step.skill == 'andthen:exec-plan');
+        final steps = flattenedSteps(loadBuiltInWorkflow(file)).where((step) => step.skill == 'andthen:exec-plan');
         expect(steps, isNotEmpty);
         for (final step in steps) {
           expect(step.allowedTools, contains('claude:Agent'), reason: '$file ${step.id} delegates required reviews');
@@ -484,16 +574,17 @@ void main() {
 
     test('review steps permit independent Claude passes without granting file edits', () {
       final definitions = <String, WorkflowDefinition>{
-        for (final file in _reviewingWorkflows) file: _load(file),
+        for (final file in reviewingWorkflows) file: loadBuiltInWorkflow(file),
         for (final file in const [
           'implement-story-inline.yaml',
           'implement-prd-inline.yaml',
           'review-and-remediate-inline.yaml',
+          'multi-agent-review-inline.yaml',
         ])
-          file: _loadInline(file),
+          file: loadInlineWorkflow(file),
       };
       for (final entry in definitions.entries) {
-        final reviews = _flattenedSteps(entry.value).where((step) => step.skill == 'andthen:review');
+        final reviews = flattenedSteps(entry.value).where((step) => step.skill == 'andthen:review');
         expect(reviews, isNotEmpty, reason: entry.key);
         for (final step in reviews) {
           expect(
@@ -514,9 +605,9 @@ void main() {
       // A re-review re-runs the original review (no --fix), so it must not carry
       // the file_edit mutation grant.
       var checked = 0;
-      for (final file in _builtInWorkflows) {
-        final def = _load(file);
-        for (final step in _flattenedSteps(def)) {
+      for (final file in builtInWorkflows) {
+        final def = loadBuiltInWorkflow(file);
+        for (final step in flattenedSteps(def)) {
           if (!step.id.startsWith('re-review')) continue;
           checked++;
           expect(
@@ -530,12 +621,13 @@ void main() {
     });
 
     test('transient-failure retries are consistent on implement steps', () {
-      final customImplement = _loadInline('implement-story-inline.yaml').steps.singleWhere((s) => s.id == 'implement');
+      final customImplement = loadInlineWorkflow('implement-story-inline.yaml').steps
+          .singleWhere((s) => s.id == 'implement');
       expect(customImplement.maxRetries, 1, reason: 'custom implement must retry transient harness failures');
     });
 
     test('discovery/classification steps are read-only', () {
-      final plan = _load('implement-prd.yaml');
+      final plan = loadBuiltInWorkflow('implement-prd.yaml');
       final discover = plan.steps.firstWhere((s) => s.id == 'discover-plan-state');
       expect(discover.allowedTools, isNotNull);
       expect(
@@ -544,7 +636,7 @@ void main() {
         reason: 'implement-prd → discover-plan-state must never include file_write',
       );
 
-      final spec = _load('implement-story.yaml');
+      final spec = loadBuiltInWorkflow('implement-story.yaml');
       final detect = spec.steps.firstWhere((s) => s.id == 'detect-spec-input');
       expect(detect.allowedTools, isNotNull);
       expect(
@@ -555,42 +647,66 @@ void main() {
     });
 
     test('remediation steps use the installed fix skill with a report path', () {
-      const expectedStepIds = <String, Set<String>>{
-        'implement-story.yaml': {'remediate'},
-        'implement-prd.yaml': {'remediate-story', 'remediate'},
-        'code-review.yaml': {'remediate'},
-        'implement-story-inline.yaml': {'remediate'},
-        'implement-prd-inline.yaml': {'remediate-story', 'remediate'},
-        'multi-agent-review-inline.yaml': {'remediate'},
-        'review-and-remediate-inline.yaml': {'remediate'},
+      // Step id → the context key holding the report it fixes.
+      const expectedSteps = <String, Map<String, String>>{
+        'implement-story.yaml': {
+          'remediate': 'integrated-review.review_report_path',
+          'remediate-architecture': 'architecture-review.review_report_path',
+        },
+        'implement-prd.yaml': {
+          'remediate-story': 'review_report_path',
+          'remediate': 'plan-review.review_report_path',
+          'remediate-architecture': 'architecture-review.review_report_path',
+        },
+        'code-review.yaml': {'remediate': 'review_report_path'},
+        'implement-story-inline.yaml': {
+          'remediate': 'integrated-review.review_report_path',
+          'remediate-architecture': 'architecture-review.review_report_path',
+        },
+        'implement-prd-inline.yaml': {
+          'remediate-story': 'review_report_path',
+          'remediate': 'plan-review.review_report_path',
+          'remediate-architecture': 'architecture-review.review_report_path',
+        },
+        'multi-agent-review-inline.yaml': {'remediate': 'review_report_path'},
+        'review-and-remediate-inline.yaml': {
+          'remediate': 'integrated-review.review_report_path',
+          'remediate-architecture': 'architecture-review.review_report_path',
+        },
       };
 
-      for (final entry in expectedStepIds.entries) {
-        final def = _builtInWorkflows.contains(entry.key) ? _load(entry.key) : _loadInline(entry.key);
-        final steps = _flattenedSteps(def).where((step) => entry.value.contains(step.id)).toList();
-        expect(steps.map((step) => step.id).toSet(), entry.value, reason: '${entry.key} remediation steps');
+      for (final entry in expectedSteps.entries) {
+        final def = builtInWorkflows.contains(entry.key)
+            ? loadBuiltInWorkflow(entry.key)
+            : loadInlineWorkflow(entry.key);
+        final steps = flattenedSteps(def).where((step) => entry.value.containsKey(step.id)).toList();
+        expect(
+          steps.map((step) => step.id).toSet(),
+          entry.value.keys.toSet(),
+          reason: '${entry.key} remediation steps',
+        );
         for (final step in steps) {
           expect(step.skill, 'andthen:implement-fix', reason: '${entry.key} → "${step.id}" skill');
-          expect(_allPromptText(step).trim(), '--auto {{context.review_report_path}}');
+          expect(allPromptText(step).trim(), '--auto {{context.${entry.value[step.id]}}}', reason: step.id);
         }
       }
     });
 
     test('remediation steps fail loudly instead of retrying mutating work', () {
       final files = <({String file, WorkflowDefinition definition})>[
-        for (final file in _builtInWorkflows) (file: file, definition: _load(file)),
+        for (final file in builtInWorkflows) (file: file, definition: loadBuiltInWorkflow(file)),
         for (final file in const [
           'implement-story-inline.yaml',
           'implement-prd-inline.yaml',
           'multi-agent-review-inline.yaml',
           'review-and-remediate-inline.yaml',
         ])
-          (file: file, definition: _loadInline(file)),
+          (file: file, definition: loadInlineWorkflow(file)),
       ];
       var checked = 0;
 
       for (final entry in files) {
-        for (final step in _flattenedSteps(entry.definition)) {
+        for (final step in flattenedSteps(entry.definition)) {
           if (step.skill != 'andthen:implement-fix') continue;
           checked++;
           expect(step.onFailure, OnFailurePolicy.fail, reason: '${entry.file} → "${step.id}" retry policy');
@@ -603,19 +719,19 @@ void main() {
 
     test('andthen:review report outputs direct writes into the host-owned step artifacts dir', () {
       var checked = 0;
-      for (final file in _builtInWorkflows) {
-        final def = _load(file);
-        for (final step in _flattenedSteps(def)) {
+      for (final file in builtInWorkflows) {
+        final def = loadBuiltInWorkflow(file);
+        for (final step in flattenedSteps(def)) {
           if (step.skill != 'andthen:review') continue;
           final reportOutput = _reviewReportPathOutput(step);
           if (reportOutput == null) continue;
           checked++;
           expect(
-            _allPromptText(step),
+            allPromptText(step),
             contains('--output-dir "\$DARTCLAW_STEP_ARTIFACTS_DIR"'),
             reason: '$file → "${step.id}" must write review reports into the host-owned step artifacts dir',
           );
-          final description = _effectiveDescription(reportOutput.value) ?? '';
+          final description = effectiveDescription(reportOutput.value) ?? '';
           expect(
             description,
             contains('--output-dir'),
@@ -641,22 +757,23 @@ void main() {
       // three-strategy split (bare `review_report_path`, distinct
       // `architecture_review_findings`, prefixed council key).
       final definitions = <String, WorkflowDefinition>{
-        for (final file in _builtInWorkflows) file: _load(file),
+        for (final file in builtInWorkflows) file: loadBuiltInWorkflow(file),
         for (final file in const [
           'implement-story-inline.yaml',
           'implement-prd-inline.yaml',
           'review-and-remediate-inline.yaml',
+          'multi-agent-review-inline.yaml',
         ])
-          file: _loadInline(file),
+          file: loadInlineWorkflow(file),
       };
       var checked = 0;
 
       for (final entry in definitions.entries) {
-        final aggregate = _flattenedSteps(entry.value)
+        final aggregate = flattenedSteps(entry.value)
             .where((s) => s.taskType == WorkflowTaskType.aggregateReviews)
             .firstOrNull;
         if (aggregate == null) continue;
-        final stepsById = {for (final s in _flattenedSteps(entry.value)) s.id: s};
+        final stepsById = {for (final s in flattenedSteps(entry.value)) s.id: s};
 
         for (final sourceId in aggregate.aggregateReviews ?? const <String>[]) {
           final source = stepsById[sourceId]!;
@@ -686,63 +803,38 @@ void main() {
       expect(checked, greaterThan(0), reason: 'workflows must include aggregated review source steps');
     });
 
-    test('review workflows aggregate first-pass findings and re-review overwrites simple names', () {
-      final expectedSources = {
-        'implement-story.yaml': ['integrated-review'],
-        'implement-prd.yaml': ['plan-review'],
-        'implement-story-inline.yaml': ['integrated-review'],
-        'implement-prd-inline.yaml': ['plan-review'],
-      };
+    test('multi-agent review aggregates both first passes and re-review overwrites simple names', () {
+      const file = 'multi-agent-review-inline.yaml';
+      final def = loadInlineWorkflow(file);
+      final steps = {for (final s in flattenedSteps(def)) s.id: s};
+      final aggregate = steps['review-aggregate']!;
+      final loop = def.loops.firstWhere((l) => l.id == 'remediation-loop');
+      final remediate = steps['remediate']!;
+      final reReview = steps['re-review']!;
 
-      for (final entry in expectedSources.entries) {
-        final file = entry.key;
-        final def = file.endsWith('-inline.yaml') ? _loadInline(file) : _load(file);
-        final aggregate = _flattenedSteps(def).firstWhere((s) => s.id == 'review-aggregate');
-        final loop = def.loops.firstWhere((l) => l.id == 'remediation-loop');
-        final remediate = _flattenedSteps(def).firstWhere((s) => s.id == 'remediate');
-        final reReview = _flattenedSteps(def).firstWhere((s) => s.id == 're-review');
-
-        expect(aggregate.taskType, WorkflowTaskType.aggregateReviews, reason: '$file → review-aggregate type');
-        expect(aggregate.aggregateReviews, entry.value, reason: '$file → aggregate source order');
-        expect(aggregate.outputKeys.toSet(), {'review_report_path', 'findings_count', 'gating_findings_count'});
-        expect(loop.entryGate, 'gating_findings_count > 0', reason: '$file → loop entry gate');
-        expect(loop.exitGate, 'gating_findings_count == 0', reason: '$file → loop exit gate');
-        expect(remediate.entryGate, 'gating_findings_count > 0', reason: '$file → remediate entry gate');
-        // review_report_path is interpolated inline in the prompt, so declaring it
-        // as an input would be a redundant no-op (no-op-inputs rule).
-        expect(remediate.inputs, isNot(contains('review_report_path')), reason: '$file → remediate no-op report input');
-        expect(remediate.inputs, isNot(contains('architecture_review_findings')), reason: file);
-        // Inline maintainer variants may append a verification-scope sentence
-        // deferring heavy suites to their deterministic verify-all gate; the
-        // shipped built-ins keep the exact minimal invocation.
-        final remediatePrompt = _allPromptText(remediate).trim();
-        if (file.endsWith('-inline.yaml')) {
-          expect(remediatePrompt, startsWith('--auto {{context.review_report_path}}'), reason: file);
-        } else {
-          expect(remediatePrompt, '--auto {{context.review_report_path}}', reason: file);
-        }
-        expect(remediate.outputs?.containsKey('architecture_review_findings'), isNot(isTrue), reason: file);
-        expect(remediate.outputs?.containsKey('diff_summary'), isNot(isTrue), reason: file);
-        expect(reReview.outputKeys, containsAll(['review_report_path', 'findings_count', 'gating_findings_count']));
-        expect(reReview.outputKeys, isNot(contains('re-review.findings_count')), reason: file);
-        expect(reReview.outputKeys, isNot(contains('re-review.gating_findings_count')), reason: file);
-      }
-
-      final reviewOnly = _loadInline('review-and-remediate-inline.yaml');
-      final reviewAggregate = _flattenedSteps(reviewOnly).firstWhere((step) => step.id == 'review-aggregate');
-      expect(reviewAggregate.aggregateReviews, ['gap-review']);
-      expect(reviewAggregate.outputKeys.toSet(), {'review_report_path', 'findings_count', 'gating_findings_count'});
+      expect(aggregate.taskType, WorkflowTaskType.aggregateReviews);
+      expect(aggregate.aggregateReviews, ['codex-review', 'claude-review']);
+      expect(aggregate.outputKeys.toSet(), {'review_report_path', 'findings_count', 'gating_findings_count'});
+      expect(loop.entryGate, 'gating_findings_count > 0');
+      expect(loop.exitGate, 'gating_findings_count == 0');
+      expect(remediate.entryGate, 'gating_findings_count > 0');
+      // review_report_path is interpolated inline in the prompt, so declaring it
+      // as an input would be a redundant no-op (no-op-inputs rule).
+      expect(remediate.inputs, isNot(contains('review_report_path')));
+      expect(allPromptText(remediate).trim(), '--auto {{context.review_report_path}}');
+      expect(reReview.outputKeys, containsAll(['review_report_path', 'findings_count', 'gating_findings_count']));
+      expect(reReview.outputKeys, isNot(contains('re-review.gating_findings_count')));
     });
 
     test('remediation loop gates use gating findings, not total findings', () {
       final definitions = <String, WorkflowDefinition>{
-        for (final file in _reviewingWorkflows) file: _load(file),
+        for (final file in reviewingWorkflows) file: loadBuiltInWorkflow(file),
         for (final file in const [
           'implement-story-inline.yaml',
           'implement-prd-inline.yaml',
           'review-and-remediate-inline.yaml',
         ])
-          file: _loadInline(file),
+          file: loadInlineWorkflow(file),
       };
 
       for (final entry in definitions.entries) {
@@ -750,7 +842,7 @@ void main() {
         expect(loop.entryGate, contains('gating_findings_count'), reason: '${entry.key} loop entry gate');
         expect(loop.entryGate, isNot(matches(RegExp(r'(^|[^A-Za-z0-9_.-])findings_count\s*>'))));
         expect(loop.exitGate, contains('gating_findings_count'), reason: '${entry.key} loop exit gate');
-        final remediate = _flattenedSteps(entry.value).singleWhere((step) => step.id == 'remediate');
+        final remediate = flattenedSteps(entry.value).singleWhere((step) => step.id == 'remediate');
         expect(
           remediate.entryGate,
           anyOf(isNull, contains('gating_findings_count')),
@@ -764,8 +856,8 @@ void main() {
       // stops declaring `gating_findings_count` leaves its remediation loop
       // gating on nothing.
       final reviewCountKeys = <String>{};
-      for (final file in _builtInWorkflows) {
-        for (final step in _flattenedSteps(_load(file))) {
+      for (final file in builtInWorkflows) {
+        for (final step in flattenedSteps(loadBuiltInWorkflow(file))) {
           reviewCountKeys.addAll(
             (step.outputs ?? const <String, OutputConfig>{}).entries
                 .where((entry) => entry.value.presetName == 'gating_findings_count')
@@ -777,13 +869,20 @@ void main() {
       expect(reviewCountKeys, isNotEmpty, reason: 'built-in review steps must declare gating finding counts');
     });
 
+    test('code-review routes check repair to the existing remediation role', () {
+      final resolved = const WorkflowDefinitionResolver().resolve(loadBuiltInWorkflow('code-review.yaml'));
+      final steps = {for (final step in resolved.steps) step.id: step};
+      expect(steps['full-check-triage']!.provider, steps['remediate']!.provider);
+      expect(steps['full-check-triage']!.model, steps['remediate']!.model);
+    });
+
     test('all remediation steps resolve to the executor role', () {
       const resolver = WorkflowDefinitionResolver();
       var checked = 0;
 
-      for (final file in _builtInWorkflows) {
-        final resolved = resolver.resolve(_load(file));
-        for (final step in _flattenedSteps(resolved)) {
+      for (final file in builtInWorkflows) {
+        final resolved = resolver.resolve(loadBuiltInWorkflow(file));
+        for (final step in flattenedSteps(resolved)) {
           if (step.skill != 'andthen:implement-fix') continue;
           checked++;
           expect(step.provider, '@executor', reason: '$file → "${step.id}" should run on @executor');
@@ -794,192 +893,24 @@ void main() {
     });
   });
 
-  group('Prompt minimality – built-in skill steps use compact invocation hints', () {
-    // Skills that don't currently expose an `--auto` flag (and therefore can't
-    // opt into automation-safe execution via the prompt). Keep this list tight
-    // – the moment a skill grows an `--auto` flag, drop it from here so the
-    // contract assertion starts enforcing automation-safety on it.
-    const skillsWithoutAutoFlag = {
-      'dartclaw-discover-andthen-spec',
-      'dartclaw-discover-andthen-plan',
-      'dartclaw-propose-improvements',
-    };
-
-    test('custom skill prompts are short and automation-safe when present', () {
-      for (final file in _builtInWorkflows) {
-        final def = _load(file);
-        for (final step in _flattenedSteps(def)) {
-          final text = _allPromptText(step).trim();
-          if (text.isEmpty) continue;
-
-          // bash prompts are shell commands and approval prompts are human
-          // messages – both legitimately prose, so guard only skill steps.
-          if (step.skill == null) continue;
-
-          final key = '$file::${step.id}';
-          // Coarse blob-backstop, not a ruler: an inputs-only prompt is ≈220,
-          // a pasted instruction paragraph 400+. Discipline is the real guard
-          // (dartclaw_workflow/AGENTS.md § Conventions).
-          expect(text.length, lessThanOrEqualTo(280), reason: '$key prompt should stay a compact routing hint');
-          if (!skillsWithoutAutoFlag.contains(step.skill)) {
-            expect(text, contains('--auto'), reason: '$key prompt should opt into automation-safe skill execution');
-          }
-          expect(text, isNot(contains('Use the ')), reason: '$key should not repeat generic skill-selection prose');
-          expect(text, isNot(contains('When the ')), reason: '$key should avoid long behavioral instruction prose');
-        }
-      }
-    });
-
-    test('implement-prd: whole-plan pass gates on the gap review, re-review on gap,code,security', () {
-      final def = _load('implement-prd.yaml');
-      final planReview = _flattenedSteps(def).firstWhere((s) => s.id == 'plan-review');
-      final planReviewText = _allPromptText(planReview);
-      expect(planReviewText, contains('{{context.plan}}'));
-      expect(planReviewText, contains('--mode gap'));
-      expect(planReviewText, contains('--auto'));
-
-      final reReview = _flattenedSteps(def).firstWhere((s) => s.id == 're-review');
-      expect(_allPromptText(reReview), contains('--mode gap,code,security'));
-    });
-
-    test('only inline plan execution requests the reduced verification tier', () {
-      for (final file in const ['implement-prd.yaml', 'implement-prd-inline.yaml']) {
-        final def = file.endsWith('-inline.yaml') ? _loadInline(file) : _load(file);
-        final implement = _flattenedSteps(def).singleWhere((step) => step.id == 'implement');
-        expect(implement.skill, 'andthen:exec-plan', reason: file);
-        expect(
-          _allPromptText(implement).trim(),
-          file.endsWith('-inline.yaml')
-              ? '--auto --no-full-tier {{map.item.spec_path}}'
-              : '--auto {{map.item.spec_path}}',
-          reason: '$file preserves the FIS argument and its verification scope',
-        );
-      }
-    });
-
-    test('all shipped and inline workflows use the installed review skill', () {
-      final definitions = <String, WorkflowDefinition>{
-        for (final file in _builtInWorkflows) file: _load(file),
-        for (final file in const [
-          'implement-story-inline.yaml',
-          'implement-prd-inline.yaml',
-          'review-and-remediate-inline.yaml',
-        ])
-          file: _loadInline(file),
-      };
-      for (final entry in definitions.entries) {
-        for (final step in _flattenedSteps(entry.value)) {
-          if (step.id.endsWith('review') || step.id == 'gap-review') {
-            expect(step.skill, 'andthen:review', reason: '${entry.key} → ${step.id}');
-          }
-        }
-      }
-    });
-
-    test('andthen:review steps pin reports to the host-owned step artifacts dir', () {
-      var checked = 0;
-      for (final file in _builtInWorkflows) {
-        final def = _load(file);
-        for (final step in _flattenedSteps(def).where((s) => s.skill == 'andthen:review')) {
-          checked++;
-          expect(
-            _allPromptText(step),
-            contains('--output-dir "\$DARTCLAW_STEP_ARTIFACTS_DIR"'),
-            reason: '$file → "${step.id}" should avoid heuristic review report placement',
-          );
-        }
-      }
-      expect(checked, greaterThan(0), reason: 'built-ins must include andthen:review steps');
-    });
-
-    test('implement-prd: per-story result output classifies sibling failures as non-blocking', () {
-      // Regression for #4 (2026-04-24 log): S02 implement returned needsInput
-      // when scoped tests passed but the full suite was red on the sibling
-      // S01 behavior. Keep the classification in the output contract rather
-      // than a long step prompt.
-      final def = _load('implement-prd.yaml');
-      final implement = _flattenedSteps(def).firstWhere((s) => s.id == 'implement');
-      final output = implement.outputs!['story_result']!;
-      expect(output.presetName, 'narrative_text');
-      expect(outputResolverFor('story_result', output), isA<InlineOutput>());
-
-      final rendered = SkillPromptBuilder.formatContextSummary(
-        {'story_result': 'ok'},
-        outputConfigs: {'story_result': output},
-      );
-      expect(rendered, contains('unrelated sibling or baseline failures are non-blocking'));
-    });
-
-    test('implement-prd: plan outputs describe JSON-first plan artifacts', () {
-      final def = _load('implement-prd.yaml');
-      final discover = _flattenedSteps(def).firstWhere((s) => s.id == 'discover-plan-state');
-      final plan = _flattenedSteps(def).firstWhere((s) => s.id == 'plan');
-
-      for (final output in [discover.outputs!['plan']!, plan.outputs!['plan']!]) {
-        final description = _effectiveDescription(output) ?? '';
-        expect(description, contains('plan.json'));
-        expect(description, contains('plan.md'));
-      }
-
-      for (final step in [discover, plan]) {
-        final resolver =
-            outputResolverFor('technical_research', step.outputs!['technical_research']) as FileSystemOutput;
-        expect(resolver.matches('docs/plans/p/.technical-research.md'), isTrue);
-      }
-    });
-
-    test('migrated path outputs route through canonical presets', () {
-      final definitions = <String, WorkflowDefinition>{
-        for (final file in _builtInWorkflows) file: _load(file),
-        for (final file in _inlineWorkflows) file: _loadInline(file),
-      };
-
-      for (final entry in definitions.entries) {
-        final stepsById = {for (final s in _flattenedSteps(entry.value)) s.id: s};
-        final aggregate = _flattenedSteps(entry.value)
-            .where((s) => s.taskType == WorkflowTaskType.aggregateReviews)
-            .firstOrNull;
-        for (final sourceId in aggregate?.aggregateReviews ?? const <String>[]) {
-          final output = stepsById[sourceId]!.outputs!['$sourceId.review_report_path']!;
-          expect(output.format, OutputFormat.path, reason: '${entry.key} → $sourceId output format');
-          expect(output.presetName, 'review_report_path', reason: '${entry.key} → $sourceId uses canonical preset');
-          expect(_effectiveDescription(output), contains('project-root-relative'), reason: entry.key);
-        }
-      }
-
-      for (final file in ['implement-story.yaml', 'implement-story-inline.yaml']) {
-        final def = file.endsWith('-inline.yaml') ? _loadInline(file) : _load(file);
-        final detect = _flattenedSteps(def).firstWhere((step) => step.id == 'detect-spec-input');
-        final output = detect.outputs!['spec_path']!;
-        expect(output.format, OutputFormat.path, reason: '$file → detect-spec-input.spec_path');
-        expect(output.presetName, isNull, reason: '$file → detect-spec-input uses inline output shape');
-        expect(
-          output.inlineSchema?.containsKey('minLength'),
-          isFalse,
-          reason: '$file → classifier permits pending emptiness',
-        );
-      }
-    });
-  });
-
   group('Variable passthrough – authored inputs reach only the steps that need them', () {
     test('no template-referenced key is redundantly declared as input/workflowVariables', () {
       var checked = 0;
       final definitions = <String, WorkflowDefinition>{
-        for (final file in _builtInWorkflows) file: _load(file),
+        for (final file in builtInWorkflows) file: loadBuiltInWorkflow(file),
         for (final file in const [
           'implement-story-inline.yaml',
           'implement-prd-inline.yaml',
           'review-and-remediate-inline.yaml',
         ])
-          file: _loadInline(file),
+          file: loadInlineWorkflow(file),
       };
       for (final entry in definitions.entries) {
-        for (final step in _flattenedSteps(entry.value)) {
+        for (final step in flattenedSteps(entry.value)) {
           if (step.skill == null) continue;
           checked++;
           final offenders = _redundantlyDeclaredKeys(
-            promptText: _allPromptText(step),
+            promptText: allPromptText(step),
             inputs: step.inputs,
             variables: step.workflowVariables,
           );
@@ -1007,8 +938,8 @@ void main() {
     });
 
     test('implement-prd: only discover-plan-state opts in to FEATURE', () {
-      final def = _load('implement-prd.yaml');
-      for (final step in _flattenedSteps(def)) {
+      final def = loadBuiltInWorkflow('implement-prd.yaml');
+      for (final step in flattenedSteps(def)) {
         final opts = step.workflowVariables;
         if (step.id == 'discover-plan-state') {
           expect(opts, contains('FEATURE'));
@@ -1019,11 +950,11 @@ void main() {
     });
 
     test('implement-prd: no non-discovery step references {{FEATURE}} in prompt text', () {
-      final def = _load('implement-prd.yaml');
+      final def = loadBuiltInWorkflow('implement-prd.yaml');
       final engine = WorkflowTemplateEngine();
-      for (final step in _flattenedSteps(def)) {
+      for (final step in flattenedSteps(def)) {
         if (step.id == 'discover-plan-state') continue;
-        final text = _allPromptText(step);
+        final text = allPromptText(step);
         if (text.isEmpty) continue;
         final refs = engine.extractVariableReferences(text);
         expect(refs, isNot(contains('FEATURE')), reason: 'step "${step.id}" must not reference {{FEATURE}}');
@@ -1035,8 +966,8 @@ void main() {
       // The `spec` step interpolates {{FEATURE}} inline by design, so its
       // workflowVariables opt-in would be a redundant no-op – only the read-only
       // detect-spec-input classifier auto-frames FEATURE as untrusted data.
-      final def = _load('implement-story.yaml');
-      for (final step in _flattenedSteps(def)) {
+      final def = loadBuiltInWorkflow('implement-story.yaml');
+      for (final step in flattenedSteps(def)) {
         final opts = step.workflowVariables;
         if (step.id == 'detect-spec-input') {
           expect(opts, contains('FEATURE'));
@@ -1047,11 +978,11 @@ void main() {
     });
 
     test('implement-story: no non-detection/spec step references {{FEATURE}} in prompt text', () {
-      final def = _load('implement-story.yaml');
+      final def = loadBuiltInWorkflow('implement-story.yaml');
       final engine = WorkflowTemplateEngine();
-      for (final step in _flattenedSteps(def)) {
+      for (final step in flattenedSteps(def)) {
         if (step.id == 'detect-spec-input' || step.id == 'spec') continue;
-        final text = _allPromptText(step);
+        final text = allPromptText(step);
         if (text.isEmpty) continue;
         final refs = engine.extractVariableReferences(text);
         expect(refs, isNot(contains('FEATURE')));
@@ -1064,9 +995,9 @@ void main() {
       // review target framing, so a workflowVariables opt-in would be a redundant
       // no-op (no-op-inputs rule); they are workflow-declared variables, not
       // auto-framed untrusted data.
-      final def = _load('code-review.yaml');
+      final def = loadBuiltInWorkflow('code-review.yaml');
       const reviewInputs = ['TARGET', 'BRANCH', 'PR_NUMBER', 'BASE_BRANCH'];
-      for (final step in _flattenedSteps(def)) {
+      for (final step in flattenedSteps(def)) {
         for (final v in reviewInputs) {
           expect(step.workflowVariables, isNot(contains(v)), reason: 'step "${step.id}" must not opt in to $v');
         }
@@ -1097,12 +1028,12 @@ void main() {
 
     test('built-in and inline workflows exercise generic shorthand presets', () {
       final defs = [
-        for (final file in _builtInWorkflows) _load(file),
-        for (final file in _inlineWorkflows) _loadInline(file),
+        for (final file in builtInWorkflows) loadBuiltInWorkflow(file),
+        for (final file in inlineWorkflows) loadInlineWorkflow(file),
       ];
       final usedPresetNames = <String>{};
       for (final def in defs) {
-        for (final step in _flattenedSteps(def)) {
+        for (final step in flattenedSteps(def)) {
           usedPresetNames.addAll(
             step.outputs?.values.map((output) => output.presetName).whereType<String>() ?? const [],
           );
@@ -1119,14 +1050,14 @@ void main() {
       final parser = WorkflowDefinitionParser();
       final specInferred = parser.parse(_loadSource('implement-story.yaml'));
       for (final stepId in ['detect-spec-input', 'spec']) {
-        final inferred = _flattenedSteps(specInferred).singleWhere((step) => step.id == stepId);
+        final inferred = flattenedSteps(specInferred).singleWhere((step) => step.id == stepId);
         expect(inferred.outputs!['spec_path']!.resolverOverride, isA<FileSystemOutput>(), reason: '$stepId.spec_path');
       }
 
       // `format: path` + `pathPattern` is now the only way to declare a
       // filesystem resolver, so each path output carries its own selector.
       final planInferred = parser.parse(_loadSource('implement-prd.yaml'));
-      final discover = _flattenedSteps(planInferred).singleWhere((step) => step.id == 'discover-plan-state');
+      final discover = flattenedSteps(planInferred).singleWhere((step) => step.id == 'discover-plan-state');
       for (final key in const ['prd', 'plan', 'technical_research']) {
         expect(discover.outputs![key]!.resolverOverride, isA<FileSystemOutput>(), reason: key);
       }
@@ -1145,12 +1076,12 @@ void main() {
 
     test('every findings_count output uses a structured non-negative integer schema', () {
       final definitions = <String, WorkflowDefinition>{
-        for (final file in _builtInWorkflows) file: _load(file),
-        for (final file in _inlineWorkflows) file: _loadInline(file),
+        for (final file in builtInWorkflows) file: loadBuiltInWorkflow(file),
+        for (final file in inlineWorkflows) file: loadInlineWorkflow(file),
       };
 
       for (final definitionEntry in definitions.entries) {
-        for (final step in _flattenedSteps(definitionEntry.value)) {
+        for (final step in flattenedSteps(definitionEntry.value)) {
           final outputs = step.outputs;
           if (outputs == null) continue;
           for (final outputEntry in outputs.entries) {
@@ -1180,11 +1111,11 @@ void main() {
       // the dispatch path. Locking the declarations here keeps the generic path
       // load-bearing.
       final planDefs = <String, WorkflowDefinition>{
-        'implement-prd.yaml': _load('implement-prd.yaml'),
-        'implement-prd-inline.yaml': _loadInline('implement-prd-inline.yaml'),
+        'implement-prd.yaml': loadBuiltInWorkflow('implement-prd.yaml'),
+        'implement-prd-inline.yaml': loadInlineWorkflow('implement-prd-inline.yaml'),
       };
       for (final entry in planDefs.entries) {
-        final discover = _flattenedSteps(entry.value).firstWhere((s) => s.id == 'discover-plan-state');
+        final discover = flattenedSteps(entry.value).firstWhere((s) => s.id == 'discover-plan-state');
         final storySpecs = discover.outputs!['story_specs']!;
         expect(storySpecs.presetName, 'story_specs', reason: '${entry.key} → discover-plan-state story_specs preset');
         expect(storySpecs.format, OutputFormat.json, reason: '${entry.key} → story_specs format');
@@ -1204,11 +1135,11 @@ void main() {
       }
 
       final specDefs = <String, WorkflowDefinition>{
-        'implement-story.yaml': _load('implement-story.yaml'),
-        'implement-story-inline.yaml': _loadInline('implement-story-inline.yaml'),
+        'implement-story.yaml': loadBuiltInWorkflow('implement-story.yaml'),
+        'implement-story-inline.yaml': loadInlineWorkflow('implement-story-inline.yaml'),
       };
       for (final entry in specDefs.entries) {
-        final detect = _flattenedSteps(entry.value).firstWhere((s) => s.id == 'detect-spec-input');
+        final detect = flattenedSteps(entry.value).firstWhere((s) => s.id == 'detect-spec-input');
         expect(
           detect.outputs!['spec_path']!.format,
           OutputFormat.path,
@@ -1227,11 +1158,11 @@ void main() {
       // Leaving it out of the envelope would leave `entryGate: "spec_source ==
       // synthesized"` permanently false and silently reuse a reusable spec.
       final specDefs = <String, WorkflowDefinition>{
-        'implement-story.yaml': _load('implement-story.yaml'),
-        'implement-story-inline.yaml': _loadInline('implement-story-inline.yaml'),
+        'implement-story.yaml': loadBuiltInWorkflow('implement-story.yaml'),
+        'implement-story-inline.yaml': loadInlineWorkflow('implement-story-inline.yaml'),
       };
       for (final entry in specDefs.entries) {
-        final detect = _flattenedSteps(entry.value).firstWhere((s) => s.id == 'detect-spec-input');
+        final detect = flattenedSteps(entry.value).firstWhere((s) => s.id == 'detect-spec-input');
         expect(stepNeedsFinalizer(detect, detect.outputs), isTrue, reason: '${entry.key} → finalizer step');
         final covered = modelDerivedFinalizerKeys(detect, detect.outputs);
         expect(covered, containsAll(const ['spec_path', 'spec_source']), reason: '${entry.key} → covered set');
@@ -1266,8 +1197,8 @@ void main() {
 
     test('only synthesis requires a nonempty spec path in both one-story workflows', () {
       final definitions = {
-        'implement-story.yaml': _load('implement-story.yaml'),
-        'implement-story-inline.yaml': _loadInline('implement-story-inline.yaml'),
+        'implement-story.yaml': loadBuiltInWorkflow('implement-story.yaml'),
+        'implement-story-inline.yaml': loadInlineWorkflow('implement-story-inline.yaml'),
       };
       for (final entry in definitions.entries) {
         final detect = entry.value.steps.singleWhere((step) => step.id == 'detect-spec-input');
@@ -1287,8 +1218,8 @@ void main() {
     // it — including the required fields of an array element, which is what
     // rejected a live run's envelope on `parallel` / `wave` / `phase`.
     test('the finalizer prompt carries the complete root schema and required story fields', () {
-      final def = _load('implement-prd.yaml');
-      final discover = _flattenedSteps(def).firstWhere((s) => s.id == 'discover-plan-state');
+      final def = loadBuiltInWorkflow('implement-prd.yaml');
+      final discover = flattenedSteps(def).firstWhere((s) => s.id == 'discover-plan-state');
       final schema = buildExecutionEnvelopeSchema(discover, discover.outputs)!;
       final prompt = buildFinalizerPrompt(schema);
 
@@ -1305,9 +1236,9 @@ void main() {
     });
 
     test('every git-tracked definition\'s model-derived keys equal its envelope required set', () {
-      for (final file in [..._builtInWorkflows, ..._inlineWorkflows]) {
-        final def = _builtInWorkflows.contains(file) ? _load(file) : _loadInline(file);
-        for (final step in _flattenedSteps(def)) {
+      for (final file in [...builtInWorkflows, ...inlineWorkflows]) {
+        final def = builtInWorkflows.contains(file) ? loadBuiltInWorkflow(file) : loadInlineWorkflow(file);
+        for (final step in flattenedSteps(def)) {
           final covered = modelDerivedFinalizerKeys(step, step.outputs);
           final schema = buildExecutionEnvelopeSchema(step, step.outputs);
           if (covered.isEmpty) {
@@ -1322,17 +1253,24 @@ void main() {
   });
 
   group('Review verdict outputs feed the follow-up draft', () {
-    // Output key is named like the step's own count keys; a prefixed step feeds
-    // review-aggregate, so the prefix rule applies to its verdict too.
+    // Output key is named like the step's own count keys, so a re-review that
+    // overwrites a first-pass review's keys writes its verdict key too.
     const verdictOutputs = {
       'code-review.yaml': {'review-code': 'review-code.verdict', 're-review': 're-review.verdict'},
-      'implement-prd.yaml': {'review-story': 'verdict', 'plan-review': 'plan-review.verdict', 're-review': 'verdict'},
-      'implement-story.yaml': {'integrated-review': 'integrated-review.verdict', 're-review': 'verdict'},
+      'implement-prd.yaml': {
+        'review-story': 'verdict',
+        'plan-review': 'plan-review.verdict',
+        're-review': 'plan-review.verdict',
+      },
+      'implement-story.yaml': {
+        'integrated-review': 'integrated-review.verdict',
+        're-review': 'integrated-review.verdict',
+      },
     };
 
     for (final entry in verdictOutputs.entries) {
       test('${entry.key} review steps declare the verdict preset beside their counts', () {
-        final def = _load(entry.key);
+        final def = loadBuiltInWorkflow(entry.key);
         for (final stepOutput in entry.value.entries) {
           final step = def.steps.singleWhere((step) => step.id == stepOutput.key);
           expect(step.outputs?[stepOutput.value]?.presetName, 'verdict', reason: '${stepOutput.key} verdict output');
@@ -1346,7 +1284,7 @@ void main() {
     test('only those steps declare a verdict', () {
       for (final entry in verdictOutputs.entries) {
         final declared = {
-          for (final step in _load(entry.key).steps)
+          for (final step in loadBuiltInWorkflow(entry.key).steps)
             if (step.outputs?.values.any((config) => config.presetName == 'verdict') ?? false) step.id,
         };
         expect(declared, entry.value.keys.toSet(), reason: entry.key);
@@ -1363,13 +1301,13 @@ void main() {
     // that reintroduces `review_report_path` as a verdict findings object, or
     // re-points a loop gate, fails here.
     Map<String, WorkflowDefinition> conventionDefinitions() => {
-      for (final file in _builtInWorkflows) file: _load(file),
+      for (final file in builtInWorkflows) file: loadBuiltInWorkflow(file),
       for (final file in const [
         'implement-story-inline.yaml',
         'implement-prd-inline.yaml',
         'review-and-remediate-inline.yaml',
       ])
-        file: _loadInline(file),
+        file: loadInlineWorkflow(file),
     };
 
     bool isReviewReportPathKey(String key) => key == 'review_report_path' || key.endsWith('.review_report_path');
@@ -1377,7 +1315,7 @@ void main() {
     test('every review_report_path output key carries the review-report-path preset', () {
       var checked = 0;
       for (final entry in conventionDefinitions().entries) {
-        for (final step in _flattenedSteps(entry.value)) {
+        for (final step in flattenedSteps(entry.value)) {
           for (final output in step.outputs?.entries ?? const <MapEntry<String, OutputConfig>>[]) {
             if (!isReviewReportPathKey(output.key)) continue;
             checked++;

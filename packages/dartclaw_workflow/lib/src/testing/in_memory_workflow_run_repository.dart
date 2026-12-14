@@ -3,7 +3,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import '../workflow/workflow_run.dart';
 import '../workflow/workflow_run_repository.dart';
 
-final class InMemoryWorkflowRunRepository implements WorkflowRunRepository {
+base class InMemoryWorkflowRunRepository implements WorkflowRunRepository {
   final Map<String, WorkflowRun> _runs = {};
 
   /// Makes the next [update] lose its race once, as a concurrent writer would, so a test can prove a failed

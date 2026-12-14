@@ -1,5 +1,7 @@
 part of 'workflow_executor.dart';
 
+final class _WorkflowCheckpointLock with SequentialLock;
+
 /// Shared helper methods used by extracted workflow runners.
 extension WorkflowExecutorHelpers on WorkflowExecutor {
   Map<String, OutputConfig> _inputConfigsFor(WorkflowDefinition definition, List<String> keys) {
@@ -56,8 +58,10 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     WorkflowRun run,
     WorkflowStep step,
     int stepIndex,
-    WorkflowContext context,
-  ) async {
+    WorkflowContext context, {
+    WorkflowContext? runContext,
+    int? checkpointStepIndex,
+  }) async {
     final expr = step.entryGate;
     if (expr == null || expr.trim().isEmpty) return null;
     final passes = _gateEvaluator.evaluate(expr, context);
@@ -66,27 +70,37 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     final now = DateTime.now();
     final outcomeKey = 'step.${step.id}.outcome';
     final reasonKey = 'step.${step.id}.outcome.reason';
-    context[outcomeKey] = 'skipped';
-    context[reasonKey] = expr;
-    context['${step.id}.tokenCount'] = 0;
+    final skipped = <String, dynamic>{outcomeKey: 'skipped', reasonKey: expr, '${step.id}.tokenCount': 0};
+    context.merge(skipped);
 
     WorkflowExecutor._log.info("Workflow '${run.id}': step '${step.id}' skipped: entryGate='$expr' evaluated false");
     _eventBus.fire(StepSkippedEvent(runId: run.id, stepId: step.id, reason: expr, timestamp: now));
 
-    final updated = run.copyWith(
-      currentStepIndex: stepIndex + 1,
-      contextJson: {...run.contextJson, outcomeKey: 'skipped', reasonKey: expr, '${step.id}.tokenCount': 0},
-      updatedAt: now,
-    );
-    await _persistContextThenRun(updated, context);
-    return updated;
+    return _checkpointLock.withLock(() async {
+      final latest = await _repository.getById(run.id) ?? run;
+      final liveRunContext = runContext ?? context;
+      final checkpoint = WorkflowContext.fromJson(
+        latest.contextJson['data'] is Map ? latest.contextJson : liveRunContext.toJson(),
+      )..mergeSystemVariables(liveRunContext.systemVariables);
+      if (runContext == null) checkpoint.merge(skipped);
+      final updated = latest.copyWith(
+        currentStepIndex: checkpointStepIndex ?? stepIndex + 1,
+        contextJson: {...latest.contextJson, ...checkpoint.toJson(), ...skipped},
+        updatedAt: DateTime.now(),
+      );
+      await _writeCheckpoint(updated);
+      return updated;
+    });
   }
 
   // ── Shared helpers ──────────────────────────────────────────────────────────
 
-  Future<void> _persistContextThenRun(WorkflowRun run, WorkflowContext context) async {
-    await _persistContext(run.id, context);
+  Future<void> _persistRunAndContext(WorkflowRun run) => _checkpointLock.withLock(() => _writeCheckpoint(run));
+
+  Future<void> _writeCheckpoint(WorkflowRun run) async {
+    final snapshot = WorkflowContext.fromJson(run.contextJson);
     await _repository.updateOwned(run);
+    await _persistContext(run.id, snapshot);
   }
 
   Future<void> _createWorkflowTaskTriple({
@@ -228,6 +242,60 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     final persistedWorktreePath = (await _repository.getWorktreeBinding(run.id))?.path.trim();
     if (persistedWorktreePath != null && persistedWorktreePath.isNotEmpty) return persistedWorktreePath;
 
+    return _resolveProjectCheckoutRoot(definition, context);
+  }
+
+  /// The directory a bash step runs in by default: the one an agent step at the
+  /// same position would use – the run's shared worktree, the foreach item's
+  /// worktree, or the project checkout (inline, and per-task, where every agent
+  /// task gets a fresh worktree of its own). Null when the run has no project
+  /// workspace: the definition names no `project:` (agent steps then run outside
+  /// any project too), or its project resolves to no checkout.
+  ///
+  /// Throws [StateError] when the step's scope uses a worktree that no earlier
+  /// agent step has created yet: the runtime creates worktrees for agent tasks,
+  /// and the engine cannot create one itself.
+  Future<String?> _resolveBashWorkspaceRoot(
+    WorkflowRun run,
+    WorkflowDefinition definition,
+    WorkflowStep step,
+    WorkflowContext context, {
+    MapContext? mapCtx,
+    int? enclosingMaxParallel,
+  }) async {
+    if (definition.project == null) return null;
+    final checkout = await _resolveProjectCheckoutRoot(definition, context);
+    if (checkout == null) return null;
+    final mode = _resolvedWorktreeModeForScope(
+      definition,
+      step,
+      context,
+      enclosingMaxParallel: enclosingMaxParallel,
+      enclosingMapScope: mapCtx != null,
+    );
+    final (key, scope) = switch (mode) {
+      'shared' => (WorkflowWorktreeBinding.keyFor(run.id), "the run's shared worktree"),
+      'per-map-item' => (
+        WorkflowWorktreeBinding.keyFor(run.id, mapIterationIndex: mapCtx?.index),
+        mapCtx == null ? "the run's worktree" : "item ${mapCtx.index}'s worktree",
+      ),
+      _ => (null, null),
+    };
+    if (key == null) return checkout;
+    final bindings = await _repository.getWorktreeBindings(run.id);
+    final path = bindings.where((binding) => binding.key == key).lastOrNull?.path.trim();
+    if (path == null || path.isEmpty) {
+      throw StateError(
+        "bash step '${step.id}' runs in $scope, which no earlier agent step has created; "
+        'place an agent step before it in the same scope',
+      );
+    }
+    return path;
+  }
+
+  /// The project checkout of the run, or the default workspace root when the
+  /// project resolves to none.
+  Future<String?> _resolveProjectCheckoutRoot(WorkflowDefinition definition, WorkflowContext context) async {
     // _resolveWorkflowProjectTemplate yields null for an unset optional project
     // variable (standalone/inline), so an empty/absent project id falls through
     // to the default workspace root rather than failing the run.
@@ -397,7 +465,7 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
       contextJson: contextJson,
       updatedAt: DateTime.now(),
     );
-    await _persistContextThenRun(updated, context);
+    await _persistRunAndContext(updated);
     return updated;
   }
 

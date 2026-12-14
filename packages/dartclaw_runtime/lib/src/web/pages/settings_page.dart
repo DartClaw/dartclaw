@@ -174,7 +174,8 @@ class SettingsPage extends DashboardPage {
     final guardConfigs = extractGuardConfigs(
       gc,
       security: security,
-      apiKeyConfigured: context.contentGuardApiKeyConfigured,
+      provider: context.contentGuardProvider,
+      model: context.contentGuardModel,
       failOpen: context.contentGuardFailOpen,
     );
     final providerCards = _buildProviderCards(providerStatus?.all ?? const <ProviderStatus>[]);

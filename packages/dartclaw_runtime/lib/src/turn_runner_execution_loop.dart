@@ -45,12 +45,17 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
     var progressTextLength = 0;
     TurnLivenessTracker? runtimeWait;
     final pendingApprovalIds = <String>{};
-
-    void recordActivity(TurnWaitReason reason) {
-      runtimeWait?.recordActivity(pendingApprovalIds.isEmpty ? reason : TurnWaitReason.toolApproval);
-    }
+    var outstandingBackgroundTasks = 0;
 
     late final TurnToolHookCallbackHandler toolHooks;
+
+    void recordActivity(TurnWaitReason reason) {
+      runtimeWait?.recordActivity(
+        pendingApprovalIds.isEmpty ? reason : TurnWaitReason.toolApproval,
+        workInFlight: toolHooks.pendingToolCallCount > 0 || outstandingBackgroundTasks > 0,
+      );
+    }
+
     TurnProgressSnapshot buildSnapshot() => TurnProgressSnapshot(
       elapsed: stopwatch.elapsed,
       toolCallCount: toolHooks.toolCallCount,
@@ -115,6 +120,9 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
         recordActivity(TurnWaitReason.providerTurn);
         _resetService?.touchActivity(sessionId);
         _progressController.add(ProviderProgressEvent(snapshot: buildSnapshot(), kind: event.kind, text: event.text));
+      } else if (event is BackgroundTasksOutstandingEvent) {
+        outstandingBackgroundTasks = event.count;
+        recordActivity(TurnWaitReason.providerTurn);
       } else if (event is SystemInitEvent) {
         recordActivity(TurnWaitReason.unknown);
         _contextMonitor.update(contextWindow: event.contextWindow);
@@ -204,6 +212,7 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
               ),
             );
           }
+          if (_externallyCompletedTurns.contains(turnId)) return;
           final providerResult = await _worker.turn(
             sessionId: sessionId,
             agentId: TurnRunner._harnessAgentId(turnCtx?.agentName),

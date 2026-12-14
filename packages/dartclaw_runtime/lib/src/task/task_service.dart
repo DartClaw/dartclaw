@@ -13,6 +13,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         TaskStatus,
         TaskStatusChangedEvent,
         WorkflowTaskService;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRunRepository;
 
 import 'task_config_view.dart';
 import 'task_event_recorder.dart';
@@ -40,6 +41,7 @@ class TaskService implements WorkflowTaskService {
   final EventBus? _eventBus;
   final TaskEventRecorder? _eventRecorder;
   final ReviewFeedbackRepository? _reviewFeedback;
+  final WorkflowRunRepository? _workflowRuns;
 
   /// A [reviewFeedback] store needs [executionTransactor], because each row commits in its transition's transaction.
   /// Without one, as in the standalone file store, transitions handed a feedback row record nothing.
@@ -50,11 +52,13 @@ class TaskService implements WorkflowTaskService {
     EventBus? eventBus,
     TaskEventRecorder? eventRecorder,
     ReviewFeedbackRepository? reviewFeedback,
+    WorkflowRunRepository? workflowRuns,
   }) : _agentExecutionRepository = agentExecutionRepository,
        _executionTransactor = executionTransactor,
        _eventBus = eventBus,
        _eventRecorder = eventRecorder,
-       _reviewFeedback = reviewFeedback {
+       _reviewFeedback = reviewFeedback,
+       _workflowRuns = workflowRuns {
     if (reviewFeedback != null && executionTransactor == null) {
       throw ArgumentError('A review feedback store needs an execution transactor', 'reviewFeedback');
     }
@@ -388,11 +392,17 @@ class TaskService implements WorkflowTaskService {
     return await _repo.getById(taskId) ?? task;
   }
 
-  /// Deletes a terminal task.
+  /// Deletes a terminal task once its parent workflow can no longer resume.
   Future<void> delete(String taskId) async {
     final task = await _requireTask(taskId);
     if (!task.status.terminal) {
       throw StateError('Cannot delete non-terminal task: ${task.status.name}');
+    }
+    if (task.workflowRunId case final runId?) {
+      final status = (await _workflowRuns?.getById(runId))?.status;
+      if (status != WorkflowRunStatus.completed && status != WorkflowRunStatus.cancelled) {
+        throw StateError('Cannot delete a workflow task until run $runId is completed or cancelled');
+      }
     }
     await _repo.delete(taskId);
   }

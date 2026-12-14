@@ -6,13 +6,14 @@ import 'package:dartclaw_cli/src/commands/workflow/api_workflow_connection.dart'
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_status_command.dart';
 import 'package:dartclaw_client/dartclaw_client.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show FileExecutionStore;
+import 'package:dartclaw_core/dartclaw_core.dart' show FileExecutionStore, FileTaskRepository, Task, TaskStatus;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DartclawConfig, ServerConfig, WorkflowRunStatus;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         FileWorkflowRunRepository,
         WorkflowDefinition,
         WorkflowExecutionSurfaceHold,
+        WorkflowLoop,
         WorkflowRun,
         WorkflowStep,
         workflowExecutionSurfaceHoldKey;
@@ -91,6 +92,70 @@ void main() {
       expect(File(config.standaloneExecutionPath).existsSync(), isFalse);
     });
 
+    test('standalone status keeps tokens and durations aligned for interrupted and completed tasks', () async {
+      final directory = Directory.systemTemp.createTempSync('workflow_status_columns_');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final config = DartclawConfig(server: ServerConfig(dataDir: directory.path));
+      final definition = WorkflowDefinition(
+        name: 'local-review',
+        description: 'Review a local change',
+        steps: const [
+          WorkflowStep(id: 'prepare', name: 'Prepare', prompts: ['Prepare the change']),
+          WorkflowStep(id: 'review', name: 'Review', prompts: ['Review the change']),
+        ],
+      );
+      final now = DateTime.utc(2026, 6, 1);
+      final store = await FileExecutionStore.open(config.standaloneExecutionPath);
+      try {
+        await FileWorkflowRunRepository(store).insert(
+          WorkflowRun(
+            id: 'local-1',
+            definitionName: definition.name,
+            status: WorkflowRunStatus.paused,
+            startedAt: now,
+            updatedAt: now,
+            currentStepIndex: 1,
+            definitionJson: definition.toJson(),
+            contextJson: const {
+              'data': {'prepare.tokenCount': 12345},
+            },
+          ),
+        );
+        final tasks = FileTaskRepository(store);
+        for (final (index, status) in [TaskStatus.accepted, TaskStatus.interrupted].indexed) {
+          final step = definition.steps[index];
+          await tasks.insert(
+            Task(
+              id: step.id,
+              title: step.name,
+              description: step.name,
+              status: status,
+              createdAt: now,
+              workflowRunId: 'local-1',
+              stepIndex: index,
+              startedAt: now,
+              completedAt: now.add(Duration(seconds: index + 1)),
+            ),
+          );
+        }
+      } finally {
+        await store.close();
+      }
+
+      final output = <String>[];
+      final runner = CommandRunner<void>('dartclaw-workflow', 'test')
+        ..addCommand(WorkflowStatusCommand(standaloneOnly: true, config: config, writeLine: output.add));
+      await runner.run(['status', 'local-1']);
+
+      final header = output.singleWhere((line) => line.contains('DURATION'));
+      final accepted = output.singleWhere((line) => line.contains('accepted'));
+      final interrupted = output.singleWhere((line) => line.contains('interrupted'));
+      expect(accepted.indexOf('12,345'), header.indexOf('TOKENS'));
+      expect(interrupted.indexOf('unavailable'), header.indexOf('TOKENS'));
+      expect(accepted.indexOf('1s'), header.indexOf('DURATION'));
+      expect(interrupted.indexOf('2s'), header.indexOf('DURATION'));
+    });
+
     test('standalone status names both worktrees of a persisted promotion hold', () async {
       final directory = Directory.systemTemp.createTempSync('workflow_status_held_promotion_');
       addTearDown(() => directory.deleteSync(recursive: true));
@@ -133,6 +198,12 @@ void main() {
     });
 
     group('connected-mode table output', () {
+      final definitionJson = WorkflowDefinition(
+        name: 'demo-wf',
+        description: 'Demo workflow',
+        steps: const [WorkflowStep(id: 'work', name: 'Work')],
+      ).toJson();
+
       test('accounting stop recommends retry while an execution pause recommends resume', () async {
         for (final status in ['failed', 'paused']) {
           final cause = status == 'failed'
@@ -143,8 +214,10 @@ void main() {
               jsonResponse(200, {
                 'id': 'run-correction',
                 'definitionName': 'demo-wf',
+                'definitionJson': definitionJson,
                 'status': status,
                 'startedAt': '2026-06-01T10:00:00Z',
+                'updatedAt': '2026-06-01T10:00:00Z',
                 'totalTokens': 30,
                 'tokenUsageComplete': false,
                 'errorMessage': cause,
@@ -186,8 +259,10 @@ void main() {
               jsonResponse(200, {
                 'id': 'run-error',
                 'definitionName': 'demo-wf',
+                'definitionJson': definitionJson,
                 'status': status,
                 'startedAt': '2026-06-01T10:00:00Z',
+                'updatedAt': '2026-06-01T10:00:00Z',
                 'totalTokens': 0,
                 'errorMessage': status == 'completed' ? null : 'shell exited 7',
                 'steps': [
@@ -214,6 +289,46 @@ void main() {
         }
       });
 
+      test('an older exhausted loop status directs the operator to start a new run', () async {
+        final now = DateTime.utc(2026, 6, 1);
+        final definition = WorkflowDefinition(
+          name: 'demo-workflow',
+          description: 'Check workflow',
+          steps: const [
+            WorkflowStep(id: 'check', name: 'Check'),
+            WorkflowStep(id: 'ship', name: 'Ship'),
+          ],
+          loops: const [
+            WorkflowLoop(id: 'verify', steps: ['check'], maxIterations: 1, exitGate: 'check.status == success'),
+          ],
+        );
+        final run = WorkflowRun(
+          id: 'run-exhausted',
+          definitionName: definition.name,
+          status: WorkflowRunStatus.failed,
+          startedAt: now,
+          updatedAt: now,
+          definitionJson: definition.toJson(),
+          currentStepIndex: 1,
+          errorMessage: "Loop 'verify' reached max iterations (1). Exit condition not met: check.status == success",
+        );
+        final output = <String>[];
+        final command = WorkflowStatusCommand(
+          connection: ApiWorkflowConnection(
+            apiClient: DartclawApiClient(
+              baseUri: Uri.parse('http://localhost:3333'),
+              transport: FakeApiTransport(sendResponses: [jsonResponse(200, run.toJson())]),
+            ),
+          ),
+          writeLine: output.add,
+          exitFn: fakeExit,
+        );
+        await (CommandRunner<void>('dartclaw', 'test')..addCommand(command)).run(['status', run.id]);
+
+        expect(output.join('\n'), contains('start a new run'));
+        expect(output.join('\n'), isNot(contains('retry ${run.id}')));
+      });
+
       test('API table scrubs errorMessage of ANSI and control characters', () async {
         final transport = FakeApiTransport(
           sendResponses: [
@@ -222,6 +337,7 @@ void main() {
               'definitionName': 'demo-wf',
               'status': 'failed',
               'startedAt': '2026-06-01T10:00:00Z',
+              'updatedAt': '2026-06-01T10:00:00Z',
               'totalTokens': 0,
               'errorMessage': '\x1b[2J\r\nX',
               'steps': <Object>[],
@@ -363,6 +479,46 @@ void main() {
           ),
         );
         expect(text, isNot(contains('`dartclaw resume run-ap`')));
+      });
+
+      test('a held publish lists the pull request attachments it would upload', () async {
+        final hold = WorkflowExecutionSurfaceHold(
+          branch: 'work/story',
+          paths: ['.github/workflows/check.yml'],
+          candidate: 'publish-candidate',
+          publish: true,
+          attachments: ['shots/login.png', 'login-flow.mp4'],
+        );
+        final transport = FakeApiTransport(
+          sendResponses: [
+            jsonResponse(200, {
+              'id': 'run-ap',
+              'definitionName': 'demo-wf',
+              'status': 'awaitingApproval',
+              'startedAt': '2026-06-01T10:00:00Z',
+              'isApprovalPaused': true,
+              'pendingApprovalStepId': 'ship',
+              'contextJson': {workflowExecutionSurfaceHoldKey: hold.toJson()},
+            }),
+          ],
+        );
+        final output = <String>[];
+        final runner = CommandRunner<void>('dartclaw', 'test')
+          ..addCommand(
+            WorkflowStatusCommand(
+              connection: ApiWorkflowConnection(
+                apiClient: DartclawApiClient(baseUri: Uri.parse('http://localhost:3333'), transport: transport),
+              ),
+              writeLine: output.add,
+            ),
+          );
+
+        await runner.run(['status', 'run-ap']);
+
+        final text = output.join('\n');
+        expect(text, contains('The pull request will carry these attachments from the ship handoff.'));
+        expect(text, contains('shots/login.png'));
+        expect(text, contains('login-flow.mp4'));
       });
 
       test('connected execution-surface hold lists every path before the approve command', () async {

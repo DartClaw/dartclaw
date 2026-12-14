@@ -720,6 +720,47 @@ void main() {
     expect(cleanupObservedNonTerminalCounts, equals([0]));
   });
 
+  test('cancelling a connected hold preserves worktrees while execution stop is unconfirmed', () async {
+    final cancellationRecorded = Completer<void>();
+    final releaseStop = Completer<void>();
+    final cleanupDecisions = <bool>[];
+    workflowService = lifecycleOnlyService(
+      options: WorkflowServiceOptions(
+        stopWorkflowTask: (task) async {
+          await taskService.transition(task.id, TaskStatus.cancelled, trigger: 'test');
+          cancellationRecorded.complete();
+          await releaseStop.future;
+        },
+      ),
+      turnAdapter: standardTurnAdapter(
+        turnId: 'turn-id',
+        cleanupWorkflowGit: ({required runId, required projectId, required status, required preserveWorktrees}) async {
+          cleanupDecisions.add(preserveWorktrees);
+        },
+      ),
+    );
+    final run = await insertRun(id: 'cancel-held-run', variablesJson: const {'PROJECT': 'my-app'});
+    final task = await taskService.create(
+      id: 'cancel-held-task',
+      title: 'Held task',
+      description: 'x',
+      autoStart: true,
+      workflowRunId: run.id,
+    );
+    await taskService.transition(task.id, TaskStatus.running, trigger: 'test');
+
+    final pause = expectLater(workflowService.pause(run.id), throwsStateError);
+    try {
+      await cancellationRecorded.future;
+      await workflowService.cancel(run.id);
+      expect((await workflowService.get(run.id))?.status, WorkflowRunStatus.cancelled);
+      expect(cleanupDecisions, [true]);
+    } finally {
+      releaseStop.complete();
+      await pause;
+    }
+  });
+
   group('cancel() cleanup honors gitStrategy.cleanup', () {
     Future<bool?> cancelAndCapturePreserve(WorkflowGitStrategy? strategy) async {
       bool? observed;
@@ -1245,6 +1286,33 @@ void main() {
       recovered?.status,
       anyOf(equals(WorkflowRunStatus.completed), equals(WorkflowRunStatus.paused), equals(WorkflowRunStatus.running)),
     );
+  });
+
+  test('a recovered entry-gate skip keeps earlier context from the legacy sidecar', () async {
+    final run = await insertRun(
+      id: 'legacy-entry-gate',
+      currentStepIndex: 1,
+      definition: makeDefinition(
+        steps: const [
+          WorkflowStep(id: 'prepare', name: 'Prepare', prompts: ['Prepare']),
+          WorkflowStep(id: 'edit', name: 'Edit', prompts: ['Edit'], entryGate: 'findings > 0'),
+        ],
+      ),
+    );
+    writeContextSnapshot(run.id, {
+      'data': {'findings': 0, 'answer': 'earlier output'},
+      'variables': {'SCOPE': 'earlier variable'},
+    });
+
+    await workflowService.recoverIncompleteRuns();
+    await waitForRunStatus(run.id, WorkflowRunStatus.completed);
+
+    final contextFile = File(p.join(tempDir.path, 'workflows', 'runs', run.id, 'context.json'));
+    final mirror = jsonDecode(contextFile.readAsStringSync()) as Map<String, dynamic>;
+    expect(mirror['data'], containsPair('answer', 'earlier output'));
+    expect(mirror['data'], containsPair('step.edit.outcome', 'skipped'));
+    expect(mirror['variables'], containsPair('SCOPE', 'earlier variable'));
+    expect(mirror['systemVariables'], containsPair('workflow.runtime_artifacts_dir', isA<String>()));
   });
 
   test('recoverIncompleteRuns() preserves active loop step id when resuming mid-loop', () async {

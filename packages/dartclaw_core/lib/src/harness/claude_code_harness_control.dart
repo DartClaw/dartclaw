@@ -8,7 +8,7 @@ extension _ClaudeCodeHarnessControl on ClaudeCodeHarness {
     final canonicalTool = _adapter.mapToolName(rawToolName);
     final guardToolName = canonicalTool?.stableName ?? 'claude:$rawToolName';
 
-    if (canonicalTool == null) {
+    if (canonicalTool == null && !ClaudeProtocolAdapter.expectedFallbackToolNames.contains(rawToolName)) {
       ClaudeCodeHarness._log.warning('Falling back to unmapped Claude tool name: $rawToolName -> $guardToolName');
     }
 

@@ -11,8 +11,8 @@ import 'package:meta/meta.dart';
 /// not infer ownership from [rootPid] alone because that PID can be reused.
 typedef WindowsProcessTreeTerminator = Future<bool> Function(int rootPid);
 
-/// Ceiling on one managed-process output stream, applied both to the bytes it
-/// holds in an unterminated line and to the bytes it admits in one turn.
+/// Ceiling on the bytes one managed-process output stream may make the host
+/// hold: a harness's unterminated line, or a shell job's captured stdout.
 const int defaultProcessOutputLimitBytes = 16 * 1024 * 1024;
 
 /// Raised when a managed process floods one output stream past its byte ceiling.

@@ -1,6 +1,8 @@
 *
 !.gitignore
 !dartclaw.yaml
+!checks/
+!checks/**
 !workflows/
 !workflows/**
 workflows/**/.DS_Store

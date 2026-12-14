@@ -1,8 +1,6 @@
 @Tags(['component'])
 library;
 
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-
 import 'dart:io';
 
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
@@ -68,10 +66,9 @@ void main() {
 
   test('a constrained scalar path accepts a captured artifact after a null claim', () async {
     const runId = 'run-constrained-capture';
-    final captured = harness.writeStepReview(runId, 'step1', 'generated-fis.md', content: '# FIS\n');
-    final task = await harness.buildTaskWithContext('task-constrained-capture', const {
-      'spec_path': null,
-    }, workflowRunId: runId);
+    const taskId = 'task-constrained-capture';
+    final captured = harness.writeStepArtifact(runId, taskId, 'generated-fis.md', content: '# FIS\n');
+    final task = await harness.buildTaskWithContext(taskId, const {'spec_path': null}, workflowRunId: runId);
     final step = harness.makeStep(
       outputs: const {
         'spec_path': OutputConfig(format: OutputFormat.path, schema: {'type': 'string', 'minLength': 1}),
@@ -100,15 +97,16 @@ void main() {
 
   test('keeps the step artifacts dir ahead of a standalone inline task execution workspace', () async {
     const runId = 'run-inline-workspace-collision';
+    const taskId = 'task-inline-workspace-collision';
     const reportPath = 'architecture-report.md';
-    final stepCopy = harness.writeStepReview(runId, 'step1', reportPath, content: '# Captured report\n');
+    final stepCopy = harness.writeStepArtifact(runId, taskId, reportPath, content: '# Captured report\n');
     final executionWorkspace = Directory(p.join(tempDir.path, 'inline-workspace-collision'))..createSync();
     File(p.join(executionWorkspace.path, reportPath))
       ..createSync(recursive: true)
       ..writeAsStringSync('# Workspace report\n');
 
     final task = await harness.buildTaskWithContext(
-      'task-inline-workspace-collision',
+      taskId,
       const {'report': reportPath},
       workflowRunId: runId,
       workflowWorkspaceDir: executionWorkspace.path,
@@ -266,13 +264,14 @@ void main() {
 
   test('captures the newest review report from the host step artifacts dir, ignoring the model claim', () async {
     const runId = 'run-step-capture';
+    const taskId = 'task-step-capture';
     const stepId = 'plan-review-council';
-    final reportPath = harness.writeStepReview(runId, stepId, 'council-20260706.md', content: '# Council Review\n');
+    final reportPath = harness.writeStepArtifact(runId, taskId, 'council-20260706.md', content: '# Council Review\n');
 
     final outputs = await harness.extractStepFromContext(
       extractor,
       harness.makeStep(id: stepId, outputs: harness.reviewOutputs(stepId)),
-      'task-step-capture',
+      taskId,
       {
         // A bogus model-claimed path must be ignored — the host reads the dir.
         'review_report_path': '/totally/wrong/claimed-path.md',
@@ -292,8 +291,9 @@ void main() {
 
   test('captures into the namespaced review path output key', () async {
     const runId = 'run-namespaced-capture';
+    const taskId = 'task-namespaced-capture';
     const stepId = 'plan-review-council';
-    final reportPath = harness.writeStepReview(runId, stepId, 'council.md');
+    final reportPath = harness.writeStepArtifact(runId, taskId, 'council.md');
 
     final outputs = await harness.extractStepFromContext(
       extractor,
@@ -301,7 +301,7 @@ void main() {
         id: stepId,
         outputs: harness.reviewOutputs(stepId, pathKey: '$stepId.review_report_path'),
       ),
-      'task-namespaced-capture',
+      taskId,
       {'$stepId.findings_count': 6, '$stepId.gating_findings_count': 0},
       prefix: 'Council review complete.',
       workflowRunId: runId,
@@ -313,16 +313,17 @@ void main() {
 
   test('selects the newest .md when the step dir holds multiple reports', () async {
     const runId = 'run-multiple-reports';
+    const taskId = 'task-multiple-reports';
     const stepId = 'integrated-review';
-    final older = harness.writeStepReview(runId, stepId, 'older.md');
-    final newer = harness.writeStepReview(runId, stepId, 'newer.md');
+    final older = harness.writeStepArtifact(runId, taskId, 'older.md');
+    final newer = harness.writeStepArtifact(runId, taskId, 'newer.md');
     File(older).setLastModifiedSync(DateTime(2026, 4, 1));
     File(newer).setLastModifiedSync(DateTime(2026, 4, 2));
 
     final outputs = await harness.extractStepFromContext(
       extractor,
       harness.makeStep(id: stepId, outputs: harness.reviewOutputs(stepId)),
-      'task-multiple-reports',
+      taskId,
       {'$stepId.findings_count': 1, '$stepId.gating_findings_count': 1},
       prefix: 'Review complete.',
       workflowRunId: runId,
@@ -337,17 +338,17 @@ void main() {
     // though it is the newer of the two. `pathOutputStep` declares that preset,
     // exactly as every shipped review step does.
     const runId = 'run-ignore-nonmd';
+    const taskId = 'task-ignore-nonmd';
     const stepId = 'integrated-review';
-    harness.stepArtifactsDir(runId, stepId); // ensure the dir exists
-    final reportPath = harness.writeStepReview(runId, stepId, 'report.md');
-    final scratch = harness.writeStepReview(runId, stepId, 'raw-findings.json', content: '{}');
+    final reportPath = harness.writeStepArtifact(runId, taskId, 'report.md');
+    final scratch = harness.writeStepArtifact(runId, taskId, 'raw-findings.json', content: '{}');
     File(reportPath).setLastModifiedSync(DateTime(2026, 4, 1));
     File(scratch).setLastModifiedSync(DateTime(2026, 4, 2));
 
     final outputs = await harness.extractStepFromContext(
       extractor,
       harness.makeStep(id: stepId, outputs: harness.reviewOutputs(stepId)),
-      'task-ignore-nonmd',
+      taskId,
       {'$stepId.findings_count': 1, '$stepId.gating_findings_count': 1},
       prefix: 'Review complete.',
       workflowRunId: runId,
@@ -362,8 +363,9 @@ void main() {
     // check). Following a link here would hand the next step an arbitrary host
     // path, so links are not candidates at all.
     const runId = 'run-step-dir-symlink';
+    const taskId = 'task-step-dir-symlink';
     const stepId = 'integrated-review';
-    final stepDir = harness.stepArtifactsDir(runId, stepId);
+    final stepDir = harness.stepArtifactsDir(runId, taskId);
     final outsideDir = Directory(p.join(tempDir.path, 'outside-step-dir'))..createSync();
     final outsideReport = File(p.join(outsideDir.path, 'secret.md'))..writeAsStringSync('# Outside\n');
     Link(p.join(stepDir.path, 'report.md')).createSync(outsideReport.path);
@@ -372,7 +374,7 @@ void main() {
       harness.extractStepFromContext(
         extractor,
         harness.makeStep(id: stepId, outputs: harness.reviewOutputs(stepId)),
-        'task-step-dir-symlink',
+        taskId,
         {'$stepId.findings_count': 1, '$stepId.gating_findings_count': 1},
         prefix: 'Review complete.',
         workflowRunId: runId,
@@ -387,17 +389,17 @@ void main() {
     // time. A flag-shaped, whitespace-bearing name would otherwise be
     // interpolated verbatim into the next step's command line.
     const runId = 'run-unsafe-artifact-name';
+    const taskId = 'task-unsafe-artifact-name';
     const stepId = 'integrated-review';
-    harness.stepArtifactsDir(runId, stepId);
-    final safe = harness.writeStepReview(runId, stepId, 'report.md');
-    final unsafe = harness.writeStepReview(runId, stepId, 'my report --dangerous.md', content: '# Unsafe\n');
+    final safe = harness.writeStepArtifact(runId, taskId, 'report.md');
+    final unsafe = harness.writeStepArtifact(runId, taskId, 'my report --dangerous.md', content: '# Unsafe\n');
     File(safe).setLastModifiedSync(DateTime(2026, 4, 1));
     File(unsafe).setLastModifiedSync(DateTime(2026, 4, 2));
 
     final outputs = await harness.extractStepFromContext(
       extractor,
       harness.makeStep(id: stepId, outputs: harness.reviewOutputs(stepId)),
-      'task-unsafe-artifact-name',
+      taskId,
       {'$stepId.findings_count': 1, '$stepId.gating_findings_count': 1},
       prefix: 'Review complete.',
       workflowRunId: runId,
@@ -408,13 +410,14 @@ void main() {
 
   test('materializes a clean-review stub in the step dir when the report is missing and findings are zero', () async {
     const runId = 'run-clean-stub';
+    const taskId = 'task-clean-stub';
     const stepId = 'integrated-review';
-    final stepDir = harness.stepArtifactsDir(runId, stepId);
+    final stepDir = harness.stepArtifactsDir(runId, taskId);
 
     final outputs = await harness.extractStepFromContext(
       extractor,
       harness.makeStep(id: stepId, outputs: harness.reviewOutputs(stepId)),
-      'task-clean-stub',
+      taskId,
       {'$stepId.findings_count': 0, '$stepId.gating_findings_count': 0},
       prefix: 'Review complete with no findings.',
       workflowRunId: runId,
@@ -429,8 +432,9 @@ void main() {
 
   test('materializes the clean-review stub for custom findings output names too', () async {
     const runId = 'run-custom-clean-stub';
+    const taskId = 'task-custom-clean-stub';
     const stepId = 'custom-review';
-    final stepDir = harness.stepArtifactsDir(runId, stepId);
+    final stepDir = harness.stepArtifactsDir(runId, taskId);
 
     final outputs = await harness.extractStepFromContext(
       extractor,
@@ -438,7 +442,7 @@ void main() {
         id: stepId,
         outputs: harness.reviewOutputs(stepId, pathKey: 'audit_report'),
       ),
-      'task-custom-clean-stub',
+      taskId,
       {'$stepId.findings_count': 0, '$stepId.gating_findings_count': 0},
       prefix: 'Custom review complete with no findings.',
       workflowRunId: runId,
@@ -451,14 +455,15 @@ void main() {
 
   test('throws MissingArtifactFailure when the report is missing and findings are nonzero', () async {
     const runId = 'run-missing-nonzero';
+    const taskId = 'task-missing-nonzero';
     const stepId = 're-review';
-    harness.stepArtifactsDir(runId, stepId); // empty step dir
+    harness.stepArtifactsDir(runId, taskId); // empty step dir
 
     await expectLater(
       harness.extractStepFromContext(
         extractor,
         harness.makeStep(id: stepId, outputs: harness.reviewOutputs(stepId)),
-        'task-missing-nonzero',
+        taskId,
         {'$stepId.findings_count': 1, '$stepId.gating_findings_count': 1},
         prefix: 'Review found an issue but left no report.',
         workflowRunId: runId,
@@ -475,9 +480,10 @@ void main() {
     final relativeDataDir = '.dartclaw-dev-test-${DateTime.now().microsecondsSinceEpoch}';
     try {
       const runId = 'run-relative-datadir';
+      const taskId = 'task-relative-datadir';
       const stepId = 'integrated-review';
       final reportPath = p.normalize(
-        p.absolute(harness.writeStepReview(runId, stepId, 'review.md', dataDir: relativeDataDir)),
+        p.absolute(harness.writeStepArtifact(runId, taskId, 'review.md', dataDir: relativeDataDir)),
       );
       final localExtractor = ContextExtractor(
         taskService: taskService,
@@ -488,10 +494,11 @@ void main() {
       final outputs = await harness.extractStepFromContext(
         localExtractor,
         harness.makeStep(id: stepId, outputs: harness.reviewOutputs(stepId)),
-        'task-relative-datadir',
+        taskId,
         {'$stepId.findings_count': 2, '$stepId.gating_findings_count': 1},
         prefix: 'Review complete.',
         workflowRunId: runId,
+        stepArtifactsDataDir: relativeDataDir,
       );
 
       expect(p.isRelative(relativeDataDir), isTrue);
@@ -509,10 +516,11 @@ void main() {
     // sits inside the worktree here — the nested case must still resolve to the
     // report and not to some other worktree file.
     const runId = 'run-nested-data';
+    const taskId = 'task-nested-data-council';
     const stepId = 'plan-review-council';
     final worktree = harness.createWorktree('worktree-nested-data');
     final nestedDataDir = p.join(worktree.path, '.data');
-    final reportPath = harness.writeStepReview(runId, stepId, 'council.md', dataDir: nestedDataDir);
+    final reportPath = harness.writeStepArtifact(runId, taskId, 'council.md', dataDir: nestedDataDir);
 
     harness.writeWorktreeFile(worktree, 'lib/a.dart', '// a\n');
     harness.writeWorktreeFile(worktree, 'CHANGELOG.md', '# changelog\n');
@@ -524,7 +532,7 @@ void main() {
         id: stepId,
         outputs: harness.reviewOutputs(stepId, pathKey: '$stepId.review_report_path'),
       ),
-      'task-nested-data-council',
+      taskId,
       {
         '$stepId.review_report_path': 'reports/never-written.md',
         '$stepId.findings_count': 38,
@@ -533,6 +541,7 @@ void main() {
       prefix: 'Council review complete.',
       workflowRunId: runId,
       worktreePath: worktree.path,
+      stepArtifactsDataDir: nestedDataDir,
     );
 
     expect(outputs['$stepId.review_report_path'], reportPath);
@@ -544,8 +553,9 @@ void main() {
     // ignores a review's own path. A claim that exists and is contained is used
     // as written, even when the step dir holds a report the host captured.
     const runId = 'run-review-claim-wins';
+    const taskId = 'task-review-claim-wins';
     const stepId = 'integrated-review';
-    harness.writeStepReview(runId, stepId, 'captured.md', content: '# Captured\n');
+    harness.writeStepArtifact(runId, taskId, 'captured.md', content: '# Captured\n');
     final worktree = harness.createWorktree('worktree-review-claim-wins');
     const claimed = 'docs/specs/demo/review.md';
     harness.writeWorktreeFile(worktree, claimed, '# Claimed review\n');
@@ -553,7 +563,7 @@ void main() {
     final outputs = await harness.extractStepFromContext(
       extractor,
       harness.makeStep(id: stepId, outputs: harness.reviewOutputs(stepId)),
-      'task-review-claim-wins',
+      taskId,
       {'review_report_path': claimed, '$stepId.findings_count': 2, '$stepId.gating_findings_count': 1},
       prefix: 'Review complete.',
       workflowRunId: runId,
@@ -569,16 +579,17 @@ void main() {
     // containment root, so a relative claim that exists in both places resolves
     // to the copy the host controls — as an absolute path.
     const runId = 'run-root-order-collision';
+    const taskId = 'task-root-order-collision';
     const stepId = 'integrated-review';
     const claim = 'report.md';
-    final stepCopy = harness.writeStepReview(runId, stepId, claim, content: '# Step-dir copy\n');
+    final stepCopy = harness.writeStepArtifact(runId, taskId, claim, content: '# Step-dir copy\n');
     final worktree = harness.createWorktree('worktree-root-order-collision');
     harness.writeWorktreeFile(worktree, claim, '# Worktree copy\n');
 
     final outputs = await harness.extractStepFromContext(
       extractor,
       harness.makeStep(id: stepId, outputs: harness.reviewOutputs(stepId)),
-      'task-root-order-collision',
+      taskId,
       {'review_report_path': claim, '$stepId.findings_count': 1, '$stepId.gating_findings_count': 1},
       prefix: 'Review complete.',
       workflowRunId: runId,
@@ -592,26 +603,10 @@ void main() {
   test('per-map-iteration steps resolve their own disjoint step dir', () async {
     const runId = 'run-map-iteration';
     const stepId = 'story-review';
-    // Iteration 2's report lives in `steps/story-review-2`; iteration 0's dir
-    // holds a decoy that must not be captured.
-    harness.writeStepReview(runId, stepId, 'iter0.md', content: '# iter 0\n', mapIterationIndex: 0);
-    final iter2Report = harness.writeStepReview(runId, stepId, 'iter2.md', content: '# iter 2\n', mapIterationIndex: 2);
-
-    final task = await harness.buildTask('task-map-iteration', workflowRunId: runId);
-    // Seed the side-table row carrying the map iteration index the extractor
-    // reads, alongside the envelope the finalizer would have written.
-    await harness.agentExecutions.create(AgentExecution(id: 'ae-map-iteration'));
-    await harness.workflowStepExecutions.create(
-      WorkflowStepExecution(
-        taskId: task.id,
-        agentExecutionId: 'ae-map-iteration',
-        workflowRunId: runId,
-        stepIndex: 0,
-        stepId: stepId,
-        mapIterationIndex: 2,
-      ),
-    );
-    await harness.seedEnvelopeOutputs(task.id, {
+    const taskId = 'task-map-iteration-2';
+    harness.writeStepArtifact(runId, 'task-map-iteration-0', 'iter0.md', content: '# iter 0\n');
+    final iter2Report = harness.writeStepArtifact(runId, taskId, 'iter2.md', content: '# iter 2\n');
+    final task = await harness.buildTaskWithContext(taskId, {
       '$stepId.findings_count': 3,
       '$stepId.gating_findings_count': 1,
     }, workflowRunId: runId);
@@ -693,11 +688,12 @@ void main() {
     // and is empty (S05), so the refusal is reached through the same path a real
     // step takes rather than by having no step dir at all.
     const runId = 'run-symlink-escape';
-    harness.stepArtifactsDir(runId, 'step1');
+    const taskId = 'task-symlink-report-path';
+    harness.stepArtifactsDir(runId, taskId);
     final localExtractor = harness.extractorFor();
 
     final taskWithWorktree = await harness.buildTaskWithContext(
-      'task-symlink-report-path',
+      taskId,
       {'report': symlinkPath},
       prefix: 'Report generated.',
       suffix: '\n<step-outcome>{"status":"passed"}</step-outcome>',
@@ -839,8 +835,9 @@ void main() {
   // host-owned step artifacts dir; its semantics are unchanged.
   test('preferPatterns picks plan.json when the step dir also holds plan.md', () async {
     const runId = 'run-plan-json-preferred';
-    final planJson = harness.writeStepReview(runId, 'step1', 'plan.json', content: '{"schemaVersion":"1"}');
-    harness.writeStepReview(runId, 'step1', 'plan.md', content: '# Plan\n');
+    const taskId = 'task-plan-json-preferred';
+    final planJson = harness.writeStepArtifact(runId, taskId, 'plan.json', content: '{"schemaVersion":"1"}');
+    harness.writeStepArtifact(runId, taskId, 'plan.md', content: '# Plan\n');
     final step = harness.makeStep(
       outputs: const {
         'plan': OutputConfig(
@@ -854,21 +851,16 @@ void main() {
       },
     );
 
-    final outputs = await harness.extractStepFromContext(
-      extractor,
-      step,
-      'task-plan-json-preferred',
-      const {},
-      workflowRunId: runId,
-    );
+    final outputs = await harness.extractStepFromContext(extractor, step, taskId, const {}, workflowRunId: runId);
 
     expect(outputs['plan'], planJson);
   });
 
   test('preferPatterns picks canonical prd.md when the step dir also holds dashed drafts', () async {
     const runId = 'run-prd-preferred';
-    final prd = harness.writeStepReview(runId, 'step1', 'prd.md', content: '# PRD\n');
-    harness.writeStepReview(runId, 'step1', 'draft-prd.md', content: '# Draft\n');
+    const taskId = 'task-prd-preferred';
+    final prd = harness.writeStepArtifact(runId, taskId, 'prd.md', content: '# PRD\n');
+    harness.writeStepArtifact(runId, taskId, 'draft-prd.md', content: '# Draft\n');
     final step = harness.makeStep(
       outputs: const {
         'prd': OutputConfig(
@@ -878,13 +870,7 @@ void main() {
       },
     );
 
-    final outputs = await harness.extractStepFromContext(
-      extractor,
-      step,
-      'task-prd-preferred',
-      const {},
-      workflowRunId: runId,
-    );
+    final outputs = await harness.extractStepFromContext(extractor, step, taskId, const {}, workflowRunId: runId);
 
     expect(outputs['prd'], prd);
   });
@@ -895,19 +881,14 @@ void main() {
     // the generic newest-modified tie-break rather than silently preferring
     // plan.json.
     const runId = 'run-no-builtin-pref';
-    final planJson = harness.writeStepReview(runId, 'step1', 'plan.json', content: '{"schemaVersion":"1"}');
-    final planMd = harness.writeStepReview(runId, 'step1', 'plan.md', content: '# Plan\n');
+    const taskId = 'task-no-builtin-pref';
+    final planJson = harness.writeStepArtifact(runId, taskId, 'plan.json', content: '{"schemaVersion":"1"}');
+    final planMd = harness.writeStepArtifact(runId, taskId, 'plan.md', content: '# Plan\n');
     File(planJson).setLastModifiedSync(DateTime(2026, 4, 1));
     File(planMd).setLastModifiedSync(DateTime(2026, 4, 2));
     final step = harness.makeStep(outputs: const {'plan': OutputConfig(format: OutputFormat.path)});
 
-    final outputs = await harness.extractStepFromContext(
-      extractor,
-      step,
-      'task-no-builtin-pref',
-      const {},
-      workflowRunId: runId,
-    );
+    final outputs = await harness.extractStepFromContext(extractor, step, taskId, const {}, workflowRunId: runId);
 
     expect(outputs['plan'], planMd);
   });
@@ -918,11 +899,12 @@ void main() {
     // rule (newest file, or newest `.md`) would hand all three the same file and
     // could never produce plan.json.
     const runId = 'run-multi-path-outputs';
+    const taskId = 'task-multi-path-outputs';
     const stepId = 'discover-plan-state';
-    final prd = harness.writeStepReview(runId, stepId, 'prd.md', content: '# PRD\n');
-    final planJson = harness.writeStepReview(runId, stepId, 'plan.json', content: '{"schemaVersion":"1"}');
-    harness.writeStepReview(runId, stepId, 'plan.md', content: '# Legacy plan\n');
-    final research = harness.writeStepReview(runId, stepId, '.technical-research.md', content: '# Research\n');
+    final prd = harness.writeStepArtifact(runId, taskId, 'prd.md', content: '# PRD\n');
+    final planJson = harness.writeStepArtifact(runId, taskId, 'plan.json', content: '{"schemaVersion":"1"}');
+    harness.writeStepArtifact(runId, taskId, 'plan.md', content: '# Legacy plan\n');
+    final research = harness.writeStepArtifact(runId, taskId, '.technical-research.md', content: '# Research\n');
 
     final step = harness.makeStep(
       id: stepId,
@@ -946,13 +928,7 @@ void main() {
       },
     );
 
-    final outputs = await harness.extractStepFromContext(
-      extractor,
-      step,
-      'task-multi-path-outputs',
-      const {},
-      workflowRunId: runId,
-    );
+    final outputs = await harness.extractStepFromContext(extractor, step, taskId, const {}, workflowRunId: runId);
 
     expect(outputs['prd'], prd);
     expect(outputs['plan'], planJson);
@@ -962,8 +938,9 @@ void main() {
 
   test('an unclaimed path output whose pattern matches nothing resolves empty, borrowing no file', () async {
     const runId = 'run-pattern-no-match';
+    const taskId = 'task-pattern-no-match';
     const stepId = 'discover-plan-state';
-    final unrelated = harness.writeStepReview(runId, stepId, 'notes.md', content: '# Notes\n');
+    final unrelated = harness.writeStepArtifact(runId, taskId, 'notes.md', content: '# Notes\n');
     final step = harness.makeStep(
       id: stepId,
       outputs: const {
@@ -974,13 +951,7 @@ void main() {
       },
     );
 
-    final outputs = await harness.extractStepFromContext(
-      extractor,
-      step,
-      'task-pattern-no-match',
-      const {},
-      workflowRunId: runId,
-    );
+    final outputs = await harness.extractStepFromContext(extractor, step, taskId, const {}, workflowRunId: runId);
 
     expect(outputs['plan'], '');
     expect(outputs['plan'], isNot(unrelated));
@@ -991,12 +962,13 @@ void main() {
     // a plain `design_notes` path output resolves through the identical path a
     // review report does, and gets an absolute step-dir value.
     const runId = 'run-design-notes';
-    final notes = harness.writeStepReview(runId, 'step1', 'notes.md', content: '# Design notes\n');
+    const taskId = 'task-design-notes';
+    final notes = harness.writeStepArtifact(runId, taskId, 'notes.md', content: '# Design notes\n');
 
     final outputs = await harness.extractPathOutputFromContext(
       extractor,
       'design_notes',
-      'task-design-notes',
+      taskId,
       const {},
       workflowRunId: runId,
     );
@@ -1007,9 +979,10 @@ void main() {
 
   test('an explicitly empty path claim short-circuits without a step-dir capture', () async {
     const runId = 'run-empty-claim';
-    harness.writeStepReview(runId, 'step1', 'stray-plan.md', content: '# Stray\n');
+    const taskId = 'task-empty-string-claim';
+    harness.writeStepArtifact(runId, taskId, 'stray-plan.md', content: '# Stray\n');
 
-    final emptyString = await harness.extractPathOutputFromContext(extractor, 'plan', 'task-empty-string-claim', const {
+    final emptyString = await harness.extractPathOutputFromContext(extractor, 'plan', taskId, const {
       'plan': '',
     }, workflowRunId: runId);
     expect(emptyString['plan'], '');
@@ -1020,9 +993,10 @@ void main() {
     // survives strict mode; `null` therefore means the model named nothing, not
     // that it named emptiness. Only `""` is an explicit "no path".
     const runId = 'run-null-claim';
-    final stray = harness.writeStepReview(runId, 'step1', 'stray-plan.md', content: '# Stray\n');
+    const taskId = 'task-json-null-claim';
+    final stray = harness.writeStepArtifact(runId, taskId, 'stray-plan.md', content: '# Stray\n');
 
-    final jsonNull = await harness.extractPathOutputFromContext(extractor, 'plan', 'task-json-null-claim', const {
+    final jsonNull = await harness.extractPathOutputFromContext(extractor, 'plan', taskId, const {
       'plan': null,
     }, workflowRunId: runId);
 
@@ -1045,10 +1019,10 @@ void main() {
   group('finalizer filesystem (TI06)', () {
     test('captures a review report from the step dir, ignoring the envelope claim', () async {
       const runId = 'run-envelope-review';
-      // pathOutputStep default step id is 'step1'; the report lives in its dir.
-      final reportPath = harness.writeStepReview(runId, 'step1', 'integrated-review-codex-2026-04-30.md');
+      const taskId = 'task-envelope-review-path';
+      final reportPath = harness.writeStepArtifact(runId, taskId, 'integrated-review-codex-2026-04-30.md');
       final task = await harness.buildTaskWithEnvelope(
-        'task-envelope-review-path',
+        taskId,
         {
           // A wrong envelope claim must be ignored — the host reads the dir.
           'outputs': {'review_report_path': '/totally/wrong/claimed-path.md'},
@@ -1088,10 +1062,11 @@ void main() {
       // means "no claim", so the key never reaches the claim view and the host
       // captures from the step dir — a dirty worktree is irrelevant.
       const runId = 'run-envelope-null-review-claim';
+      const taskId = 'task-envelope-null-review-claim';
       const stepId = 'plan-review-council';
-      final reportPath = harness.writeStepReview(
+      final reportPath = harness.writeStepArtifact(
         runId,
-        stepId,
+        taskId,
         's09-mixed-review-council-20260607.md',
         content: '# Council Review\n\nVerdict: PASS.\n',
       );
@@ -1105,7 +1080,7 @@ void main() {
         workflowStepExecutionRepository: harness.workflowStepExecutions,
       );
       final task = await harness.buildTaskWithEnvelope(
-        'task-envelope-null-review-claim',
+        taskId,
         {
           'outputs': {
             '$stepId.review_report_path': null,
@@ -1134,10 +1109,11 @@ void main() {
       // falls through to the host-owned step dir instead of borrowing a
       // worktree file that happens to be lying around.
       const runId = 'run-stale-review-claim';
+      const taskId = 'task-stale-review-claim';
       const stepId = 'review-story';
-      final reportPath = harness.writeStepReview(
+      final reportPath = harness.writeStepArtifact(
         runId,
-        stepId,
+        taskId,
         's10-review-story-20260704.md',
         content: '# Story Review\n\nVerdict: PASS.\n',
       );
@@ -1151,7 +1127,7 @@ void main() {
         workflowStepExecutionRepository: harness.workflowStepExecutions,
       );
       final task = await harness.buildTaskWithEnvelope(
-        'task-stale-review-claim',
+        taskId,
         {
           'outputs': {
             '$stepId.review_report_path': '/var/folders/nonexistent/garbled/TODO',

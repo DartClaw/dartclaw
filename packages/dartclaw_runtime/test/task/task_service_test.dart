@@ -4,6 +4,8 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/src/task/task_service.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun;
+import 'package:dartclaw_workflow/testing.dart' show InMemoryWorkflowRunRepository;
 import 'package:test/test.dart';
 
 void main() {
@@ -444,6 +446,34 @@ void main() {
   });
 
   group('delete', () {
+    test('preserves a terminal workflow task when the parent could still resume', () async {
+      await repo.insert(_task(status: TaskStatus.accepted).copyWith(workflowRunId: 'workflow-run'));
+
+      await expectLater(service.delete('task-1'), throwsStateError);
+
+      expect(await repo.getById('task-1'), isNotNull);
+    });
+
+    test('allows deleting a terminal workflow task after the parent finishes', () async {
+      final runs = InMemoryWorkflowRunRepository();
+      final now = DateTime.now();
+      await runs.insert(
+        WorkflowRun(
+          id: 'workflow-run',
+          definitionName: 'workflow',
+          status: WorkflowRunStatus.completed,
+          startedAt: now,
+          updatedAt: now,
+        ),
+      );
+      final service = TaskService(repo, workflowRuns: runs);
+      await repo.insert(_task(status: TaskStatus.accepted).copyWith(workflowRunId: 'workflow-run'));
+
+      await service.delete('task-1');
+
+      expect(await repo.getById('task-1'), isNull);
+    });
+
     test('deletes terminal task', () async {
       await repo.insert(_task(status: TaskStatus.accepted));
 

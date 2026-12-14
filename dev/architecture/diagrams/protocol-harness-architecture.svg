@@ -162,7 +162,7 @@
     <text class="sub" x="434" y="293">CodexProtocolAdapter</text>
     <text class="sub" x="434" y="309">extends BaseHarness</text>
     <text class="sub" x="434" y="325">requestApproval replies</text>
-    <g class="d"><text class="p1" x="36" y="620"><tspan class="b">CodexHarness</tspan> · one long-lived codex app-server; one thread per DartClaw session, opened lazily</text><text class="p2" x="36" y="640">dartclaw_core/lib/src/harness/codex_harness.dart. Approval requests are the only interception point; there is no hook system.</text></g>
+    <g class="d"><text class="p1" x="36" y="620"><tspan class="b">CodexHarness</tspan> · one app-server process opens ephemeral threads until a turn requests durable resume</text><text class="p2" x="36" y="640">dartclaw_core/lib/src/harness/codex_harness.dart. Approval requests are the only interception point; there is no hook system.</text></g>
   </g></a>
   <a href="../control-protocol.md#5-acp"><g class="n tint k-host" id="acpH">
     <rect class="box" x="422" y="346" width="218" height="82" rx="9"/>

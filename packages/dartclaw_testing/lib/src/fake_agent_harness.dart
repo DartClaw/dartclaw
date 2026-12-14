@@ -3,7 +3,10 @@ import 'dart:async';
 import 'package:dartclaw_core/dartclaw_core.dart';
 
 /// Controllable [AgentHarness] test double for turn-driven tests.
-class FakeAgentHarness extends AgentHarness {
+class FakeAgentHarness extends AgentHarness implements HarnessProcessContainment {
+  @override
+  bool get ownsAllExecutionProcesses => true;
+
   final StreamController<BridgeEvent> _eventsController;
   final PromptStrategy _promptStrategy;
   final bool _autoTransitionState;

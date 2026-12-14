@@ -172,7 +172,7 @@ void main() {
     late WorkflowDefinition definition;
     late List<Map<String, Object>> stories;
 
-    Future<WorkflowRun> runToConflict() async {
+    Future<WorkflowRun> runToConflict({int maxParallel = 2}) async {
       definition = WorkflowDefinition(
         name: 'promotion-aware-foreach',
         description: 'Promotion-aware dependency gating',
@@ -183,17 +183,17 @@ void main() {
           promotion: 'merge',
           publish: false,
         ),
-        steps: const [
+        steps: [
           WorkflowStep(
             id: 'story-pipeline',
             name: 'Story Pipeline',
             taskType: WorkflowTaskType.foreach,
             mapOver: 'stories',
-            foreachSteps: ['implement'],
-            maxParallel: 2,
-            outputs: {'story_results': OutputConfig()},
+            foreachSteps: const ['implement'],
+            maxParallel: maxParallel,
+            outputs: const {'story_results': OutputConfig()},
           ),
-          WorkflowStep(id: 'implement', name: 'Implement', prompts: ['Implement {{map.item.id}}']),
+          const WorkflowStep(id: 'implement', name: 'Implement', prompts: ['Implement {{map.item.id}}']),
         ],
       );
       stories = [
@@ -317,6 +317,19 @@ void main() {
 
       final taskIds = <String>[];
       final resumed = await resumeFrom(reworded, taskIds: taskIds);
+      expect(taskIds, hasLength(2), reason: 'S01 re-dispatches and, once promoted, releases dependent S02');
+      expect(resumed.status, equals(WorkflowRunStatus.completed));
+    });
+
+    test('a serial per-map-item conflict keeps its dependent pending, and resume releases it', () async {
+      // Promotion conflicts recover by re-dispatch on resume, so a serial
+      // promotion-aware foreach must not cancel the items still waiting.
+      final conflicted = await runToConflict(maxParallel: 1);
+      expect(conflicted.errorMessage, startsWith('promotion-conflict:'));
+      expect(conflicted.executionCursor?.cancelledIndices, isEmpty);
+
+      final taskIds = <String>[];
+      final resumed = await resumeFrom(conflicted.executionCursor!, taskIds: taskIds);
       expect(taskIds, hasLength(2), reason: 'S01 re-dispatches and, once promoted, releases dependent S02');
       expect(resumed.status, equals(WorkflowRunStatus.completed));
     });

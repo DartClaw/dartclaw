@@ -743,7 +743,7 @@ void main() {
         expect((turnStartMessages[1]['params'] as Map<String, dynamic>)['threadId'], 'thread-b');
       });
 
-      test('derives previous_response_items from prior messages and uses provider settings', () async {
+      test('replays prior messages on a fresh thread and uses provider settings', () async {
         final (:harness, :fake) = await _startedHarness(
           providerOptions: const {'sandbox': ' workspace-write ', 'approval': ' on-request '},
         );
@@ -751,7 +751,7 @@ void main() {
         final turnFuture = harness.turn(
           sessionId: 'sess-history',
           messages: [
-            {'role': 'human', 'content': 'first ask'},
+            {'role': 'user', 'content': 'first ask'},
             {'role': 'assistant', 'content': 'first answer'},
             {'role': 'user', 'content': 'current ask'},
           ],
@@ -770,25 +770,6 @@ void main() {
 
         expect(threadParams['sandbox'], 'workspace-write');
         expect(threadParams['approvalPolicy'], 'on-request');
-        expect(params['input'], [
-          {'type': 'text', 'text': 'current ask'},
-        ]);
-        expect(params['previousResponseItems'], [
-          {
-            'type': 'message',
-            'role': 'user',
-            'content': [
-              {'type': 'input_text', 'text': 'first ask'},
-            ],
-          },
-          {
-            'type': 'message',
-            'role': 'assistant',
-            'content': [
-              {'type': 'output_text', 'text': 'first answer'},
-            ],
-          },
-        ]);
         expect(params['model'], 'gpt-5');
         expect(params['cwd'], '/tmp/workspace');
         expect(params['sandboxPolicy'], {'type': 'workspaceWrite'});
@@ -796,6 +777,9 @@ void main() {
 
         fake.emitTurnCompleted(inputTokens: 11, outputTokens: 22, cachedInputTokens: 7);
         await turnFuture;
+        final input = (params['input'] as List).single as Map;
+        expect(input['text'], contains('[user]: first ask\n[assistant]: first answer\n</conversation_history>'));
+        expect(input['text'], endsWith('\n\ncurrent ask'));
       });
 
       test('a configured sandbox travels on the thread, not as a spawn override Codex does not know', () async {
@@ -1271,13 +1255,11 @@ void main() {
       });
     });
 
-    group('stderr logging (TD-061)', () {
-      test('logs stderr lines at WARNING level', () async {
-        final fake = FakeCodexProcess(completeExitOnKill: true);
-        final harness = _buildHarness(process: fake);
-        addTearDown(() async => harness.dispose());
+    group('operator-visible log level', () {
+      late List<LogRecord> records;
 
-        final records = <LogRecord>[];
+      setUp(() {
+        records = <LogRecord>[];
         final oldLevel = Logger.root.level;
         Logger.root.level = Level.ALL;
         final sub = Logger.root.onRecord.listen(records.add);
@@ -1285,21 +1267,70 @@ void main() {
           Logger.root.level = oldLevel;
           await sub.cancel();
         });
+      });
 
+      Iterable<LogRecord> codexWarnings() =>
+          records.where((r) => r.loggerName == 'CodexHarness' && r.level >= Level.WARNING);
+
+      test('a stderr line from a healthy process is logged below WARNING', () async {
+        final fake = FakeCodexProcess(completeExitOnKill: true);
+        final harness = _buildHarness(process: fake);
+        addTearDown(() async => harness.dispose());
         await startHarness(harness, fake);
 
-        fake.emitStderr("Error: model 'invalid-model' not recognised");
+        fake.emitStderr('ERROR codex_skills_extension::loader::host: failed to install system skills');
         await pumpEventLoop();
 
+        expect(codexWarnings(), isEmpty);
         expect(
-          records.any(
-            (r) =>
-                r.loggerName == 'CodexHarness' &&
-                r.level == Level.WARNING &&
-                r.message.contains("model 'invalid-model' not recognised"),
-          ),
+          records.any((r) => r.level == Level.FINE && r.message.contains('failed to install system skills')),
           isTrue,
         );
+      });
+
+      test('an unexpected exit logs the exit code and the stderr lines before it at WARNING', () async {
+        final fake = FakeCodexProcess();
+        final harness = _buildHarness(process: fake);
+        addTearDown(() async => harness.dispose());
+        await startHarness(harness, fake);
+
+        for (var i = 0; i < 25; i++) {
+          fake.emitStderr('noise $i');
+        }
+        fake.emitStderr("Error: model 'invalid-model' not recognised");
+        await pumpEventLoop();
+        fake.exit(3);
+        await pumpEventLoop();
+
+        final warning = codexWarnings().single;
+        expect(warning.message, contains('code 3'));
+        expect(warning.message, contains("model 'invalid-model' not recognised"));
+        expect(warning.message, isNot(contains('noise 5\n')), reason: 'only the most recent lines are kept');
+      });
+
+      test('a tool call that fails is not a warning', () async {
+        final (:harness, :fake) = await _startedHarness();
+        final toolResults = <ToolResultEvent>[];
+        final sub = harness.events.listen((event) {
+          if (event is ToolResultEvent) toolResults.add(event);
+        });
+        addTearDown(sub.cancel);
+
+        final turn = harness.turn(
+          sessionId: 'sess-tool-error',
+          messages: [
+            {'role': 'user', 'content': 'run the tests'},
+          ],
+          systemPrompt: 'test',
+        );
+        await pumpEventLoop();
+        await respondToLatestThreadStart(fake);
+        fake.emitItemCompleted('commandExecution', 'exec-1', {'exitCode': 1, 'aggregatedOutput': '1 test failed'});
+        fake.emitTurnCompleted(inputTokens: 1, outputTokens: 1);
+        await turn;
+
+        expect(toolResults.single.isError, isTrue);
+        expect(codexWarnings(), isEmpty);
       });
     });
 

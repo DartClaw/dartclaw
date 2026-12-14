@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../observability/usage_tracker.dart';
 import '../version.dart';
+import 'content_guard_monitor.dart';
 
 /// The one projection of [WorkerState] onto a health string, for the health
 /// endpoint and the web status page alike.
@@ -39,6 +40,7 @@ class HealthService {
   final UsageTracker? _usageTracker;
   PubSubHealthReporter? _pubsubReporter;
   SlackHealthReporter? _slackReporter;
+  ContentGuardMonitor? _contentGuardMonitor;
   final DateTime _startedAt;
 
   int _cachedSessionCount = 0;
@@ -64,6 +66,10 @@ class HealthService {
 
   /// Sets the Slack health reporter (late injection for wiring order).
   set slackReporter(SlackHealthReporter? reporter) => _slackReporter = reporter;
+
+  /// Sets the content guard's monitor, whose row [getStatus] serves under
+  /// `content_guard`; null while the guard is disabled, and then the key is absent.
+  set contentGuardMonitor(ContentGuardMonitor? monitor) => _contentGuardMonitor = monitor;
 
   /// Returns the current Pub/Sub health status, or null if not configured.
   Map<String, dynamic>? get pubsubHealth => _pubsubReporter?.status;
@@ -100,6 +106,11 @@ class HealthService {
     final slackReporter = _slackReporter;
     if (slackReporter != null) {
       result['slack'] = slackReporter.status;
+    }
+
+    final contentGuardMonitor = _contentGuardMonitor;
+    if (contentGuardMonitor != null) {
+      result['content_guard'] = contentGuardMonitor.status;
     }
 
     return result;

@@ -4,13 +4,14 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show ProviderProbeEnvironment;
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../container/data_dir_mount_rule.dart';
 import 'container_authority_cleanup_owner.dart';
-import 'provider_resolution.dart' show isProviderReservedEnvironmentKey;
+import 'provider_resolution.dart' show ResolvedProviderTarget, isProviderReservedEnvironmentKey, resolveProviderTarget;
 
 /// Constructs and exposes security-layer services.
 ///
@@ -45,7 +46,11 @@ class SecurityWiring implements Reconfigurable {
     Map<String, CredentialEntry> Function()? subscriptionCredentials,
     CodexRefreshAuthority? codexRefresh,
     required GuardAuditLogger auditLogger,
+    required Future<ProviderProbeEnvironment> Function(String providerId) providerProbeEnvironment,
+    Map<String, ProviderEntry> declaredProviderEntries = const {},
   }) : _dataDir = dataDir,
+       _providerProbeEnvironment = providerProbeEnvironment,
+       _declaredProviderEntries = declaredProviderEntries,
        _localRepositoryDir = localRepositoryDir,
        _sourceCheckoutDir = sourceCheckoutDir ?? Directory.current.path,
        _auditLogger = auditLogger,
@@ -90,11 +95,25 @@ class SecurityWiring implements Reconfigurable {
 
   static Map<String, CredentialEntry> _noSubscriptionCredentials() => const {};
 
+  /// The environment each classification spawns its provider CLI with: the
+  /// composition root's probe builder, so the classifier presents exactly the
+  /// credential the provider's own probes present, resolved per call.
+  final Future<ProviderProbeEnvironment> Function(String providerId) _providerProbeEnvironment;
+
+  /// The provider entries the composed harness registrars declare, first claim
+  /// winning. Content-guard wiring precedes harness wiring, so an ACP
+  /// registration is known here only through this declaration.
+  final Map<String, ProviderEntry> _declaredProviderEntries;
+
   /// Resolved lazily: the MCP handler exists only after the server is built,
   /// while authorities are created at turn time.
   final McpProtocolHandler Function()? _mcpHandlerRef;
 
   static final _log = Logger('SecurityWiring');
+
+  /// Claude's classifier model when `guards.content.model` is unset. Codex has
+  /// no default, because no cheap Codex model name would stay current (ADR-065 D1).
+  static const _claudeClassifierModel = 'haiku';
 
   HostGateway? _gateway;
   BridgeBinaryProvisioner? _bridgeBinaries;
@@ -115,6 +134,9 @@ class SecurityWiring implements Reconfigurable {
   ContentGuard? _contentGuard;
   ContentClassifier? _contentClassifier;
   ContentScan? _contentScan;
+  ContentGuardMonitor? _contentGuardMonitor;
+  String? _contentGuardProviderId;
+  String? _contentGuardModel;
   bool _contentGuardFailOpen = false;
   late ToolPolicyCascade _toolPolicyCascade;
   GuardAuditSubscriber? _guardAuditSubscriber;
@@ -130,9 +152,19 @@ class SecurityWiring implements Reconfigurable {
   ContentGuard? get contentGuard => _contentGuard;
   ContentClassifier? get contentClassifier => _contentClassifier;
 
-  /// The one scan every classification site shares, or null when no classifier
-  /// is configured — a null scan means "no classification", never an implicit block.
+  /// The one scan every classification site shares, or null when the content
+  /// guard is disabled — a null scan means "no classification", never an implicit block.
   ContentScan? get contentScan => _contentScan;
+
+  /// The outcome observer of [contentScan], which keeps the content guard's
+  /// health row and fires its failure events, or null when the guard is disabled.
+  ContentGuardMonitor? get contentGuardMonitor => _contentGuardMonitor;
+
+  /// The provider the content classifier runs on, or null when the guard is disabled.
+  String? get contentGuardProviderId => _contentGuardProviderId;
+
+  /// The model the content classifier passes its provider, or null when the guard is disabled.
+  String? get contentGuardModel => _contentGuardModel;
   bool get contentGuardFailOpen => _contentGuardFailOpen;
   ToolPolicyCascade get toolPolicyCascade => _toolPolicyCascade;
 
@@ -156,6 +188,9 @@ class SecurityWiring implements Reconfigurable {
   /// deployment, and this seam must be provable without one.
   @visibleForTesting
   CredentialRefusalSink get credentialRefusalSink => _reportCredentialRefusal;
+
+  /// Captures a stop receipt for the task's currently owned container authorities.
+  bool Function()? taskContainerStopProof(String taskId) => _containerAuthorities.taskStopProof(taskId);
 
   /// The sink the mediated Codex credential source reports refresh outcomes
   /// through. Exposed for the same reason: the source is private to its adapter.
@@ -210,6 +245,7 @@ class SecurityWiring implements Reconfigurable {
         monitor: _containerHealthMonitor,
         onReleased: () => _authorityLeases.remove(authority.id),
       ),
+      taskId: principal.taskId,
     );
     _authorityLeases[authority.id] = lease;
     try {
@@ -796,6 +832,9 @@ class SecurityWiring implements Reconfigurable {
                 sessionId: ctx.sessionId,
                 channel: ctx.source,
                 peerId: ctx.peerId,
+                command: ctx.toolName == CanonicalTool.shell.stableName && ctx.toolInput?['command'] is String
+                    ? ctx.toolInput!['command'] as String
+                    : null,
                 timestamp: ctx.timestamp,
               ),
             );
@@ -815,43 +854,99 @@ class SecurityWiring implements Reconfigurable {
     _sessionLifecycleSubscriber = SessionLifecycleSubscriber()..subscribe(_eventBus);
   }
 
+  /// Builds the content guard on its provider, or exits non-zero when that
+  /// provider cannot classify: a deployment never runs unguarded or
+  /// all-blocked without saying so.
   void _wireContentGuard() {
-    if (!config.security.contentGuardEnabled) return;
+    final security = config.security;
+    if (!security.contentGuardEnabled) return;
 
-    if (config.security.contentGuardClassifier == 'anthropic_api') {
-      final apiKey = Platform.environment['ANTHROPIC_API_KEY'];
-      if (apiKey != null && apiKey.isNotEmpty) {
-        _contentClassifier = AnthropicApiClassifier(apiKey: apiKey, model: config.security.contentGuardModel);
-      } else {
-        _log.warning(
-          'ANTHROPIC_API_KEY not set — content guard disabled. '
-          'Set the environment variable or switch to classifier: claude_binary. '
-          'With no classifier configured, web_fetch results and tool results from MCP servers '
-          'declared network_class: public are not classified.',
-        );
-      }
-    } else {
-      _contentClassifier = ClaudeBinaryClassifier(
-        claudeExecutable: config.server.claudeExecutable,
-        model: config.security.contentGuardModel,
+    final explicitProviderId = security.contentGuardProvider;
+    final providerId = explicitProviderId ?? config.agent.provider;
+    final target = resolveProviderTarget(config, providerId, registeredProviders: _declaredProviderEntries);
+    final executable = _contentGuardExecutable(target, explicit: explicitProviderId != null);
+    final model = security.contentGuardModel ?? _claudeClassifierModel;
+    final classifier = CliContentClassifier(
+      family: target.family,
+      executable: executable,
+      model: model,
+      workingDirectory: p.join(_dataDir, 'content-classifier'),
+      environment: () async {
+        final probe = await _providerProbeEnvironment(providerId);
+        return ClassifierEnvironment(probe.environment, dispose: probe.dispose);
+      },
+    );
+
+    _contentGuardFailOpen = security.contentGuardFailOpen;
+    if (_contentGuardFailOpen) {
+      _log.warning(
+        'guards.content.fail_open is true — content the classifier cannot score reaches the agent unchecked. '
+        'Set guards.content.fail_open: false to block it instead.',
       );
     }
+    _contentClassifier = classifier;
+    _contentGuardProviderId = providerId;
+    _contentGuardModel = model;
+    final monitor = _contentGuardMonitor = ContentGuardMonitor(providerId: providerId, eventBus: _eventBus);
+    final scan = _contentScan = ContentScan(
+      classifier: classifier,
+      maxContentBytes: security.contentGuardMaxBytes,
+      failOpen: _contentGuardFailOpen,
+      onOutcome: monitor.record,
+    );
+    _contentGuard = ContentGuard(scan: scan);
+  }
 
-    if (_contentClassifier != null) {
-      _contentGuardFailOpen = config.security.contentGuardFailOpen;
-      if (_contentGuardFailOpen) {
-        _log.warning(
-          'guards.content.fail_open is true — content the classifier cannot score reaches the agent unchecked. '
-          'Set guards.content.fail_open: false to block it instead.',
-        );
-      }
-      _contentScan = ContentScan(
-        classifier: _contentClassifier!,
-        maxContentBytes: config.security.contentGuardMaxBytes,
-        failOpen: _contentGuardFailOpen,
-      );
-      _contentGuard = ContentGuard(scan: _contentScan!);
+  /// The checked executable for [target]. An unusable target stops startup.
+  ///
+  /// The ACP check runs first because executable-based family resolution reads
+  /// an ACP binary named `claude-code-acp` as Claude.
+  String _contentGuardExecutable(ResolvedProviderTarget target, {required bool explicit}) {
+    Never refuse(String detail) {
+      _log.severe(detail);
+      _exitFn(1);
     }
+
+    final id = target.providerId;
+    if (target.isRegistered) {
+      refuse(
+        'guards.content.provider: provider "$id" is an ACP registration, and ACP providers cannot classify '
+        'content. Point guards.content.provider at a Claude or Codex provider, or set guards.content.enabled: false.',
+      );
+    }
+    if (explicit && config.providers[id] == null && id != config.agent.provider) {
+      refuse(
+        'guards.content.provider: "$id" names no providers.$id entry. Set it to a configured Claude or Codex '
+        'provider, or remove it to classify on agent.provider.',
+      );
+    }
+    final capabilities = PlatformCapabilities(environment: _environment);
+    const executeBits = 0x49; // POSIX owner, group, or other execute permission.
+    final executable = capabilities.executableSearchCandidates(target.executable).map(File.new).where((candidate) {
+      final stat = candidate.statSync();
+      return stat.type == FileSystemEntityType.file &&
+          (!capabilities.posixFilePermissionsAvailable || (stat.mode & executeBits) != 0);
+    }).firstOrNull;
+    if (executable == null) {
+      refuse(
+        'Content guard provider "$id": executable "${target.executable}" does not resolve. Install it on the '
+        'host, set providers.$id.executable, point guards.content.provider at another provider, or set '
+        'guards.content.enabled: false.',
+      );
+    }
+    final refusal = switch (target.family) {
+      ProviderIdentity.codex when config.security.contentGuardModel == null =>
+        'guards.content.model is required when the content guard provider "$id" is Codex: set it to a Codex model '
+            '(for example gpt-6-luna), or point guards.content.provider at a Claude provider.',
+      ProviderIdentity.claude || ProviderIdentity.codex => null,
+      final family =>
+        'guards.content.provider: provider "$id" resolves to family "$family"; content classification runs on '
+            'Claude or Codex only.',
+    };
+    if (refusal != null) refuse(refusal);
+    // macOS resolves bare spawn names on the parent PATH. Relative executable
+    // paths can also change meaning when the child changes directories.
+    return executable.absolute.path;
   }
 
   Future<void> dispose() async {

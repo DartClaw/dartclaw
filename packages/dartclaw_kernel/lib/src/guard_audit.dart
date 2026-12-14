@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:logging/logging.dart';
 
 import 'guard_verdict.dart';
+import 'message_redactor.dart';
+import 'string_util.dart';
 
 // ---------------------------------------------------------------------------
 // AuditEntry
@@ -63,6 +65,10 @@ class AuditEntry {
   /// Workflow step the audited decision concerns, if any.
   final String? stepId;
 
+  /// Shell command of the audited tool call, if any, as [GuardAuditLogger.logVerdict] recorded it: redacted, then
+  /// bounded to [GuardAuditLogger.maxCommandLength].
+  final String? command;
+
   /// Creates a structured audit entry.
   const new({
     required this.timestamp,
@@ -82,6 +88,7 @@ class AuditEntry {
     this.credentialRef,
     this.runId,
     this.stepId,
+    this.command,
   });
 
   /// Deserializes an [AuditEntry] from a JSON map (NDJSON line).
@@ -104,6 +111,7 @@ class AuditEntry {
       credentialRef: json['credentialRef'] as String?,
       runId: json['runId'] as String?,
       stepId: json['stepId'] as String?,
+      command: json['command'] as String?,
     );
   }
 
@@ -126,6 +134,7 @@ class AuditEntry {
     if (credentialRef != null) 'credentialRef': credentialRef,
     if (runId != null) 'runId': runId,
     if (stepId != null) 'stepId': stepId,
+    if (command != null) 'command': command,
   };
 }
 
@@ -152,20 +161,31 @@ class GuardAuditLogger {
   /// Retained for constructor compatibility; no longer used.
   final int rotationCheckInterval;
 
+  /// Longest recorded [AuditEntry.command], in UTF-16 code units, the `…` marker included.
+  static const maxCommandLength = 2048;
+
+  final MessageRedactor _redactor;
   bool _dirChecked = false;
   Future<void> _pendingWrite = Future.value();
 
   /// Creates an audit logger with optional file-backed persistence.
-  new({this.dataDir, this.maxEntries = 10000, this.rotationCheckInterval = 100});
+  ///
+  /// [redactor] masks secrets in a recorded command; pass the deployment's instance so its configured patterns and
+  /// registered literals apply. Without one, the built-in patterns still do, so a command is never written unredacted.
+  new({this.dataDir, MessageRedactor? redactor, this.maxEntries = 10000, this.rotationCheckInterval = 100})
+    : _redactor = redactor ?? MessageRedactor();
 
   /// Path to today's audit NDJSON partition. Only meaningful when [dataDir] is set.
   String get auditFilePath => _auditFilePathForDate(DateTime.now());
 
   /// Logs a verdict produced by a guard evaluation.
   ///
-  /// Log level: INFO for pass, WARNING for warn, SEVERE for block.
+  /// Log level: INFO for pass, WARNING for warn and block. A block is the
+  /// guard doing its job; a guard that throws or times out logs SEVERE in
+  /// `GuardChain` before its failure becomes a block.
   /// When [dataDir] is set, also appends to a date-partitioned NDJSON file
-  /// (fire-and-forget).
+  /// (fire-and-forget). [command], the shell command of the evaluated tool call, goes to that file only, redacted and
+  /// then bounded to [maxCommandLength]; the log line never carries it.
   void logVerdict({
     required GuardVerdict verdict,
     required String guardName,
@@ -182,6 +202,7 @@ class GuardAuditLogger {
     String? decision,
     String? principal,
     String? credentialRef,
+    String? command,
   }) {
     // Existing stdout logging — always runs.
     final msg =
@@ -190,9 +211,7 @@ class GuardAuditLogger {
         '${verdict.message != null ? ' msg=${verdict.message}' : ''} '
         'at=${timestamp.toIso8601String()}';
 
-    if (verdict.isBlock) {
-      _log.severe(msg);
-    } else if (verdict.isWarn) {
+    if (verdict.isBlock || verdict.isWarn) {
       _log.warning(msg);
     } else {
       _log.info(msg);
@@ -216,6 +235,8 @@ class GuardAuditLogger {
         decision: decision,
         principal: principal,
         credentialRef: credentialRef,
+        // Redacted before the cut, which could otherwise leave a secret's prefix that no longer matches its pattern.
+        command: command == null ? null : truncate(_redactor.redact(command), maxCommandLength),
       );
       _pendingWrite = _pendingWrite.then((_) => _appendEntry(entry));
       unawaited(_pendingWrite);

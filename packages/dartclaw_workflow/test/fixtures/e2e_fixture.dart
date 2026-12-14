@@ -400,7 +400,8 @@ final class E2EFixture {
         ),
       ),
       tasks: TaskConfig(completionAction: taskCompletionAction),
-      security: SecurityConfig(guards: GuardConfig(enabled: guardsEnabled)),
+      // Workflow fixtures exercise the harness and tool guards independently of the external classifier.
+      security: SecurityConfig(guards: GuardConfig(enabled: guardsEnabled), contentGuardEnabled: false),
       features: FeaturesConfig(threadBinding: ThreadBindingFeatureConfig(enabled: threadBindingEnabled)),
     );
 

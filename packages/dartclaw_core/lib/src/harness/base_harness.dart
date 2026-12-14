@@ -58,10 +58,8 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
   /// Shared initialize-handshake configuration.
   final HarnessLaunchOptions harnessConfig;
 
-  /// Ceiling applied to each output stream, checked at chunk admission against
-  /// two independent budgets – bytes held in an unterminated line, and bytes
-  /// admitted since the harness last entered [WorkerState.busy]. Either
-  /// crossing it is a breach.
+  /// Ceiling on the bytes each output stream holds in an unterminated line,
+  /// checked at chunk admission.
   ///
   /// Production always runs at [defaultProcessOutputLimitBytes]; suites lower it
   /// so a breach can be provoked without allocating the real ceiling.
@@ -69,7 +67,6 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
   int maxOutputBytesPerStream = defaultProcessOutputLimitBytes;
 
   final Map<String, int> _outstandingBytesByStream = <String, int>{};
-  final Map<String, int> _admittedBytesByStream = <String, int>{};
   final Set<String> _failedStreams = <String>{};
   Exception? _streamFailure;
 
@@ -103,11 +100,6 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
 
   @protected
   set currentState(WorkerState value) {
-    // Entering a turn scopes the volume budget to that turn. The outstanding
-    // budget is deliberately left alone: an unterminated line outlives a turn
-    // inside the decoders' own carry-over buffer, so clearing it here would
-    // leave a newline-free flood unbounded across turns.
-    if (value == WorkerState.busy) _admittedBytesByStream.clear();
     _state = value;
   }
 
@@ -264,7 +256,6 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
     final generation = nextSpawnGeneration();
     currentProcess = process;
     _outstandingBytesByStream.clear();
-    _admittedBytesByStream.clear();
     _failedStreams.clear();
     _streamFailure = null;
 
@@ -292,8 +283,8 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
     return generation;
   }
 
-  /// Enforces [maxOutputBytesPerStream]'s two budgets on the raw bytes, ahead
-  /// of the UTF-8 and line decoders.
+  /// Enforces [maxOutputBytesPerStream] on the raw bytes, ahead of the UTF-8
+  /// and line decoders.
   ///
   /// `LineSplitter` buffers a newline-free stream without bound, so a
   /// post-decode check would never be reached in the flood case that matters,
@@ -301,9 +292,10 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
   /// therefore released by every line terminator the chunk delivers and never
   /// reset. `LineSplitter` ends a line on a lone CR as well as on LF, so
   /// releasing on LF alone would starve a CR-only progress stream of releases
-  /// and kill a healthy process. Releasing is also what a provider flooding
-  /// terminated lines would exploit, so the admitted count bounds one turn's
-  /// total – the closest a reused process has to a per-spawn ceiling.
+  /// and kill a healthy process. Completed lines are not counted: each is handed
+  /// to the subclass as it ends and nothing here keeps it, so total volume costs
+  /// no memory, and a long turn's stream-json legitimately runs past any fixed
+  /// ceiling.
   /// A breached stream is abandoned rather than closed: closing would flush a
   /// partial multi-byte sequence out of `utf8.decoder` as a `FormatException`.
   /// A provider that dies mid-character raises that `FormatException` anyway
@@ -316,19 +308,16 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
             handleData: (chunk, sink) {
               if (_failedStreams.contains(streamName)) return;
               final outstanding = _outstandingBytesByStream[streamName] ?? 0;
-              final admitted = _admittedBytesByStream[streamName] ?? 0;
               final lastTerminator = max(chunk.lastIndexOf(0x0a), chunk.lastIndexOf(0x0d));
               // Charged after this chunk's own terminators release, so a line is
               // measured whole, not against the headroom left before it arrived.
               final held = lastTerminator < 0 ? outstanding + chunk.length : chunk.length - lastTerminator - 1;
-              final total = admitted + chunk.length;
-              if (held > maxOutputBytesPerStream || total > maxOutputBytesPerStream) {
+              if (held > maxOutputBytesPerStream) {
                 final breach = ProcessOutputLimitException(streamName: streamName, maxBytes: maxOutputBytesPerStream);
                 _failStream(streamName, breach);
                 return;
               }
               _outstandingBytesByStream[streamName] = held;
-              _admittedBytesByStream[streamName] = total;
               sink.add(chunk);
             },
           ),

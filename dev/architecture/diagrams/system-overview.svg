@@ -134,7 +134,7 @@
     <text class="name" x="762" y="158">MCP server</text>
     <g class="badge"><rect x="906" y="146" width="46" height="16" rx="8"/><text x="929" y="158">/mcp</text></g>
     <text class="sub" x="762" y="180">tools for agents and MCP clients</text>
-    <g class="d"><text class="p1" x="36" y="776"><tspan class="b">MCP server</tspan> · McpProtocolHandler on the same shelf server</text><text class="p2" x="36" y="796">Memory, knowledge, task, workflow, scheduling and web tools; guard-evaluated and audited at dispatch.</text></g>
+    <g class="d"><text class="p1" x="36" y="776"><tspan class="b">MCP server</tspan> · McpProtocolHandler on the same shelf server</text><text class="p2" x="36" y="796">Memory, knowledge, task and review feedback, workflow, improvement signals, scheduling and web tools; guard-evaluated and audited at dispatch.</text></g>
   </g></a>
 
   <!-- Core -->
@@ -169,8 +169,8 @@
     <text class="name" x="50" y="398">Storage</text>
     <g class="badge"><rect x="180" y="386" width="116" height="16" rx="8"/><text x="238" y="398">FILES + POSTGRES</text></g>
     <text class="sub" x="50" y="420">files: sessions, messages, memory, audit</text>
-    <text class="sub" x="50" y="438">PostgreSQL: tasks, runs, traces, search</text>
-    <g class="d"><text class="p1" x="36" y="776"><tspan class="b">Storage</tspan> · files are authoritative for sessions, messages, memory, config and audit</text><text class="p2" x="36" y="796">PostgreSQL 14+ holds tasks, executions, workflow runs, traces, events, knowledge-graph facts and derived search projections.</text></g>
+    <text class="sub" x="50" y="438">PostgreSQL: tasks, runs, feedback, search</text>
+    <g class="d"><text class="p1" x="36" y="776"><tspan class="b">Storage</tspan> · files are authoritative for sessions, messages, memory, config and audit</text><text class="p2" x="36" y="796">PostgreSQL 14+ holds tasks, runs, traces, events, facts, review feedback, prompt-job runs, improvements and search projections.</text></g>
   </g></a>
   <a href="../security-architecture.md"><g class="n tint k-sec" id="policy">
     <rect class="box" x="352" y="374" width="220" height="88" rx="9"/>

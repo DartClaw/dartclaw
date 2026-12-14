@@ -1,6 +1,6 @@
 import 'package:path/path.dart' as p;
 
-final _workflowRunIdPattern = RegExp(r'^[A-Za-z0-9_-]+$');
+final _workflowPathIdPattern = RegExp(r'^[A-Za-z0-9_-]+$');
 
 /// Returns the absolute workflow run directory for [runId] under [dataDir].
 String workflowRunDir({required String dataDir, required String runId}) {
@@ -20,7 +20,7 @@ String workflowRuntimeArtifactsDir({required String dataDir, required String run
 String workflowMergeResolveAttemptsDir({required String dataDir, required String runId}) =>
     p.join(workflowRuntimeArtifactsDir(dataDir: dataDir, runId: runId), 'merge-resolve');
 
-/// Environment variable name carrying the host-created per-step artifacts
+/// Environment variable name carrying the host-created per-attempt artifacts
 /// directory, exported into every workflow task's spawn environment.
 ///
 /// An agent references `"$DARTCLAW_STEP_ARTIFACTS_DIR"` in shell invocations
@@ -28,25 +28,18 @@ String workflowMergeResolveAttemptsDir({required String dataDir, required String
 /// and the host captures review artifacts deterministically from the same dir.
 const String stepArtifactsDirEnvVar = 'DARTCLAW_STEP_ARTIFACTS_DIR';
 
-/// Returns the host-owned artifacts directory for one workflow step.
+/// Returns the host-owned artifacts directory for one workflow task attempt.
 ///
-/// Lives at `<runtime-artifacts>/steps/<stepId>`, with a `-<mapIterationIndex>`
-/// suffix when the step runs as a parallel map iteration so concurrent
-/// iterations get disjoint dirs. Both the task factory (write side) and the
-/// context extractor (read side) must derive the path through this function.
-String workflowStepArtifactsDir({
-  required String dataDir,
-  required String runId,
-  required String stepId,
-  int? mapIterationIndex,
-}) {
-  final slug = stepId.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '-');
-  final dirName = mapIterationIndex == null ? slug : '$slug-$mapIterationIndex';
-  return p.join(workflowRuntimeArtifactsDir(dataDir: dataDir, runId: runId), 'steps', dirName);
+/// The task ID keeps every retry, iteration and loop occurrence disjoint.
+String workflowTaskArtifactsDir({required String dataDir, required String runId, required String taskId}) {
+  if (!_workflowPathIdPattern.hasMatch(taskId)) {
+    throw ArgumentError.value(taskId, 'taskId', 'must contain only letters, digits, underscores, and hyphens');
+  }
+  return p.join(workflowRuntimeArtifactsDir(dataDir: dataDir, runId: runId), 'steps', taskId);
 }
 
 void _validateWorkflowRunId(String runId) {
-  if (!_workflowRunIdPattern.hasMatch(runId)) {
+  if (!_workflowPathIdPattern.hasMatch(runId)) {
     throw ArgumentError.value(runId, 'runId', 'must contain only letters, digits, underscores, and hyphens');
   }
 }

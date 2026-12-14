@@ -5,7 +5,6 @@ import 'dart:convert';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowDefinition, WorkflowRun;
 
 import 'cli_progress_printer.dart';
-import 'live_status_line.dart';
 import 'standalone_lifecycle_support.dart';
 import 'standalone_run_harness.dart';
 
@@ -38,9 +37,7 @@ abstract class WorkflowRunIdCommand extends StandaloneWorkflowLifecycleCommand {
     super.runWorkflowSkillsBootstrap,
     super.skillIntrospector,
     super.providerAuthPreflight,
-  }) {
-    argParser.addFlag('json', negatable: false, help: 'Output as JSON');
-  }
+  });
 
   @override
   String get invocation => '${commandPath(this)} <runId>';
@@ -53,7 +50,7 @@ abstract class WorkflowRunIdCommand extends StandaloneWorkflowLifecycleCommand {
     required String verb,
     String? executionSurfaceCandidate,
   }) => connection!.runAction(connectionContext, runId, pathSuffix, (result) {
-    if (argResults!['json'] as bool) {
+    if (jsonOutput) {
       writeLine(const JsonEncoder.withIndent('  ').convert(result));
     } else {
       writeLine('Workflow ${result['id']} $verb (${result['status']}).');
@@ -75,7 +72,7 @@ abstract class WorkflowRunIdCommand extends StandaloneWorkflowLifecycleCommand {
       workflowName: definition.name,
       writeLine: writeLine,
       standalone: true,
-      liveStatusLine: LiveStatusLine.forStdout(jsonOutput: argResults!['json'] as bool),
+      liveStatusLine: session.liveStatusLine,
     );
     final finalRun = await driveStandaloneWorkflowRun(
       service: session.runtime.workflowService,
@@ -83,7 +80,7 @@ abstract class WorkflowRunIdCommand extends StandaloneWorkflowLifecycleCommand {
       definition: definition,
       eventBus: session.runtime.eventBus,
       printer: printer,
-      jsonOutput: argResults!['json'] as bool,
+      jsonOutput: jsonOutput,
       stdoutLine: writeLine,
       interrupts: interrupts,
       exitFn: exitFn,
@@ -95,7 +92,7 @@ abstract class WorkflowRunIdCommand extends StandaloneWorkflowLifecycleCommand {
   /// Prints the single-transition result (`pause`) as JSON or
   /// `Workflow <id> <verb> (<status>).`.
   void printLifecycleStatus(WorkflowRun run, String verb) {
-    if (argResults!['json'] as bool) {
+    if (jsonOutput) {
       writeLine(const JsonEncoder.withIndent('  ').convert(run.toJson()));
     } else {
       writeLine('Workflow ${run.id} $verb (${run.status.name}).');

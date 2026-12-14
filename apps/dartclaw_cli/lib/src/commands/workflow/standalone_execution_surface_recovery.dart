@@ -6,7 +6,8 @@ WorkflowExecutionSurfaceHold? standaloneExecutionSurfaceHold(WorkflowRun run) =>
   _ => null,
 };
 
-/// The hold's operation, destination, worktrees and every held path, one scrubbed value per line.
+/// The hold's operation, destination, worktrees, every held path and pull request attachment, one scrubbed value per
+/// line.
 List<String> executionSurfaceHoldLines(WorkflowExecutionSurfaceHold hold) => [
   'Execution-surface review is required to ${hold.publish ? 'publish' : 'promote'} '
       'branch ${scrubAgentReportedText(hold.branch)}.',
@@ -16,6 +17,8 @@ List<String> executionSurfaceHoldLines(WorkflowExecutionSurfaceHold hold) => [
     'Destination worktree ${scrubAgentReportedText(path)}',
   'Review these paths in the workflow repository.',
   for (final path in hold.paths) '  ${scrubAgentReportedText(path)}',
+  if (hold.attachments.isNotEmpty) 'The pull request will carry these attachments from the ship handoff.',
+  for (final attachment in hold.attachments) '  ${scrubAgentReportedText(attachment)}',
 ];
 
 List<String> standaloneExecutionSurfaceRecoveryLines(WorkflowExecutionSurfaceHold? hold) => [

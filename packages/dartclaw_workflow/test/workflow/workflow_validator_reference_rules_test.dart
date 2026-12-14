@@ -111,6 +111,91 @@ void main() {
     });
   });
 
+  group('bash step metadata as inputs', () {
+    const check = WorkflowStep(
+      id: 'check',
+      name: 'Check',
+      taskType: WorkflowTaskType.bash,
+      prompts: ['mise run check'],
+    );
+
+    List<WorkflowValidationError> inputErrors(List<String> inputs) => validator
+        .validate(
+          buildDef(
+            steps: [
+              check,
+              step(id: 'fix', inputs: inputs),
+            ],
+          ),
+        )
+        .errors;
+
+    test('a later step may read the run metadata a bash step writes', () {
+      expect(inputErrors(['check.status', 'check.exitCode', 'check.stdout', 'check.stderr', 'check.error']), isEmpty);
+    });
+
+    test('a key the bash step neither declares nor writes stays rejected', () {
+      expect(
+        inputErrors(['check.verdict']),
+        contains(
+          isA<WorkflowValidationError>()
+              .having((e) => e.type, 'type', WorkflowValidationErrorType.contextInconsistency)
+              .having((e) => e.message, 'message', contains('"check.verdict"')),
+        ),
+      );
+    });
+
+    test('an agent step gets no implicit stdout key', () {
+      final def = buildDef(
+        steps: [
+          step(id: 'agent'),
+          step(id: 'fix', inputs: ['agent.stdout']),
+        ],
+      );
+      expect(hasError(validator.validate(def).errors, type: WorkflowValidationErrorType.contextInconsistency), isTrue);
+    });
+
+    test('a fix step in a loop nested in a foreach reads the earlier check and the loop re-check', () {
+      final def = WorkflowDefinitionParser().parse('''
+name: verify-remediate
+description: per-item check with a fix loop
+steps:
+  - id: plan
+    name: Plan
+    prompt: List the items.
+    outputs: { items: { format: lines } }
+  - id: items
+    name: Items
+    type: foreach
+    map_over: items
+    outputs: { results: { format: json } }
+    steps:
+      - id: story-check
+        name: Story Check
+        type: bash
+        script: mise run check
+        onError: continue
+      - id: story-check-fix
+        name: Story Check Fix
+        type: loop
+        maxIterations: 2
+        entryGate: "story-check.exitCode != 0"
+        exitGate: "story-recheck.exitCode == 0"
+        steps:
+          - id: fix-story-check
+            name: Fix Story Check
+            prompt: Fix the failing check.
+            inputs: [story-check.stdout, story-recheck.stdout, story-recheck.exitCode]
+          - id: story-recheck
+            name: Story Recheck
+            type: bash
+            script: mise run check
+            onError: continue
+''');
+      expect(validator.validate(def).errors, isEmpty);
+    });
+  });
+
   group('loop references', () {
     test('loop referencing non-existent step produces invalidReference error', () {
       final def = buildDef(

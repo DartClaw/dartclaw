@@ -210,7 +210,7 @@
     <rect class="box" x="690" y="428" width="286" height="48" rx="9"/>
     <text class="name mono-name" x="702" y="447">/api/events</text>
     <text class="sub" x="702" y="463">named events, all clients</text>
-    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">/api/events</tspan> · the route lives in config_api_routes.dart and subscribes one client to SseBroadcast</text><text class="p2" x="36" y="672">Names: budget_warning, loop_detected, rate_limit_warning, emergency_stop, context_warning, compaction_starting, announce.</text></g>
+    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">/api/events</tspan> · config_api_routes.dart subscribes one client to SseBroadcast. Names: budget_warning, loop_detected,</text><text class="p2" x="36" y="672">rate_limit_warning, emergency_stop, context_warning, compaction_starting, turn_progress_stall, conversation_changed, task_review_ready, announce.</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#chat-stream"><g class="n tint k-chan" id="e_chat">
     <rect class="box" x="690" y="508" width="286" height="48" rx="9"/>

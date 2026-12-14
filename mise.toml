@@ -32,16 +32,14 @@ run = [
 description = "Fast-tier tests: the assembled HTTP handlers"
 run = "dart test --reporter=failures-only packages/dartclaw_runtime/test/server_test.dart"
 
-# Both tiers regenerate the embedded assets first because edits to templates, static files, skills or workflow
-# definitions are common mid-story and the analyzer reports ~32 errors on stale libraries. The script is
-# idempotent, takes about a second and writes only gitignored files.
+# Workflow gates also run in fresh worktrees, where dependency metadata and embedded assets are absent.
 [tasks.check]
-description = "Fast tier: regenerate assets, lint, fast tests"
-run = ["dart run dev/tools/embed_assets.dart", { task = "lint" }, { task = "test" }]
+description = "Fast tier: setup, lint, fast tests"
+run = [{ task = "setup" }, { task = "lint" }, { task = "test" }]
 
 [tasks.check-full]
-description = "Full tier: lint, then developer-tool checks and every workspace member's default tests"
-run = ["dart run dev/tools/embed_assets.dart", { task = "lint" }, "bash dev/tools/test_workspace.sh"]
+description = "Full tier: setup, lint, developer-tool checks and workspace tests"
+run = [{ task = "setup" }, { task = "lint" }, "bash dev/tools/test_workspace.sh"]
 
 [tasks.build]
 description = "Build build/bin/dartclaw and build/bin/dartclaw-workflow for this machine"

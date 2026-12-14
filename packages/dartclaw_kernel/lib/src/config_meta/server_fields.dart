@@ -310,7 +310,9 @@ const Map<String, FieldMeta> _serverFields = {
     jsonKey: 'logging.level',
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
-    description: 'Lowest severity written out. FINE includes per-turn detail and is noisy in production.',
+    description:
+        'Lowest severity written out, INFO by default. Standalone workflow commands write warnings to the log file '
+        'and show SEVERE and above in the terminal. FINE includes per-turn detail.',
     allowedValues: ['FINE', 'INFO', 'WARNING', 'SEVERE'],
   ),
   'logging.format': FieldMeta(
@@ -326,7 +328,7 @@ const Map<String, FieldMeta> _serverFields = {
     jsonKey: 'logging.file',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Path written in addition to stdout. Null logs to stdout only.',
+    description: 'Log file path. Unset, standalone workflow commands use <data_dir>/logs/workflow.log; serve logs to stderr only.',
     nullable: true,
   ),
   'logging.redact_patterns': FieldMeta(

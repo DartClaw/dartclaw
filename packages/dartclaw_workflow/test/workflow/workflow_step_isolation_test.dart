@@ -21,6 +21,7 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory, HarnessFactoryConfig, TurnOutcome, TurnStatus;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show BehaviorFileService, TaskService, TurnRunner;
+import 'package:dartclaw_runtime/src/task/step_turn_runner.dart' show StepTurnRunner;
 import 'package:dartclaw_runtime/src/task/task_budget_policy.dart' show TaskBudgetPolicy;
 import 'package:dartclaw_runtime/src/task/workflow_one_shot_runner.dart' show WorkflowOneShotRunner;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
@@ -36,11 +37,12 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowDefinitionParser,
         WorkflowContext,
         WorkflowStep,
+        WorkflowTaskConfig,
         WorkspaceSkillInventory,
         WorkspaceSkillLinker;
 import 'package:dartclaw_workflow/src/workflow/execution_envelope_schema.dart' show buildExecutionEnvelopeSchema;
 import 'package:dartclaw_workflow/src/workflow/workflow_run_paths.dart'
-    show stepArtifactsDirEnvVar, workflowStepArtifactsDir;
+    show stepArtifactsDirEnvVar, workflowTaskArtifactsDir;
 import 'package:dartclaw_workflow/src/workflow/workflow_template_engine.dart' show WorkflowTemplateEngine;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnRunner;
 import 'package:path/path.dart' as p;
@@ -426,24 +428,23 @@ void main() {
     );
 
     final session = await sessionService.createSession(type: SessionType.task);
+    final taskId = 'task-${DateTime.now().microsecondsSinceEpoch}';
+    final stepArtifactsDir = workflowTaskArtifactsDir(dataDir: tempDir.path, runId: 'step-isolation', taskId: taskId);
     final task = await taskService.create(
-      id: 'task-${DateTime.now().microsecondsSinceEpoch}',
+      id: taskId,
       title: step.name,
       description: prompt,
       autoStart: true,
       workflowRunId: 'step-isolation',
+      configJson: {
+        WorkflowTaskConfig.stepArtifactsEnv: {stepArtifactsDirEnvVar: stepArtifactsDir},
+      },
     );
     // Attach the fixture directory as the task worktree so
     // ContextExtractor._resolveFileSystemOutput can locate artifacts written
     // by the skill (e.g. plan.md) against an actual filesystem root.
     await taskService.updateFields(task.id, sessionId: session.id, worktreeJson: {'path': fixtureDir});
 
-    final stepArtifactsDir = workflowStepArtifactsDir(
-      dataDir: tempDir.path,
-      runId: 'step-isolation',
-      stepId: step.id,
-      mapIterationIndex: mapContext?.index,
-    );
     Directory(stepArtifactsDir).createSync(recursive: true);
 
     // Seed the step-execution row the dispatcher writes in production, so the
@@ -497,15 +498,17 @@ void main() {
       await harness.start();
       outcome = await oneShotRunner.execute(
         seededTask,
-        runner: TurnRunner(
-          turnLimits: TurnLimitsConfig(stallTimeout: Duration.zero, turnTimeout: stepTimeout),
-          harness: harness,
-          messages: messageService,
-          behavior: BehaviorFileService(workspaceDir: fixtureDir),
-          sessions: sessionService,
-          providerId: 'claude',
-          guardChain: guardChain,
-          taskToolFilterGuard: taskToolFilter,
+        stepRunner: StepTurnRunner(
+          TurnRunner(
+            turnLimits: TurnLimitsConfig(stallTimeout: Duration.zero, turnTimeout: stepTimeout),
+            harness: harness,
+            messages: messageService,
+            behavior: BehaviorFileService(workspaceDir: fixtureDir),
+            sessions: sessionService,
+            providerId: 'claude',
+            guardChain: guardChain,
+            taskToolFilterGuard: taskToolFilter,
+          ),
         ),
         sessionId: session.id,
         pendingMessage: prompt,

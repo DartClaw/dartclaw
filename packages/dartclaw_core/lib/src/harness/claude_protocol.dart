@@ -7,7 +7,7 @@ import 'agent_harness.dart' show ClaudeModelUsage, ClaudeUsageSnapshot, ModelCat
 final _log = Logger('ClaudeProtocol');
 
 /// Env vars to clear to prevent claude nesting detection.
-/// Shared between [ClaudeCodeHarness] and [ClaudeBinaryClassifier].
+/// `CliContentClassifier` in `dartclaw_kernel` strips the same set itself, since kernel cannot import core.
 const claudeNestingEnvVars = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS'];
 
 /// Env var the `claude` CLI reads a subscription `setup-token` from.

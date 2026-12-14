@@ -10,9 +10,9 @@ utilities used across package boundaries. Barrel: `lib/dartclaw_kernel.dart`, wi
   `meta`, `path`, `yaml`, and `yaml_edit`.
 - Do not add server, channel, workflow, database-engine-specific storage, or Shelf concerns. Channel-specific config classes stay in
   their channel packages; server serializers and live subscribers stay in the runtime package.
-- Outbound HTTP is limited to the shared one-shot seam in `http_request.dart` (`HttpClientFactory`, `httpRequest`) and
-  the classifiers that call it. It sits at this tier because every tier above needs it and none may be imported from
-  here; a service client, a connection pool, or a streaming transport still does not belong in this package.
+- Outbound HTTP is limited to the shared one-shot seam in `http_request.dart` (`HttpClientFactory`, `httpRequest`); no
+  kernel code calls it. It sits at this tier because every tier above needs it and none may be imported from here; a
+  service client, a connection pool, or a streaming transport still does not belong in this package.
 - Shared value types are immutable data shapes with JSON/Map serialization. Services and concrete persistence do not
   belong with them.
 - Guards evaluate policy and return verdicts. They do not fire runtime events. The composing runtime translates
@@ -99,9 +99,28 @@ utilities used across package boundaries. Barrel: `lib/dartclaw_kernel.dart`, wi
   `SecurityWiring` and injected; `ContentGuard` holds only the injected instance, the hook-point gate and `enabled`.
   Never add a truncate/classify/catch block outside `content_scan.dart` – one authority is what makes
   `guards.content.fail_open` the only fail-policy input. Classifiers throw; they never swallow a failure.
+  `ContentScan`'s optional `onOutcome` observer receives exactly one `ContentClassificationOutcome` per classifier
+  call (`ContentClassificationPassed` with the label, or `ContentClassificationFailed` with the reason, full detail and
+  whether the content was blocked), after the verdict is decided. A failed verdict's `failureReason` is the reason's
+  `wireName` alone, because call sites hand it to the agent and the detail can echo the untrusted content; the detail
+  goes only to the outcome and the warning log line (`scrubAgentReportedText`, then the last 4 KiB). `invalid_label` blocks whatever
+  `failOpen` says; an untyped throw is reported as `unexpected`.
+- `content_classification_contract.dart` (`ContentClassificationContract`) is the one home of the classification
+  prompt, the untrusted-content frame, the four labels and the Codex output schema; never restate one in a classifier.
+- `CliContentClassifier` is locked down by construction: Claude runs `--print --safe-mode --tools "" --strict-mcp-config
+  --no-session-persistence`, Codex `exec --ephemeral --sandbox read-only --skip-git-repo-check --ignore-user-config
+  --output-schema`, each in its own working directory with stdin closed and an environment of exactly the injected
+  `ClassifierEnvironment` minus the Claude nesting variables, built and disposed per classification. A timeout kills the
+  child with `SIGKILL`. Every failure is a `ContentClassifierFailure` with a reason code; an answer outside the labels is
+  `invalid_label`, never repaired or substituted. `--tools`' empty value must stay its own argument with the prompt
+  last: the flag is variadic.
 - `SafeProcess` always receives an explicit sanitized environment policy. `runGit` owns the default
   `GIT_CONFIG_NOSYSTEM` policy.
 - `GuardAuditLogger.flush` drains queued writes only. Hosts must quiesce producers before awaiting it at shutdown.
+- `GuardAuditLogger.logVerdict(command:)` is the only writer of `AuditEntry.command`: it runs the command through the
+  logger's `MessageRedactor`, then `truncate`s it to `maxCommandLength`, in that order (a cut first can leave a secret's
+  prefix its pattern no longer matches). The composition root passes the deployment redactor; without one the built-in
+  patterns apply. The command goes to the NDJSON file only, never the log line.
 
 ## Gotchas
 

@@ -15,7 +15,7 @@ import '../mcp/mcp_server.dart'
 import 'model_catalogue_discovery.dart';
 import 'storage_wiring.dart';
 import 'security_wiring.dart';
-import 'provider_resolution.dart' show sanitizeProviderRequestEnvironment;
+import 'provider_resolution.dart' show sanitizeProviderRequestEnvironment, selectedCredentialRefusal;
 
 part 'harness_wiring_guards.dart';
 part 'harness_wiring_memory.dart';
@@ -174,9 +174,7 @@ class HarnessWiring {
   Map<String, ProviderEntry> get registeredProviderEntries => _registrarProviderEntries;
 
   /// The owned provider entries, first claim winning.
-  Map<String, ProviderEntry> get _registrarProviderEntries => {
-    for (final registration in _registrations.reversed) ...registration.providerEntries,
-  };
+  Map<String, ProviderEntry> get _registrarProviderEntries => firstClaimProviderEntries(_registrations);
 
   Set<String> get _registrarProviderIds => _registrarProviderEntries.keys.toSet();
 
@@ -870,12 +868,12 @@ class HarnessWiring {
     final primaryHarness = _harness;
     _healthService = primaryHarness == null
         ? null
-        : HealthService(
+        : (HealthService(
             worker: primaryHarness,
             sessionsDir: _storage.sessions.baseDir,
             tasksDir: p.join(config.server.dataDir, 'tasks'),
             usageTracker: _usageTracker,
-          );
+          )..contentGuardMonitor = _security.contentGuardMonitor);
 
     _logicalAgentSessions = LogicalAgentSessionService(
       dispatch: ({required sessionId, required message, required agentId, required createSession}) async {

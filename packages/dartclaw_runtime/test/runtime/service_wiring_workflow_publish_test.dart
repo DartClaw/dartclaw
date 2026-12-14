@@ -1,6 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_runtime/src/runtime/service_wiring.dart'
@@ -9,7 +10,13 @@ import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowGitPublishResult, WorkflowPublishStatus, WorkflowPullRequest, WorkflowRun;
+    show
+        WorkflowGitPublishResult,
+        WorkflowPublishStatus,
+        WorkflowPullRequest,
+        WorkflowPullRequestHandoff,
+        WorkflowRun,
+        readPullRequestHandoff;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -217,6 +224,111 @@ void main() {
       );
 
       expect(prCreator.calls.single.pullRequest, same(pullRequest));
+    });
+
+    for (final scenario in ['working tree changes', 'branch advances', 'branch advances before retry']) {
+      test('refuses a stale handoff when the $scenario', () async {
+        final prepared = await _git(projectPath, ['rev-parse', 'HEAD']);
+        final headSha = (prepared.stdout as String).trim();
+        final handoff = File(p.join(tempDir.path, 'pull-request.json'))
+          ..writeAsStringSync(
+            jsonEncode({
+              'schemaVersion': '2',
+              'base': 'main',
+              'head': 'dartclaw/workflow/run123',
+              'headSha': headSha,
+              'title': 'Ship feature X',
+              'body': '## Ship summary',
+              'attachments': [],
+            }),
+          );
+        final pushService = _FakeRemotePushService(const PushSuccess());
+        final prCreator = _FakePrCreator(const PrCreationFailed(error: 'PR creation failed', details: 'Retry later'));
+
+        Future<WorkflowGitPublishResult> publishHandoff() async => publish(
+          projectService: FakeProjectService(
+            projects: [makeProject(pr: const PrConfig(strategy: PrStrategy.githubPr))],
+            includeLocalProjectInGetAll: false,
+            defaultProjectId: 'workflow-testing',
+          ),
+          remotePushService: pushService,
+          prCreator: prCreator,
+          pullRequest: await readPullRequestHandoff(handoff.path),
+        );
+
+        final retry = scenario == 'branch advances before retry';
+        if (retry) {
+          final first = await publishHandoff();
+          expect(first.error, contains('PR creation failed'));
+        }
+        File(p.join(projectPath, 'README.md')).writeAsStringSync('changed after ship\n');
+        if (scenario != 'working tree changes') {
+          await _expectGit(projectPath, ['commit', '-am', 'advance the branch']);
+        }
+        final headBeforePublish = await _git(projectPath, ['rev-parse', 'HEAD']);
+
+        final result = await publishHandoff();
+
+        expect(result.status, WorkflowPublishStatus.failed, reason: result.error);
+        expect(result.error, contains('regenerate the pull-request handoff'));
+        expect(pushService.callCount, retry ? 1 : 0);
+        expect(prCreator.calls, hasLength(retry ? 1 : 0));
+        expect((await _git(projectPath, ['rev-parse', 'HEAD'])).stdout, headBeforePublish.stdout);
+      });
+    }
+
+    test('binds the handoff digest into the reviewed candidate and returns the PR warnings', () async {
+      await putWorkflowTask('task-1', 'run-123', DateTime.parse('2026-04-15T10:01:00Z'));
+      File(p.join(projectPath, '.envrc')).writeAsStringSync('fixture\n');
+      await _expectGit(projectPath, ['add', '.envrc']);
+      await _expectGit(projectPath, ['commit', '-m', 'prepare handoff']);
+      final prepared = await _git(projectPath, ['rev-parse', 'HEAD']);
+      final headSha = (prepared.stdout as String).trim();
+      final pushService = _FakeRemotePushService(const PushSuccess());
+      final prCreator = _FakePrCreator(
+        const PrCreated(
+          'https://github.com/acme/workflow-testing/pull/45',
+          warnings: ['login.png was not uploaded: gh is not installed'],
+        ),
+      );
+      Future<WorkflowGitPublishResult> publishHandoff(String digest, [String? approved]) =>
+          publishWorkflowBranchWithProjectAuth(
+            runId: 'run-123',
+            projectId: 'workflow-testing',
+            branch: 'dartclaw/workflow/run123',
+            projectService: FakeProjectService(
+              projects: [makeProject(pr: const PrConfig(strategy: PrStrategy.githubPr))],
+              includeLocalProjectInGetAll: false,
+              defaultProjectId: 'workflow-testing',
+            ),
+            taskService: taskService,
+            remotePushService: pushService,
+            prCreator: prCreator,
+            approvedCandidate: approved,
+            pullRequest: WorkflowPullRequest(
+              title: 'Ship feature X',
+              body: '## Ship summary',
+              handoff: WorkflowPullRequestHandoff(
+                directory: tempDir.path,
+                base: 'main',
+                head: 'dartclaw/workflow/run123',
+                headSha: headSha,
+                attachments: const [],
+                digest: digest,
+              ),
+            ),
+          );
+
+      final held = await publishHandoff('handoff-a');
+      expect(held.status, WorkflowPublishStatus.held, reason: held.error);
+      final changed = await publishHandoff('handoff-b', held.heldCandidate);
+      expect(changed.status, WorkflowPublishStatus.held, reason: changed.error);
+      expect(changed.heldCandidate, isNot(held.heldCandidate));
+      expect(pushService.callCount, 0);
+
+      final released = await publishHandoff('handoff-b', changed.heldCandidate);
+      expect(released.status, WorkflowPublishStatus.success, reason: released.error);
+      expect(released.warnings, ['login.png was not uploaded: gh is not installed']);
     });
 
     test('threads blocked-outcome notes through to the PR creator', () async {

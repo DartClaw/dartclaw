@@ -46,19 +46,14 @@ Future<void> createWorkflowTaskTriple({
   final workflowStepExecutionRepository = ctx.workflowStepExecutionRepository!;
   final executionTransactor = ctx.executionTransactor!;
 
-  // Host-computed per-step artifacts dir, exported on every workflow task via
+  // Host-computed per-attempt artifacts dir, exported on every workflow task via
   // the spawn env. Never derived from prompt text — the agent references
   // `$DARTCLAW_STEP_ARTIFACTS_DIR` and the extractor reads the same dir back.
   final dataDir = ctx.dataDir;
   if (dataDir == null || dataDir.trim().isEmpty) {
     throw StateError('Workflow task creation requires StepExecutionContext.dataDir to compute the step artifacts dir');
   }
-  final stepArtifactsDir = workflowStepArtifactsDir(
-    dataDir: dataDir,
-    runId: run.id,
-    stepId: step.id,
-    mapIterationIndex: intOrNull(taskConfig[WorkflowTaskConfig.mapIterationIndex]),
-  );
+  final stepArtifactsDir = workflowTaskArtifactsDir(dataDir: dataDir, runId: run.id, taskId: taskId);
   final effectiveTaskConfig = {
     ...taskConfig,
     WorkflowTaskConfig.stepArtifactsEnv: {stepArtifactsDirEnvVar: stepArtifactsDir},
@@ -247,7 +242,7 @@ Map<String, dynamic> stripWorkflowStepConfig(Map<String, dynamic> taskConfig) {
     '_workflowCacheReadTokens',
     '_workflowOutputTokens',
     '_continueProviderSessionId',
-    '_mapIterationIndex',
+    WorkflowTaskConfig.mapIterationIndex,
     '_mapIterationTotal',
     '_mapStepId',
     'model',
@@ -278,7 +273,7 @@ WorkflowStepExecution buildWorkflowStepExecutionFromConfig({
     structuredSchemaJson: encodeJsonString(taskConfig['_workflowStructuredSchema']),
     structuredOutputJson: encodeJsonString(taskConfig['_workflowStructuredOutputPayload']),
     followUpPromptsJson: encodeJsonString(taskConfig['_workflowFollowUpPrompts']),
-    mapIterationIndex: intOrNull(taskConfig['_mapIterationIndex']),
+    mapIterationIndex: intOrNull(taskConfig[WorkflowTaskConfig.mapIterationIndex]),
     mapIterationTotal: intOrNull(taskConfig['_mapIterationTotal']),
     stepTokenBreakdownJson: tokenBreakdown,
   );

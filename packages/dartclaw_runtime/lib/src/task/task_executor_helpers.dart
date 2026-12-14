@@ -1,6 +1,70 @@
 part of 'task_executor.dart';
 
 extension _TaskExecutorHelpers on TaskExecutor {
+  Future<bool> _admitQueuedTask(
+    Task task, {
+    required bool isWorkflow,
+    required String provider,
+    required ExecutionPolicy policy,
+    required ({String? artifactsDir, Map<String, String>? spawnEnvironment})? workflowInputs,
+  }) async {
+    final runId = isWorkflow && !_workflowOnly ? task.workflowRunId : null;
+    final admission = runId == null ? null : (_workflowAdmissions[task.id] = Completer<void>());
+    try {
+      if (runId != null) {
+        // Register before reading the hold so pause either observes this admission
+        // or the queue recheck observes its cancellation.
+        final run = await _workflowRunRepository?.getById(runId);
+        if ((run != null && (run.status != WorkflowRunStatus.running || run.executionStopPending)) ||
+            (await _tasks.get(task.id))?.status != TaskStatus.queued ||
+            _taskContainerStopProof?.call(task.id) != null) {
+          return false;
+        }
+      }
+      final stopState = runId == null ? null : _workflowStops.putIfAbsent(runId, _WorkflowRunStopState.new);
+      if (isWorkflow) WorkflowOneShotRunner.createArtifactsDirectory(task);
+      final lease = await _executions.acquire(
+        ExecutionRequest(
+          surface: isWorkflow ? ExecutionSurface.workflow : ExecutionSurface.task,
+          providerId: provider,
+          policy: policy,
+          sessionId: task.sessionId!,
+          admission: ExecutionAdmission.failFast,
+          taskId: task.id,
+          allowedTools: _allowedTools(task),
+          artifactsDir: workflowInputs?.artifactsDir,
+          spawnEnvironment: workflowInputs?.spawnEnvironment,
+          onWorkerTeardown: stopState == null
+              ? null
+              : (runner, quarantined) {
+                  final stopConfirmed = switch (runner.harness) {
+                    _ when runner.executionPolicy.isContainer => _taskContainerStopProof != null || !quarantined,
+                    HarnessProcessContainment(ownsAllExecutionProcesses: true) => !quarantined,
+                    _ => false,
+                  };
+                  if (!stopConfirmed) stopState.uncontainedTaskId ??= task.id;
+                },
+        ),
+      );
+      if (lease == null) return false;
+      _providerUnavailableTaskIds.remove(task.id);
+      Task? runningTask;
+      try {
+        runningTask = await _checkout(task);
+      } finally {
+        if (runningTask == null) await _releaseWorkflowLease(lease, stopState);
+      }
+      if (runningTask == null) return false;
+      _trackExecutionTask(_runLeasedTask(runningTask, lease, stopState));
+      return true;
+    } finally {
+      if (admission != null) {
+        _workflowAdmissions.remove(task.id);
+        admission.complete();
+      }
+    }
+  }
+
   void _trackExecutionTask(Future<void> task) {
     _activeExecutionTasks.add(task);
     unawaited(
@@ -10,14 +74,36 @@ extension _TaskExecutorHelpers on TaskExecutor {
     );
   }
 
-  Future<void> _runLeasedTask(Task runningTask, ExecutionLease lease) async {
+  Future<void> _runLeasedTask(Task runningTask, ExecutionLease lease, _WorkflowRunStopState? stopState) async {
+    final runner = lease.runner;
+    final stepTurns = _isWorkflowOrchestrated(runningTask) ? StepTurnRunner(runner) : null;
+    final execution = _TaskExecution(runner, runningTask.sessionId!, stepTurns);
+    _activeTaskExecutions[runningTask.id] = execution;
     try {
-      final runner = lease.runner;
-      _activeTaskTurns[runningTask.id] = (runner: runner, sessionId: runningTask.sessionId!);
-      await _executeWithRunner(runningTask, runner, runnerIndex: lease.runnerId);
+      final runId = runningTask.workflowRunId;
+      if (!_workflowOnly && runId != null && _workflowRunRepository != null) {
+        final run = await _workflowRunRepository.getById(runId);
+        if (run?.executionStopPending == true || (await _tasks.get(runningTask.id))?.status != TaskStatus.running) {
+          return;
+        }
+      }
+      await _executeWithRunner(runningTask, execution, runnerIndex: lease.runnerId);
     } finally {
-      _activeTaskTurns.remove(runningTask.id);
+      try {
+        await _releaseWorkflowLease(lease, stopState);
+      } finally {
+        execution.released.complete();
+        _activeTaskExecutions.remove(runningTask.id);
+      }
+    }
+  }
+
+  Future<void> _releaseWorkflowLease(ExecutionLease lease, _WorkflowRunStopState? stopState) async {
+    try {
       await lease.release();
+    } catch (_) {
+      if (stopState != null) stopState.uncontainedTaskId ??= lease.request.taskId!;
+      rethrow;
     }
   }
 
@@ -26,6 +112,8 @@ extension _TaskExecutorHelpers on TaskExecutor {
       final running = await _tasks.transition(queuedTask.id, TaskStatus.running, trigger: 'system');
       return running.copyWith(workflowStepExecution: queuedTask.workflowStepExecution);
     } on StateError {
+      return null;
+    } on VersionConflictException {
       return null;
     }
   }
@@ -96,10 +184,11 @@ extension _TaskExecutorHelpers on TaskExecutor {
     return _QueuedTaskDisposition.ready;
   }
 
-  Future<void> _executeWithRunner(Task runningTask, TurnRunner runner, {required int runnerIndex}) {
+  Future<void> _executeWithRunner(Task runningTask, _TaskExecution execution, {required int runnerIndex}) {
+    final runner = execution.runner;
     return _executeCore(
       runningTask,
-      runner: runner,
+      stepTurns: execution.stepTurns,
       runnerIndex: runnerIndex,
       provider: runner.providerId,
       runnerPolicy: runner.executionPolicy,

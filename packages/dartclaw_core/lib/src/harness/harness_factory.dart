@@ -78,7 +78,7 @@ class HarnessFactoryConfig {
   /// Wired in `HarnessWiring` to emit `ToolPermissionDeniedEvent` on the EventBus.
   final void Function(String toolName, String? reason)? onPermissionDenied;
 
-  /// History replay configuration for Claude harnesses.
+  /// Bounds for replaying DartClaw's transcript into a fresh provider conversation.
   final HistoryConfig historyConfig;
 
   /// Makes the DartClaw-dedicated subscription home usable before a host spawn
@@ -278,7 +278,10 @@ AgentHarness _createCodexHarness(HarnessFactoryConfig config) {
     harnessConfig: config.harnessConfig,
     providerOptions: config.providerOptions,
     guardChain: config.guardChain,
-    adapter: CodexProtocolAdapter(ownMcpToolCanonicals: config.ownMcpToolCanonicals),
+    adapter: CodexProtocolAdapter(
+      ownMcpToolCanonicals: config.ownMcpToolCanonicals,
+      historyConfig: config.historyConfig,
+    ),
     platformCapabilities: config.platformCapabilities,
     containerManager: config.containerManager,
     prepareSubscriptionHome: config.prepareSubscriptionHome,

@@ -1,10 +1,12 @@
-import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolver, ReviewResolverKind, RunOrigin;
+import 'package:dartclaw_core/dartclaw_core.dart'
+    show FileExecutionStore, ReviewResolver, ReviewResolverKind, RunOrigin;
 
 import 'dart:convert';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
+        FileWorkflowRunRepository,
         WorkflowApprovalRequestedEvent,
         WorkflowApprovalResolver,
         WorkflowApprovalSource,
@@ -13,8 +15,10 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowService,
         TaskStatus,
         workflowFollowUp;
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '_support/workflow_builtin_implement_prd_checks.dart';
 import 'workflow_builtin_test_support.dart';
 
 const _web = WorkflowApprovalResolver(
@@ -27,6 +31,8 @@ void main() {
   setUpAll(driver.setUpAll);
   setUp(driver.setUp);
   tearDown(driver.tearDown);
+
+  implementPrdCheckGateTests(driver);
 
   test('implement-prd integration runs per-story foreach pipeline after merged plan step', () async {
     final trace = await driver.executeBuiltInWorkflow(
@@ -97,7 +103,7 @@ void main() {
             queued,
             storyResult: 'STORY_RESULT_${queued.mapIndex == 0 ? 'ALPHA' : 'BETA'}',
             branch: queued.mapIndex == 0 ? 'story-alpha' : 'story-beta',
-            worktreePath: '/tmp/worktrees/${queued.mapIndex == 0 ? 'alpha' : 'beta'}',
+            worktreePath: '${driver.tempDir.path}/worktrees/${queued.mapIndex == 0 ? 'alpha' : 'beta'}',
             remediationSummary: 'No batch remediation needed',
             diffSummary: 'batch clean',
           ),
@@ -177,6 +183,17 @@ void main() {
   });
 
   group('plan review gate', () {
+    setUp(() async {
+      // The service and turn stubs update separate fields on the same run.
+      final store = await FileExecutionStore.open(p.join(driver.tempDir.path, 'execution.json'));
+      final previousRepository = driver.harness.repository;
+      driver.harness.repository = FileWorkflowRunRepository(store);
+      addTearDown(() async {
+        driver.harness.repository = previousRepository;
+        await store.close();
+      });
+    });
+
     const planPath = 'docs/specs/test/plan.md';
     const story = {
       'id': 'S01',
@@ -424,7 +441,7 @@ void main() {
             queued,
             storyResult: 'PROJECT_BOUND_RESULT',
             branch: 'project-bound-story',
-            worktreePath: '/tmp/worktrees/project-bound-story',
+            worktreePath: '${driver.tempDir.path}/worktrees/project-bound-story',
           ),
         };
       },
@@ -490,7 +507,7 @@ void main() {
             _ => implementPrdCommonStub(
               queued,
               branch: 'story-branch-${queued.mapIndex}',
-              worktreePath: '/tmp/worktrees/story-${queued.mapIndex}',
+              worktreePath: '${driver.tempDir.path}/worktrees/story-${queued.mapIndex}',
             ),
           };
         },
@@ -733,7 +750,7 @@ void main() {
               outputs: {'story_result': 'LOOP_RESULT_${queued.mapIndex == 0 ? 'ALPHA' : 'BETA'}'},
               worktreeJson: {
                 'branch': queued.mapIndex == 0 ? 'loop-alpha' : 'loop-beta',
-                'path': '/tmp/worktrees/${queued.mapIndex == 0 ? 'loop-alpha' : 'loop-beta'}',
+                'path': '${driver.tempDir.path}/worktrees/${queued.mapIndex == 0 ? 'loop-alpha' : 'loop-beta'}',
                 'createdAt': DateTime.now().toIso8601String(),
               },
             ),
@@ -761,13 +778,14 @@ void main() {
               outputs: {
                 'remediation_plan': 'No further remediation needed',
                 'findings_count': 0,
-                're-review.findings_count': 0,
+                'plan-review.findings_count': 0,
                 'gating_findings_count': 0,
-                're-review.gating_findings_count': 0,
+                'plan-review.gating_findings_count': 0,
               },
             ),
+            'architecture-review' || 're-architecture-review' => implementPrdCommonStub(queued),
             'update-state' => StubResponse(outputs: {'state_update_summary': 'updated after remediation'}),
-            'ship' => shipStub,
+            'ship' => shipStub(queued),
             _ => throw StateError('Unexpected step: ${queued.stepKey}'),
           };
         },
@@ -776,6 +794,8 @@ void main() {
       expect(trace.finalRun?.status, WorkflowRunStatus.completed);
       expect(trace.count('remediate'), 1);
       expect(trace.count('re-review'), 1);
+      expect(trace.count('remediate-architecture'), 0, reason: 'the architecture review found nothing to fix');
+      expect(trace.count('re-architecture-review'), 1);
     },
   );
 
@@ -853,7 +873,7 @@ void main() {
           _ => implementPrdCommonStub(
             queued,
             branch: 'story-branch-${queued.mapIndex}',
-            worktreePath: '/tmp/worktrees/story-${queued.mapIndex}',
+            worktreePath: '${driver.tempDir.path}/worktrees/story-${queued.mapIndex}',
           ),
         };
       },
@@ -867,6 +887,91 @@ void main() {
     expect(draft.description, contains('plan.dart:9'));
     expect(draft.description, isNot(contains('story2.dart')));
     expect(workflowFollowUp(run), (taskId: draft.id, count: 2));
+  });
+
+  group('a failed story stops implement-prd before plan-level review', () {
+    // S01 reports failed; S02 never depends on it.
+    Future<ExecutionTrace> runWithFailedFirstStory({required bool withDependentOfFailed, required int maxParallel}) =>
+        driver.executeBuiltInWorkflow(
+          workflowFileName: 'implement-prd.yaml',
+          variables: {
+            'FEATURE': 'Failed story check',
+            'PROJECT': 'demo-project',
+            'BRANCH': 'main',
+            'MAX_PARALLEL': '$maxParallel',
+          },
+          responseForStep: (queued) async {
+            return switch (queued.stepKey) {
+              'discover-plan-state' => StubResponse(
+                outputs: {'prd': 'docs/specs/demo/prd.md', 'plan': '', 'technical_research': ''},
+              ),
+              'plan' => StubResponse(
+                outputs: {
+                  'plan': 'docs/specs/demo/plan.md',
+                  'story_specs': {
+                    'items': [
+                      {'id': 'S01', 'title': 'One', 'spec_path': 'docs/specs/demo/s01.md', 'dependencies': <String>[]},
+                      {'id': 'S02', 'title': 'Two', 'spec_path': 'docs/specs/demo/s02.md', 'dependencies': <String>[]},
+                      if (withDependentOfFailed)
+                        {
+                          'id': 'S03',
+                          'title': 'Three',
+                          'spec_path': 'docs/specs/demo/s03.md',
+                          'dependencies': ['S01'],
+                        },
+                    ],
+                  },
+                },
+              ),
+              'implement' when queued.mapIndex == 0 => const StubResponse(
+                outputs: {},
+                outcome: 'failed',
+                reason: 'S01 acceptance checks fail',
+              ),
+              _ => implementPrdCommonStub(
+                queued,
+                branch: 'story-${queued.mapIndex}',
+                worktreePath: '${driver.tempDir.path}/worktrees/story-${queued.mapIndex}',
+              ),
+            };
+          },
+        );
+
+    for (final withDependentOfFailed in [false, true]) {
+      test(
+        'a serial run starts no other story and fails (dependent of the failed story: $withDependentOfFailed)',
+        () async {
+          final trace = await runWithFailedFirstStory(withDependentOfFailed: withDependentOfFailed, maxParallel: 1);
+
+          expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+          expect(trace.finalRun?.errorMessage, contains("Foreach step 'story-pipeline': 1 iteration(s) failed"));
+          expect(trace.count('implement'), 1, reason: 'S02 must not start on the shared checkout S01 left');
+          expect(trace.count('plan-review'), 0);
+          expect(trace.count('remediate'), 0);
+          expect(trace.count('ship'), 0);
+        },
+      );
+    }
+
+    test('a fan-out run with no dependent of the failed story runs the independent story, then fails', () async {
+      final trace = await runWithFailedFirstStory(withDependentOfFailed: false, maxParallel: 2);
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.failed);
+      expect(trace.finalRun?.errorMessage, contains("Foreach step 'story-pipeline': 1 iteration(s) failed"));
+      expect(trace.tasksForStep('review-story'), hasLength(1), reason: 'S02 runs its full pipeline');
+      expect(trace.count('plan-review'), 0);
+      expect(trace.count('remediate'), 0);
+      expect(trace.count('ship'), 0);
+    });
+
+    test('a fan-out run holds for approval on a story waiting on the failed one', () async {
+      final trace = await runWithFailedFirstStory(withDependentOfFailed: true, maxParallel: 2);
+
+      expect(trace.finalRun?.status, WorkflowRunStatus.awaitingApproval);
+      expect(trace.tasksForStep('review-story'), hasLength(1), reason: 'S02 runs, S03 never starts');
+      expect(trace.count('plan-review'), 0);
+      expect(trace.count('ship'), 0);
+    });
   });
 
   // A6: discovery/reuse/resume fast-path matrix. Each row drives the shipped
@@ -904,7 +1009,7 @@ void main() {
                 return implementPrdCommonStub(
                   queued,
                   branch: 'matrix-story',
-                  worktreePath: '/tmp/worktrees/matrix-story',
+                  worktreePath: '${driver.tempDir.path}/worktrees/matrix-story',
                   remediationSummary: 'Fixed the reused-plan issue',
                   diffSummary: 'UPDATED_DIFF',
                 );

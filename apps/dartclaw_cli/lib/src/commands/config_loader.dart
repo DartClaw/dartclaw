@@ -110,6 +110,13 @@ DartclawConfig primeHarnessSections(
 /// Harness sections composed into every production load by this CLI.
 const cliHarnessSectionPrimers = <String, void Function(DartclawConfig config)>{'acp': acpConfigFor};
 
+/// A config file the CLI refused to load; [message] names the file and the
+/// problem. A [FormatException], so callers that report one keep working.
+final class ConfigLoadException extends FormatException {
+  new(String? configPath, String problem)
+    : super(configPath == null ? 'Invalid configuration: $problem' : 'Invalid configuration in $configPath: $problem');
+}
+
 /// Loads CLI config with the GitHub webhook extension parser registered.
 ///
 /// [resolveStoredCredentials] registers the named credential store first, so
@@ -126,14 +133,19 @@ DartclawConfig loadCliConfig({
 }) {
   ensureGitHubWebhookConfigRegistered();
   if (resolveStoredCredentials) ensureStoredCredentialProviderRegistered(env: env);
-  return primeHarnessSections(
-    loadDartclawConfig(
+  final DartclawConfig loaded;
+  try {
+    loaded = loadDartclawConfig(
       configPath: configPath,
       cliOverrides: cliOverrides,
       env: env,
       fileReader: fileReader,
       resolveStoredCredentials: resolveStoredCredentials,
-    ),
-    sectionPrimers: harnessSectionPrimers,
-  );
+    );
+  } on ConfigLoadException {
+    rethrow;
+  } on FormatException catch (e) {
+    throw ConfigLoadException(configPath, e.message);
+  }
+  return primeHarnessSections(loaded, sectionPrimers: harnessSectionPrimers);
 }

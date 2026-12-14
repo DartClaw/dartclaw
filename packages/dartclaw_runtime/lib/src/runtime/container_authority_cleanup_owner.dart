@@ -23,11 +23,18 @@ class ContainerAuthorityCleanupOwner {
   int get retainedCount => _authorities.length;
   int get pendingCount => _authorities.where((lease) => lease.cleanupPending).length;
 
-  ContainerAuthorityLease own(ContainerAuthorityLease authority) {
+  ContainerAuthorityLease own(ContainerAuthorityLease authority, {String? taskId}) {
     if (_disposing) throw StateError('Container authority cleanup owner is shutting down');
-    final owned = _OwnedContainerAuthorityLease(authority, this);
+    final owned = _OwnedContainerAuthorityLease(authority, this, taskId);
     _authorities.add(owned);
     return owned;
+  }
+
+  /// A receipt for these exact authorities. An absent lease supplies no receipt.
+  bool Function()? taskStopProof(String taskId) {
+    final leases = _authorities.where((lease) => lease.taskId == taskId).toList(growable: false);
+    if (leases.isEmpty) return null;
+    return () => leases.every((lease) => lease._released);
   }
 
   void _released(_OwnedContainerAuthorityLease lease) => _authorities.remove(lease);
@@ -79,10 +86,11 @@ class ContainerAuthorityCleanupOwner {
 }
 
 final class _OwnedContainerAuthorityLease implements ContainerAuthorityLease {
-  new(this._delegate, this._owner);
+  new(this._delegate, this._owner, this.taskId);
 
   final ContainerAuthorityLease _delegate;
   final ContainerAuthorityCleanupOwner _owner;
+  final String? taskId;
   Future<void>? _releaseFuture;
   bool _released = false;
   bool cleanupPending = false;

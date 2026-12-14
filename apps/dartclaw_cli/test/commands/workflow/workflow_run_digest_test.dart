@@ -1,7 +1,8 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_run_digest.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' show Task, TaskStatus;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowDefinition, WorkflowRun, WorkflowStep;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart'
+    show WorkflowDefinition, WorkflowExecutionCursor, WorkflowLoop, WorkflowRun, WorkflowStep;
 import 'package:test/test.dart';
 
 WorkflowDefinition _definition() => WorkflowDefinition(
@@ -209,6 +210,25 @@ void main() {
       expect(digest.nextActions, equals(['dartclaw workflow retry run-1 --standalone']));
     });
 
+    test('an exhausted loop does not offer a retry command', () {
+      final definition = _definition().copyWith(
+        loops: const [
+          WorkflowLoop(id: 'verify', steps: ['s01'], maxIterations: 1, exitGate: 's01.status == success'),
+        ],
+      );
+      final run = _run(WorkflowRunStatus.failed, const {}).copyWith(
+        definitionJson: definition.toJson(),
+        executionCursor: WorkflowExecutionCursor.loop(loopId: 'verify', stepIndex: 0, iteration: 2),
+      );
+      final digest = buildWorkflowRunDigest(
+        commandPrefix: 'dartclaw workflow',
+        run: run,
+        definition: definition,
+        childTasks: const [],
+      );
+      expect(digest.nextActions, isEmpty);
+    });
+
     test('renders the digest as parseable JSON with a per-story array', () {
       final run = _run(WorkflowRunStatus.paused, {'step.s01.outcome': 'failed', 'step.s01.outcome.reason': 'boom'});
       final digest = buildWorkflowRunDigest(
@@ -239,6 +259,20 @@ void main() {
       expect(lines.first, contains('Run run-1'));
       expect(lines.any((l) => l.contains('1. s01: failed') && l.contains('boom')), isTrue);
       expect(lines.any((l) => l.contains('dartclaw workflow resume run-1 --standalone')), isTrue);
+    });
+
+    test('human renderer uses spaces in approval statuses', () {
+      final digest = buildWorkflowRunDigest(
+        commandPrefix: 'dartclaw workflow',
+        run: _run(WorkflowRunStatus.awaitingApproval, {'s01.approval.status': 'pending'}),
+        definition: _definition(),
+        childTasks: const [],
+      );
+      final lines = renderWorkflowRunDigestLines(digest);
+
+      expect(lines.first, '[digest] Run run-1 – awaiting approval');
+      expect(lines[1], startsWith('  1. s01: awaiting approval'));
+      expect(digest.rows.first.toJson(), containsPair('status', 'awaiting_approval'));
     });
 
     test('color renderer wraps statuses in ANSI and strips back to the plain form', () {

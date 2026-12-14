@@ -14,7 +14,8 @@ only an empty application schema. See [PostgreSQL](postgresql.md#provision-the-d
 
 ### Quick track (default)
 
-Collects the core options: instance name, instance directory, provider selection, per-provider auth, per-provider model, primary provider, port, and gateway auth. Completes in seconds.
+Collects the instance name, instance directory, providers, auth, models, port, and gateway auth. Setup also asks
+for a model when the enabled content guard uses Codex and has no model configured.
 
 ```bash
 # Interactive Quick-track wizard
@@ -35,6 +36,7 @@ dartclaw init --non-interactive \
   --auth-codex env \
   --model-claude sonnet \
   --model-codex gpt-5.6-sol \
+  --content-guard-model gpt-6-luna \
   --primary-provider codex
 ```
 
@@ -83,7 +85,19 @@ Some channel features require the server to be running before they can complete.
 
 #### Security defaults
 
-Full track does not change security defaults. Guards remain enabled unless you explicitly pass `--no-content-guard`. That flag is available but not recommended for channel deployments.
+The content guard defaults to enabled in server and standalone workflow setup. Use `--no-content-guard` to disable it.
+
+The content guard classifies on `agent.provider` unless `guards.content.provider` names another provider entry, and
+only on Claude or Codex. For an enabled Codex guard, non-interactive setup requires `--content-guard-model` or an
+existing `guards.content.model`. A supplied model is saved as `guards.content.model`. When you change the primary
+agent, setup retains the provider and credential of an enabled guard with an explicit provider pin. If the pin
+relied on the former primary provider's default executable, setup writes a provider entry for it.
+With the guard enabled, startup stops on a Codex guard provider with no model, an ACP guard provider, a separate
+guard provider with no configuration entry, or a guard executable that cannot be resolved.
+See [Security § Content Classifier](security.md#content-classifier). Every failed classification raises a
+critical `content_classifier_failure` alert where an alert target is configured, and the `content_guard` row on
+`/health` and the Health page's Content Guard card show the classifier's state either way; see
+[Security § Failure alert and health row](security.md#failure-alert-and-health-row).
 
 ```bash
 # dartclaw setup is an alias for dartclaw init
@@ -250,7 +264,7 @@ These are the settings most operators need first. The exhaustive reference below
 | `sessions.reset_hour` | integer | -1–23 | Local hour at which main, channel and cron sessions are archived and restarted under the same key. -1 keeps them until idle timeout or maintenance. User-created sessions are never reset. (reload) |
 | `sessions.dm_scope` | string | one of "per-channel-contact", "per-contact", "shared" | How direct messages map onto sessions: one shared, one per contact, or one per contact per channel. (live) |
 | `sessions.group_scope` | string | one of "per-member", "shared" | How group messages map onto sessions: one shared per group, or one per member. (live) |
-| `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out. FINE includes per-turn detail and is noisy in production. (restart required) |
+| `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out, INFO by default. Standalone workflow commands write warnings to the log file and show SEVERE and above in the terminal. FINE includes per-turn detail. (restart required) |
 | `logging.format` | string | one of "human", "json" | human is readable in a terminal; json emits line-delimited records for a log shipper. (restart required) |
 | `workspace.git_sync.enabled` | boolean |  | Commit workspace changes to the local repository on the git-sync schedule. On by default; not available under container isolation, where agents can write the workspace repository. (live) |
 | `workspace.git_sync.push_enabled` | boolean |  | Also push those commits to the workspace origin remote, when one exists. On by default; ignored while git sync itself is off. (live) |
@@ -443,11 +457,11 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | **guards** |  |  |  |
 | `guards.command.extra_blocked_patterns` | array |  | Regexes added to the built-in destructive-command set. An invalid pattern fails the guard build rather than being skipped silently.Read-only here: the guard-editor endpoints own writes to this path, and they normalize each entry and refuse a change the guard build rejects. (file-only, not settable via API or CLI) |
 | `guards.command.extra_blocked_pipe_targets` | array |  | Programs added to the built-in set that must never be piped into, such as an interpreter reading from a download.Read-only here: the guard-editor endpoints own writes to this path, and they normalize each entry and refuse a change the guard build rejects. (file-only, not settable via API or CLI) |
-| `guards.content.classifier` | string | one of "anthropic_api", "claude_binary" | Which classifier runs: the local Claude binary, or the Anthropic API. (restart required) |
 | `guards.content.enabled` | boolean |  | Classify model-visible content before it reaches the agent. (restart required) |
 | `guards.content.fail_open` | boolean |  | Let unscorable content through when the classifier itself fails. Turning it on means unchecked material can reach the agent. (restart required) |
 | `guards.content.max_bytes` | integer | minimum 1 | Bytes handed to the classifier; longer material is truncated before scoring. (restart required) |
-| `guards.content.model` | string |  | Model the classifier uses. A cheaper one lowers the cost of every scan. (restart required) |
+| `guards.content.model` | null or string |  | Model the classifier uses. Null means haiku on a Claude provider; a Codex provider needs one set, or startup stops. (restart required) |
+| `guards.content.provider` | null or string |  | Provider entry the classifier runs on, with that provider's own credential. Claude or Codex only; null uses agent.provider. (restart required) |
 | `guards.enabled` | boolean |  | Master switch for the whole guard pipeline. On by default; read-only, because turning enforcement off is a YAML-and-restart decision, not an API call. (file-only, not settable via API or CLI) |
 | `guards.fail_open` | boolean |  | Whether an unexpected guard failure warns instead of blocking. Fail-closed by default; read-only for the same reason as the master switch. (file-only, not settable via API or CLI) |
 | `guards.file.extra_rules` | array |  | Path rules added to the built-in protections. An allow rule exempts matching paths from every other rule, built-in ones included. Two rules over one pattern with different levels fail the guard build.Read-only here: the guard-editor endpoints own writes to this path, and they normalize each entry and refuse a change the guard build rejects. (file-only, not settable via API or CLI) |
@@ -479,9 +493,9 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `knowledge.wiki_lint.enabled` | boolean |  | Run the wiki lint report on a schedule. It reports only and never rewrites a page. (restart required) |
 | `knowledge.wiki_lint.interval_minutes` | integer | 1–1440 | Minutes between lint runs. Clamped to 1–1440. (restart required) |
 | **logging** |  |  |  |
-| `logging.file` | null or string |  | Path written in addition to stdout. Null logs to stdout only. (restart required) |
+| `logging.file` | null or string |  | Log file path. Unset, standalone workflow commands use <data_dir>/logs/workflow.log; serve logs to stderr only. (restart required) |
 | `logging.format` | string | one of "human", "json" | human is readable in a terminal; json emits line-delimited records for a log shipper. (restart required) |
-| `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out. FINE includes per-turn detail and is noisy in production. (restart required) |
+| `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out, INFO by default. Standalone workflow commands write warnings to the log file and show SEVERE and above in the terminal. FINE includes per-turn detail. (restart required) |
 | `logging.redact_patterns` | array or null |  | Regexes whose matches are masked before any line is written out. (reload) |
 | **mcp_servers** |  |  |  |
 | `mcp_servers.<name>.allow_tools` | array |  | Tools this server may actually run. Empty denies every outbound call. (restart required) |
@@ -763,8 +777,8 @@ environment variable name(s) the referenced credential declares (e.g. a credenti
 injects `ACME_API_KEY`); the secret never appears in argv, the inherited parent environment, logs, or the audit record.
 A credentialed stdio server whose credential declares no env var name fails closed rather than guessing one. `network_class` is
 required classification metadata and must be `local`, `private`, or `public`; the default HTTP transport applies the
-blocked-range/DNS egress policy to `public` servers before sending request bodies. When content classification is
-configured, a `public` server's successful tool results are also content-classified before reaching an agent, and a
+blocked-range/DNS egress policy to `public` servers before sending request bodies. While the content guard is
+enabled, a `public` server's successful tool results are also content-classified before reaching an agent, and a
 result whose text exceeds `guards.content.max_bytes` is denied. `allow_tools` is the outbound egress
 allowlist: an empty list denies all calls for that server. `surface_tools` controls only harness-facing tool-list
 visibility: an empty list exposes no external tools through that pool's filter, and each listed tool must exist in the
@@ -775,7 +789,7 @@ with guard and audit hooks.
 
 **Note on `governance.budget.timezone`:** Two forms are accepted. Fixed UTC offsets — `UTC`, `GMT`, `UTC+N`, `UTC-N` (e.g., `UTC+1`, `UTC-5`) — and IANA timezone names like `Europe/Stockholm` or `America/New_York`. IANA names are DST-aware: the offset is resolved for each reset instant, so budget reset time follows daylight-saving transitions automatically. Only the fixed `UTC±N` forms do not adjust for DST — with those, a DST-observing region needs the offset updated seasonally or accepts the one-hour drift across transitions. An unrecognized value falls back to UTC with a warning.
 
-**Note on `governance` defaults:** Rate limits, budgets, and loop detection default to disabled/unlimited for backward compatibility. Turn liveness is on by default: `governance.turn_limits.stall_timeout` defaults to `300s`, `stall_action` defaults to `cancel`, and `turn_timeout` defaults to `1800s`. Setting either duration to `0` disables that limit. When both are enabled, `stall_timeout` must be shorter than `turn_timeout`.
+**Note on `governance` defaults:** Rate limits, budgets, and loop detection default to disabled/unlimited for backward compatibility. Turn liveness is on by default: `governance.turn_limits.stall_timeout` defaults to `300s`, `stall_action` defaults to `cancel`, and `turn_timeout` defaults to `1800s`. Setting either duration to `0` disables that limit. When both are enabled, `stall_timeout` must be shorter than `turn_timeout`. A tool call that has started and not yet completed – a long shell command, a subagent – counts as progress, so the stall clock waits for it and restarts when the last one completes; `turn_timeout` is the only limit on a tool call that never returns.
 
 **Workflow timeout precedence:** an agent step's `turn_timeout` wins first, then the first matching `stepDefaults.turn_timeout`, then `governance.turn_limits.turn_timeout`. The same `TurnRunner` wall-clock timer enforces every lane. Bash and approval steps retain their separate `timeout` fields.
 
@@ -1038,6 +1052,7 @@ recorded here.
 | `andthen` (whole subtree) | – DartClaw no longer provisions AndThen skills |
 | `advisor` (whole subtree) | – Run supervision is the workflow orchestration agent |
 | `guards.input_sanitizer` (whole subtree) | `guards.content` – the classifier is the only injection judge |
+| `guards.content.classifier` | `guards.content.provider` – the classifier runs on a provider entry with its credential; an API-key deployment sets `providers.<id>.auth: api_key` |
 | `canvas` (whole subtree) | – Removed in 0.18.0 |
 | `crowd_coding` (whole subtree) | `features.thread_binding` plus `governance.crowd_coding` |
 | `delegation` (whole subtree) | Define logical agents under `agent.agents`; start them with `sessions_spawn` and continue them with `sessions_send` |

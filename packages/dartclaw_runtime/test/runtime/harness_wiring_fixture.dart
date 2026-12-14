@@ -8,6 +8,7 @@ import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show ContainerAuthorityLease, DartclawServer, GatewayPrincipal;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show ProviderProbeEnvironment;
 import 'package:path/path.dart' as p;
 
 import 'fake_container_authority.dart';
@@ -52,6 +53,9 @@ Future<StorageWiring> wireTestStorage({
   return storage;
 }
 
+/// Without [providerProbeEnvironment] nothing can classify, so the content guard
+/// is turned off rather than left to refuse startup over a provider CLI the test
+/// never runs.
 Future<SecurityWiring> wireTestSecurity({
   required DartclawConfig config,
   required String dataDir,
@@ -59,15 +63,19 @@ Future<SecurityWiring> wireTestSecurity({
   String? sourceCheckoutDir,
   required EventBus eventBus,
   required Never Function(int) exitFn,
+  Future<ProviderProbeEnvironment> Function(String providerId)? providerProbeEnvironment,
 }) async {
   final security = SecurityWiring(
-    config: config,
+    config: providerProbeEnvironment != null
+        ? config
+        : config.copyWith(security: config.security.copyWith(contentGuardEnabled: false)),
     dataDir: dataDir,
     localRepositoryDir: runtimeCwd ?? dataDir,
     sourceCheckoutDir: sourceCheckoutDir,
     eventBus: eventBus,
     exitFn: exitFn,
     auditLogger: GuardAuditLogger(dataDir: dataDir),
+    providerProbeEnvironment: providerProbeEnvironment ?? (_) => throw StateError('the content guard is off'),
   );
   await security.wire(
     agentDefs: config.agent.definitions.isNotEmpty ? config.agent.definitions : [AgentDefinition.searchAgent()],
@@ -140,7 +148,7 @@ class ContainerCapableSecurityWiring extends SecurityWiring {
     required super.eventBus,
     required super.exitFn,
     required super.auditLogger,
-  });
+  }) : super(providerProbeEnvironment: (_) => throw UnimplementedError('this test classifies no content'));
 
   @override
   bool get containersEnabled => true;

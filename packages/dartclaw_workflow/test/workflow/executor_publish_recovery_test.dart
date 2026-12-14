@@ -7,6 +7,8 @@ library;
 import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolver, ReviewResolverKind;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
@@ -34,6 +36,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowWorktreeBinding,
         SessionService,
         workflowApprovedCandidate;
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'workflow_executor_test_support.dart';
@@ -143,6 +146,51 @@ void main() {
       expect(finalRun?.id, equals('publish-fail-ctx-run'));
       expect(finalRun?.status, equals(WorkflowRunStatus.failed));
       expect(finalRun?.errorMessage, contains('network unreachable'));
+    });
+
+    test('a failed publish result stays in the failed run context', () async {
+      final publishExecutor = h.makeExecutor(
+        turnAdapter: standardTurnAdapter(
+          publishWorkflowBranch: ({required runId, required projectId, required branch, pullRequest}) async =>
+              WorkflowGitPublishResult(
+                status: WorkflowPublishStatus.failed,
+                branch: branch,
+                remote: 'origin',
+                prUrl: '',
+                error: 'GitHub PR creation failed (HTTP 422)',
+              ),
+        ),
+      );
+      final definition = WorkflowDefinition(
+        name: 'publish-fail-result',
+        description: 'Publish failure result in context',
+        gitStrategy: const WorkflowGitStrategy(publish: true),
+        steps: const [],
+        variables: {'PROJECT': const WorkflowVariable(required: false)},
+      );
+      final run = WorkflowRun(
+        id: 'publish-fail-result-run',
+        definitionName: definition.name,
+        status: WorkflowRunStatus.running,
+        startedAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+        variablesJson: const {'PROJECT': 'my-project', 'BRANCH': 'feature/test'},
+        definitionJson: definition.toJson(),
+      );
+      await h.repository.insert(run);
+
+      await publishExecutor.execute(
+        run,
+        definition,
+        WorkflowContext(variables: const {'PROJECT': 'my-project', 'BRANCH': 'feature/test'}),
+      );
+
+      final finalRun = await h.repository.getById(run.id);
+      expect(finalRun?.status, WorkflowRunStatus.failed);
+      final data = finalRun!.contextJson['data'] as Map<String, dynamic>;
+      expect(data['publish.status'], 'failed');
+      expect(data['publish.branch'], 'feature/test');
+      expect(data['publish.error'], 'GitHub PR creation failed (HTTP 422)');
     });
   });
 
@@ -413,17 +461,24 @@ void main() {
       variables: {'PROJECT': WorkflowVariable(required: false)},
     );
 
-    Future<(WorkflowRun?, List<WorkflowPullRequest?>)> runWith(Map<String, dynamic> data) async {
+    Future<(WorkflowRun?, List<WorkflowPullRequest?>)> runWith(
+      Map<String, dynamic> data, {
+      WorkflowPublishStatus status = WorkflowPublishStatus.success,
+      List<String> warnings = const [],
+    }) async {
       final received = <WorkflowPullRequest?>[];
       final executor = h.makeExecutor(
         turnAdapter: standardTurnAdapter(
           publishWorkflowBranch: ({required runId, required projectId, required branch, pullRequest}) async {
             received.add(pullRequest);
             return WorkflowGitPublishResult(
-              status: WorkflowPublishStatus.success,
+              status: status,
               branch: branch,
               remote: 'origin',
-              prUrl: 'https://github.com/u/r/pull/1',
+              prUrl: status == WorkflowPublishStatus.success ? 'https://github.com/u/r/pull/1' : '',
+              warnings: warnings,
+              heldPaths: const ['.mcp.json'],
+              heldCandidate: 'candidate-1',
             );
           },
         ),
@@ -464,6 +519,63 @@ void main() {
       expect(finalRun?.status, WorkflowRunStatus.failed);
       expect(finalRun?.errorMessage, contains('"pull_request"'));
       expect(received, isEmpty);
+    });
+
+    group('from a pull-request.json handoff', () {
+      late Directory handoff;
+      setUp(() => handoff = Directory.systemTemp.createTempSync('publish_handoff_'));
+      tearDown(() => handoff.deleteSync(recursive: true));
+
+      String writeHandoff({Object? schemaVersion = '2'}) {
+        File(p.join(handoff.path, 'login.png')).writeAsBytesSync([1, 2, 3]);
+        final file = File(p.join(handoff.path, 'pull-request.json'))
+          ..writeAsStringSync(
+            jsonEncode({
+              'schemaVersion': schemaVersion,
+              'base': 'main',
+              'head': 'feature/test',
+              'headSha': 'a' * 40,
+              'title': 'Ship feature X',
+              'body': '![Login](login.png)\n\n## Ship summary\n\nPRD: -',
+              'attachments': [
+                {'path': 'login.png', 'alt': 'Login'},
+              ],
+            }),
+          );
+        return file.path;
+      }
+
+      test('hands publish the validated handoff and records its warnings', () async {
+        final (finalRun, received) = await runWith(
+          {'pull_request': writeHandoff()},
+          warnings: const ['login.png was not uploaded: gh is not installed'],
+        );
+
+        expect(finalRun?.status, WorkflowRunStatus.completed);
+        expect(received.single?.title, 'Ship feature X');
+        expect(received.single?.handoff?.attachments.single.path, 'login.png');
+        expect(
+          finalRun?.contextJson['data'],
+          containsPair('publish.warnings', ['login.png was not uploaded: gh is not installed']),
+        );
+      });
+
+      test('fails the run without publishing when the handoff is invalid, naming the field', () async {
+        final (finalRun, received) = await runWith({'pull_request': writeHandoff(schemaVersion: '1')});
+
+        expect(finalRun?.status, WorkflowRunStatus.failed);
+        expect(finalRun?.errorMessage, allOf(contains('"pull_request"'), contains('schemaVersion')));
+        expect(received, isEmpty);
+      });
+
+      test('a held publish lists the handoff\'s attachments', () async {
+        final (finalRun, _) = await runWith({'pull_request': writeHandoff()}, status: WorkflowPublishStatus.held);
+
+        expect(finalRun?.status, WorkflowRunStatus.awaitingApproval);
+        final hold = WorkflowExecutionSurfaceHold.read(finalRun!.contextJson)!;
+        expect(hold.attachments, ['login.png']);
+        expect(hold.message, contains('Pull request attachments: login.png.'));
+      });
     });
   });
 

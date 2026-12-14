@@ -51,4 +51,6 @@ final class _BoundedOutput {
   final bool truncated;
 
   const new(this.text, {required this.truncated});
+
+  String get markedText => truncated ? '$text[truncated]' : text;
 }

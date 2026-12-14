@@ -129,6 +129,7 @@ export 'src/bridge/bridge_events.dart'
         ToolApprovalWaitEvent,
         ToolApprovalResolvedEvent,
         ProviderProgressBridgeEvent,
+        BackgroundTasksOutstandingEvent,
         SystemInitEvent,
         CompactionStartingBridgeEvent,
         CompactionCompletedBridgeEvent;
@@ -202,6 +203,7 @@ export 'src/harness/agent_harness.dart'
         ModelCatalogueEntry,
         ModelCatalogueProvider,
         NativeSkillCapabilityProvider,
+        HarnessLiveTurnOverrides,
         HarnessTurnContext,
         HarnessTurnContextSink,
         HarnessToolApprovalResponder,
@@ -396,6 +398,7 @@ export 'src/events/dartclaw_event.dart'
         ContainerStartedEvent,
         ContainerStoppedEvent,
         ContainerCrashedEvent,
+        ContentClassifierFailureEvent,
         CredentialHealthChangedEvent,
         CredentialHealthState,
         RunnerLifecycleEvent,
@@ -444,3 +447,5 @@ export 'src/turn/turn_status.dart' show TurnStatus;
 export 'src/auth/google_jwt_verifier.dart' show GoogleJwtVerifier;
 export 'src/auth/webhook_http.dart'
     show maxWebhookPayloadBytes, publishFailedAuthEvent, readBoundedBytes, resolveRemoteKey;
+
+export 'src/harness/agent_harness.dart' show HarnessProcessContainment;

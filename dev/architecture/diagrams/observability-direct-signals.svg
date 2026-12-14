@@ -107,8 +107,8 @@
     <g class="e  f-ro t-runners"><path d="M510,307 H540 V279 H668"/><text class="el" x="548" y="273" text-anchor="start">metrics, capacity</text></g>
     <g class="e dash f-ro t-tstream"><path d="M540,307 V335 H668"/><text class="el" x="548" y="329" text-anchor="start">runner_state (bus)</text></g>
     <g class="e  f-lr t-ls"><path d="M222,447 H288"/><text class="el" x="256" y="441" text-anchor="middle">LogRecord</text></g>
-    <g class="e  f-ls t-stderr"><path d="M510,447 H540 V419 H668"/><text class="el" x="548" y="413" text-anchor="start">every record</text></g>
-    <g class="e  f-ls t-lfile"><path d="M540,447 V475 H668"/><text class="el" x="548" y="469" text-anchor="start">when logging.file</text></g>
+    <g class="e  f-ls t-stderr"><path d="M510,447 H540 V419 H668"/><text class="el" x="548" y="413" text-anchor="start">terminal level</text></g>
+    <g class="e  f-ls t-lfile"><path d="M540,447 V475 H668"/><text class="el" x="548" y="469" text-anchor="start">file level</text></g>
   </g>
 
   <a href="../observability-operations-architecture.md#5-usage-and-token-accounting"><g class="n line k-host" id="tr">
@@ -135,7 +135,7 @@
     <rect class="box" x="670" y="172" width="300" height="46" rx="9"/>
     <text class="name mono-name" x="682" y="191">usage_daily:YYYY-MM-DD</text>
     <text class="sub" x="682" y="207">KV aggregate; /health, BudgetEnforcer</text>
-    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">usage_daily:YYYY-MM-DD</tspan> · daily input and output totals, per-agent split, token_usage_complete</text><text class="p2" x="36" y="616">Holds budget_warning_posted_at once BudgetEnforcer warned, so the once-per-day warning survives a restart. Dated by server-local day.</text></g>
+    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">usage_daily:YYYY-MM-DD</tspan> · daily input and output totals, per-agent split, token_usage_complete</text><text class="p2" x="36" y="616">Holds budget_warning_posted_at, so the once-per-day warning survives a restart. Dated by the day in governance.budget.timezone (default UTC).</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#runner-and-capacity-observability"><g class="n line k-host" id="ec">
     <rect class="box" x="32" y="272" width="190" height="70" rx="9"/>
@@ -178,15 +178,15 @@
   </g></a>
   <a href="../observability-operations-architecture.md#6-structured-logging"><g class="n tint k-neu" id="stderr">
     <rect class="box" x="670" y="396" width="300" height="46" rx="9"/>
-    <text class="name mono-name" x="682" y="415">stderr</text>
-    <text class="sub" x="682" y="431">always; ANSI colour only on a terminal</text>
-    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">stderr</tspan> · one line per record at logging.level (default INFO)</text><text class="p2" x="36" y="616">human format by default; logging.format: json writes one NDJSON object per record.</text></g>
+    <text class="name" x="682" y="415">Terminal</text>
+    <text class="sub" x="682" y="431">standalone shows SEVERE and above</text>
+    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">Terminal</tspan> · serve writes to stderr at logging.level (default INFO)</text><text class="p2" x="36" y="616">Standalone shows SEVERE and above over the progress line, or on stderr with the progress line disabled.</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#6-structured-logging"><g class="n tint k-store" id="lfile">
     <rect class="box" x="670" y="452" width="300" height="46" rx="9"/>
     <text class="name mono-name" x="682" y="471">logging.file</text>
-    <text class="sub" x="682" y="487">optional append sink</text>
-    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">logging.file</tspan> · same formatted line as stderr, appended to the configured file</text><text class="p2" x="36" y="616">Unset by default; closed and flushed on shutdown by LogService.dispose.</text></g>
+    <text class="sub" x="682" y="487">standalone defaults to logs/workflow.log</text>
+    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">logging.file</tspan> · appends records at logging.level without terminal colors</text><text class="p2" x="36" y="616">Serve writes a file when configured. Standalone defaults to &lt;data_dir&gt;/logs/workflow.log.</text></g>
   </g></a>
   <g transform="translate(24,522)">
     <g class="tint k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">DartClaw component</text>

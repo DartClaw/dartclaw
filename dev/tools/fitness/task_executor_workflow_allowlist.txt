@@ -4,8 +4,8 @@
 #
 # Curated 2026-05-02 after the 0.16.4 task_executor decomposition: most workflow
 # orchestration moved into WorkflowWorktreeBinder + WorkflowOneShotRunner, so the
-# remaining refs in task_executor are limited to dependency wiring and a single
-# delegation entry point, workflow-orchestrated execution dispatch and standalone queue selection.
+# remaining refs in task_executor cover dependency wiring, dispatch, standalone
+# queue selection, and the task executor's connected stop evidence.
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRunRepository, WorkflowStepExecutionRepository, WorkflowWorktreeBinding; | workflow-repository-binding-and-step-execution-import
 _workflowStepExecutionRepository = services.workflowStepExecutionRepository, | workflow-step-execution-repository-wiring
 _workflowRunRepository = services.workflowRunRepository, | workflow-run-repository-wiring
@@ -19,3 +19,13 @@ late final WorkflowOneShotRunner _workflowOneShotRunner = WorkflowOneShotRunner(
 workflowStepExecutionRepository: _workflowStepExecutionRepository, | workflow-one-shot-runner-step-execution-repository-arg
 outcome = await _workflowOneShotRunner.execute( | workflow-one-shot-runner-execute
 final provenance = await delegatedTurnProvenance(task, _workflowRunRepository); | delegated-turn-provenance-run-origin-lookup
+final _workflowAdmissions = <String, Completer<void>>{}; | track the task before provider startup can acquire checkout access
+final _workflowStops = <String, _WorkflowRunStopState>{}; | keep run-scoped negative evidence and exact container receipts
+final runId = child.workflowRunId; | associate a stop request with its owning run
+final stopState = runId == null ? null : _workflowStops.putIfAbsent(runId, _WorkflowRunStopState.new); | resolve the owning run's stop evidence
+await _workflowAdmissions[taskId]?.future; | join startup and losing-claim teardown before confirming stop
+final admissionPending = _workflowAdmissions.containsKey(taskId); | reject recovery while the task still owns admission
+return _workflowStops.values.any( | check for a receipt held by the task executor
+_workflowStops.remove(event.runId); | release receipts when a run cannot resume
+_workflowStops.putIfAbsent(event.runId, _WorkflowRunStopState.new).startedHere = true; | distinguish local starts from inherited runs
+_workflowStops[event.runId]?.failedContainerStops.clear(); | retire container receipts after resume consumes them

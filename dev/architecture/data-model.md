@@ -22,7 +22,7 @@ documents), [ADR-060](../adrs/060-postgresql-only-storage.md) (PostgreSQL for se
 |-------|-------|-----------|---------|
 | Session files (`sessions/`) | Session metadata, conversation state, message transcripts, attachments | Canonical | Unrecoverable without a file backup |
 | Memory workspaces (`workspace/`, `agents/<id>/workspace/`) | Canonical memory corpus, wiki, behavior files | Canonical | Restore from workspace Git or a file backup |
-| PostgreSQL authoritative tables | Tasks, goals, executions, workflow runs, traces, task events, knowledge facts | Authoritative | Restore from `pg_dump` |
+| PostgreSQL authoritative tables | Tasks, goals, executions, workflow runs, traces, task events, knowledge facts, review feedback, prompt-job runs, improvement proposals | Authoritative | Restore from `pg_dump` |
 | PostgreSQL `memory_chunks`, `conversation_chunks` | Lexical search projections | Derived | `dartclaw rebuild-index` |
 | PostgreSQL `memory_vectors`, `conversation_vectors` | Optional pgvector projections | Derived | `dartclaw rebuild-index` (hybrid mode) |
 | `standalone/execution.json` | Task, goal, execution, workflow-run, trace and event records of standalone runs | Authoritative for standalone | Unrecoverable without a file backup |
@@ -161,7 +161,7 @@ repository is built:
 
 A serving runtime (`serving: true`, set for every non-headless composition) opens a dedicated connection and takes the
 session advisory lock `pg_try_advisory_lock(0x64617274636c6177)` before the schema gate runs, so two servers cannot share
-a database. Headless runs and one-shot maintenance commands (`rebuild-index`, `cleanup`) do not take it.
+a database. Headless runs and one-shot maintenance commands (`rebuild-index`, `sessions cleanup`) do not take it.
 
 `PostgresInterlock` re-checks ownership every 60 s and on connection closure. On loss it quarantines the backend: every
 statement and prepared-statement operation fails before dispatch with a "recovery pending" error. Recovery retries every
@@ -456,9 +456,9 @@ awaited, and so is the thread-binding `lastActivity` write: `ThreadBindingRouter
 | `errors.md`, `learnings.md` | Newest 50 records | On write |
 | Topic entries | `MemoryPruner` archives entries older than `memory.pruning.archive_after_days` (90) to `MEMORY.archive.md` and removes exact replays, then regenerates the bounded index. Owner workspace only | Cron `memory.pruning.schedule` (`0 3 * * *`), `memory.pruning.enabled` |
 | Daily observations | 512 KiB per record, 8 MiB per day partition; no age limit | On write |
-| Sessions | Pipeline: archive stale (`sessions.maintenance.prune_after_days`, 30), count cap (`max_sessions`, 500), delete orphaned cron sessions (`cron_retention_hours`, 24), disk budget (`max_disk_mb`, 0 = off). `mode` defaults to `warn`; main, active-turn, active-channel, active-cron and task sessions are protected | `sessions.maintenance.schedule` (`0 3 * * *`) and `dartclaw cleanup` |
+| Sessions | Pipeline: archive stale (`sessions.maintenance.prune_after_days`, 30), count cap (`max_sessions`, 500), delete orphaned cron sessions (`cron_retention_hours`, 24), disk budget (`max_disk_mb`, 0 = off). `mode` defaults to `warn`; main, active-turn, active-channel, active-cron and task sessions are protected | `sessions.maintenance.schedule` (`0 3 * * *`) and `dartclaw sessions cleanup` |
 | Task artifacts | Rows and files of terminal tasks older than `tasks.artifact_retention_days` (0 = off) | Same job |
-| Workflow runtime artifacts | `workflows/runs/<id>/runtime-artifacts` of old finished runs, opt-in via `workflow.runtime_artifacts_retention` | `dartclaw cleanup` |
+| Workflow runtime artifacts | `workflows/runs/<id>/runtime-artifacts` of old finished runs, opt-in via `workflow.runtime_artifacts_retention` | `dartclaw sessions cleanup` |
 | Webhook markers | Processed markers purged after 7 days | On reservation, at most hourly |
 | Thread bindings | Task bindings idle for 1 hour removed (swept every 5 minutes); run bindings exempt | `ThreadBindingLifecycleManager` |
 | `task_events`, `turns`, `workflow_runs`, `goals`, `review_feedback`, `prompt_job_runs`, `improvement_proposals`, `improvement_held_patterns`, `improvement_signal_reads` | None (unbounded) | |

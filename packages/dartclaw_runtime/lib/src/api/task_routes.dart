@@ -152,6 +152,8 @@ Router taskRoutes(
 
       await tasks.delete(id);
       return Response(204);
+    } on StateError catch (error) {
+      return errorResponse(409, 'INVALID_STATE', error.message);
     } catch (e, st) {
       _log.warning('Failed to delete task $id: $e', e, st);
       return errorResponse(500, 'INTERNAL_ERROR', 'Failed to delete task');

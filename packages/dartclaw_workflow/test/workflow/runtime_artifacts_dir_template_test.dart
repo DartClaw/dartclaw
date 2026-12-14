@@ -42,7 +42,7 @@ void main() {
     // with no prompt mutation. The step artifacts env rides alongside.
     expect(task.description, contains('--output-dir $runtimeArtifactsDir/reviews'));
     expect(WorkflowTaskConfig.readStepArtifactsEnv(task), {
-      stepArtifactsDirEnvVar: p.join(runtimeArtifactsDir, 'steps', 'review'),
+      stepArtifactsDirEnvVar: p.join(runtimeArtifactsDir, 'steps', task.id),
     });
     expect(Directory(runtimeArtifactsDir).existsSync(), isTrue);
     expect(Directory(p.join(runtimeArtifactsDir, 'reviews')).existsSync(), isTrue);
@@ -75,7 +75,7 @@ void main() {
       expect(task.description, contains('--output-dir "\$DARTCLAW_STEP_ARTIFACTS_DIR"'));
       // The env value is the resolved absolute path, not the relative data dir.
       final envValue = WorkflowTaskConfig.readStepArtifactsEnv(task)![stepArtifactsDirEnvVar];
-      expect(envValue, p.join(runtimeArtifactsDir, 'steps', 'review'));
+      expect(envValue, p.join(runtimeArtifactsDir, 'steps', task.id));
       expect(p.isAbsolute(envValue!), isTrue);
       expect(envValue, isNot(startsWith(relativeDataDir)));
     } finally {
@@ -106,7 +106,7 @@ void main() {
       expect(task.description, contains('--output-dir "\$DARTCLAW_STEP_ARTIFACTS_DIR"'));
     }
     final envValues = tasks.map((task) => WorkflowTaskConfig.readStepArtifactsEnv(task)![stepArtifactsDirEnvVar]);
-    expect(envValues, containsAll([p.join(runADir, 'steps', 'review'), p.join(runBDir, 'steps', 'review')]));
+    expect(envValues, [p.join(runADir, 'steps', tasks[0].id), p.join(runBDir, 'steps', tasks[1].id)]);
     expect(runADir, isNot(runBDir));
   });
 
@@ -132,7 +132,7 @@ void main() {
     expect(task.description, contains(hostile));
     expect(
       WorkflowTaskConfig.readStepArtifactsEnv(task)![stepArtifactsDirEnvVar],
-      p.join(h.tempDir.path, 'workflows', 'runs', 'run-framed', 'runtime-artifacts', 'steps', 'plan'),
+      p.join(h.tempDir.path, 'workflows', 'runs', 'run-framed', 'runtime-artifacts', 'steps', task.id),
     );
   });
 
@@ -168,10 +168,8 @@ void main() {
     final runtimeArtifactsDir = p.join(h.tempDir.path, 'workflows', 'runs', 'run-foreach', 'runtime-artifacts');
 
     expect(task.description, contains('Review alpha --output-dir "\$DARTCLAW_STEP_ARTIFACTS_DIR"'));
-    // Foreach children carry _mapIterationIndex, so each iteration gets its
-    // own disjoint step artifacts dir.
     expect(WorkflowTaskConfig.readStepArtifactsEnv(task), {
-      stepArtifactsDirEnvVar: p.join(runtimeArtifactsDir, 'steps', 'review-child-0'),
+      stepArtifactsDirEnvVar: p.join(runtimeArtifactsDir, 'steps', task.id),
     });
   });
 

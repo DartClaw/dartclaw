@@ -54,7 +54,7 @@ final class _WiringContext {
     required this.messageRedactor,
     required this.subscriptions,
     required this.codexRefresh,
-  }) : auditLogger = GuardAuditLogger(dataDir: dataDir);
+  }) : auditLogger = GuardAuditLogger(dataDir: dataDir, redactor: messageRedactor);
 
   void bindServer(DartclawServer server) => _serverRef = server;
   void bindTurns(TurnManager turns) => _serverTurns = turns;
@@ -246,9 +246,8 @@ DartclawServer _composeRuntimeServer(
       workflowRunControl: workflowRunControl,
       workflowDefinitionSource: workflowRegistry,
       kgService: storage.kg,
-      contentGuardApiKeyConfigured:
-          config.security.contentGuardClassifier == 'claude_binary' ||
-          (Platform.environment['ANTHROPIC_API_KEY']?.isNotEmpty ?? false),
+      contentGuardProvider: security.contentGuardProviderId,
+      contentGuardModel: security.contentGuardModel,
       contentGuardFailOpen: security.contentGuardFailOpen,
       schedulingJobs: scheduling.displayJobs,
       systemJobNames: scheduling.systemJobNames,

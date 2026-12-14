@@ -58,7 +58,7 @@ abstract interface class DashboardNavigationExclusion;
 ///
 /// Pages derive app identity and workspace, scheduling, and security settings
 /// from [config]; [appName] falls back to `DartClaw` when config is absent.
-/// [contentGuardApiKeyConfigured], [contentGuardFailOpen], [schedulingJobs], and
+/// [contentGuardProvider], [contentGuardModel], [contentGuardFailOpen], [schedulingJobs], and
 /// [systemJobNames] are runtime-only facts, while [dataDir] is a runtime
 /// dependency rather than a config projection.
 class PageContext {
@@ -66,7 +66,8 @@ class PageContext {
     required this.sessions,
     this.dataDir,
     this.config,
-    this.contentGuardApiKeyConfigured = false,
+    this.contentGuardProvider,
+    this.contentGuardModel,
     this.contentGuardFailOpen = false,
     this.schedulingJobs = const [],
     this.systemJobNames = const [],
@@ -103,7 +104,8 @@ class PageContext {
   final SessionService sessions;
   final String? dataDir;
   final DartclawConfig? config;
-  final bool contentGuardApiKeyConfigured;
+  final String? contentGuardProvider;
+  final String? contentGuardModel;
   final bool contentGuardFailOpen;
   final List<Map<String, dynamic>> schedulingJobs;
   final List<String> systemJobNames;

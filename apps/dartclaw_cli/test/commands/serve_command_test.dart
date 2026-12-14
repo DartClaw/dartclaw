@@ -849,19 +849,7 @@ channels:
       expect(logs.any((r) => r.level == Level.SEVERE && r.message.contains('Cannot open task database')), isTrue);
     });
 
-    test('content guard with default claude_binary classifier needs no ANTHROPIC_API_KEY', () async {
-      final apiKey = Platform.environment['ANTHROPIC_API_KEY'] ?? '';
-      if (apiKey.isNotEmpty) {
-        markTestSkipped('Cannot test absent-key path when ANTHROPIC_API_KEY is set');
-        return;
-      }
-
-      final warnings = <String>[];
-      final sub = Logger.root.onRecord.listen((r) {
-        if (r.level >= Level.WARNING) warnings.add(r.message);
-      });
-      addTearDown(sub.cancel);
-
+    test('serve refuses an unknown content guard provider before binding', () async {
       final tempDir = _tempDirectory();
 
       final config = DartclawConfig(
@@ -873,7 +861,7 @@ channels:
           staticDir: _staticDir,
           claudeExecutable: Platform.resolvedExecutable,
         ),
-        security: SecurityConfig(contentGuardEnabled: true),
+        security: SecurityConfig(contentGuardEnabled: true, contentGuardProvider: 'unknown-guard-provider'),
       );
       final worker = _FakeWorkerService();
 
@@ -881,12 +869,9 @@ channels:
       final localRunner = DartclawRunner()..addCommand(command);
 
       await _captureExpectedServeLogs(
-        () => _expectExit(localRunner),
-        expectedSevereSubstrings: const ['Cannot bind to localhost:3333'],
+        () => _expectExit(localRunner, code: 1),
+        expectedSevereSubstrings: const ['guards.content.provider: "unknown-guard-provider" names no providers.'],
       );
-      // Default classifier is claude_binary which doesn't need ANTHROPIC_API_KEY.
-      // No API key warning should appear.
-      expect(warnings.join('\n'), isNot(contains('ANTHROPIC_API_KEY not set')));
     });
 
     // The clean shutdown path (SIGINT/SIGTERM → shutdown() → _exitFn(0)) is

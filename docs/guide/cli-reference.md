@@ -679,6 +679,14 @@ dartclaw workflow pause <run-id> --json
 dartclaw workflow pause <run-id> --standalone
 ```
 
+Connected pause holds the checkpoint, cancels this run's queued and running agent tasks, and waits for every
+interrupted agent execution to stop. After the command succeeds, you can inspect or edit the inline checkout or the run's shared worktree.
+Partial edits stay in place. If DartClaw cannot confirm a stop, pause fails with the affected task IDs and the run stays
+paused. A cancelled task row alone gives you no confirmation that the checkout is safe.
+
+With `--standalone`, pause changes the saved run status and interrupts its owner. Wait for the standalone owner process
+to exit before editing its checkout.
+
 ### `workflow resume`
 
 ```bash
@@ -687,6 +695,14 @@ dartclaw workflow resume <run-id> --json
 dartclaw workflow resume <run-id> --candidate <candidate-id>
 dartclaw workflow resume <run-id> --standalone
 ```
+
+Resume creates fresh tasks for interrupted work, preserving completed steps, settled items and checkout edits.
+While a connected pause is in progress, resume refuses immediately. Send a new resume request after pause succeeds.
+After an unconfirmed-stop failure, a new resume request can proceed once the same server confirms container teardown.
+Restarting the server leaves an unconfirmed hold blocked.
+Connected pause also refuses a checkout handoff for a recovered run with task history from before this server started.
+If teardown quarantined the provider's last worker slot, resume clears the confirmed hold and work waits for a
+server restart to restore capacity.
 
 For a connected execution-surface hold, use `dartclaw workflow status <run-id>` and review the reported Git changes.
 Pass that candidate ID to `resume --candidate`. If the candidate changes, inspect the new hold before approving.
@@ -697,6 +713,9 @@ Pass that candidate ID to `resume --candidate`. If the candidate changes, inspec
 dartclaw workflow retry <run-id>
 dartclaw workflow retry <run-id> --standalone
 ```
+
+Retry resumes a failed run from its checkpoint. If a top-level loop exhausted its iteration limit and failed,
+correct the failure and start a new workflow run.
 
 ### `workflow cancel`
 
@@ -762,6 +781,8 @@ Key flags:
 | `--personalize` | Re-seed first-run personalization without rerunning full setup. Reruns write `USER.md.draft` and `SOUL.md.draft` so curated behavior files are not overwritten; review them in web chat. |
 | `--apply-drafts` | Apply reviewed `USER.md.draft` / `SOUL.md.draft` from onboarding. Prompts before replacing `SOUL.md` in an interactive terminal. |
 | `--non-interactive` (`-n`) | Run without prompts; required inputs must come from flags or existing config. |
+| `--content-guard-model <model>` | Save the classifier model for an enabled Codex content guard. Non-interactive setup requires this flag or an existing `guards.content.model` for that guard. |
+| `--no-content-guard` | Disable the content guard during server or standalone workflow setup. |
 | `--[no-]provision-database` | Create the restricted `dartclaw` PostgreSQL role, database and schema through a one-time administrator connection, store the runtime URL as the named credential `dartclaw-postgres`, and bootstrap the schema. Default: only when no database reference is configured and `DARTCLAW_DATABASE_URL` is unset. The administrator connection is `DARTCLAW_DATABASE_ADMIN_URL` or the local Unix socket as the OS user (`PGHOST`/`PGPORT`/`PGUSER` honoured); it is never stored. See [PostgreSQL § Provision the Database](postgresql.md#provision-the-database). |
 | `--reset-database-password` | Give an existing `dartclaw` role a new password and store it; needed when the role exists but the instance lost its stored connection. Implies `--provision-database`. |
 

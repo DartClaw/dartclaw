@@ -231,6 +231,8 @@ changes an execution surface. The check includes committed branch changes, track
 case-insensitively, at the repository root:
 
 - `.claude/`, `.codex/`, `.husky/`, `.githooks/`, `.github/workflows/`
+- `workflows/` and `.dartclaw/workflows/`, where DartClaw loads workflow definitions from a checkout, because a
+  workflow's `bash` steps run on the host
 - `.mcp.json`, `.envrc`, `.vscode/tasks.json`, `.vscode/settings.json`, `mise.toml`
 - any added or changed symlink, at any depth
 

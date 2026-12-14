@@ -180,7 +180,7 @@ void main() {
           'run-1',
           'runtime-artifacts',
           'steps',
-          'review',
+          task.id,
         ),
       });
     });
@@ -205,11 +205,48 @@ void main() {
       expect(task.description, '--auto --mode plan target');
       expect(
         WorkflowTaskConfig.readStepArtifactsEnv(task)!['DARTCLAW_STEP_ARTIFACTS_DIR'],
-        endsWith(p.join('runtime-artifacts', 'steps', 'plan')),
+        endsWith(p.join('runtime-artifacts', 'steps', task.id)),
       );
     });
 
-    test('suffixes the step artifacts dir with the map iteration index', () async {
+    test('a fresh attempt without a path claim only captures artifacts from its own task directory', () async {
+      const step = WorkflowStep(
+        id: 'report',
+        name: 'Write a report',
+        outputs: {'report': OutputConfig(format: OutputFormat.path)},
+      );
+      final run = _run();
+      for (final taskId in ['interrupted', 'replacement']) {
+        await createWorkflowTaskTriple(
+          ctx: executionContext,
+          workflowWorkspaceDir: tempDir.path,
+          taskId: taskId,
+          run: run,
+          step: step,
+          stepIndex: 0,
+          title: step.name,
+          description: 'Write a report',
+          provider: 'codex',
+          projectId: null,
+          maxTokens: null,
+          taskConfig: const {},
+        );
+      }
+
+      final interrupted = (await taskRepository.getById('interrupted'))!;
+      final oldDir = Directory(WorkflowTaskConfig.readStepArtifactsDir(interrupted)!)..createSync(recursive: true);
+      File(p.join(oldDir.path, 'old-report.md')).writeAsStringSync('Interrupted attempt');
+      final replacement = (await taskRepository.getById('replacement'))!;
+      final extractor = executionContext.contextExtractor;
+
+      expect((await extractor.extract(step, replacement))['report'], isEmpty);
+
+      final freshDir = Directory(WorkflowTaskConfig.readStepArtifactsDir(replacement)!)..createSync(recursive: true);
+      final fresh = File(p.join(freshDir.path, 'new-report.md'))..writeAsStringSync('Replacement attempt');
+      expect((await extractor.extract(step, replacement))['report'], fresh.path);
+    });
+
+    test('uses the task ID for a foreach child artifacts dir', () async {
       await createWorkflowTaskTriple(
         ctx: executionContext,
         workflowWorkspaceDir: p.join(tempDir.path, 'workflow-workspace'),
@@ -228,7 +265,7 @@ void main() {
       final task = (await taskRepository.getById('task-map-iteration'))!;
       expect(
         WorkflowTaskConfig.readStepArtifactsEnv(task)!['DARTCLAW_STEP_ARTIFACTS_DIR'],
-        endsWith(p.join('runtime-artifacts', 'steps', 'story-review-2')),
+        endsWith(p.join('runtime-artifacts', 'steps', task.id)),
       );
     });
 

@@ -143,8 +143,8 @@ SDK composition.
 [![Storage at a glance](diagrams/system-storage.svg)](diagrams/system-storage.svg)
 
 Files under the data directory are authoritative for sessions, messages, memory, configuration and audit.
-PostgreSQL 14+ holds tasks, executions, workflow runs, traces, events and knowledge-graph facts, plus search
-projections that are derived and rebuilt from the files. Two small file stores sit outside both: `turn_state.json`
+PostgreSQL 14+ holds tasks, executions, workflow runs, traces, events, knowledge-graph facts, review feedback,
+prompt-job runs and improvement proposals, plus search projections that are derived and rebuilt from the files. Two small file stores sit outside both: `turn_state.json`
 for crash recovery and `webhook_deliveries/` for dedup. Headless workflow runs replace PostgreSQL with files under
 `<data_dir>/standalone/`.
 

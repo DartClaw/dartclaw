@@ -1071,8 +1071,8 @@ void main() {
       // plan-level loop remediates what the *plan-level* reviews report. Summing
       // across both makes a story's findings demand a plan-level `remediate`
       // that its own loop already handled — which is how this assertion failed
-      // on a run where the product behaved correctly.
-      const planLevelReviews = {'plan-review'};
+      // on a run where the product behaved correctly. Each plan-level review
+      // gates its own fix step the same way.
       int gatingReportedBy(Set<String> steps) {
         var total = 0;
         for (final trace in recorder.traces) {
@@ -1087,21 +1087,19 @@ void main() {
       }
 
       final remediateIndex = recorder.stepOrder.indexOf('remediate');
-      final planGatingCount = gatingReportedBy(planLevelReviews);
-      if (planGatingCount > 0) {
-        expect(
-          remediateIndex,
-          isNonNegative,
-          reason: 'plan-level reviews reported $planGatingCount gating finding(s), so plan remediation must run',
-        );
-        expectStepOrderSubsequence(recorder.stepOrder, const ['remediate', 're-review']);
-        expect(
-          recorder.stepOrder.indexOf('plan-review'),
-          lessThan(remediateIndex),
-          reason: 'plan-review should run before remediation',
-        );
-      } else {
-        expect(remediateIndex, -1, reason: 'no plan-level review reported a gating finding, so nothing may remediate');
+      for (final (review, fix, reReview) in const [
+        ('plan-review', 'remediate', 're-review'),
+        ('architecture-review', 'remediate-architecture', 're-architecture-review'),
+      ]) {
+        final fixIndex = recorder.stepOrder.indexOf(fix);
+        final gatingCount = gatingReportedBy({review});
+        if (gatingCount > 0) {
+          expect(fixIndex, isNonNegative, reason: '$review reported $gatingCount gating finding(s), so $fix must run');
+          expectStepOrderSubsequence(recorder.stepOrder, [fix, reReview]);
+          expect(recorder.stepOrder.indexOf(review), lessThan(fixIndex), reason: '$review should run before $fix');
+        } else {
+          expect(fixIndex, -1, reason: '$review reported no gating finding, so $fix may not run');
+        }
       }
 
       // The story loop is judged where it lives: if it ran, it converged.
@@ -1118,15 +1116,16 @@ void main() {
       }
 
       // Whatever the entry decision was, a completed run must exit the loop
-      // clean: the last re-review reports zero.
-      final lastReReview = recorder.traces.where((trace) => trace.stepKey == 're-review').toList();
-      if (lastReReview.isNotEmpty) {
-        final counts = lastReReview.last.outputs.entries
+      // clean: the last run of each re-review reports zero.
+      for (final reReview in const ['re-review', 're-architecture-review']) {
+        final runs = recorder.traces.where((trace) => trace.stepKey == reReview).toList();
+        if (runs.isEmpty) continue;
+        final counts = runs.last.outputs.entries
             .where((entry) => entry.key.endsWith('gating_findings_count'))
             .map((entry) => entry.value)
             .whereType<num>();
         for (final count in counts) {
-          expect(count.toInt(), 0, reason: 'a completed run leaves the remediation loop with no gating findings');
+          expect(count.toInt(), 0, reason: 'a completed run leaves the remediation loop with no $reReview finding');
         }
       }
 
@@ -1164,22 +1163,18 @@ void main() {
         expect(recorder.count('re-review'), greaterThanOrEqualTo(1), reason: 'remediation must be re-reviewed');
         expect(remediateInputs, isNotEmpty, reason: 'remediate should receive review findings input');
       }
-      // remediate consumes the aggregated report via prompt interpolation of
-      // the canonical bare key ({{context.review_report_path}}); its inputs:
-      // declaration carries only story_results. Assert the interpolation
-      // source: the aggregate's canonical bare key in the run context.
+      // Each fix step interpolates its review's scoped report key
+      // ({{context.plan-review.review_report_path}}); assert the
+      // interpolation sources hold markdown reports in the run context.
       final finalRun = await w.workflowService.get(run.id);
       final finalContext = WorkflowContext.fromJson(finalRun?.contextJson ?? const <String, dynamic>{}).data;
-      expect(
-        (finalContext['review_report_path']?.toString().trim() ?? '').endsWith('.md'),
-        isTrue,
-        reason: 'aggregate should publish the canonical bare markdown review_report_path that remediate interpolates',
-      );
-      expect(
-        remediateInputs.any((inputs) => (inputs['plan-review.review_report_path']?.toString().trim() ?? '').isNotEmpty),
-        isFalse,
-        reason: 'per-source findings should be represented in the aggregate review_report_path report',
-      );
+      for (final review in const ['plan-review', 'architecture-review']) {
+        expect(
+          (finalContext['$review.review_report_path']?.toString().trim() ?? '').endsWith('.md'),
+          isTrue,
+          reason: '$review should publish the markdown report its fix step interpolates',
+        );
+      }
 
       expectWorktreeRecorded(recorder, 'implement');
       final worktreePathBySpec = <String, String>{};
@@ -1198,11 +1193,13 @@ void main() {
         worktreePathBySpec[key] = worktreePath;
       }
       expectDistinctWorktreePaths(worktreePathBySpec.values.toList(growable: false));
-      expectStepArtifactOutputs(artifactDir, 'plan-review', const {
-        'plan-review.review_report_path',
-        'plan-review.findings_count',
-        'plan-review.gating_findings_count',
-      });
+      for (final review in const ['plan-review', 'architecture-review']) {
+        expectStepArtifactOutputs(artifactDir, review, {
+          '$review.review_report_path',
+          '$review.findings_count',
+          '$review.gating_findings_count',
+        });
+      }
       expectNoMissingFisFallbacks(artifactDir);
       expectIsolationDiagnostics(artifactDir, fixture!);
 

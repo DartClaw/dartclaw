@@ -68,6 +68,7 @@ void main() {
       exitFn: _unexpectedExit,
       subscriptionCredentials: _storedCredentials,
       auditLogger: GuardAuditLogger(dataDir: tempDir.path),
+      providerProbeEnvironment: (_) => throw UnimplementedError('this test classifies no content'),
     );
   });
 

@@ -15,7 +15,7 @@ SecurityConfig _parseSecurity(Map<String, dynamic> yaml, SecurityConfig defaults
         }();
 
   var contentGuardEnabled = defaults.contentGuardEnabled;
-  var contentGuardClassifier = defaults.contentGuardClassifier;
+  var contentGuardProvider = defaults.contentGuardProvider;
   var contentGuardModel = defaults.contentGuardModel;
   var contentGuardMaxBytes = defaults.contentGuardMaxBytes;
   var contentGuardFailOpen = defaults.contentGuardFailOpen;
@@ -23,15 +23,8 @@ SecurityConfig _parseSecurity(Map<String, dynamic> yaml, SecurityConfig defaults
   if (contentMap != null) {
     contentGuardEnabled =
         readBool('enabled', contentMap, warns, defaultValue: contentGuardEnabled) ?? contentGuardEnabled;
-    final classifierVal = readString('classifier', contentMap, warns);
-    if (classifierVal != null) {
-      final field = ConfigMeta.fields['guards.content.classifier']!;
-      if (FieldConstraints.evaluate(field, classifierVal) == null) {
-        contentGuardClassifier = classifierVal;
-      } else {
-        warns.add('Invalid guards.content.classifier: "$classifierVal" — using default');
-      }
-    }
+    final providerVal = readString('provider', contentMap, warns);
+    if (providerVal != null) contentGuardProvider = providerVal;
     final modelVal = readString('model', contentMap, warns);
     if (modelVal != null) contentGuardModel = modelVal;
     contentGuardMaxBytes =
@@ -84,7 +77,7 @@ SecurityConfig _parseSecurity(Map<String, dynamic> yaml, SecurityConfig defaults
     ),
     contentGuardEnabled: contentGuardEnabled,
     contentGuardFailOpen: contentGuardFailOpen,
-    contentGuardClassifier: contentGuardClassifier,
+    contentGuardProvider: contentGuardProvider,
     contentGuardModel: contentGuardModel,
     contentGuardMaxBytes: contentGuardMaxBytes,
     guardAuditMaxRetentionDays: guardAuditMaxRetentionDays,

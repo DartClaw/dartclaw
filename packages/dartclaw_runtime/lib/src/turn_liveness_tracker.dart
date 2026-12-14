@@ -34,15 +34,18 @@ final class TurnLivenessTracker {
 
   TurnLivenessSnapshot get snapshot => _snapshot;
 
-  void recordActivity(TurnWaitReason reason) {
+  /// Restarts the liveness clocks. While [workInFlight] the stall timer is not
+  /// armed: a started tool call or an outstanding background task is work in
+  /// progress however long it stays silent, so only the turn timeout bounds it.
+  void recordActivity(TurnWaitReason reason, {bool workInFlight = false}) {
     _cancelTimers();
     _snapshot = TurnLivenessSnapshot(waitingSince: now(), reason: reason);
-    _schedule();
+    _schedule(workInFlight: workInFlight);
   }
 
   void dispose() => _cancelTimers();
 
-  void _schedule() {
+  void _schedule({bool workInFlight = false}) {
     final stuckCeiling = stallTimeout > Duration.zero ? stallTimeout - const Duration(microseconds: 1) : _defaultStuck;
     final stuckAfter = stuckCeiling.isNegative
         ? Duration.zero
@@ -64,7 +67,7 @@ final class TurnLivenessTracker {
       _snapshot = _snapshot.copyWith(stuckSince: now());
       onStuck();
     });
-    if (stallTimeout > Duration.zero && _snapshot.reason != TurnWaitReason.toolApproval) {
+    if (stallTimeout > Duration.zero && _snapshot.reason != TurnWaitReason.toolApproval && !workInFlight) {
       _stallTimer = timerFactory(stallTimeout, () => onStall(stallTimeout));
     }
   }

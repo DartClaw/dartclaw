@@ -38,7 +38,7 @@ Section classes live beside it in `dartclaw_kernel/lib/src/*_config.dart`, named
 | Section | Class | Reload tier | What a reload applies |
 |---------|-------|-------------|-----------------------|
 | `server` | `ServerConfig` | `reloadable` | `concurrency.max_parallel_turns` only (§6). `port`, `host`, `data_dir` are carried forward from the running config |
-| `sessions` | `SessionConfig` | `reloadable` | `reset_hour`, `idle_timeout_minutes`; `dm_scope`/`group_scope` are declared `live` but do not reach session-key derivation (§5) |
+| `sessions` | `SessionConfig` | `reloadable` | `reset_hour`, `idle_timeout_minutes`; `dm_scope`/`group_scope` are `live` and reach the next session-key derivation through `ScopeReconciler` (§5) |
 | `context` | `ContextConfig` | `reloadable` | `reserve_tokens`, `max_result_bytes`; `warning_threshold` is `live` |
 | `security` | `SecurityConfig` | `reloadable` | Guard chain rebuilt from the new declarations |
 | `logging` | `LoggingConfig` | `reloadable` | `redact_patterns`; `level`, `format`, `file` need a restart |
@@ -311,12 +311,12 @@ Execution and control-path durations whose overlap can change whether work compl
 
 | Duration or key | Enforced at | Relation |
 |---|---|---|
-| `governance.turn_limits.stall_timeout` (5m; `0` disables) | `TurnRunner` via `TurnLivenessTracker` | Must be shorter than `turn_timeout` when both are enabled. A tighter agent-step `turn_timeout` makes stall unreachable for that turn; a known approval wait suspends only the stall clock |
+| `governance.turn_limits.stall_timeout` (5m; `0` disables) | `TurnRunner` via `TurnLivenessTracker` | Must be shorter than `turn_timeout` when both are enabled. A tighter agent-step `turn_timeout` makes stall unreachable for that turn; a known approval wait or a tool call in flight suspends only the stall clock |
 | `governance.turn_limits.turn_timeout` (30m; `0` disables) | `TurnRunner` | Covers every provider turn on every lane. An agent step's `turn_timeout` replaces it for that turn |
 | Harness turn deadline | Provider harness (`harness_wiring.dart`) | Effective turn timeout + 60s; zero stays unbounded. A crash backstop, not a second budget |
 | Turn observation thresholds (30s waiting, 120s stuck) | `TurnLivenessTracker` | Status only; never cancel work. Each is capped below the next one up, stuck below `stall_timeout` when that is enabled |
 | Guard evaluation (5s base) | `GuardChain`, one timer per guard | Defers to chain `fail_open` unless the guard supplies `onEvaluationTimeout` |
-| Content classification (15s + 1s) | Classifier for the request, `GuardChain` for the enclosing budget | Enclosing budget strictly above the classifier's; timeout uses `ContentGuard.failOpen` |
+| Content classification (15s process exit) | `CliContentClassifier`, after provider environment preparation and spawn | The classifier separately bounds output drain and exit confirmation. Shipped callers await the classification directly. A custom `GuardChain` that includes `ContentGuard` applies its own 16s evaluation budget and uses the scan's fail-open policy at that deadline |
 
 Durations that repeat a value in more than one place and are left as separate authorities on purpose: bridge idle/request limits (5m/10m, `BridgeLimits`; request timeout stays below a full turn budget, and changing it alters container transport capacity, so it needs its own operational decision), `RestartService` drain deadline (30s, passed both to `waitForCompletion` and an outer wait; collapsing it must keep per-turn diagnostics), coordinator/runner/manager outcome retention (30s each; pick one owner before changing the public constructors), `TurnRunner.waitForCompletion` default (10s; a shared constant would change a public API contract), Codex credential staleness and warning (8d/48h in `CredentialHealthMonitor`; the warning must stay shorter than the lifetime, and the values model an external credential format), knowledge inbox stability window (10s; needs its own ingestion decision, unrelated to turn liveness), and the heartbeat interval (its default can coincide with a full turn budget; overlap policy belongs to scheduling).
 

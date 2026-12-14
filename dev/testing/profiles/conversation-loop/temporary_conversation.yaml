@@ -20,6 +20,8 @@ gateway:
 
 guards:
   enabled: true
+  content:
+    model: gpt-6-luna
 
 scheduling:
   heartbeat:

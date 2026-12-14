@@ -789,4 +789,33 @@ void main() {
       }
     });
   });
+
+  group('bash command templates', () {
+    WorkflowDefinition bashDef(String script) => buildDef(
+      steps: [
+        WorkflowStep(id: 'gate', name: 'Gate', taskType: WorkflowTaskType.bash, prompts: [script]),
+      ],
+    );
+
+    test('rejects a substitution the bash runner would refuse at run time', () {
+      final report = validator.validate(bashDef('bash scripts/gate.sh {{workflow.runtime_artifacts_dir}}'));
+
+      expect(
+        hasError(
+          report.errors,
+          type: WorkflowValidationErrorType.contextInconsistency,
+          stepId: 'gate',
+          messageContains: 'template substitution inside caller-owned shell quoting or a shell re-parsing construct',
+        ),
+        isTrue,
+        reason: '${report.errors}',
+      );
+    });
+
+    test('accepts a substitution passed as an unquoted ordinary argument', () {
+      final report = validator.validate(bashDef('scripts/gate.sh all {{workflow.runtime_artifacts_dir}}'));
+
+      expect(report.errors, isEmpty);
+    });
+  });
 }

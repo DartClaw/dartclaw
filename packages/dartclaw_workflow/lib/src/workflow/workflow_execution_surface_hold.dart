@@ -11,6 +11,9 @@ class WorkflowExecutionSurfaceHold {
   final String? worktreePath;
   final String? destinationWorktreePath;
 
+  /// Pull request attachments a held publish would upload, as handoff-relative paths.
+  final List<String> attachments;
+
   new({
     required this.branch,
     required this.paths,
@@ -19,6 +22,7 @@ class WorkflowExecutionSurfaceHold {
     this.destination,
     this.worktreePath,
     this.destinationWorktreePath,
+    this.attachments = const [],
   }) {
     if (candidate.isEmpty) throw const FormatException('Missing execution-surface candidate');
   }
@@ -38,6 +42,7 @@ class WorkflowExecutionSurfaceHold {
     if (worktreePath case final source?) 'Source worktree $source.',
     if (destinationWorktreePath case final target? when target != worktreePath) 'Destination worktree $target.',
     'Affected paths: ${paths.join(', ')}.',
+    if (attachments.isNotEmpty) 'Pull request attachments: ${attachments.join(', ')}.',
   ].join(' ');
 
   Map<String, dynamic> toJson() => {
@@ -48,6 +53,7 @@ class WorkflowExecutionSurfaceHold {
     'destination': ?destination,
     'worktreePath': ?worktreePath,
     'destinationWorktreePath': ?destinationWorktreePath,
+    if (attachments.isNotEmpty) 'attachments': attachments,
   };
 
   /// Reads the pending hold from the host portion of a persisted run context.
@@ -58,7 +64,8 @@ class WorkflowExecutionSurfaceHold {
         raw['branch'] is! String ||
         raw['paths'] is! List ||
         raw['publish'] is! bool ||
-        raw['candidate'] is! String) {
+        raw['candidate'] is! String ||
+        (raw['attachments'] != null && raw['attachments'] is! List)) {
       throw const FormatException('Invalid execution-surface hold');
     }
     return WorkflowExecutionSurfaceHold(
@@ -69,6 +76,7 @@ class WorkflowExecutionSurfaceHold {
       destination: raw['destination'] as String?,
       worktreePath: raw['worktreePath'] as String?,
       destinationWorktreePath: raw['destinationWorktreePath'] as String?,
+      attachments: (raw['attachments'] as List?)?.cast<String>() ?? const [],
     );
   }
 }

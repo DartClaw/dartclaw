@@ -36,8 +36,8 @@ import '../cli_global_options.dart';
 import '../connected_command_support.dart';
 import 'live_status_line.dart';
 
-/// Writes standalone diagnostics at the configured level and shows warnings
-/// and errors above the active progress line. Callers own [LogService.dispose].
+/// Writes standalone diagnostics at the configured level and shows severe
+/// records above the active progress line. Callers own [LogService.dispose].
 LogService installStandaloneLogging(DartclawConfig config, {LiveStatusLine? liveStatusLine}) {
   final logFile = File(config.logging.file ?? p.join(config.logsDir, 'workflow.log'));
   logFile.parent.createSync(recursive: true);
@@ -45,7 +45,7 @@ LogService installStandaloneLogging(DartclawConfig config, {LiveStatusLine? live
     format: config.logging.format,
     logFile: logFile.path,
     level: config.logging.level,
-    terminalLevel: 'WARNING',
+    terminalLevel: 'SEVERE',
     terminal: liveStatusLine != null && liveStatusLine.enabled ? liveStatusLine.writePermanent : null,
     redactPatterns: config.logging.redactPatterns,
   );

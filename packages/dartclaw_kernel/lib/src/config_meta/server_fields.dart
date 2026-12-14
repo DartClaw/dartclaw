@@ -311,8 +311,8 @@ const Map<String, FieldMeta> _serverFields = {
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
     description:
-        'Lowest severity written out, INFO by default. Standalone workflow commands show WARNING and above in the '
-        'terminal, subject to this level. FINE includes per-turn detail and is noisy in production.',
+        'Lowest severity written out, INFO by default. Standalone workflow commands write warnings to the log file '
+        'and show SEVERE and above in the terminal. FINE includes per-turn detail.',
     allowedValues: ['FINE', 'INFO', 'WARNING', 'SEVERE'],
   ),
   'logging.format': FieldMeta(

@@ -214,7 +214,7 @@ Sources: `packages/dartclaw_runtime/lib/src/observability/usage_tracker.dart`, `
 
 ## 6. Structured Logging
 
-Records flow `Logger.root.onRecord` → `LogService` → `LogFormatter` → `LogRedactor` → stderr (always) and the optional file sink (append).
+Records flow `Logger.root.onRecord` → `LogService` → `LogFormatter` → `LogRedactor` → the configured terminal and file sinks.
 
 - **`LogService.fromConfig`** builds the formatter from `logging.*`, sets the root level, and opens the optional file sink. It is installed by `serve` and by the standalone workflow lifecycle.
 - **`HumanFormatter`**: `LEVEL: timestamp [session=X turn=Y] Logger: message`, ANSI-colored by level and per logger name only when stderr is a terminal. **`JsonFormatter`**: one NDJSON object per record (`level`, `time`, `logger`, `message`, optional `sessionId`, `turnId`, `error`, `stackTrace`).
@@ -230,7 +230,7 @@ Codex native questions DartClaw cannot answer are surfaced only as a WARNING thr
 | `logging.file` | unset (serve uses stderr only; standalone workflows append to `<data_dir>/logs/workflow.log`) |
 | `logging.redact_patterns` | empty |
 
-Standalone workflow runtime commands write at `logging.level` to the file and show WARNING and above on the terminal, subject to that level.
+Standalone workflow runtime commands write at `logging.level` to the file. Runtime records at `SEVERE` and above appear above the progress line, or on stderr when the progress line is disabled.
 
 Sources: `packages/dartclaw_runtime/lib/src/logging/`, `packages/dartclaw_kernel/lib/src/logging_config.dart`, `message_redactor.dart`.
 

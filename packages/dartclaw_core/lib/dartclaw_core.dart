@@ -203,6 +203,7 @@ export 'src/harness/agent_harness.dart'
         ModelCatalogueEntry,
         ModelCatalogueProvider,
         NativeSkillCapabilityProvider,
+        HarnessLiveTurnOverrides,
         HarnessTurnContext,
         HarnessTurnContextSink,
         HarnessToolApprovalResponder,

@@ -102,14 +102,16 @@ void main() {
       expect(payload['params']?['resume'], isNull);
     });
 
-    test('includes previousResponseItems and dynamic settings', () {
-      final dynamic adapter = CodexProtocolAdapter();
+    test('replays completed exchanges in the text input with dynamic settings', () {
+      final adapter = CodexProtocolAdapter();
       final payload = adapter.buildTurnRequest(
         message: 'Hello',
         threadId: 'thread-123',
         history: [
-          {'role': 'human', 'content': 'Earlier question'},
+          {'role': 'user', 'content': 'Earlier question'},
           {'role': 'assistant', 'content': 'Earlier answer'},
+          {'role': 'user', 'content': 'Blocked question'},
+          {'role': 'assistant', 'content': '[Blocked by guard: unsafe]'},
         ],
         settings: {
           'model': 'gpt-5',
@@ -117,29 +119,15 @@ void main() {
           'sandbox': 'workspaceWrite',
           'approval_policy': 'on-request',
         },
-      ) as Map<String, dynamic>;
+      );
 
       final params = payload['params'] as Map<String, dynamic>;
       expect(params['threadId'], 'thread-123');
-      expect(params['input'], [
-        {'type': 'text', 'text': 'Hello'},
-      ]);
-      expect(params['previousResponseItems'], [
-        {
-          'type': 'message',
-          'role': 'user',
-          'content': [
-            {'type': 'input_text', 'text': 'Earlier question'},
-          ],
-        },
-        {
-          'type': 'message',
-          'role': 'assistant',
-          'content': [
-            {'type': 'output_text', 'text': 'Earlier answer'},
-          ],
-        },
-      ]);
+      final input = (params['input'] as List).single as Map;
+      expect(input['type'], 'text');
+      expect(input['text'], contains('[user]: Earlier question\n[assistant]: Earlier answer'));
+      expect(input['text'], isNot(contains('Blocked question')));
+      expect(input['text'], endsWith('\n\nHello'));
       expect(params['model'], 'gpt-5');
       expect(params['cwd'], '/tmp/workspace');
       expect(params['sandboxPolicy'], {'type': 'workspaceWrite'});

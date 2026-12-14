@@ -82,12 +82,7 @@ class ClaudeProtocolAdapter extends BaseProtocolAdapter {
 
   /// Builds a Claude JSONL turn request.
   ///
-  /// The [history] parameter is intentionally unused here — the Claude CLI
-  /// stream-json protocol has no `previousResponseItems` equivalent. History
-  /// replay is handled by [ClaudeCodeHarness] via user-message injection on
-  /// cold-process turns. [CodexProtocolAdapter] actively uses [history] for
-  /// `previousResponseItems`; the parameter remains on the [ProtocolAdapter]
-  /// interface so Codex call sites are unaffected.
+  /// [ClaudeCodeHarness] adds replay to [message] on cold-process turns.
   ///
   /// [images] extends the [ProtocolAdapter] signature: each `{mediaType, data}` entry becomes a base64 `image` content
   /// block after the text block. Without images `content` stays the plain string.

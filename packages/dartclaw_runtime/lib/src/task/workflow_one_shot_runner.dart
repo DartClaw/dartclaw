@@ -93,7 +93,9 @@ final class WorkflowOneShotRunner {
     String? providerSessionId = workflowStepExecution?.providerSessionId;
     final harness = stepRunner.harness;
     final supportsDurableSession = harness.supportsProviderSessionResume;
-    final hasLiveContinuity = !supportsDurableSession && harness.supportsSessionContinuity;
+    final canFinalizeLive =
+        harness.supportsSessionContinuity && (!supportsDurableSession || harness is HarnessLiveTurnOverrides);
+    final needsProviderSession = structuredSchema != null && supportsDurableSession && !canFinalizeLive;
     AgentHarness.requireProviderSessionResumeSupport(harness, providerSessionId, false);
     final stepTimeout = switch (task.configJson[WorkflowTaskConfig.workflowTurnTimeoutSeconds]) {
       final int seconds when seconds >= 0 => Duration(seconds: seconds),
@@ -178,7 +180,7 @@ final class WorkflowOneShotRunner {
         maxTurns: maxTurns,
         outputSchema: outputSchema,
         providerSessionId: providerSessionId,
-        requestProviderSessionResume: structuredSchema != null && providerSessionId == null && supportsDurableSession,
+        requestProviderSessionResume: needsProviderSession && providerSessionId == null,
         turnTimeout: stepTimeout,
         provenance: provenance,
       );
@@ -222,7 +224,7 @@ final class WorkflowOneShotRunner {
     if (structuredSchema != null) {
       final declaredKeys = executionEnvelopeDeclaredOutputKeys(structuredSchema);
       final eventKey = declaredKeys.isEmpty ? executionEnvelopeOutputsKey : declaredKeys.first;
-      if ((providerSessionId == null || providerSessionId!.isEmpty) && !hasLiveContinuity) {
+      if (providerSessionId?.isNotEmpty != true && !canFinalizeLive) {
         finalizerFailureReason = 'missing_provider_session';
       } else {
         final finalizerPrompt = buildFinalizerPrompt(structuredSchema);

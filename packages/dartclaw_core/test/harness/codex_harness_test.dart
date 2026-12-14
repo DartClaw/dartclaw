@@ -743,7 +743,7 @@ void main() {
         expect((turnStartMessages[1]['params'] as Map<String, dynamic>)['threadId'], 'thread-b');
       });
 
-      test('derives previous_response_items from prior messages and uses provider settings', () async {
+      test('replays prior messages on a fresh thread and uses provider settings', () async {
         final (:harness, :fake) = await _startedHarness(
           providerOptions: const {'sandbox': ' workspace-write ', 'approval': ' on-request '},
         );
@@ -751,7 +751,7 @@ void main() {
         final turnFuture = harness.turn(
           sessionId: 'sess-history',
           messages: [
-            {'role': 'human', 'content': 'first ask'},
+            {'role': 'user', 'content': 'first ask'},
             {'role': 'assistant', 'content': 'first answer'},
             {'role': 'user', 'content': 'current ask'},
           ],
@@ -770,25 +770,6 @@ void main() {
 
         expect(threadParams['sandbox'], 'workspace-write');
         expect(threadParams['approvalPolicy'], 'on-request');
-        expect(params['input'], [
-          {'type': 'text', 'text': 'current ask'},
-        ]);
-        expect(params['previousResponseItems'], [
-          {
-            'type': 'message',
-            'role': 'user',
-            'content': [
-              {'type': 'input_text', 'text': 'first ask'},
-            ],
-          },
-          {
-            'type': 'message',
-            'role': 'assistant',
-            'content': [
-              {'type': 'output_text', 'text': 'first answer'},
-            ],
-          },
-        ]);
         expect(params['model'], 'gpt-5');
         expect(params['cwd'], '/tmp/workspace');
         expect(params['sandboxPolicy'], {'type': 'workspaceWrite'});
@@ -796,6 +777,9 @@ void main() {
 
         fake.emitTurnCompleted(inputTokens: 11, outputTokens: 22, cachedInputTokens: 7);
         await turnFuture;
+        final input = (params['input'] as List).single as Map;
+        expect(input['text'], contains('[user]: first ask\n[assistant]: first answer\n</conversation_history>'));
+        expect(input['text'], endsWith('\n\ncurrent ask'));
       });
 
       test('a configured sandbox travels on the thread, not as a spawn override Codex does not know', () async {

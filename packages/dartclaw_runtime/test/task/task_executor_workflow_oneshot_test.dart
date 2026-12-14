@@ -9,7 +9,16 @@ import 'package:dartclaw_runtime/src/turn_manager.dart' show TurnManager;
 import 'package:dartclaw_runtime/src/turn_runner.dart' show TurnRunner, TurnRunnerCancellation;
 import 'package:dartclaw_runtime/src/turn_wait_status.dart' show TurnCancelReason;
 import 'package:dartclaw_testing/dartclaw_testing.dart'
-    show FakeAgentHarness, InMemoryTaskEventService, InMemoryTurnTraceService, InMemoryWorkflowStepExecutionRepository;
+    show
+        FakeAgentHarness,
+        FakeCodexProcess,
+        InMemoryTaskEventService,
+        InMemoryTurnTraceService,
+        InMemoryWorkflowStepExecutionRepository,
+        defaultCommandProbe,
+        noOpDelay,
+        respondToLatestThreadStart,
+        startHarness;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show WorkflowTaskConfig, executionEnvelopeMarkerKey, executionEnvelopeVersion, verdictPreset;
 import 'package:fake_async/fake_async.dart';
@@ -81,6 +90,7 @@ final class _TurnTimerFakeTime {
 
 void main() {
   late FakeAgentHarness harness;
+  late AgentHarness? workerHarness;
   late _PausingUserMessageService pausingMessages;
   late WorkflowTaskExecutorTestContext context;
   late ExecutionCoordinator executions;
@@ -93,6 +103,7 @@ void main() {
 
   setUp(() async {
     harness = FakeAgentHarness(supportsStructuredOutput: true, supportsProviderSessionResume: true);
+    workerHarness = null;
     context = WorkflowTaskExecutorTestContext(harness);
     await context.setUp(
       messageServiceFactory: (baseDir) => pausingMessages = _PausingUserMessageService(baseDir: baseDir),
@@ -116,7 +127,7 @@ void main() {
         workerRequests.add(request);
         return TurnRunner(
           turnLimits: const TurnLimitsConfig.defaults(),
-          harness: harness,
+          harness: workerHarness ?? harness,
           messages: context.messages,
           behavior: BehaviorFileService(workspaceDir: context.workspaceDir),
           sessions: context.sessions,
@@ -691,6 +702,50 @@ void main() {
     expect(request.allowedTools, isNull);
   });
 
+  test('Codex runs a structured workflow step on one ephemeral thread even with a durable home', () async {
+    final process = FakeCodexProcess(completeExitOnKill: true);
+    final codex = CodexHarness(
+      cwd: context.workspaceDir,
+      processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async => process,
+      commandProbe: defaultCommandProbe,
+      delayFactory: noOpDelay,
+      platformCapabilities: PlatformCapabilities(environment: {'HOME': context.workspaceDir}),
+    );
+    addTearDown(codex.dispose);
+    await startHarness(codex, process);
+    expect(codex.supportsProviderSessionResume, isTrue);
+    workerHarness = codex;
+    await createStep('ephemeral-finalizer', provider: 'codex', structuredSchema: _summaryEnvelopeSchema);
+
+    await executor.pollOnce();
+    await respondToLatestThreadStart(process);
+    for (final (index, reply) in ['Working', jsonEncode(_finalizerEnvelopeOutput)].indexed) {
+      await Stream<void>.periodic(const Duration(milliseconds: 10))
+          .take(500)
+          .firstWhere((_) => process.sentMessages.where((message) => message['method'] == 'turn/start').length > index);
+      process.emitItemCompleted('agentMessage', 'reply-$index', {'text': reply, 'phase': 'final_answer'});
+      process.emitTurnCompleted(inputTokens: 2, outputTokens: 3);
+    }
+    await executor.drain();
+
+    final messages = process.sentMessages;
+    final threadStart = messages.singleWhere((message) => message['method'] == 'thread/start');
+    expect((threadStart['params'] as Map)['ephemeral'], isTrue);
+    expect(messages.where((message) => message['method'] == 'thread/resume'), isEmpty);
+    final turns = messages
+        .where((message) => message['method'] == 'turn/start')
+        .map((message) => message['params'] as Map);
+    expect(turns.map((params) => params['threadId']), ['thread-123', 'thread-123']);
+    expect(turns.first['outputSchema'], isNull);
+    expect(turns.last['outputSchema'], _summaryEnvelopeSchema);
+    final finalizerInput = (turns.last['input'] as List).single as Map;
+    expect(finalizerInput['text'], isNot(contains('<conversation_history>')));
+    final step = await context.workflowStepExecutions.getByTaskId('ephemeral-finalizer');
+    expect(step?.providerSessionId, isNull);
+    expect(step?.structuredOutput?['outputs'], _finalizerEnvelopeOutput['outputs']);
+    expect((await context.tasks.get('ephemeral-finalizer'))?.status, TaskStatus.review);
+  });
+
   test('missing provider session records validation failure without fabricating an envelope', () async {
     final factory = HarnessFactory()
       ..register(
@@ -705,6 +760,7 @@ void main() {
     await createStep('missing-session', structuredSchema: _summaryEnvelopeSchema);
     await drive(const [TurnResult()], replies: const ['Working']);
 
+    expect(harness.lastRequestProviderSessionResume, isTrue);
     expect((await context.tasks.get('missing-session'))?.status, TaskStatus.failed);
     expect((await context.workflowStepExecutions.getByTaskId('missing-session'))?.structuredOutput, isNull);
     final failure = (await eventService.listForTask('missing-session'))

@@ -59,7 +59,8 @@ class CodexHarness extends BaseHarness
         HarnessToolApprovalResponder,
         EffectiveContextCapabilityProvider,
         ModelCatalogueProvider,
-        NativeSkillCapabilityProvider {
+        NativeSkillCapabilityProvider,
+        HarnessLiveTurnOverrides {
   /// Codex executable path or name.
   final String executable;
 
@@ -472,14 +473,13 @@ class CodexHarness extends BaseHarness
       _activeThreadId = threadId;
       if (durable) _activeProviderSessionId = threadId;
 
-      final previousMessages = messages.length > 1
-          ? messages.sublist(0, messages.length - 1)
-          : const <Map<String, dynamic>>[];
       final payload = adapter.buildTurnRequest(
         message: stringifyMessageContent(messages.last['content']),
         systemPrompt: systemPrompt.trim().isEmpty ? null : systemPrompt,
         threadId: threadId,
-        history: previousMessages,
+        history: thread == null && providerSessionId == null && messages.length > 1
+            ? messages.sublist(0, messages.length - 1)
+            : null,
         settings: CodexSettings.buildDynamicSettings(
           model: model ?? harnessConfig.model,
           effort: effort ?? harnessConfig.effort,

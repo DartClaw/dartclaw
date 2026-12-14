@@ -286,6 +286,10 @@ abstract interface class HarnessProcessContainment {
   bool get ownsAllExecutionProcesses;
 }
 
+/// A harness that retains its live conversation when a follow-up changes the
+/// output schema or turn limit.
+abstract interface class HarnessLiveTurnOverrides;
+
 /// Answers one provider-native approval request owned by the active turn.
 abstract interface class HarnessToolApprovalResponder {
   bool canResolveToolApproval({required String turnId, required String requestId});

@@ -7,6 +7,8 @@ void registerCodexProviderSessionResumeTests() {
     final turnFuture = harness.turn(
       sessionId: 'resumed-session',
       messages: const [
+        {'role': 'user', 'content': 'original question'},
+        {'role': 'assistant', 'content': 'original answer'},
         {'role': 'user', 'content': 'continue'},
       ],
       systemPrompt: '',
@@ -20,7 +22,11 @@ void registerCodexProviderSessionResumeTests() {
     fake.emitThreadStartResponse(id: resume['id']! as Object, threadId: 'thread-durable');
     await waitForSentMessage(fake, 'turn/start');
     final turnStart = fake.sentMessages.singleWhere((message) => message['method'] == 'turn/start');
-    expect((turnStart['params'] as Map<String, dynamic>)['threadId'], 'thread-durable');
+    final params = turnStart['params'] as Map<String, dynamic>;
+    expect(params['threadId'], 'thread-durable');
+    expect(params['input'], [
+      {'type': 'text', 'text': 'continue'},
+    ]);
     fake.emitTurnCompleted(inputTokens: 2, outputTokens: 3);
     expect((await turnFuture).providerSessionId, 'thread-durable');
   });

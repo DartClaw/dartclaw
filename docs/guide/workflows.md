@@ -427,6 +427,8 @@ Each prompt in the list is a separate turn in the same agent session. Use this w
 
 Workflow agent steps execute as bounded prompt chains on one leased harness worker. The main prompt, follow-ups, and finalizer stay on that worker while DartClaw preserves the task/session lifecycle and workflow observability.
 
+Codex keeps new workflow threads in memory through the finalizer. DartClaw records the transcript and replays bounded history when `continueSession` opens a new thread. A workflow that already has a saved Codex session ID can still resume that thread.
+
 There is no workflow-level or per-step `executionMode` switch. Workflow agent steps use the guarded harness path.
 
 Each running one-shot acquires a single-use worker lease against its provider's `pool_size`. This gives workflows the same

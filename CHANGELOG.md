@@ -36,6 +36,7 @@ loader *currently* tolerates is a live inventory, not history, and lives in *Dep
 
 ### Fixed
 
+- New Codex workflow steps keep their threads in memory, including the follow-up turn that collects structured outputs. DartClaw records the transcript and replays bounded history when `continueSession` starts a fresh thread. Previously saved Codex sessions can still resume by ID. [Workflow guide](docs/guide/workflows.md#native-structured-output-and-bounded-step-execution)
 - A connected `workflow pause` cancels the run's queued and running agent tasks and confirms they stopped before you can edit the inline checkout or shared worktree. An unconfirmed stop names the task, blocks resume, and preserves worktrees if you cancel the run. A successful resume creates fresh tasks for interrupted work and keeps earlier results and checkout edits. ([CLI reference](docs/guide/cli-reference.md#workflow-pause))
 - A skipped parallel member no longer advances the checkpoint past unfinished siblings. A skipped foreach child keeps its outcome in its item context.
 - Connected pause accounts for workers still starting or releasing their checkout access. If container cleanup succeeds later, an explicit resume can consume that confirmation. Each retry gets its own artifact directory, so fallback capture cannot reuse a file from an interrupted attempt.

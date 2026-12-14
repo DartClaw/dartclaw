@@ -3,6 +3,8 @@ import 'package:dartclaw_core/dartclaw_core.dart'
     show
         CodexEnvironment,
         CredentialHealthState,
+        HarnessFactory,
+        HarnessRegistration,
         claudeContainerHardeningEnvVars,
         claudeHardeningEnvVars,
         claudeOauthTokenEnvVar,
@@ -15,6 +17,24 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart'
         CodexRefreshAuthority,
         CodexRefreshFailed;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show ProviderProbeEnvironment;
+
+/// Resolves a logical agent's explicit provider or the deployment default.
+String logicalAgentProviderId(AgentDefinition? definition, String defaultProviderId) {
+  final configured = definition?.provider?.trim();
+  return configured == null || configured.isEmpty ? defaultProviderId : ProviderIdentity.normalize(configured);
+}
+
+/// Whether the harness selected for provider-less research synthesis can run toolless.
+bool contextResearchSynthesisToolless(DartclawConfig config, HarnessFactory factory) =>
+    factory.supportsNoWorkToolsFor(logicalAgentProviderId(null, ProviderIdentity.normalize(config.agent.provider)));
+
+/// Explains unavailable evidence research when the inbox can ingest evidence.
+String? evidenceWithheldNotice(DartclawConfig config, HarnessFactory harnessFactory) {
+  if (!config.knowledge.inbox.enabled || contextResearchSynthesisToolless(config, harnessFactory)) return null;
+  return 'context_research withholds evidence from synthesis because agent.provider: ${config.agent.provider} '
+      'cannot run a toolless turn. MCP clients and channel-bound agents, including filtered channel readers, '
+      'receive no evidence. Set the default provider to a harness that supports toolless turns.';
+}
 
 /// Which binary a provider ID spawns, with which options, in which family, and
 /// whether a harness registrar owns it.
@@ -103,6 +123,25 @@ ResolvedProviderTarget resolveProviderTarget(
     family: ProviderIdentity.resolveFamily(providerId, executable: executable, options: options),
     registeredEntry: registeredEntry,
   );
+}
+
+/// The first declared registration for [providerId], or null when none claims it.
+HarnessRegistration? registrationOwning(Iterable<HarnessRegistration> registrations, String providerId) {
+  final key = ProviderIdentity.normalize(providerId);
+  return registrations.where((registration) => registration.providerEntries.containsKey(key)).firstOrNull;
+}
+
+/// The entries owned by [registrations], with the first claim for each provider winning.
+Map<String, ProviderEntry> collectRegisteredProviderEntries(List<HarnessRegistration> registrations) => {
+  for (final registration in registrations.reversed) ...registration.providerEntries,
+};
+
+/// Codex approval text when [target] lacks broad host tool interception, or null otherwise.
+String? codexGuardBypassApproval(ResolvedProviderTarget target) {
+  if (target.family != ProviderIdentity.codex) return null;
+  final value = target.options['approval'];
+  final approval = value is String && value.trim().isNotEmpty ? value.trim() : 'not explicitly set';
+  return approval == 'on-request' ? null : approval;
 }
 
 /// The first-party Codex binary DartClaw drives for vendor operations that are

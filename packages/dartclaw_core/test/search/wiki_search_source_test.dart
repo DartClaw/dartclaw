@@ -41,6 +41,82 @@ Dart macros and pattern matching roadmap synthesis.
     if (workspace.existsSync()) workspace.deleteSync(recursive: true);
   });
 
+  test('filters a wiki scan and omits unreadable page locators from degradations', () async {
+    void writePage(String name, String fields, {String text = 'release'}) {
+      File(p.join(workspace.path, 'wiki', '$name.md'))
+          .writeAsStringSync('---\nprovenance: human-authored\n$fields\n---\n$text');
+    }
+
+    for (var index = 0; index < 30; index++) {
+      writePage('00-sales-$index', 'domains: [sales]', text: 'release status');
+    }
+    for (var index = 1; index <= 4; index++) {
+      writePage('eng-$index', 'domains: [eng]');
+    }
+    writePage('eng-sales', 'domains: [eng, sales]');
+    writePage('public', 'domains: [public]');
+    writePage('open', '');
+    writePage('bad-type', 'domains: eng');
+    writePage('bad-label', 'domains: [Sales!]');
+    writePage('bad-yaml', 'domains: [eng\ninvalid');
+    File(p.join(workspace.path, 'wiki', 'secret.md')).writeAsBytesSync([0xff]);
+    final wiki = WikiSearchSource(workspaceDir: workspace.path);
+    final engineering = DomainLabels.parse(['eng', 'public'], field: 'domains');
+    final publicOnly = DomainLabels.parse(['public'], field: 'domains');
+
+    final unrestricted = await wiki.searchScan('release status');
+    final filtered = await wiki.searchScan('release status', anyLabelOf: engineering);
+    final public = await wiki.searchScan('release status', anyLabelOf: publicOnly);
+
+    expect(filtered.results.map((result) => result.locator), [
+      'wiki/eng-1.md',
+      'wiki/eng-2.md',
+      'wiki/eng-3.md',
+      'wiki/eng-4.md',
+      'wiki/eng-sales.md',
+      'wiki/public.md',
+    ]);
+    expect(public.results.map((result) => result.locator), ['wiki/public.md']);
+    final unfilteredDegradation = unrestricted.degradations.single;
+    expect(unfilteredDegradation.locator, 'wiki/secret.md');
+    expect(unfilteredDegradation.reason, 'readFailure');
+    expect(unfilteredDegradation.limit, MemoryResourceLimits.recursiveBodyBytes);
+    expect(unfilteredDegradation.omittedCount, 1);
+    for (final scan in [filtered, public]) {
+      expect(scan.degradations.single.toJson(), {...(unfilteredDegradation.toJson()..remove('locator'))});
+    }
+  });
+
+  test('resolving a wiki page applies the same label predicate as search', () async {
+    final wiki = WikiSearchSource(workspaceDir: workspace.path);
+    File(p.join(workspace.path, 'wiki', 'sales.md')).writeAsStringSync('---\ndomains: [sales]\n---\nrelease');
+    final engineering = DomainLabels.parse(['eng', 'public'], field: 'domains');
+
+    expect((await wiki.resolve('wiki/sales.md'))?.text, 'release');
+    expect(await wiki.resolve('wiki/sales.md', anyLabelOf: engineering), isNull);
+    File(p.join(workspace.path, 'wiki', 'secret.md')).writeAsBytesSync([0xff]);
+    await expectLater(wiki.resolve('wiki/secret.md'), throwsA(isA<FormatException>()));
+    expect(await wiki.resolve('wiki/secret.md', anyLabelOf: engineering), isNull);
+  });
+
+  test('a later filtered scan sees a page relabelled since the previous scan', () async {
+    final wiki = WikiSearchSource(workspaceDir: workspace.path);
+    final engineering = DomainLabels.parse(['eng'], field: 'domains');
+    final a = File(p.join(workspace.path, 'wiki', 'a.md'));
+    final b = File(p.join(workspace.path, 'wiki', 'b.md'));
+    const header = '---\ndomains: [eng]\nprovenance: human-authored\n---\n\n';
+    a.writeAsStringSync('${header}release one');
+    b.writeAsStringSync('${header}release two');
+
+    final before = await wiki.searchScan('release', anyLabelOf: engineering);
+    a.writeAsStringSync('${header.replaceFirst('[eng]', '[sales]')}release one');
+    final after = await wiki.searchScan('release', anyLabelOf: engineering);
+
+    expect(before.results.map((result) => result.text), ['release one', 'release two']);
+    expect(after.results.single.locator, 'wiki/b.md');
+    expect(after.results.single.provenance, 'human-authored');
+  });
+
   test('wiki result outranks raw memory and is labeled synthesized knowledge', () async {
     final backend = ComposedSearchBackend(
       personal: LexicalSearchBackend(index: index),

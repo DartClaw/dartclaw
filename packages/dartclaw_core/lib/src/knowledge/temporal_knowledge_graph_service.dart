@@ -1,6 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' show tryParseIsoInstant;
 
+import '../storage/postgres_domain_labels.dart';
 import 'knowledge_fact_search.dart';
 import 'known_systems.dart';
 
@@ -8,6 +9,10 @@ import 'known_systems.dart';
 class TemporalKnowledgeGraphService {
   final DatabaseBackend _backend;
   final KnowledgeFactSearch _factSearch;
+
+  static final _factColumns =
+      'id, entity, predicate, value, valid_from, valid_to, source, owner, invalidated_at, invalidation_reason, '
+      '${PostgresDomainLabels.projection('domains')} AS domains';
 
   /// Creates the service against a prepared task [backend].
   new(this._backend, {KnowledgeFactSearch factSearch = const SubstringFactSearch()}) : _factSearch = factSearch;
@@ -21,6 +26,7 @@ class TemporalKnowledgeGraphService {
     String? validTo,
     required String source,
     String? owner,
+    DomainLabels domains = DomainLabels.empty,
   }) async {
     final normalizedEntity = normalizeKnowledgeEntity(entity);
     final normalizedPredicate = _required(predicate, 'predicate');
@@ -35,8 +41,8 @@ class TemporalKnowledgeGraphService {
 
     final rows = await _backend.query(
       '''
-      INSERT INTO kg_facts(entity, predicate, value, valid_from, valid_to, source, owner)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO kg_facts(entity, predicate, value, valid_from, valid_to, source, owner, domains)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ${PostgresDomainLabels.placeholder})
       RETURNING id
       ''',
       [
@@ -47,25 +53,29 @@ class TemporalKnowledgeGraphService {
         to == null ? null : _isoUtc(to),
         normalizedSource,
         normalizedOwner,
+        PostgresDomainLabels.parameter(domains),
       ],
     );
     return rows.single['id'] as int;
   }
 
   /// Returns facts for [entity] and optional [predicate] that are valid at [asOf].
+  ///
+  /// A supplied [anyLabelOf] requires at least one matching label.
   Future<List<KnowledgeFact>> query({
     required String entity,
     String? predicate,
     String? asOf,
     bool includeInvalidated = false,
+    DomainLabels? anyLabelOf,
   }) async {
     final instant = asOf == null || asOf.trim().isEmpty ? null : _parseIso(asOf, 'as_of');
-    final (where, args) = _entityPredicateFilter(entity, predicate);
+    final (where, args) = _entityPredicateFilter(entity, predicate, anyLabelOf);
     if (instant == null && !includeInvalidated) {
       where.add('invalidated_at IS NULL');
     }
     final rows = await _backend.query('''
-      SELECT id, entity, predicate, value, valid_from, valid_to, source, owner, invalidated_at, invalidation_reason
+      SELECT $_factColumns
       FROM kg_facts
       WHERE ${where.join(' AND ')}
       ORDER BY valid_from DESC, id DESC
@@ -95,7 +105,7 @@ class TemporalKnowledgeGraphService {
       args.add(sqlLimit);
     }
     final facts = (await _backend.query('''
-          SELECT id, entity, predicate, value, valid_from, valid_to, source, owner, invalidated_at, invalidation_reason
+          SELECT $_factColumns
           FROM kg_facts
           ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'}
           ORDER BY entity ASC, valid_from ASC, id ASC
@@ -111,23 +121,28 @@ class TemporalKnowledgeGraphService {
   /// Parses an `as_of` date or timestamp using the graph's query semantics.
   DateTime parseAsOf(String asOf) => _parseIso(asOf, 'as_of');
 
-  /// Returns all facts for [entity] in chronological order.
-  Future<List<KnowledgeFact>> timeline({required String entity, String? predicate}) async {
-    final (where, args) = _entityPredicateFilter(entity, predicate);
+  /// Returns facts for [entity] in chronological order, requiring label overlap
+  /// when [anyLabelOf] is supplied.
+  Future<List<KnowledgeFact>> timeline({required String entity, String? predicate, DomainLabels? anyLabelOf}) async {
+    final (where, args) = _entityPredicateFilter(entity, predicate, anyLabelOf);
     return (await _backend.query('''
-          SELECT id, entity, predicate, value, valid_from, valid_to, source, owner, invalidated_at, invalidation_reason
+          SELECT $_factColumns
           FROM kg_facts
           WHERE ${where.join(' AND ')}
           ORDER BY valid_from ASC, id ASC
           ''', args)).map(KnowledgeFact.fromRow).toList();
   }
 
-  (List<String>, List<Object?>) _entityPredicateFilter(String entity, String? predicate) {
+  (List<String>, List<Object?>) _entityPredicateFilter(String entity, String? predicate, DomainLabels? anyLabelOf) {
     final where = <String>['entity = ?'];
     final args = <Object?>[normalizeKnowledgeEntity(entity)];
     if (predicate != null && predicate.trim().isNotEmpty) {
       where.add('predicate = ?');
       args.add(predicate.trim());
+    }
+    if (anyLabelOf != null) {
+      where.add(PostgresDomainLabels.overlap('domains'));
+      args.add(PostgresDomainLabels.parameter(anyLabelOf));
     }
     return (where, args);
   }
@@ -164,45 +179,47 @@ class TemporalKnowledgeGraphService {
   }
 
   /// Returns the fact identified by [id], including preserved invalidated facts.
-  Future<KnowledgeFact?> factById(int id) async {
+  /// When [anyLabelOf] is supplied, the fact must have an overlapping label.
+  Future<KnowledgeFact?> factById(int id, {DomainLabels? anyLabelOf}) async {
     final rows = await _backend.query(
       '''
-      SELECT id, entity, predicate, value, valid_from, valid_to, source, owner, invalidated_at, invalidation_reason
+      SELECT $_factColumns
       FROM kg_facts
-      WHERE id = ?
+      WHERE id = ?${anyLabelOf == null ? '' : ' AND ${PostgresDomainLabels.overlap('domains')}'}
       LIMIT 1
       ''',
-      [id],
+      [id, if (anyLabelOf != null) PostgresDomainLabels.parameter(anyLabelOf)],
     );
     return rows.isEmpty ? null : KnowledgeFact.fromRow(rows.first);
   }
 
-  /// Whether a fact row with [id] exists.
-  Future<bool> factExists(int id) async =>
-      (await _backend.query('SELECT 1 FROM kg_facts WHERE id = ? LIMIT 1', [id])).isNotEmpty;
+  /// Whether a fact row with [id] exists, requiring label overlap when [anyLabelOf] is supplied.
+  Future<bool> factExists(int id, {DomainLabels? anyLabelOf}) async {
+    return (await _backend.query(
+      'SELECT 1 FROM kg_facts WHERE id = ?'
+      '${anyLabelOf == null ? '' : ' AND ${PostgresDomainLabels.overlap('domains')}'} LIMIT 1',
+      [id, if (anyLabelOf != null) PostgresDomainLabels.parameter(anyLabelOf)],
+    )).isNotEmpty;
+  }
 
-  /// Finds open facts that disagree with an incoming value.
+  /// Finds open facts that disagree with an incoming value, requiring label
+  /// overlap when [anyLabelOf] is supplied.
   Future<List<KnowledgeContradiction>> contradictions({
     required String entity,
     required String predicate,
     required String value,
+    DomainLabels? anyLabelOf,
   }) async {
-    final normalizedEntity = normalizeKnowledgeEntity(entity);
-    final normalizedPredicate = _required(predicate, 'predicate');
+    final (where, args) = _entityPredicateFilter(entity, _required(predicate, 'predicate'), anyLabelOf);
     final normalizedValue = _required(value, 'value');
-    return (await _backend.query(
-          '''
-          SELECT id, entity, predicate, value, valid_from, valid_to, source, owner, invalidated_at, invalidation_reason
+    where.addAll(['value <> ?', 'invalidated_at IS NULL', 'valid_to IS NULL']);
+    args.add(normalizedValue);
+    return (await _backend.query('''
+          SELECT $_factColumns
           FROM kg_facts
-          WHERE entity = ?
-            AND predicate = ?
-            AND value <> ?
-            AND invalidated_at IS NULL
-            AND valid_to IS NULL
+          WHERE ${where.join(' AND ')}
           ORDER BY id DESC
-          ''',
-          [normalizedEntity, normalizedPredicate, normalizedValue],
-        ))
+          ''', args))
         .map((row) => KnowledgeContradiction(existing: KnowledgeFact.fromRow(row), incomingValue: normalizedValue))
         .toList();
   }
@@ -211,7 +228,8 @@ class TemporalKnowledgeGraphService {
   Future<List<KnowledgeContradiction>> openContradictions() async {
     return (await _backend.query('''
           SELECT a.id, a.entity, a.predicate, a.value, a.valid_from, a.valid_to, a.source, a.owner, a.invalidated_at,
-                 a.invalidation_reason, b.value AS incoming_value
+                 a.invalidation_reason, ${PostgresDomainLabels.projection('a.domains')} AS domains,
+                 b.value AS incoming_value
           FROM kg_facts a
           JOIN kg_facts b
             ON a.entity = b.entity
@@ -293,6 +311,9 @@ class KnowledgeFact {
   /// Operator or agent-visible invalidation reason.
   final String? invalidationReason;
 
+  /// The fact's normalized labels, omitted from the public tool result.
+  final DomainLabels domains;
+
   /// Creates an immutable fact snapshot.
   const new({
     required this.id,
@@ -305,6 +326,7 @@ class KnowledgeFact {
     this.owner,
     this.invalidatedAt,
     this.invalidationReason,
+    this.domains = DomainLabels.empty,
   });
 
   /// Hydrates a fact from a database result row.
@@ -319,6 +341,7 @@ class KnowledgeFact {
     owner: row['owner'] as String?,
     invalidatedAt: row['invalidated_at'] as String?,
     invalidationReason: row['invalidation_reason'] as String?,
+    domains: PostgresDomainLabels.decode(row['domains'] as String),
   );
 
   /// Converts the fact to the MCP/tool JSON shape.

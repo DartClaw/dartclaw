@@ -55,14 +55,17 @@ void main() {
       final vectors = await _vectorCatalog(backend);
       expect(vectors.where((row) => row['kind'] == 'table').map((row) => row['name']), [
         'conversation_vectors',
+        'evidence_vectors',
         'memory_vectors',
       ]);
       expect(vectors.where((row) => row['kind'] == 'embedding').map((row) => row['definition']), [
         'public.vector',
         'public.vector',
+        'public.vector',
       ]);
       expect(vectors.where((row) => row['kind'] == 'index').map((row) => row['name']), [
         'conversation_vectors_lookup_idx',
+        'evidence_vectors_lookup_idx',
         'memory_vectors_lookup_idx',
       ]);
       expect(await _authoritativeState(backend), authoritative);
@@ -77,21 +80,52 @@ void main() {
     });
   });
 
-  test('partial vector projection refuses without repairing authoritative state', () async {
-    await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.preflightVectorExtension(backend, databaseIdentity: backend.databaseIdentity);
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-      await _seedAuthoritativeRow(backend);
-      await PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: backend.databaseIdentity);
-      await backend.execute('DROP TABLE conversation_vectors');
-      final authoritative = await _authoritativeState(backend);
-      final partial = await _vectorCatalog(backend);
+  for (final table in ['conversation_vectors', 'memory_vectors']) {
+    test('missing $table refuses without repairing authoritative state', () async {
+      await withPostgresBackend((backend, _) async {
+        await PostgresSchemaGate.preflightVectorExtension(backend, databaseIdentity: backend.databaseIdentity);
+        await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+        await _seedAuthoritativeRow(backend);
+        await PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: backend.databaseIdentity);
+        await backend.execute('DROP TABLE $table');
+        final authoritative = await _authoritativeState(backend);
+        final partial = await _vectorCatalog(backend);
 
-      final error = await _projectionRefusal(backend);
-      expect(error.differences, contains('missing table conversation_vectors'));
-      expect('$error', contains('only memory_vectors and conversation_vectors'));
-      expect(await _vectorCatalog(backend), partial);
-      expect(await _authoritativeState(backend), authoritative);
+        final error = await _projectionRefusal(backend);
+        expect(error.differences, contains('missing table $table'));
+        expect('$error', contains('only memory_vectors, conversation_vectors and evidence_vectors'));
+        expect(await _vectorCatalog(backend), partial);
+        expect(await _authoritativeState(backend), authoritative);
+      });
+    });
+  }
+
+  test('exact predecessor vectors gain the empty evidence projection in one transaction', () async {
+    await withPostgresBackend((backend, _) async {
+      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+      await PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: backend.databaseIdentity);
+      await backend.execute('DROP TABLE evidence_vectors');
+      for (final table in ['memory_vectors', 'conversation_vectors']) {
+        await backend.execute('''
+          INSERT INTO $table (user_id, document_id, chunk_index, content_hash, model_fingerprint, dimension, embedding)
+          VALUES ('owner', 'record', 0, 'hash', 'model', 2, '[1,0]'::public.vector)
+        ''');
+      }
+      final before = await _vectorCatalog(backend);
+      final failing = FailingDatabaseBackend(backend, failAt: 2);
+      await expectLater(
+        PostgresSchemaGate.prepareVectorProjection(failing, databaseIdentity: backend.databaseIdentity),
+        throwsStateError,
+      );
+      expect(await _vectorCatalog(backend), before);
+      failing.disableFailure();
+      await PostgresSchemaGate.prepareVectorProjection(failing, databaseIdentity: backend.databaseIdentity);
+      expect(await backend.query('SELECT document_id FROM evidence_vectors'), isEmpty);
+      for (final table in ['memory_vectors', 'conversation_vectors']) {
+        expect(await backend.query('SELECT document_id, embedding::text FROM $table'), [
+          {'document_id': 'record', 'embedding': '[1,0]'},
+        ]);
+      }
     });
   });
 
@@ -133,7 +167,7 @@ Future<Map<String, Object?>> _authoritativeState(PostgresBackend backend) async 
     SELECT table_name
     FROM information_schema.tables
     WHERE table_schema = current_schema()
-      AND table_name NOT IN ('memory_vectors', 'conversation_vectors')
+      AND table_name NOT IN ('memory_vectors', 'conversation_vectors', 'evidence_vectors')
     ORDER BY table_name
   '''),
   'marker': await backend.query('SELECT id, epoch FROM dartclaw_schema ORDER BY id'),
@@ -151,22 +185,23 @@ Future<List<Map<String, Object?>>> _vectorCatalog(PostgresBackend backend) => ba
       SELECT 'table' AS kind, table_name AS name, '' AS definition
       FROM information_schema.tables
       WHERE table_schema = current_schema()
-        AND table_name IN ('memory_vectors', 'conversation_vectors')
+        AND table_name IN ('memory_vectors', 'conversation_vectors', 'evidence_vectors')
       UNION ALL
       SELECT 'embedding', table_name,
              udt_schema || '.' || udt_name
       FROM information_schema.columns
       WHERE table_schema = current_schema()
-        AND table_name IN ('memory_vectors', 'conversation_vectors')
+        AND table_name IN ('memory_vectors', 'conversation_vectors', 'evidence_vectors')
         AND column_name = 'embedding'
       UNION ALL
       SELECT 'index', indexname, indexdef
       FROM pg_indexes
       WHERE schemaname = current_schema()
-        AND tablename IN ('memory_vectors', 'conversation_vectors')
+        AND tablename IN ('memory_vectors', 'conversation_vectors', 'evidence_vectors')
         AND indexname IN (
           'memory_vectors_lookup_idx',
-          'conversation_vectors_lookup_idx'
+          'conversation_vectors_lookup_idx',
+          'evidence_vectors_lookup_idx'
         )
       ORDER BY kind, name
     ''');

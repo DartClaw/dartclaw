@@ -5,6 +5,9 @@ import 'package:shelf/shelf.dart';
 /// Default HTTP response headers for HTML fragment and page bodies.
 const htmlHeaders = {'content-type': 'text/html; charset=utf-8'};
 
+/// Prevents the server's generic 404 from replacing an authored route response.
+const handledNotFoundContextKey = 'dartclaw.handled_not_found';
+
 /// Header asking the browser to raise a toast once the swap has settled.
 ///
 /// The payload is escaped to ASCII because a header carrying a non-Latin-1

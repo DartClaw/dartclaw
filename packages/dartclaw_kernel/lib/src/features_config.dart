@@ -1,14 +1,6 @@
-/// Configuration for the thread binding feature within the `features:` namespace.
-///
-/// Thread binding routes inbound channel messages in a bound thread directly
-/// to the task's agent session, enabling per-task conversation tracking in
-/// multi-user channel scenarios.
+/// Configuration for associating channel threads with tasks.
 class ThreadBindingFeatureConfig {
-  /// Whether thread binding is enabled.
-  ///
-  /// When `true`, inbound Google Chat messages in a thread bound to a task
-  /// are routed directly to the task's agent session, and task notifications
-  /// are sent as new threads to enable per-task conversation tracking.
+  /// Enables task notification threads and supplies the bound task ID to the channel agent on replies.
   final bool enabled;
 
   /// How many minutes of inactivity before a thread binding is removed.

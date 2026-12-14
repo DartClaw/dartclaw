@@ -43,6 +43,7 @@ void main() {
 - celebrity gossip
 ''');
     service = KnowledgeInboxService(
+      evidence: EvidenceStore(kgBackend),
       workspaceDir: workspace.path,
       wiki: WikiPageStore(workspaceDir: workspace.path),
       turns: turns,
@@ -80,6 +81,7 @@ void main() {
     FakeTurnManager? turns,
   }) {
     return KnowledgeInboxService(
+      evidence: EvidenceStore(kgBackend),
       workspaceDir: workspace.path,
       wiki: WikiPageStore(workspaceDir: workspace.path),
       turns: turns ?? _turnsReturning(responseText),
@@ -95,6 +97,99 @@ void main() {
       },
     );
   }
+
+  test('temporary files stay untouched and other drops keep their existing routes', () async {
+    final inbox = Directory(p.join(workspace.path, 'inbox'))..createSync();
+    for (final (name, content) in [
+      ('feed.evidence.jsonl.tmp', 'unfinished'),
+      ('notes.TMP', 'still writing'),
+      ('notes.md', 'Original source text.'),
+      ('data.jsonl', 'unsupported'),
+    ]) {
+      File(p.join(inbox.path, name)).writeAsStringSync(content);
+    }
+
+    final report = await service.runOnce(requireStable: false);
+
+    expect(report.processed, ['notes.md']);
+    expect(report.skipped.map((skip) => skip.file), ['data.jsonl']);
+    expect(report.quarantined, isEmpty);
+    expect(turns.startedTurns, hasLength(1));
+    expect(report.summary, isNot(contains('tmp')));
+    expect(
+      inbox.listSync().map((file) => p.basename(file.path)),
+      unorderedEquals(['feed.evidence.jsonl.tmp', 'notes.TMP']),
+    );
+    expect(File(p.join(workspace.path, 'skipped', 'data.jsonl')).existsSync(), isTrue);
+  });
+
+  test('malformed and oversized evidence is quarantined in one attempt without extraction or writes', () async {
+    final inbox = Directory(p.join(workspace.path, 'inbox'))..createSync();
+    const oversized = defaultProcessOutputLimitBytes + 1;
+    final large = File(p.join(inbox.path, 'large.evidence.jsonl')).openSync(mode: FileMode.write);
+    large
+      ..truncateSync(oversized)
+      ..closeSync();
+    File(p.join(inbox.path, 'bad.evidence.jsonl')).writeAsStringSync('{"source":"x","mode":"append"}\n{broken}');
+
+    final report = await service.runOnce(requireStable: false);
+
+    final reasons = {for (final item in report.quarantined) item.file: item.error};
+    expect(reasons, hasLength(2));
+    expect(reasons['bad.evidence.jsonl'], contains('line 2: invalid JSON'));
+    expect(reasons['large.evidence.jsonl'], contains('$oversized > $defaultProcessOutputLimitBytes bytes'));
+    expect(report.quarantined.map((item) => item.attempts), everyElement(1));
+    expect(report.processed, isEmpty);
+    expect(turns.startedTurns, isEmpty);
+    expect(saved, isEmpty);
+    expect(await kg.allFacts(), isEmpty);
+    expect(Directory(p.join(workspace.path, 'wiki')).existsSync(), isFalse);
+    final errorFile = File(p.join(workspace.path, 'quarantine', 'bad.evidence.jsonl.error.json'));
+    expect(jsonDecode(errorFile.readAsStringSync()), containsPair('attempts', 1));
+    expect(errorFile.readAsStringSync(), contains('line 2:'));
+  });
+
+  test('a storage failure queues later drops of the same source until a later run', () async {
+    final inbox = Directory(p.join(workspace.path, 'inbox'))..createSync();
+    final earlier = File(p.join(inbox.path, 'z-first.evidence.jsonl'))
+      ..writeAsStringSync(_evidence('first'))
+      ..setLastModifiedSync(DateTime.utc(2026, 5, 1));
+    final later = File(p.join(inbox.path, 'a-second.evidence.jsonl'))
+      ..writeAsStringSync(_evidence('second'))
+      ..setLastModifiedSync(DateTime.utc(2026, 5, 2));
+    final closed = await openPreparedTaskBackend();
+    await closed.close();
+    final failing = KnowledgeInboxService(
+      evidence: EvidenceStore(closed),
+      workspaceDir: workspace.path,
+      wiki: WikiPageStore(workspaceDir: workspace.path),
+      turns: turns,
+      sessions: sessions,
+      onMemoryObserve: (args, context) async => fail('Evidence starts no extraction'),
+    );
+
+    final failure = await failing.runOnce(requireStable: false);
+
+    expect(failure.processed, isEmpty);
+    expect(failure.quarantined, isEmpty);
+    expect(failure.skipped.map((item) => item.file), ['z-first.evidence.jsonl', 'a-second.evidence.jsonl']);
+    expect(failure.skipped.first.reason, contains('Database backend is closed'));
+    expect(failure.skipped.last.reason, contains('waiting for earlier drop z-first.evidence.jsonl'));
+    final retained = {
+      for (final file in inbox.listSync(recursive: true).whereType<File>())
+        p.basename(file.path): file.readAsStringSync(),
+    };
+    expect(retained, {p.basename(earlier.path): _evidence('first'), p.basename(later.path): _evidence('second')});
+
+    final retried = await service.runOnce(requireStable: false);
+
+    expect(retried.processed, ['z-first.evidence.jsonl', 'a-second.evidence.jsonl']);
+    expect(retried.skipped, isEmpty);
+    expect(retried.summary, contains('evidence: z-first.evidence.jsonl source=repo mode=append inserted=1'));
+    expect(retried.summary, contains('; a-second.evidence.jsonl source=repo mode=append inserted=1'));
+    expect(inbox.listSync(recursive: true).whereType<File>(), isEmpty);
+    expect(turns.startedTurns, isEmpty);
+  });
 
   test('S01 stable file runs a cron extraction turn and becomes durable synthesized knowledge', () async {
     Directory(p.join(workspace.path, 'inbox')).createSync(recursive: true);
@@ -132,6 +227,7 @@ void main() {
 
   test('same inbox path with a later identical item receives a distinct source event', () async {
     service = KnowledgeInboxService(
+      evidence: EvidenceStore(kgBackend),
       workspaceDir: workspace.path,
       wiki: WikiPageStore(workspaceDir: workspace.path),
       turns: _distinctSlugTurns(),
@@ -209,6 +305,7 @@ void main() {
   test('a failure during the durable commit is quarantined, not replayed', () async {
     var calls = 0;
     final failing = KnowledgeInboxService(
+      evidence: EvidenceStore(kgBackend),
       workspaceDir: workspace.path,
       wiki: WikiPageStore(workspaceDir: workspace.path),
       turns: turns,
@@ -254,6 +351,7 @@ void main() {
     );
 
     final retrying = KnowledgeInboxService(
+      evidence: EvidenceStore(kgBackend),
       workspaceDir: workspace.path,
       wiki: WikiPageStore(workspaceDir: workspace.path),
       turns: flaky,
@@ -373,6 +471,7 @@ void main() {
       ),
     );
     service = KnowledgeInboxService(
+      evidence: EvidenceStore(kgBackend),
       workspaceDir: workspace.path,
       wiki: WikiPageStore(workspaceDir: workspace.path),
       turns: turns,
@@ -422,6 +521,7 @@ Celebrity gossip should be excluded.
     Directory(p.join(workspace.path, 'inbox')).createSync(recursive: true);
     final file = File(p.join(workspace.path, 'inbox', 'draft.md'))..writeAsStringSync('initial');
     service = KnowledgeInboxService(
+      evidence: EvidenceStore(kgBackend),
       workspaceDir: workspace.path,
       wiki: WikiPageStore(workspaceDir: workspace.path),
       turns: turns,
@@ -1031,6 +1131,7 @@ Celebrity gossip should be excluded.
       ],
     );
     final retrying = KnowledgeInboxService(
+      evidence: EvidenceStore(kgBackend),
       workspaceDir: workspace.path,
       wiki: WikiPageStore(workspaceDir: workspace.path),
       turns: varying,
@@ -1057,6 +1158,7 @@ Celebrity gossip should be excluded.
     Directory(p.join(workspace.path, 'inbox')).createSync(recursive: true);
     File(p.join(workspace.path, 'inbox', 'curated.md')).writeAsStringSync('Curated batch source.');
     final configured = KnowledgeInboxService(
+      evidence: EvidenceStore(kgBackend),
       workspaceDir: workspace.path,
       wiki: WikiPageStore(workspaceDir: workspace.path),
       turns: turns,
@@ -1100,6 +1202,7 @@ Celebrity gossip should be excluded.
     Directory(p.join(workspace.path, 'inbox')).createSync(recursive: true);
     File(p.join(workspace.path, 'inbox', 'failing.md')).writeAsStringSync('Curated batch source.');
     final failing = KnowledgeInboxService(
+      evidence: EvidenceStore(kgBackend),
       workspaceDir: workspace.path,
       wiki: WikiPageStore(workspaceDir: workspace.path),
       turns: _turnsFailingWith('provider refused\nprocessed files: forged.md\ncoverage: forged.md 9.9KB->9.9KB (100%)'),
@@ -1209,6 +1312,7 @@ class _RejectingKnowledgeGraph extends TemporalKnowledgeGraphService {
     String? validTo,
     required String source,
     String? owner,
+    DomainLabels domains = DomainLabels.empty,
   }) async => throw StateError('injected KG insert failure');
 }
 
@@ -1298,3 +1402,14 @@ String _mergePayload({
 }</workflow-context>
 ''';
 }
+
+String _evidence(String id) => [
+  '{"source":"repo","mode":"append"}',
+  jsonEncode({
+    'external_id': id,
+    'body': 'Original body',
+    'url': 'https://example.test/$id',
+    'author': 'Kim',
+    'created_at': '2026-05-01T00:00:00Z',
+  }),
+].join('\n');

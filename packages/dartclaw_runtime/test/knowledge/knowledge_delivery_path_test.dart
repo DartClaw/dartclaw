@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dartclaw_core/dartclaw_core.dart' show EvidenceStore;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DatabaseBackend;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
-import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeTurnManager, SessionService, TurnOutcome, TurnStatus;
+import 'package:dartclaw_testing/dartclaw_testing.dart'
+    show FakeTurnManager, SessionService, TurnOutcome, TurnStatus, openPreparedTaskBackend;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -19,14 +22,19 @@ void main() {
   late Directory workspace;
   late SessionService sessions;
   late FakeTurnManager turns;
+  late DatabaseBackend backend;
+  late EvidenceStore evidence;
 
-  setUp(() {
+  setUp(() async {
     workspace = Directory.systemTemp.createTempSync('dartclaw_knowledge_delivery_test_');
     sessions = SessionService(baseDir: p.join(workspace.path, 'sessions'));
     turns = FakeTurnManager();
+    backend = await openPreparedTaskBackend();
+    evidence = EvidenceStore(backend);
   });
 
-  tearDown(() {
+  tearDown(() async {
+    await backend.close();
     if (workspace.existsSync()) workspace.deleteSync(recursive: true);
   });
 
@@ -34,6 +42,7 @@ void main() {
     Directory(p.join(workspace.path, 'inbox')).createSync(recursive: true);
     File(p.join(workspace.path, 'inbox', 'bad.md')).writeAsStringSync('force-ingest-failure');
     final inbox = KnowledgeInboxService(
+      evidence: evidence,
       workspaceDir: workspace.path,
       wiki: WikiPageStore(workspaceDir: workspace.path),
       turns: turns,
@@ -97,6 +106,7 @@ void main() {
     await _inbox(
       workspace,
       sessions,
+      evidence: evidence,
       extractions: [_payload(body: 'First synthesis body.')],
     ).runOnce(requireStable: false);
     File(p.join(workspace.path, 'inbox', 'second.md')).writeAsStringSync('Follow-up batch source.');
@@ -104,6 +114,7 @@ void main() {
       _inbox(
         workspace,
         sessions,
+        evidence: evidence,
         extractions: [_payload(body: 'Follow-up synthesis body.')],
         merges: [
           _mergePayload(body: 'First synthesis body. Follow-up synthesis body.', removed: ['a stale caveat']),
@@ -126,6 +137,7 @@ void main() {
 KnowledgeInboxService _inbox(
   Directory workspace,
   SessionService sessions, {
+  required EvidenceStore evidence,
   required List<String> extractions,
   List<String> merges = const [],
 }) {
@@ -146,6 +158,7 @@ KnowledgeInboxService _inbox(
     },
   );
   return KnowledgeInboxService(
+    evidence: evidence,
     workspaceDir: workspace.path,
     wiki: WikiPageStore(workspaceDir: workspace.path),
     turns: manager,

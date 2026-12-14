@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/knowledge/wiki_page_store.dart';
 import 'package:dartclaw_runtime/src/mcp/kg_tools.dart';
 import 'package:dartclaw_runtime/src/mcp/knowledge_write_gate.dart';
@@ -34,15 +35,19 @@ void main() {
   );
 
   void registerTools(KnowledgeWriteGate gate) {
+    final authority = KnowledgeReadAuthority(kg: kg, mcpClients: const []);
     base = McpProtocolHandler()
       ..registerTool(
         WikiWriteTool(
+          authority: authority,
           wiki: WikiPageStore(workspaceDir: workspace.path),
           contextualWriteGuard: gate.guardFor('wiki_write'),
         ),
       )
-      ..registerTool(KgAddTool(kg: kg, contextualWriteGuard: gate.guardFor('kg_add')))
-      ..registerTool(KgInvalidateTool(kg: kg, contextualWriteGuard: gate.guardFor('kg_invalidate')));
+      ..registerTool(KgAddTool(kg: kg, authority: authority, contextualWriteGuard: gate.guardFor('kg_add')))
+      ..registerTool(
+        KgInvalidateTool(kg: kg, authority: authority, contextualWriteGuard: gate.guardFor('kg_invalidate')),
+      );
   }
 
   setUp(() async {

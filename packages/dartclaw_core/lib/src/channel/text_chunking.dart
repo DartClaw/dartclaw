@@ -1,3 +1,5 @@
+import '../util/text_boundary.dart';
+
 /// Split text into chunks respecting a max size, using smart break points.
 ///
 /// Break priority: paragraph (`\n\n`) > line (`\n`) > sentence (`. `) > word (` `).
@@ -91,7 +93,7 @@ List<TextChunkSlice> _splitText(
       break;
     }
 
-    var breakIndex = _safeUtf16BreakPoint(remaining, _findBreakPoint(remaining, maxSize));
+    var breakIndex = safeUtf16BreakPoint(remaining, _findBreakPoint(remaining, maxSize));
     breakIndex = _moveBreakOutsideProtectedRange(
       remainingStart: remainingStart,
       breakIndex: breakIndex,
@@ -127,15 +129,6 @@ int _moveBreakOutsideProtectedRange({
     return range.start > remainingStart ? range.start - remainingStart : range.end - remainingStart;
   }
   return breakIndex;
-}
-
-int _safeUtf16BreakPoint(String text, int breakIndex) {
-  if (breakIndex <= 0 || breakIndex >= text.length) return breakIndex;
-  final before = text.codeUnitAt(breakIndex - 1);
-  final after = text.codeUnitAt(breakIndex);
-  final splitsSurrogatePair = before >= 0xD800 && before <= 0xDBFF && after >= 0xDC00 && after <= 0xDFFF;
-  if (!splitsSurrogatePair) return breakIndex;
-  return breakIndex == 1 ? breakIndex + 1 : breakIndex - 1;
 }
 
 /// Find the best break point within maxSize characters.

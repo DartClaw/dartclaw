@@ -1,6 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeThreadedNotifications;
 import 'package:test/test.dart';
 
 void main() {
@@ -196,6 +197,35 @@ void main() {
       expect(result.singleWhere((turn) => turn.sessionKey == 'sess:2').message.text, contains('bob@wa'));
     });
 
+    test('drain() keeps threads separate within a shared Google Chat conversation', () {
+      controller.pause('admin');
+      final channel = _FakeChannel(threadedNotifications: FakeThreadedNotifications(threadMetadataKey: 'threadName'));
+      for (final (thread, text) in [('one', 'alpha'), ('two', 'beta'), ('one', 'gamma')]) {
+        controller.enqueue(
+          ChannelMessage(
+            channelType: ChannelType.googlechat,
+            senderJid: 'users/alice',
+            groupJid: 'spaces/team',
+            text: text,
+            metadata: {'threadName': 'spaces/team/threads/$thread'},
+          ),
+          channel,
+          'shared-space',
+        );
+      }
+
+      final turns = controller.drain()!;
+      expect(turns, hasLength(2));
+      expect(turns[0].sessionKey, 'shared-space');
+      expect(turns[0].message.metadata['threadName'], 'spaces/team/threads/one');
+      expect(turns[0].message.text, contains('alpha, gamma'));
+      expect(turns[0].message.text, isNot(contains('beta')));
+      expect(turns[1].sessionKey, 'shared-space');
+      expect(turns[1].message.metadata['threadName'], 'spaces/team/threads/two');
+      expect(turns[1].message.text, contains('beta'));
+      expect(turns[1].message.text, isNot(contains('alpha')));
+    });
+
     test('drain() keeps different DM rows separate even when they share a session key', () {
       controller.pause('admin');
       final channel = _FakeChannel();
@@ -291,6 +321,11 @@ ChannelMessage _msg({required String sender, required String text, String? group
 }
 
 class _FakeChannel extends Channel {
+  new({this.threadedNotifications});
+
+  @override
+  final ThreadedNotifications? threadedNotifications;
+
   @override
   final String name = 'fake';
   @override

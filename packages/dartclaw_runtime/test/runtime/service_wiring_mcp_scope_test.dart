@@ -6,7 +6,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/auth/source_link_token.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart'
-    show McpCaller, McpCallerIdentity, McpCallerPolicy, McpKnowledgeScope, McpProtocolHandler, mcpStewardPrincipal;
+    show McpCaller, McpCallerIdentity, McpCallerPolicy, McpProtocolHandler, mcpStewardPrincipal;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart' show Request;
@@ -24,7 +24,7 @@ void main() {
   // What a host harness does mid-turn: call back into `/mcp` with the bearer it was spawned with.
   Future<void> Function(_ImmediateHarness harness)? duringTurn;
 
-  setUp(() async {
+  Future<void> setUpRuntime({GatewayConfig gateway = const GatewayConfig(authMode: 'none')}) async {
     duringTurn = null;
     root = Directory.systemTemp.createTempSync('service_memory_scope_');
     curationResults = [];
@@ -58,7 +58,7 @@ void main() {
         entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 0)},
       ),
       credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'test-key')}),
-      gateway: const GatewayConfig(authMode: 'none'),
+      gateway: gateway,
       memory: MemoryConfig(journalEnabled: true, curationEnabled: true),
       security: const SecurityConfig(contentGuardEnabled: false),
     );
@@ -105,7 +105,7 @@ void main() {
       resolvedAssets: const ResolvedAssets.embedded(),
       runWorkflowSkillsBootstrap: false,
     );
-  });
+  }
 
   tearDown(() async {
     await runtime.shutdown();
@@ -115,6 +115,13 @@ void main() {
   test(
     'ordinary memory follows the authenticated pinned session while context research stays separately granted',
     () async {
+      const clientToken = 'fixture-ide-token';
+      await setUpRuntime(
+        gateway: const GatewayConfig(
+          token: 'fixture-deployment-token',
+          mcpClients: [McpClientConfig(name: 'ide', tokenReference: r'${IDE_TOKEN}', token: clientToken)],
+        ),
+      );
       final agent = await runtime.sessionService.createSession(
         workspace: AgentWorkspace.pinned(agentId: 'a', directory: agentDir),
       );
@@ -222,12 +229,7 @@ void main() {
       expect(researched, isNot(anyOf(contains('owner-service-marker'), contains('agent-wiki-boundary-marker'))));
       expect(File(p.join(agentDir, 'MEMORY.md')).readAsBytesSync(), beforeContext);
 
-      final client = _asCaller(
-        runtime.server!.mcpHandler,
-        const _AllowContextOnly(),
-        const McpCallerIdentity(authorityId: 'mcp-client:ide', knowledgeScope: McpKnowledgeScope.sharedOnly),
-      );
-      final clientResearch = await _call(client, 'context_research', {'query': 'service-marker'});
+      final clientResearch = await _mcpCall(runtime, clientToken, 'context_research', {'query': 'service-marker'});
       expect(clientResearch, contains('shared-service-marker'));
       expect(clientResearch, isNot(anyOf(contains('owner-service-marker'), contains('agent-service-marker'))));
       final audit = await AuditLogReader(dataDir: root.path).read(pageSize: 100);
@@ -263,6 +265,7 @@ void main() {
   );
 
   test('agent memory search suppresses stale rows when its workspace index health is degraded', () async {
+    await setUpRuntime();
     final agent = await runtime.sessionService.createSession(
       workspace: AgentWorkspace.pinned(agentId: 'a', directory: agentDir),
     );
@@ -289,6 +292,7 @@ void main() {
   });
 
   test('missing or forged caller binding cannot fall back to owner memory', () async {
+    await setUpRuntime();
     final agent = await runtime.sessionService.createSession(
       workspace: AgentWorkspace.pinned(agentId: 'a', directory: agentDir),
     );
@@ -347,6 +351,7 @@ void main() {
   });
 
   test('temporary caller context refuses personal and shared durable writes through registered tools', () async {
+    await setUpRuntime();
     final temporary = await runtime.sessionService.createSession(retention: ConversationRetention.process);
     final handler = _asCaller(
       runtime.server!.mcpHandler,
@@ -383,6 +388,7 @@ void main() {
   });
 
   test('context_research links wiki and graph sources under base_url and leaves memory sources bare', () async {
+    await setUpRuntime();
     final agent = await runtime.sessionService.createSession(
       workspace: AgentWorkspace.pinned(agentId: 'a', directory: agentDir),
     );
@@ -401,6 +407,7 @@ void main() {
     expect(validateSourceLinkToken(Uri.parse(wiki['url'] as String).queryParameters['t']!), (
       layer: 'wiki',
       locator: 'wiki/owner.md',
+      reader: 'owner',
     ));
     final memory = sources.where((source) => source['layer'] == 'memory');
     expect(memory, isNotEmpty);
@@ -408,6 +415,8 @@ void main() {
   });
 
   group('host harness bearer', () {
+    setUp(setUpRuntime);
+
     // A host harness (the `claude` or `codex` CLI DartClaw spawns) calls `/mcp` with the bearer minted for it. The
     // call runs through the real server route, so the bearer, the identity it resolves and the tool are all live.
     Future<String> mcpCall(String bearer, String tool, Map<String, dynamic> arguments) =>
@@ -462,6 +471,44 @@ void main() {
       expect(answer, isNot(contains('"isError":true')));
       expect(answer, allOf(contains('owner-service-marker'), contains('shared-service-marker')));
       expect(answer, isNot(contains('agent-service-marker')));
+    });
+
+    test('an unloaded delegated reader cannot spawn or send through its host bearer', () async {
+      final spawned = jsonDecode(
+        await _call(runtime.server!.mcpHandler, 'sessions_spawn', {'agent': 'search', 'message': 'owner start'}),
+      ) as Map<String, dynamic>;
+      final handle = spawned['session_id'] as String;
+      final owner = await runtime.sessionService.createSession();
+      final before = (await runtime.sessionService.listSessions()).map((session) => session.id).toSet();
+
+      const reader = 'channel:slack:group:C0GONE';
+      final answers = <String>[];
+      var searchTurns = 0;
+      duringTurn = (harness) async {
+        if (harness.activeTurnContext?.agentName == 'search') searchTurns++;
+        if (harness.activeTurnContext?.sessionId != owner.id) return;
+        answers.add(await mcpCall(harness.bearer, 'sessions_spawn', {'agent': 'search', 'message': 'new turn'}));
+        answers.add(await mcpCall(harness.bearer, 'sessions_send', {'session_id': handle, 'message': 'follow up'}));
+      };
+      final turnId = await runtime.server!.turns.reserveTurn(
+        owner.id,
+        workerPolicy: const ExecutionPolicy.host(),
+        provenance: TurnProvenance.channel(
+          channelType: ChannelType.slack,
+          sessionKey: 'delegated',
+          admittingRow: AllowlistRowRef.parse(reader),
+          delegated: true,
+        ),
+      );
+      runtime.server!.turns.executeTurn(owner.id, turnId, const [
+        {'role': 'user', 'content': 'Try following up with search.'},
+      ], source: 'api');
+      await runtime.server!.turns.waitForOutcome(owner.id, turnId);
+
+      expect(answers, hasLength(2));
+      expect(answers, everyElement(allOf(contains('"isError":true'), contains(reader))));
+      expect(searchTurns, 0);
+      expect((await runtime.sessionService.listSessions()).map((session) => session.id).toSet(), before);
     });
 
     test('an agent bearer is refused for a turn bound to the owner session, so it never reads owner memory', () async {
@@ -618,6 +665,7 @@ void main() {
   test(
     'a container caller on an agent cron session journals into the agent corpus only under cron provenance',
     () async {
+      await setUpRuntime();
       final cronSession = await runtime.sessionService.createSession(
         type: SessionType.cron,
         workspace: AgentWorkspace.pinned(agentId: 'a', directory: agentDir),
@@ -664,6 +712,8 @@ void main() {
   );
 
   group('shared knowledge write gate', () {
+    setUp(setUpRuntime);
+
     // The runtime fixture's prepared backend stores no KG rows, so a granted kg_add cannot complete here: the
     // refusal arm runs through the registered tools, and the allow arm through wiki_write.
     final kgAdd = (

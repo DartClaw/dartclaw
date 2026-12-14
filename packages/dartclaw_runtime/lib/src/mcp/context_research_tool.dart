@@ -7,8 +7,11 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:uuid/uuid.dart';
 
 import '../auth/source_link_token.dart';
+import '../knowledge/knowledge_read_authority.dart';
+import '../knowledge/knowledge_reader.dart';
 import '../task/channel_notification_delivery.dart' show publicPageUrl;
 import 'citation_packet.dart';
+import 'live_citation_source_resolver.dart';
 import 'mcp_server.dart';
 
 /// Synthesizes candidate source material into a reply matching [ContextResearchTool.synthesisSchema].
@@ -18,17 +21,22 @@ typedef ContextResearchSynthesizer = Future<String> Function(ContextResearchSynt
 typedef ContextResearchMetricsSink = Future<void> Function(ContextResearchMetrics metrics);
 
 /// Mints the link a reader opens to see a wiki or graph source, or null when the deployment serves none.
-typedef ContextResearchSourceLinker = String? Function(CitationLayer layer, String locator);
+typedef ContextResearchSourceLinker = String? Function(CitationLayer layer, String locator, KnowledgeReader reader);
 
 /// A linker minting `<baseUrl>/knowledge/source?t=<token>` links, or null when none can be minted.
 ///
 /// A [signed] deployment needs its gateway [key]; an `auth_mode: none` one mints unsigned links.
 ContextResearchSourceLinker? sourceLinkerFor({required String? baseUrl, required bool signed, String? key}) {
   if (baseUrl == null || (signed && key == null)) return null;
-  return (layer, locator) => publicPageUrl(
-    baseUrl,
-    '$sourceLinkPath?t=${createSourceLinkToken(layer: layer.wireName, locator: locator, key: signed ? key : null)}',
-  );
+  return (layer, locator, reader) {
+    final token = createSourceLinkToken(
+      layer: layer.wireName,
+      locator: locator,
+      reader: reader.id,
+      key: signed ? key : null,
+    );
+    return publicPageUrl(baseUrl, '$sourceLinkPath?t=$token');
+  };
 }
 
 /// Resolves the private research source admitted for one authenticated caller.
@@ -121,11 +129,11 @@ final class ContextResearchMetrics {
 /// MCP tool that synthesizes a compact cited packet across internal knowledge.
 final class ContextResearchTool extends ContextualMcpTool {
   final ContextResearchScopeResolver _scopeResolver;
-  final WikiSearchSource _wiki;
-  final TemporalKnowledgeGraphService _kg;
+  final KnowledgeReadAuthority _authority;
   final CitationSourceResolver Function(ContextResearchScope scope)? _sourceResolverFactory;
   final ContextResearchSourceLinker? _sourceLinker;
   final ContextResearchSynthesizer _synthesizer;
+  final bool _synthesisToolless;
   final ContextResearchMetricsSink? _metricsSink;
   final int _maxQueryLength;
   final int _candidateLimit;
@@ -138,9 +146,9 @@ final class ContextResearchTool extends ContextualMcpTool {
   /// Creates the `context_research` MCP tool.
   new({
     required ContextResearchScopeResolver scopeResolver,
-    required WikiSearchSource wiki,
-    required TemporalKnowledgeGraphService kg,
+    required KnowledgeReadAuthority authority,
     required ContextResearchSynthesizer synthesizer,
+    required bool synthesisToolless,
     CitationSourceResolver Function(ContextResearchScope scope)? sourceResolverFactory,
     ContextResearchSourceLinker? sourceLinker,
     ContextResearchMetricsSink? metricsSink,
@@ -148,11 +156,11 @@ final class ContextResearchTool extends ContextualMcpTool {
     int candidateLimit = 8,
     int defaultTokenBudget = 1200,
   }) : _scopeResolver = scopeResolver,
-       _wiki = wiki,
-       _kg = kg,
+       _authority = authority,
        _sourceResolverFactory = sourceResolverFactory,
        _sourceLinker = sourceLinker,
        _synthesizer = synthesizer,
+       _synthesisToolless = synthesisToolless,
        _metricsSink = metricsSink,
        _maxQueryLength = maxQueryLength,
        _candidateLimit = candidateLimit,
@@ -175,7 +183,7 @@ final class ContextResearchTool extends ContextualMcpTool {
                 'properties': {
                   'layer': {
                     'type': 'string',
-                    'enum': ['wiki', 'kg', 'memory'],
+                    'enum': ['wiki', 'kg', 'memory', 'evidence'],
                   },
                   'locator': {'type': 'string'},
                   'role': {'type': 'string'},
@@ -201,12 +209,14 @@ final class ContextResearchTool extends ContextualMcpTool {
   static ContextResearchSynthesizer oneShotSynthesizer(LogicalAgentSessionService sessions) {
     return (request) async {
       final payload = jsonEncode(request.toJson());
+      final hasEvidence = request.candidates.any((candidate) => candidate.sourceRef.layer == CitationLayer.evidence);
       final result = await sessions.runOneShot(
         agent: AgentDefinition(
           id: 'context-research-${const Uuid().v4()}',
           description: 'Synthesize a context_research citation packet',
           prompt: 'Turn the supplied retrieval candidates into a compact, cited JSON packet.',
-          allowedTools: const {TaskToolFilterGuard.noToolsPolicy},
+          // The empty policy requires the actual worker to enforce native and MCP tool denial.
+          allowedTools: hasEvidence ? const {} : const {TaskToolFilterGuard.noToolsPolicy},
           outputSchema: synthesisSchema,
         ),
         message:
@@ -229,8 +239,10 @@ final class ContextResearchTool extends ContextualMcpTool {
 
   @override
   String get description =>
-      'Retrieve across wiki, temporal KG, and memory, then return a compact citation-backed packet. '
+      'Retrieve across wiki, temporal KG, memory, and evidence, then return a compact citation-backed packet. '
       'A wiki or knowledge graph source may carry a url; link that source by its url when present. '
+      'Evidence references carry their external url, author, and third-party provenance. '
+      'withheldLayers lists evidence excluded because synthesis cannot run toolless. '
       'Status no_sources_found means nothing matched the query; no_relevant_sources means candidates were read and '
       'none answers it. Both are complete answers, not failures.';
 
@@ -271,15 +283,17 @@ final class ContextResearchTool extends ContextualMcpTool {
     } on Object catch (error) {
       return ToolResult.error('Context research scope denied: $error');
     }
-    final retrieval = await _retrieve(query, scope);
+    final retrieval = await _retrieve(query, scope, context);
     if (retrieval.candidates.isEmpty) {
       final packet = CitationPacket(
         statements: const [],
         sourceList: const [],
         degradedLayers: retrieval.degradedLayers,
+        withheldLayers: retrieval.withheldLayers,
         noSourcesFound: true,
       );
-      final metrics = _metricsFor(query: query, packet: packet, truncated: false);
+      // An empty scoped result has no synthesis input and must be identical for hidden and absent matches.
+      final metrics = _metricsFor(query: retrieval.restricted ? '' : query, packet: packet, truncated: false);
       return _result(status: 'no_sources_found', packet: packet, metrics: metrics);
     }
 
@@ -294,7 +308,9 @@ final class ContextResearchTool extends ContextualMcpTool {
         await _synthesizer(request),
         candidates: retrieval.candidates,
         degradedLayers: retrieval.degradedLayers,
+        withheldLayers: retrieval.withheldLayers,
         resolver: retrieval.resolver,
+        reader: retrieval.reader,
       );
     } on Object catch (error) {
       return ToolResult.error('Error: context_research synthesis failed: $error');
@@ -338,67 +354,72 @@ final class ContextResearchTool extends ContextualMcpTool {
     return ToolResult.text(jsonEncode({'status': status, 'packet': packet.toJson(), 'metrics': metrics.toJson()}));
   }
 
-  Future<_RetrievalResult> _retrieve(String query, ContextResearchScope scope) async {
-    final memoryFuture = _retrieveMemory(query, scope);
-    final wikiFuture = _captureLayer(CitationLayer.wiki, () async {
-      final scan = await _wiki.searchScan(query, excerptRunes: _wikiCandidateRunes);
-      return _LayerResult(
-        candidates: scan.results
-            .map(
-              (result) => ContextResearchCandidate(
-                text: result.text,
-                sourceRef: SourceRef(
-                  layer: CitationLayer.wiki,
-                  locator: result.locator,
-                  label: result.category ?? result.locator,
-                  role: 'wiki',
-                ),
+  Future<_RetrievalResult> _retrieve(String query, ContextResearchScope scope, McpCallerContext caller) async {
+    final (memory, shared) = await (
+      _retrieveMemory(query, scope),
+      _authority.researchCandidates(
+        caller,
+        name,
+        query: query,
+        entities: _kgEntities(query),
+        excerptRunes: _wikiCandidateRunes,
+        evidenceLimit: _candidateLimit,
+      ),
+    ).wait;
+    final candidates = [
+      ...memory.candidates,
+      for (final result in shared.wiki.results)
+        ContextResearchCandidate(
+          text: result.text,
+          sourceRef: SourceRef(
+            layer: CitationLayer.wiki,
+            locator: result.locator,
+            label: result.category ?? result.locator,
+            role: 'wiki',
+          ),
+        ),
+      for (final fact in shared.facts)
+        ContextResearchCandidate(
+          text: '${fact.entity} ${fact.predicate} ${fact.value}',
+          sourceRef: SourceRef(
+            layer: CitationLayer.kg,
+            locator: fact.id.toString(),
+            label: 'Published knowledge graph fact',
+            role: 'kg',
+          ),
+        ),
+    ];
+    return _RetrievalResult(
+      candidates: [
+        ..._dedupe(candidates).take(_candidateLimit * 3),
+        if (_synthesisToolless)
+          for (final result in shared.evidence.take(_candidateLimit))
+            ContextResearchCandidate(
+              text: result.text,
+              sourceRef: SourceRef(
+                layer: CitationLayer.evidence,
+                locator: result.locator,
+                label: result.source,
+                role: result.role,
+                url: result.url,
+                author: result.author,
+                provenance: result.provenance,
               ),
-            )
-            .toList(),
-        degradedLayers: scan.degraded ? const ['wiki'] : const [],
-      );
-    });
-    final kgFuture = _captureLayer(CitationLayer.kg, () async {
-      final facts = <KnowledgeFact>[];
-      for (final entity in _kgEntities(query)) {
-        facts.addAll(await _kg.query(entity: entity));
-        facts.addAll(await _kg.timeline(entity: entity));
-      }
-      return _LayerResult(
-        candidates: facts.map((fact) {
-          return ContextResearchCandidate(
-            text: '${fact.entity} ${fact.predicate} ${fact.value}',
-            sourceRef: SourceRef(
-              layer: CitationLayer.kg,
-              locator: fact.id.toString(),
-              label: 'Published knowledge graph fact',
-              role: 'kg',
             ),
-          );
-        }).toList(),
-        degradedLayers: const [],
-      );
-    });
-    final layers = await Future.wait([memoryFuture, wikiFuture, kgFuture]);
-    final degradedLayers = <String>[];
-    final candidates = <ContextResearchCandidate>[];
-    for (final layer in layers) {
-      degradedLayers.addAll(layer.degradedLayers);
-      candidates.addAll(layer.candidates);
-    }
-
-    final deduped = _dedupe(candidates).take(_candidateLimit * 3).toList();
-    final resolver =
-        _sourceResolverFactory?.call(scope) ??
-        CitationSourceIndexResolver(
-          wikiLocators: deduped.where((c) => c.sourceRef.layer == CitationLayer.wiki).map((c) => c.sourceRef.locator),
-          memoryLocators: deduped
-              .where((c) => c.sourceRef.layer == CitationLayer.memory)
-              .map((c) => c.sourceRef.locator),
-          kgFactExists: _kg.factExists,
-        );
-    return _RetrievalResult(candidates: deduped, degradedLayers: degradedLayers, resolver: resolver);
+      ],
+      degradedLayers: [
+        ...memory.degradedLayers,
+        if (shared.wiki.degraded) 'wiki',
+        if (shared.graphDegraded) 'kg',
+        if (shared.evidenceDegraded) 'evidence',
+      ],
+      withheldLayers: [if (!_synthesisToolless && shared.evidence.isNotEmpty) 'evidence'],
+      resolver:
+          _sourceResolverFactory?.call(scope) ??
+          LiveCitationSourceResolver(corpus: scope.memoryCorpus, authority: _authority, caller: caller, path: name),
+      restricted: shared.restricted,
+      reader: shared.reader,
+    );
   }
 
   Future<_LayerResult> _retrieveMemory(String query, ContextResearchScope scope) async {
@@ -446,24 +467,17 @@ final class ContextResearchTool extends ContextualMcpTool {
     }
   }
 
-  Future<_LayerResult> _captureLayer(CitationLayer layer, Future<_LayerResult> Function() retrieve) async {
-    try {
-      return await retrieve();
-    } catch (_) {
-      return _LayerResult(candidates: const [], degradedLayers: [layer.wireName]);
-    }
-  }
-
   /// Builds the packet from a synthesis reply that must match [synthesisSchema].
   ///
   /// Throws [FormatException] for a reply outside that contract: the host never substitutes a packet of its own.
-  /// A citation resolves only to a candidate retrieval supplied that still resolves; source list, degraded layers
-  /// and links are host facts, never read from the reply.
+  /// A citation names a supplied candidate that still resolves. Source list, layer status and attribution use host facts.
   Future<CitationPacket> _packetFromSynthesis(
     String synthesized, {
     required List<ContextResearchCandidate> candidates,
     required List<String> degradedLayers,
+    required List<String> withheldLayers,
     required CitationSourceResolver resolver,
+    required KnowledgeReader? reader,
   }) async {
     final decoded = decodeOutputSchemaJson(synthesized);
     final violation = validateOutputSchema(decoded, synthesisSchema);
@@ -479,9 +493,9 @@ final class ContextResearchTool extends ContextualMcpTool {
       for (final ref in (statement['sourceRefs'] as List).cast<Map<String, dynamic>>()) {
         final identity = '${ref['layer']}\u0000${ref['role']}\u0000${ref['locator']}';
         final candidate = candidatesByIdentity[identity];
-        if (candidate != null && await resolver.resolves(candidate)) {
-          resolvedRefs.add(_linked(candidate));
-        }
+        if (candidate == null) continue;
+        final resolved = await resolver.resolve(candidate);
+        if (resolved != null) resolvedRefs.add(_linked(resolved, reader));
       }
       statements.add(
         CitationStatement(
@@ -495,40 +509,34 @@ final class ContextResearchTool extends ContextualMcpTool {
       statements: statements,
       sourceList: _sourceList(statements.expand((statement) => statement.sourceRefs)),
       degradedLayers: degradedLayers,
+      withheldLayers: withheldLayers,
     );
   }
 
-  SourceRef _linked(SourceRef ref) {
-    if (ref.layer != CitationLayer.wiki && ref.layer != CitationLayer.kg) return ref;
-    final url = _sourceLinker?.call(ref.layer, ref.locator);
+  SourceRef _linked(SourceRef ref, KnowledgeReader? reader) {
+    if (reader == null || (ref.layer != CitationLayer.wiki && ref.layer != CitationLayer.kg)) return ref;
+    final url = _sourceLinker?.call(ref.layer, ref.locator, reader);
     return url == null ? ref : ref.withUrl(url);
   }
 
   String _sourceIdentity(SourceRef ref) => '${ref.layer.wireName}\u0000${ref.role ?? ''}\u0000${ref.locator}';
 
   _BudgetResult _truncateToBudget(CitationPacket packet, int tokenBudget) {
-    var retained = packet.statements;
-    var current = CitationPacket(
-      statements: retained,
-      sourceList: packet.sourceList,
-      degradedLayers: packet.degradedLayers,
-      noSourcesFound: packet.noSourcesFound,
-    );
-    var truncated = false;
-    while (retained.length > 1 && _estimateTokens(jsonEncode(current.toJson())) > tokenBudget) {
-      retained = retained.sublist(0, retained.length - 1);
-      truncated = true;
+    var current = packet;
+    while (_estimateTokens(jsonEncode(current.toJson())) > tokenBudget) {
+      if (current.statements.length <= 1) {
+        return _BudgetResult(packet: current, truncated: true, isOverBudget: true);
+      }
+      final retained = current.statements.sublist(0, current.statements.length - 1);
       current = CitationPacket(
         statements: retained,
         sourceList: _sourceList(retained.expand((statement) => statement.sourceRefs)),
         degradedLayers: packet.degradedLayers,
+        withheldLayers: packet.withheldLayers,
         noSourcesFound: packet.noSourcesFound,
       );
     }
-    if (_estimateTokens(jsonEncode(current.toJson())) > tokenBudget) {
-      return _BudgetResult(packet: current, truncated: true, isOverBudget: true);
-    }
-    return _BudgetResult(packet: current, truncated: truncated);
+    return _BudgetResult(packet: current, truncated: current.statements.length < packet.statements.length);
   }
 
   List<ContextResearchCandidate> _dedupe(List<ContextResearchCandidate> candidates) {
@@ -583,9 +591,19 @@ final class _LayerResult {
 final class _RetrievalResult {
   final List<ContextResearchCandidate> candidates;
   final List<String> degradedLayers;
+  final List<String> withheldLayers;
   final CitationSourceResolver resolver;
+  final bool restricted;
+  final KnowledgeReader? reader;
 
-  const new({required this.candidates, required this.degradedLayers, required this.resolver});
+  const new({
+    required this.candidates,
+    required this.degradedLayers,
+    required this.withheldLayers,
+    required this.resolver,
+    required this.restricted,
+    required this.reader,
+  });
 }
 
 final class _BudgetResult {

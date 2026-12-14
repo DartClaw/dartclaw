@@ -1,5 +1,5 @@
 {
-  "$id": "https://raw.githubusercontent.com/DartClaw/dartclaw/v0.29.1/schemas/dartclaw.schema.json",
+  "$id": "https://raw.githubusercontent.com/DartClaw/dartclaw/v0.30.0/schemas/dartclaw.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -304,7 +304,7 @@
               "type": "string"
             },
             "dm_allowlist": {
-              "description": "Approved one-to-one Google Chat senders, used while direct access is allowlist-based. Plain user resource names, or maps carrying an id plus optional name, project, model, effort and agent. (restart required)",
+              "description": "Approved one-to-one Google Chat senders, used while direct access is allowlist-based. Plain user resource names, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required)",
               "items": {
                 "oneOf": [
                   {
@@ -318,6 +318,13 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "domains": {
+                        "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
                       },
                       "effort": {
                         "description": "Optional effort override for this row. (restart required)",
@@ -410,7 +417,7 @@
               "type": "string"
             },
             "group_allowlist": {
-              "description": "Approved Google Chat groups, used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort and agent. (restart required)",
+              "description": "Approved Google Chat groups, used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required)",
               "items": {
                 "oneOf": [
                   {
@@ -424,6 +431,13 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "domains": {
+                        "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
                       },
                       "effort": {
                         "description": "Optional effort override for this row. (restart required)",
@@ -661,7 +675,7 @@
               "type": "string"
             },
             "dm_allowlist": {
-              "description": "Approved one-to-one Signal senders in E.164 form, used while direct access is allowlist-based. Plain numbers, or maps carrying an id plus optional name, project, model, effort and agent. (restart required)",
+              "description": "Approved one-to-one Signal senders in E.164 form, used while direct access is allowlist-based. Plain numbers, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required)",
               "items": {
                 "oneOf": [
                   {
@@ -675,6 +689,13 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "domains": {
+                        "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
                       },
                       "effort": {
                         "description": "Optional effort override for this row. (restart required)",
@@ -738,7 +759,7 @@
               "type": "string"
             },
             "group_allowlist": {
-              "description": "Approved Signal groups by base64 id, used while group access is allowlist-based. Maps carrying an id plus optional name, project, model, effort and agent are also accepted. (restart required)",
+              "description": "Approved Signal groups by base64 id, used while group access is allowlist-based. Maps carrying an id plus optional name, project, model, effort, agent and domains are also accepted. (restart required)",
               "items": {
                 "oneOf": [
                   {
@@ -752,6 +773,13 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "domains": {
+                        "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
                       },
                       "effort": {
                         "description": "Optional effort override for this row. (restart required)",
@@ -865,7 +893,7 @@
               "type": "string"
             },
             "dm_allowlist": {
-              "description": "Approved one-to-one Slack senders by user ID (U… or W…), used while direct access is allowlist-based. Plain IDs, or maps carrying an id plus optional name, project, model, effort and agent. (restart required)",
+              "description": "Approved one-to-one Slack senders by user ID (U… or W…), used while direct access is allowlist-based. Plain IDs, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required)",
               "items": {
                 "oneOf": [
                   {
@@ -879,6 +907,13 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "domains": {
+                        "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
                       },
                       "effort": {
                         "description": "Optional effort override for this row. (restart required)",
@@ -941,7 +976,7 @@
               "type": "string"
             },
             "group_allowlist": {
-              "description": "Approved Slack channels by channel ID (C… or G…), used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort and agent. (restart required)",
+              "description": "Approved Slack channels by channel ID (C… or G…), used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required)",
               "items": {
                 "oneOf": [
                   {
@@ -955,6 +990,13 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "domains": {
+                        "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
                       },
                       "effort": {
                         "description": "Optional effort override for this row. (restart required)",
@@ -1001,6 +1043,55 @@
               "type": [
                 "array",
                 "null"
+              ]
+            },
+            "history_feed": {
+              "additionalProperties": false,
+              "properties": {
+                "channels": {
+                  "description": "Channels to import, as IDs or maps with an id and optional domains. The bot must be a member. (restart required)",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "domains": {
+                            "description": "Evidence labels. Omit to use the matching group allowlist row. An empty list clears that default. (restart required)",
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "id": {
+                            "description": "Public or private Slack channel ID. (restart required)",
+                            "type": "string"
+                          }
+                        },
+                        "type": "object",
+                        "required": [
+                          "id"
+                        ]
+                      }
+                    ]
+                  },
+                  "type": "array"
+                },
+                "enabled": {
+                  "description": "Import Slack channel history and thread replies into the knowledge inbox. Requires Slack and the inbox to be enabled. (restart required)",
+                  "type": "boolean"
+                },
+                "interval_minutes": {
+                  "description": "Minutes between Slack history feed runs. Defaults to 60. (restart required)",
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "type": [
+                "null",
+                "object"
               ]
             },
             "mention_patterns": {
@@ -1057,7 +1148,7 @@
               "type": "string"
             },
             "dm_allowlist": {
-              "description": "Approved one-to-one WhatsApp senders, used while direct access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort and agent. (restart required)",
+              "description": "Approved one-to-one WhatsApp senders, used while direct access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required)",
               "items": {
                 "oneOf": [
                   {
@@ -1071,6 +1162,13 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "domains": {
+                        "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
                       },
                       "effort": {
                         "description": "Optional effort override for this row. (restart required)",
@@ -1151,7 +1249,7 @@
               "type": "string"
             },
             "group_allowlist": {
-              "description": "Approved WhatsApp groups, used while group access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort and agent. (restart required)",
+              "description": "Approved WhatsApp groups, used while group access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required)",
               "items": {
                 "oneOf": [
                   {
@@ -1165,6 +1263,13 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "domains": {
+                        "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
                       },
                       "effort": {
                         "description": "Optional effort override for this row. (restart required)",
@@ -1481,7 +1586,7 @@
           "additionalProperties": false,
           "properties": {
             "enabled": {
-              "description": "Route messages in a bound thread straight to that task session, enable /bind, and post task notifications as new threads. Applies on every channel that threads (Google Chat, Slack). The one thread per workflow run in the workflow.chat_notifications channel does not depend on it. (restart required)",
+              "description": "Associate a thread with a task, enable /bind, and post task notifications as new threads. Replies stay in the channel conversation and carry the bound task ID. Applies on every channel that threads (Google Chat, Slack). The one thread per workflow run in the workflow.chat_notifications channel does not depend on it. (restart required)",
               "type": "boolean"
             },
             "idle_timeout_minutes": {
@@ -1522,6 +1627,13 @@
           "items": {
             "additionalProperties": false,
             "properties": {
+              "domains": {
+                "description": "Shared graph facts with one of these labels or the public label are visible to this client. Omit to see all graph facts. An empty list sees only public facts. Changes require a restart. (file-only, not settable via API or CLI)",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "name": {
                 "description": "Client name. Appears as the audit principal for every tool call the client makes. (file-only, not settable via API or CLI)",
                 "type": "string"
@@ -2123,6 +2235,13 @@
               ],
               "type": "string"
             },
+            "domains": {
+              "description": "Default domain labels for new wiki pages and knowledge-graph facts created by inbox extraction. (restart required)",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "effort": {
               "description": "Reasoning effort of the extraction turn. Billed per file — lower it for raw material you genuinely want compressed. (restart required)",
               "type": "string"
@@ -2678,7 +2797,7 @@
                 ]
               },
               "output": {
-                "description": "Where a shell command's stdout is written, relative to the data directory's feeds/ folder. Required for that kind, and a path leaving feeds/ is refused. (restart required)",
+                "description": "Required shell stdout destination. Use a path relative to the data directory's feeds/ folder or inbox:<name>.evidence.jsonl for a complete snapshot in the knowledge inbox. Paths outside these destinations are refused. (restart required)",
                 "type": [
                   "null",
                   "string"

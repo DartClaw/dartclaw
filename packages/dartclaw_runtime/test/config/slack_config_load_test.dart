@@ -59,6 +59,56 @@ String _refusal(String yaml, {Map<String, String> env = _env, bool resolveStored
 void main() {
   setUpAll(ensureGitHubWebhookConfigRegistered);
 
+  group('Slack history feed config admission', () {
+    String yaml({bool slack = true, bool inbox = true, bool feed = true, String channels = '[C0ENG]'}) {
+      final section = _slack('$_validBody    history_feed:\n      enabled: $feed\n      channels: $channels\n')
+          .replaceFirst('    enabled: true', '    enabled: $slack');
+      return '$section\nknowledge:\n  inbox:\n    enabled: $inbox\n';
+    }
+
+    test('requires Slack and the knowledge inbox', () {
+      expect(_refusal(yaml(slack: false)), contains('channels.slack.history_feed'));
+      expect(_refusal(yaml(inbox: false)), contains('channels.slack.history_feed'));
+    });
+
+    test('refuses DMs and duplicate channel IDs', () {
+      expect(
+        _refusal(yaml(channels: '[D0123]')),
+        allOf(contains('channels.slack.history_feed.channels'), contains('D0123')),
+      );
+      expect(
+        _refusal(yaml(channels: '[C0ENG, {id: C0ENG}]')),
+        allOf(contains('channels.slack.history_feed.channels'), contains('C0ENG')),
+      );
+    });
+
+    test('loads a usable feed and ignores disabled feed settings', () {
+      expect(resolveChannelConfig<SlackConfig>(_load(yaml()), ChannelType.slack).historyFeed.enabled, isTrue);
+      for (final disabled in [
+        yaml(slack: false, feed: false),
+        yaml(inbox: false, feed: false),
+        yaml(feed: false, channels: '[D0123, D0123, {id: C0ENG, domain: [eng]}, {id: C0ENG, domains: eng}]'),
+      ]) {
+        expect(resolveChannelConfig<SlackConfig>(_load(disabled), ChannelType.slack).historyFeed.enabled, isFalse);
+      }
+    });
+
+    test('the enabled feed reserves its system job name at config load', () {
+      const job = '''
+scheduling:
+  jobs:
+    - id: slack-history-feed
+      prompt: a different job
+      schedule: "0 0 * * *"
+''';
+      expect(
+        _refusal('${yaml()}$job'),
+        allOf(contains('channels.slack.history_feed'), contains('slack-history-feed'), contains('scheduling.jobs')),
+      );
+      expect(_load('${yaml(feed: false)}$job').scheduling.jobs.single['id'], 'slack-history-feed');
+    });
+  });
+
   test('a valid reference pair loads and resolves both tokens', () {
     final config = _load(_slack(_validBody));
 

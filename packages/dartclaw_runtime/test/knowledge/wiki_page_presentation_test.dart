@@ -1,3 +1,4 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show WikiSearchSource;
 import 'package:dartclaw_runtime/src/knowledge/wiki_source_read.dart';
 import 'package:test/test.dart';
 
@@ -37,5 +38,21 @@ void main() {
 
       expect((page.title, page.markdown), ('Some page', 'Body.'));
     });
+  });
+
+  test('wiki labels are normalized and sorted', () {
+    expect(WikiSearchSource.pageDomains('---\r\ndomains: [ops, Eng, eng]\r\n---\r\n# Release').values, ['eng', 'ops']);
+  });
+
+  test('absent, empty, invalid and malformed label data reads as unlabelled', () {
+    for (final text in [
+      '---\ndomains: Eng\n---\n# Release',
+      '---\ndomains: []\n---\n# Release',
+      '---\nconfidence: high\n---\n# Release',
+      '---\ndomains: [eng\n---\n# Release',
+      '# Release',
+    ]) {
+      expect(WikiSearchSource.pageDomains(text).values, isEmpty, reason: text);
+    }
   });
 }

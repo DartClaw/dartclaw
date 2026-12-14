@@ -1,6 +1,6 @@
 # Architecture
 
-> Current through: **0.29.1**
+> Current through: **0.30.0**
 
 DartClaw is a 2-layer agent runtime where each layer has a distinct role and trust level. The Dart host owns all state, security, and orchestration. Agent CLI binaries handle reasoning and tool execution. This document explains how they fit together, why they are separated, and how the major subsystems interact.
 
@@ -207,16 +207,17 @@ DartClaw rebuilds it from canonical Markdown; inconsistent canonical content fai
 | Tables | Contents | Authoritative? |
 |----------|----------|----------------|
 | Memory and conversation lexical/vector projections | Search rows rebuilt from canonical memory and session NDJSON | No — rebuildable via `dartclaw rebuild-index` |
-| Tasks, goals, executions, workflow runs, artifacts, turn traces, task events, review feedback, prompt-job runs, improvement proposals, knowledge facts | Relational data and state-machine transitions | Yes |
+| Evidence lexical/vector projections | Search rows derived from evidence records | No |
+| Tasks, goals, executions, workflow runs, artifacts, turn traces, task events, review feedback, prompt-job runs, improvement proposals, knowledge facts, evidence records | Relational data and state-machine transitions | Yes |
 
 PostgreSQL 14+ uses native full-text search for the default lexical mode. Hybrid retrieval is explicit and adds an
 administrator-installed pgvector extension plus an embedding provider. Startup validates the connection and schema.
-`dartclaw init` provisions the database and bootstraps its empty schema; after manual provisioning, `doctor --fix`
-bootstraps an empty schema. `serve` upgrades a store at the released 0.28.x schema in place, adding the review
-feedback, prompt-job run and improvement tables and recording each past task push-back as review feedback, and refuses
-any other incompatible store untouched. A 0.27 store starts once on 0.28.x first. Moving a SQLite installation to
-PostgreSQL is a fresh start: no importer exists. See [PostgreSQL](postgresql.md) for native setup, backup/restore, and
-the SQLite upgrade steps. Standalone workflow runs (`dartclaw workflow run
+`dartclaw init` provisions the database and bootstraps its empty application schema. After manual provisioning,
+`doctor --fix` may bootstrap only an empty application schema. `dartclaw serve` upgrades a database at the released
+0.29 schema in place, keeping existing records and leaving graph facts unlabelled. It creates empty evidence tables.
+Any other incompatible store is refused untouched. Open a database last used by 0.28.1 once with a 0.29.x build
+before upgrading to 0.30. See [PostgreSQL](postgresql.md) for native
+setup, backup/restore, and the bounded v0.26.1 cutover. Standalone workflow runs (`dartclaw workflow run
 --standalone`) need no database: they keep their execution records in a locked JSON checkpoint under
 `<data_dir>/standalone/`.
 
@@ -290,9 +291,9 @@ Each channel normalizes inbound messages, formats outbound responses, and may pr
 
 A channel that threads (Google Chat and Slack) declares one capability for it, and that declaration is the only thing
 DartClaw consults: WhatsApp and Signal declare none and receive plain messages. With thread binding on, task
-notifications on such a channel create a dedicated thread and DartClaw persists a `ThreadBinding` that maps that thread
-back to the correct task session. Replies in that thread reuse the bound route context, keeping task discussion scoped
-to the task instead of falling back to the shared room session. Review decisions are made through the task UI, API, or
+notifications on such a channel create a dedicated thread and DartClaw persists a `ThreadBinding` with the task ID.
+Replies give the channel agent that ID and use the incoming conversation's history, reader and execution policy.
+Review decisions are made through the task UI, API, or
 the agent's `task_review` tool. Workflow runs post their started, awaiting-approval and finished or failed messages the
 same way, into the thread that started the run or into one thread per run in the `workflow.chat_notifications` channel.
 
@@ -429,7 +430,7 @@ Built-in MCP tools:
 | Family | Tools | Purpose |
 |--------|-------|---------|
 | Memory | `memory_apply`, `memory_observe`, `memory_search`, `memory_read` | Curated personal-memory and capture writes; read-only indexed retrieval and bounded canonical reads |
-| Knowledge | `context_research`, `kg_query`, `kg_timeline`, `kg_contradictions`, `kg_add`, `kg_invalidate`, `wiki_write` | Cited research across owner knowledge, knowledge-graph facts, wiki pages |
+| Knowledge | `context_research`, `kg_query`, `kg_timeline`, `kg_contradictions`, `kg_add`, `kg_invalidate`, `wiki_write` | Cited research across memory, graph facts, wiki pages and evidence visible to the caller |
 | Agents | `sessions_spawn`, `sessions_send` | Start a configured logical-agent conversation and continue it by its handle |
 | Tasks | `task_create`, `task_list`, `review_list`, `task_review`, `task_bind`, `task_unbind`, `feedback_list` | Create, list, review and bind tasks; read the review feedback record |
 | Workflows | `workflow_run`, `workflow_list`, `workflow_status`, `workflow_resume`, `workflow_cancel`, `workflow_request_changes` | Start, inspect and steer workflow runs, including approval gates |

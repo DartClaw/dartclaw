@@ -160,6 +160,8 @@ class StorageWiring {
   VectorSynchronizer? _conversationVectorSynchronizer;
   var _memoryIndexRebuilt = false;
   TemporalKnowledgeGraphService? _kg;
+  EvidenceStore? _evidence;
+  EvidenceSearch? _evidenceSearch;
   late KvService _kvService;
   late WorkflowRunRepository _workflowRunRepository;
   SearchBackend? _searchService;
@@ -198,6 +200,8 @@ class StorageWiring {
   ConversationSearchService get conversationSearch =>
       _conversationSearch ?? _missingPersonalMemory('conversationSearch');
   TemporalKnowledgeGraphService get kg => _kg ?? _missingPersonalMemory('kg');
+  EvidenceStore get evidence => _evidence ?? _missingPersonalMemory('evidence');
+  EvidenceSearch get evidenceSearch => _evidenceSearch ?? _missingPersonalMemory('evidence search');
   KvService get kvService => _kvService;
   WorkflowRunRepository get workflowRunRepository => _workflowRunRepository;
   SearchBackend get searchBackend => _searchService ?? _missingPersonalMemory('searchBackend');
@@ -638,6 +642,7 @@ class StorageWiring {
       conversationIndex: conversationIndex,
       conversationIndexCurrent: conversationIndexCurrent,
     );
+    _evidenceSearch = await _wireEvidence(_taskBackend!);
     final indexer = _conversationIndexer = ConversationIndexer(
       index: conversationIndex,
       sessions: _sessions,
@@ -676,6 +681,7 @@ class StorageWiring {
       index: memoryIndex,
       workspaceDir: config.workspaceDir,
       indexHealthProbe: _probeIndexHealth,
+      evidence: evidenceSearch,
       personalBackend: _memoryHybridSearch == null
           ? null
           : HybridSearchBackend(search: _memoryHybridSearch!, toMemoryResult: MemoryIndexProjection.toSearchResult),
@@ -693,6 +699,49 @@ class StorageWiring {
     for (final context in adminMemoryContexts) {
       _registerMemoryProjection(context, memoryIndex);
     }
+  }
+
+  Future<EvidenceSearch> _wireEvidence(DatabaseBackend backend) async {
+    final lexical = _openSearchIndex(backend, PostgresFtsTable.evidenceChunks, withinTransaction: false);
+    final provider = _embeddingProvider;
+    if (provider == null) {
+      _evidence = EvidenceStore(backend, ftsLanguage: config.database.ftsLanguage);
+      return EvidenceProjection.bindLexicalSearch(lexical);
+    }
+
+    final vectors = PostgresVectorIndex(backend, table: VectorTable.evidenceChunks);
+    final synchronizer = VectorSynchronizer(
+      lexicalIndex: lexical,
+      vectorIndex: vectors,
+      embeddingProvider: provider,
+      sourceLayer: 'evidence',
+    );
+    try {
+      _logVectorDegradations(await synchronizer.rebuild(userId: EvidenceProjection.userId));
+    } on Object catch (error, stackTrace) {
+      _log.warning('Evidence vector recovery failed; lexical evidence remains available', error, stackTrace);
+    }
+    _evidence = EvidenceStore(
+      backend,
+      ftsLanguage: config.database.ftsLanguage,
+      afterCommit: (ids) async {
+        _logVectorDegradations(await synchronizer.synchronize(ids, userId: EvidenceProjection.userId));
+      },
+    );
+    final hybrid = HybridSearch(
+      lexicalIndex: lexical,
+      vectorIndex: vectors,
+      embeddingProvider: provider,
+      sourceLayer: 'evidence',
+    );
+    return (String query, {required int limit, DomainLabels? anyLabelOf, SearchDiagnosticsSink? diagnostics}) =>
+        hybrid.search(
+          query,
+          userId: EvidenceProjection.userId,
+          limit: limit,
+          anyLabelOf: anyLabelOf,
+          diagnostics: diagnostics,
+        );
   }
 
   FullTextIndex _openSearchIndex(DatabaseBackend backend, PostgresFtsTable table, {required bool withinTransaction}) {

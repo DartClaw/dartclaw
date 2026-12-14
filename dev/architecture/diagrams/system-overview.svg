@@ -144,7 +144,7 @@
     <text class="mono" x="50" y="285">ChannelManager → MessageQueue</text>
     <text class="mono" x="50" y="302">SessionService</text>
     <text class="mono" x="50" y="319">ConversationService</text>
-    <g class="d"><text class="p1" x="36" y="776"><tspan class="b">Conversation</tspan> · routes inbound messages to sessions and owns session and conversation state</text><text class="p2" x="36" y="796">Pause check, thread binding, per-sender rate limit, then a debounced FIFO MessageQueue per session.</text></g>
+    <g class="d"><text class="p1" x="36" y="776"><tspan class="b">Conversation</tspan> · routes inbound messages to sessions and owns session and conversation state</text><text class="p2" x="36" y="796">Pause and per-sender checks precede MessageQueue. Channel dispatch adds any bound task ID.</text></g>
   </g></a>
   <a href="../control-protocol.md"><g class="n solid k-host" id="exec">
     <rect class="box" x="352" y="240" width="284" height="92" rx="9"/>

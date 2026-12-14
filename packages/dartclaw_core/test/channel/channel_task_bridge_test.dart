@@ -13,7 +13,7 @@ void main() {
       text: 'task: fix login redirect',
     );
 
-    final handled = await bridge.tryHandle(message, channel, sessionKey: 'agent:main:dm:whatsapp:sender');
+    final handled = await bridge.tryHandle(message, channel);
 
     expect(handled, isFalse);
     expect(channel.sentMessages, isEmpty);

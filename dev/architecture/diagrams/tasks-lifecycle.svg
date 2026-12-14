@@ -132,7 +132,7 @@
     <text class="name mono-name" x="694" y="273">review</text>
     <text class="sub" x="694" y="291">waits on a human</text>
     <g class="chip k-neu"><rect x="694" y="297" width="64" height="16" rx="8"/><text x="701" y="309">→ queued</text></g>
-    <g class="d"><text class="p1" x="36" y="586"><tspan class="b">review</tspan> · TaskReviewService applies accept, reject or push_back</text><text class="p2" x="36" y="606">push_back returns the task to running with the reviewer's feedback. review → queued is also valid.</text></g>
+    <g class="d"><text class="p1" x="36" y="586"><tspan class="b">review</tspan> · TaskReviewService applies accept, reject or push_back</text><text class="p2" x="36" y="606">push_back runs feedback as the task origin's reader. review → queued is also valid.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#24-state-machine"><g class="n ghost k-neu" id="interrupted">
     <rect class="box" x="220" y="116" width="170" height="72" rx="10"/>

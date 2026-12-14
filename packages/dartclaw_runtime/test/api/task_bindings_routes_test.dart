@@ -60,7 +60,6 @@ void main() {
           channelType: binding.$1,
           threadId: binding.$2,
           taskId: 'task-bindings',
-          sessionKey: 'agent:main:task:task-bindings',
           createdAt: now,
           lastActivity: now,
         ),
@@ -79,6 +78,17 @@ void main() {
     expect(body['taskId'], 'task-bind');
     expect(body['channelType'], 'googlechat');
     expect(body['threadId'], 'spaces/AAA/threads/BBB');
+  });
+
+  test('POST a binding for a terminal task returns 409 and stores no binding', () async {
+    await createTask('task-bind');
+    await tasks.transition('task-bind', TaskStatus.cancelled);
+
+    final response = await _postBinding(handler);
+
+    expect(response.statusCode, 409);
+    expect(decodeObject(await response.readAsString())['error']['details']['currentStatus'], 'cancelled');
+    expect(bindings.lookupByTask('task-bind'), isEmpty);
   });
 
   test('POST a channel with no thread identity returns 400', () async {

@@ -1,4 +1,4 @@
-import 'package:dartclaw_core/dartclaw_core.dart' show ContainerExecutor, TurnProvenance;
+import 'package:dartclaw_core/dartclaw_core.dart' show ContainerExecutor, HarnessTurnContext;
 
 import 'gateway/gateway_models.dart';
 
@@ -12,9 +12,8 @@ abstract interface class ContainerAuthorityLease {
 
   /// Binds the harness that runs in this container, which does not exist when the authority is acquired.
   ///
-  /// [activeTurn] is read at each MCP call, so a tool that reads the turn sees the one in flight and never a session
-  /// captured at creation.
-  void bindActiveTurn(TurnProvenance? Function() activeTurn);
+  /// [activeTurn] is read at each MCP call and returns null between turns. A live turn can have no provenance.
+  void bindActiveTurn(HarnessTurnContext? Function() activeTurn);
 
   /// Revokes the bridges and destroys the container. Idempotent.
   ///

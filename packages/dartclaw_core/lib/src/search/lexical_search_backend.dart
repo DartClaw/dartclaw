@@ -15,6 +15,7 @@ class LexicalSearchBackend implements SearchBackend {
     int limit = 10,
     String userId = 'owner',
     Set<SearchResultLayer>? layers,
+    DomainLabels? anyLabelOf,
   }) async {
     if (layers != null && !layers.contains(SearchResultLayer.memory)) {
       return const MemorySearchOutcome(results: []);

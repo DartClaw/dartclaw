@@ -675,6 +675,33 @@ The stricter alternative is to withhold the tool outright — `agent.disallowed_
 loses chat-driven scheduling entirely. The server logs a startup warning naming this section when a channel is
 enabled, the primary runs on the host, and `agent.disallowed_tools` is empty.
 
+### Channel exposure warnings
+
+Startup and `dartclaw doctor` report these configurations on enabled channels:
+
+- **Group row without an agent.** The warning names the `group_allowlist` key and row ID. Its turns run as the primary
+  agent on owner memory. Bind the row to a declared logical agent.
+- **One agent bound to different domain sets.** The warning names the agent and every binding involved, including
+  bindings on other channels. Its private memory can carry answers between those rows. Bind one agent per domain set.
+  An omitted `domains` key and `domains: []` are different sets for this check.
+- **Filtered row bound to an agent on the host or with limited guard mediation.** The warning names the agent, row and
+  each reason. Host file tools can read knowledge files directly. Codex approval other than `on-request` limits
+  interception, and ACP's host guard sees only reverse calls and permission requests. Run the bound agent in container
+  `workspace` execution with a guard-mediated provider.
+- **Open access on a channel with a filtered row.** The warning names the open `dm_access` or `group_access` key.
+  Conversations outside the allowlist read shared records as the owner. Set that key to `allowlist`.
+- **Slack history feed channel without labels.** The warning names the channel under
+  `channels.slack.history_feed.channels`. Its evidence records will be invisible to filtered readers. Set domains on
+  the feed entry or let it inherit domains from the matching `group_allowlist` row.
+
+The knowledge read authority filters knowledge tools. To close direct file-tool reads of the owner's knowledge files,
+enable container isolation and use `execution: container` with `security_profile: workspace` for the bound agent.
+The container mounts the agent's workspace, keeping the owner's shared source files outside that mount. Use a
+guard-mediated provider such as Claude with guards enabled.
+
+The warnings appear in the `channels.exposure` row in [Doctor](cli-reference.md#doctor). A warning leaves the
+configuration usable and the doctor's exit code depends on its other checks.
+
 ### Recovery After an Abnormal Exit
 
 Every container carries `dartclaw.data-dir=<data dir>`, carrying the data-dir string verbatim. With container

@@ -150,6 +150,32 @@ void main() {
     });
   });
   group('WorkflowRun origin', () {
+    test('round-trips the admitting row and compares it as part of the origin', () {
+      const legacy = {
+        'surface': 'slack',
+        'channelType': 'slack',
+        'recipientId': 'C0ENG',
+        'threadId': null,
+        'sessionKey': null,
+        'senderId': null,
+      };
+      final json = {...legacy, 'admittingRow': 'channel:slack:group:C0ENG'};
+      final origin = RunOrigin.fromJson(json);
+      expect(origin.toJson(), json);
+      expect(RunOrigin.fromJson(legacy).toJson(), legacy);
+      expect(origin, isNot(RunOrigin.fromJson(legacy)));
+      expect(origin, isNot(RunOrigin.fromJson({...json, 'admittingRow': 'channel:slack:group:C0OTHER'})));
+    });
+
+    for (final invalid in ['channel:slack:group', null]) {
+      test('refuses an invalid admitting row $invalid by name', () {
+        expect(
+          () => RunOrigin.fromJson({'surface': 'slack', 'admittingRow': invalid}),
+          throwsA(isA<FormatException>().having((error) => error.message, 'message', contains('admittingRow'))),
+        );
+      });
+    }
+
     const chatOrigin = RunOrigin(
       surface: 'googlechat',
       channelType: 'googlechat',

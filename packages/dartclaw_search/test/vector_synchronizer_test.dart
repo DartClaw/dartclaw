@@ -8,6 +8,25 @@ const betaHash = 'f44e64e75f3948e9f73f8dfa94721c4ce8cbb4f265c4790c702b2d41cfbf27
 const gammaHash = 'be9d587defa1f0c09ef49eb17e206983a5f8f8289e4281860bd0ee5a19592c67';
 
 void main() {
+  test('evidence synchronizer reconciles the shared corpus', () async {
+    final lexical = FakeFullTextIndex(
+      documents: [
+        document('evidence:change', ['alpha']),
+      ],
+    );
+    final vectors = FakeVectorIndex();
+    final synchronizer = VectorSynchronizer(
+      lexicalIndex: lexical,
+      vectorIndex: vectors,
+      embeddingProvider: FakeEmbeddingProvider(),
+      sourceLayer: 'evidence',
+    );
+    expect((await synchronizer.rebuild(userId: 'shared')).embeddedCount, 1);
+    expect((await synchronizer.synchronize(['evidence:change'], userId: 'shared')).reusedCount, 1);
+    expect(vectors.records.single.documentId, 'evidence:change');
+    expect(vectors.owners['replaceAll'], ['shared']);
+  });
+
   test('synchronization rebuild and counts retain the requested owner and model', () async {
     final lexical = FakeFullTextIndex(
       documents: [

@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart';
@@ -207,6 +206,11 @@ Router taskRoutes(
       if (store == null) {
         return errorResponse(409, 'THREAD_BINDING_DISABLED', 'Thread binding is not enabled');
       }
+      if (task.status.terminal) {
+        return errorResponse(409, 'INVALID_STATE', 'Cannot bind a thread to a terminal task', {
+          'currentStatus': task.status.name,
+        });
+      }
 
       final body = await readJsonObject(request);
       if (body.error != null) return body.error!;
@@ -239,7 +243,6 @@ Router taskRoutes(
         channelType: channelType,
         threadId: threadId,
         taskId: id,
-        sessionKey: task.sessionId ?? SessionKey.taskSession(taskId: id),
         createdAt: now,
         lastActivity: now,
       );

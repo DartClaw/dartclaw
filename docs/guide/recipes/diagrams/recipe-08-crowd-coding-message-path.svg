@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 910" width="1000" height="910" role="img" aria-labelledby="title desc">
   <title id="title">Crowd coding: the path of a message through a shared room</title>
-  <desc id="desc">A participant message passes the Google Chat webhook's access gate, the pause check and the bridge checks (reserved commands, per-sender rate limit, bound-thread routing), then the message queue, before one shared-session turn. App commands, the pause queue, reserved commands, bound task sessions and the governance turn limits branch off the main path.</desc>
+  <desc id="desc">A participant message passes the Google Chat access gate, pause check, reserved-command handler and per-sender limit before entering a shared-session turn. A task binding contributes its task ID to the turn.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -93,7 +93,7 @@
 
   <text class="kick" x="24" y="32">PIPELINE · A MESSAGE IN A SHARED ROOM</text>
   <text class="title" x="24" y="58">Crowd coding: the path of a message through a shared room</text>
-  <text class="lede" x="24" y="80">Pause, reserved commands and the rate limit are decided before a message can reach a session or a task.</text>
+  <text class="lede" x="24" y="80">Pause, reserved commands and the rate limit run before a message reaches the channel session.</text>
 
 
 
@@ -106,8 +106,8 @@
     <g class="e dash f-webhook t-appcmd"><path d="M446,244 H538"/><text class="el" x="492" y="236" text-anchor="middle">app command</text></g>
     <g class="e dash f-pause t-pausedq"><path d="M446,350 H538"/><text class="el" x="492" y="342" text-anchor="middle">paused</text></g>
     <g class="e dash f-bridge t-reserved"><path d="M446,447 H538"/><text class="el" x="492" y="439" text-anchor="middle">reserved</text></g>
-    <g class="e dash f-bridge t-bound"><path d="M446,513 H538"/><text class="el" x="492" y="505" text-anchor="middle">bound thread</text></g>
-    <g class="e  f-limits t-turn"><path d="M540,606 H500 V690 H446"/><text class="el" x="494" y="657" text-anchor="end">every turn</text></g>
+    <g class="e  f-bound t-turn"><path d="M540,513 H476 V674 H446"/><text class="el" x="508" y="505" text-anchor="middle">task ID</text></g>
+    <g class="e  f-limits t-turn"><path d="M540,606 H500 V690 H446"/><text class="el" x="508" y="658" text-anchor="start">every turn</text></g>
     <g class="e main f-turn t-reply"><path d="M446,722 H538"/><text class="el" x="492" y="714" text-anchor="middle">reply</text></g>
   </g>
 
@@ -132,9 +132,9 @@
     <rect class="box" x="24" y="312" width="420" height="76" rx="9"/>
     <g class="step"><circle cx="44" cy="334" r="10"/><text x="44" y="338">3</text></g>
     <text class="name" x="62" y="335">pause check</text>
-    <text class="sub" x="62" y="353">session key from group_scope: shared, thread-binding lookup</text>
+    <text class="sub" x="62" y="353">session key from group_scope: shared</text>
     <text class="sub" x="62" y="369">paused and not a reserved command: held in the pause queue</text>
-    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">pause check</tspan> · derives the session key (group_scope: shared gives one session per Space), looks up a task thread binding, then checks pause</text><text class="p2" x="36" y="882">A held message keeps its route, so /resume replays it into the right session.</text></g>
+    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">pause check</tspan> · derives the channel session key and holds ordinary messages while paused</text><text class="p2" x="36" y="882">With group_scope: shared, each Space has one session. Resume keeps messages from distinct threads separate.</text></g>
   </g></a>
   <a href="../08-crowd-coding.md#rate-limits"><g class="n tint k-sec" id="bridge">
     <rect class="box" x="24" y="414" width="420" height="124" rx="9"/>
@@ -142,17 +142,16 @@
     <text class="name" x="62" y="437">bridge checks, in this order</text>
     <text class="sub" x="62" y="455">reserved command: run or refused, then consumed</text>
     <text class="sub" x="62" y="471">per-sender rate limit, admins exempt</text>
-    <text class="sub" x="62" y="487">bound thread: routed to that task's session</text>
-    <text class="sub" x="62" y="503">a message consumed by a check stops here</text>
-    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">bridge checks, in this order</tspan> · reserved commands, then the per-sender rate limit, then bound-thread routing; a consumed message stops</text><text class="p2" x="36" y="882">The rate limit comes before bound-thread routing, so a limited sender cannot bypass it inside a bound thread.</text></g>
+    <text class="sub" x="62" y="487">a message consumed by a check stops here</text>
+    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">bridge checks, in this order</tspan> · reserved commands, then the per-sender rate limit</text><text class="p2" x="36" y="882">A rate-limited sender gets a refusal. Task threads use the same limit.</text></g>
   </g></a>
   <a href="../08-crowd-coding.md#rate-limits"><g class="n tint k-host" id="queue">
     <rect class="box" x="24" y="564" width="420" height="76" rx="9"/>
     <g class="step"><circle cx="44" cy="586" r="10"/><text x="44" y="590">5</text></g>
     <text class="name" x="62" y="587">message queue</text>
-    <text class="sub" x="62" y="605">messages from one sender within 1 s join one prompt</text>
+    <text class="sub" x="62" y="605">messages from one sender and thread debounce for 1 s</text>
     <text class="sub" x="62" y="621">one turn per session at a time; queue_strategy: fair</text>
-    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">message queue</tspan> · debounces for 1 s (channels.debounce_window_ms), runs one turn per session at a time, and with fair rotates senders</text><text class="p2" x="36" y="882">Bound-thread messages and a resumed pause queue enter here too, under the session key they were routed to.</text></g>
+    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">message queue</tspan> · distinct threads remain separate during debounce even when they share a session</text><text class="p2" x="36" y="882">The queue runs one turn per session at a time. Fair scheduling rotates senders.</text></g>
   </g></a>
   <a href="../08-crowd-coding.md#model-routing"><g class="n solid k-host" id="turn">
     <rect class="box" x="24" y="666" width="420" height="92" rx="9"/>
@@ -187,10 +186,9 @@
   </g></a>
   <a href="../08-crowd-coding.md#thread-binding"><g class="n tint k-host" id="bound">
     <rect class="box" x="540" y="488" width="436" height="50" rx="9"/>
-    <text class="name" x="552" y="507">bound task session</text>
-    <text class="sub" x="552" y="523">a thread bound to a live task goes to that task's session</text>
-    <g class="chip k-host"><rect x="933" y="495" width="33" height="16" rx="8"/><text x="940" y="507">→ 5</text></g>
-    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">bound task session</tspan> · with features.thread_binding.enabled, a message in a thread bound to a live task is queued on that task's session</text><text class="p2" x="36" y="882">Bindings come from /bind, task_bind and the first task notification; they end when the task is terminal or after idle_timeout_minutes (default 60).</text></g>
+    <text class="name" x="552" y="507">task context</text>
+    <text class="sub" x="552" y="523">a bound thread gives the channel turn a task ID</text>
+    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">task context</tspan> · features.thread_binding.enabled lets the current task binding supply its ID to the channel turn</text><text class="p2" x="36" y="882">Bindings come from /bind, task_bind and task notifications. The channel session supplies the history, reader and policy.</text></g>
   </g></a>
   <a href="../08-crowd-coding.md#governance-tuning-guide"><g class="n tint k-sec" id="limits">
     <rect class="box" x="540" y="564" width="436" height="84" rx="9"/>
@@ -203,9 +201,9 @@
   <a href="../08-crowd-coding.md#running-the-session"><g class="n tint k-chan" id="reply">
     <rect class="box" x="540" y="666" width="436" height="92" rx="9"/>
     <text class="name" x="552" y="689">reply in the room</text>
-    <text class="sub" x="552" y="707">same Space, same thread when the message had one</text>
+    <text class="sub" x="552" y="707">response sent to the same Space</text>
     <text class="sub" x="552" y="723">redacted, formatted and split into chunks</text>
-    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">reply in the room</tspan> · the reply returns to the Space, in the message's thread when it has one</text><text class="p2" x="36" y="882">Outbound text passes the redactor, then Google Chat formatting and chunking.</text></g>
+    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">reply in the room</tspan> · the bot returns the response to the Space</text><text class="p2" x="36" y="882">Outbound text passes the redactor, then Google Chat formatting and chunking.</text></g>
   </g></a>
   <g transform="translate(24,788)">
     <g class="solid k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">the turn</text>

@@ -1,0 +1,13 @@
+packages/dartclaw_core/lib/src/search/composed_search_backend.dart  # exempt: store composition applies the authority-derived wiki predicate
+packages/dartclaw_runtime/lib/src/web/web_routes.dart  # exempt: owner-only authenticated wiki document view
+packages/dartclaw_runtime/lib/src/web/pages/kg_timeline_page.dart  # exempt: owner-only timeline facts, open contradictions and citation validation
+packages/dartclaw_runtime/lib/src/web/pages/knowledge_hub_page.dart  # exempt: owner-only Knowledge Hub citation validation
+packages/dartclaw_runtime/lib/src/knowledge/knowledge_hub_service.dart  # exempt: owner-only Knowledge Hub list and search
+packages/dartclaw_runtime/lib/src/knowledge/knowledge_inbox_service.dart  # exempt: ingestion lists files and checks conflicts before writing
+packages/dartclaw_runtime/lib/src/runtime/scheduling_wiring.dart  # exempt: owner-only scheduled wiki lint report
+packages/dartclaw_runtime/lib/src/knowledge/wiki_lint.dart  # exempt: owner-only wiki lint reports open graph contradictions
+packages/dartclaw_core/lib/src/knowledge/evidence_store.dart  # exempt: current rows determine atomic ingestion changes
+packages/dartclaw_core/lib/src/search/evidence_projection.dart  # exempt: binds lexical search to the shared evidence corpus
+packages/dartclaw_core/lib/src/search/postgres_fts_index.dart  # exempt: PostgreSQL evidence chunk index implementation
+packages/dartclaw_core/lib/src/search/vector_index.dart  # exempt: PostgreSQL evidence vector index implementation
+packages/dartclaw_runtime/lib/src/runtime/storage_wiring.dart  # exempt: binds scoped evidence hybrid search for the authority

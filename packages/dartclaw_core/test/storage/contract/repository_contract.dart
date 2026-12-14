@@ -245,7 +245,7 @@ void repositoryContractGroups(ContractBackend Function() current) {
 
     test('run origin is written once, survives every update path, and a NULL column reads as unknown', () async {
       final repository = DatabaseWorkflowRunRepository(current().backend);
-      const origin = RunOrigin(
+      final origin = RunOrigin(
         surface: 'googlechat',
         channelType: 'googlechat',
         recipientId: 'spaces/AAA',
@@ -253,6 +253,7 @@ void repositoryContractGroups(ContractBackend Function() current) {
         sessionKey: 'agent:main:group:googlechat:spaces%2FAAA',
         senderId: 'users/42',
         starter: 'agent',
+        admittingRow: AllowlistRowRef.parse('channel:googlechat:group:spaces/AAA'),
       );
       final run = WorkflowRun(
         id: 'origin-run',

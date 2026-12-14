@@ -33,8 +33,8 @@ Logical-agent conversations use two MCP tools:
 
 | Tool | Behavior |
 |------|----------|
-| `sessions_spawn` | Creates a configured logical-agent conversation, waits for its first turn, and returns `{session_id, result}` |
-| `sessions_send` | Sends a follow-up to a `session_id` returned by `sessions_spawn`, waits, and returns the next result |
+| `sessions_spawn` | Creates a configured logical-agent conversation, waits for its first turn, and returns `{session_id, result}`. Refuses a reader whose row has `domains` or is unloaded. |
+| `sessions_send` | Sends a follow-up to a `session_id` returned by `sessions_spawn`, waits, and returns the next result. The same reader restriction applies. |
 
 Use `sessions_spawn` and `sessions_send` for every logical agent under `agent.agents`. A spawn can be treated as one-shot by ignoring its returned handle; use the handle when follow-up context is useful. Provider choice and security policy belong to the logical agent and provider configuration rather than a second execution API.
 
@@ -164,7 +164,10 @@ A `dm_allowlist` or `group_allowlist` entry may carry `agent: <name>`, naming an
 the [WhatsApp](whatsapp.md), [Signal](signal.md), [Google Chat](google-chat.md) and [Slack](slack.md) guides for the row form). That peer's
 or group's messages then open and continue a session keyed by the agent instead of `main`, under the same `dm_scope` /
 `group_scope` rule as every other channel conversation, and a row without `agent` keeps the primary agent. Precedence
-is row → primary: there is no channel-level default agent.
+is row → primary: there is no channel-level default agent. A row with `domains` must bind a declared agent, and the
+instance must use `gateway.auth_mode: token`. Its graph reads follow the row's domains and its private memory
+belongs to the bound agent. Bind one agent per domain set so its private memory stays within that set. See
+[Channel exposure warnings](security.md#channel-exposure-warnings).
 
 A bound conversation executes as the agent. Its session is pinned to the agent's `provider`, `execution` mode and
 `security_profile` exactly as a `sessions_spawn` session is; the turn carries the agent's name, so `tools` and
@@ -437,6 +440,7 @@ Not all providers support every feature. DartClaw degrades gracefully:
 |-----------|--------|-------|-----|
 | Streaming text | Yes | Yes | Yes |
 | Tool approval (guard chain) | Yes (via hooks) | Yes (via JSON-RPC approvals) | No guard-mediated classification; filesystem reverse-calls and permission requests are evaluated, but other operations remain host-only |
+| Toolless turn (required for research evidence) | Yes (guard denies native and MCP work tools) | No | No |
 | USD cost reporting | Yes | No (token counts only) | Agent-specific |
 | Crash recovery | Yes | Yes | Yes |
 | Per-turn persona | Process restart with `--append-system-prompt` | Session thread `developerInstructions` | Prepended to the prompt text |

@@ -153,6 +153,7 @@ class ConfigSerializer {
           'processedRetentionDays': config.knowledge.inbox.processedRetentionDays,
           'deliveryMode': config.knowledge.inbox.deliveryMode,
           'effort': config.knowledge.inbox.effort,
+          'domains': ?config.knowledge.inbox.domains?.values,
         },
         'wikiLint': {
           'enabled': config.knowledge.wikiLint.enabled,

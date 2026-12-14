@@ -6,7 +6,7 @@
     <div class="page-inner knowledge-hub-page">
       <header class="pagehead">
         <div>
-          <p class="page-subtitle">Browse wiki, temporal KG, memory, and inbox sources.</p>
+          <p class="page-subtitle">Browse wiki, temporal KG, memory, and inbox sources, and search evidence.</p>
         </div>
         <span class="status-badge status-badge-muted" tl:text="${readOnlyMarker}">READ-ONLY</span>
       </header>
@@ -56,12 +56,14 @@
           <div class="knowledge-result-head">
             <span class="layer-badge" tl:classappend="${item.layerClass}" tl:text="${item.layerLabel}">WIKI</span>
             <h2 tl:if="${item.sourceResolved}" class="knowledge-result-title">
-              <a tl:attr="href=${item.sourceHref}" tl:text="${item.title}">Source title</a>
+              <a tl:attr="href=${item.sourceHref},rel=${item.sourceRel}" tl:text="${item.title}">Source title</a>
             </h2>
           </div>
           <p class="knowledge-result-snippet" tl:text="${item.snippet}">Snippet</p>
           <div class="knowledge-result-meta">
-            <a tl:if="${item.sourceResolved}" class="source-link" tl:attr="href=${item.sourceHref}" tl:text="${item.sourceLabel}">Source</a>
+            <a tl:if="${item.sourceResolved}" class="source-link" tl:attr="href=${item.sourceHref},rel=${item.sourceRel}" tl:text="${item.sourceLabel}">Source</a>
+            <tl:block tl:if="${item.evidenceAttribution}" tl:utext="${item.evidenceAttribution}"></tl:block>
+            <tl:block tl:if="${item.labelsHtml}" tl:utext="${item.labelsHtml}"></tl:block>
             <tl:block tl:utext="${item.attributionHtml}"><!-- attribution --></tl:block>
           </div>
         </article>

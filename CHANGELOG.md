@@ -14,6 +14,36 @@ loader *currently* tolerates is a live inventory, not history, and lives in *Dep
 
 ---
 
+## [0.30.0] - 2026-12-14
+
+### Added
+
+- Startup and `dartclaw doctor` report channel settings that can expose owner memory, carry private memory across domain sets, or bypass filtered knowledge reads. [Channel exposure warnings](docs/guide/security.md#channel-exposure-warnings)
+- The Slack history feed imports channel messages and thread replies as attributed evidence, resuming after restarts. [Slack history feed](docs/guide/slack.md#history-feed)
+- `kg_add` accepts domain labels. Named MCP clients can set `gateway.mcp_clients[].domains` so graph reads return only matching or `public` facts. A client with an empty list sees only `public` facts. Changes to client domains take effect at restart.
+- `wiki_write` accepts domain labels and keeps existing labels when omitted. Set `knowledge.inbox.domains` to label new wiki pages and facts from inbox extraction. Inbox updates keep a page's stored labels.
+- Evidence drops in the knowledge inbox store attributed third-party records with per-record labels. Snapshots retain removed identities as tombstones, append drops keep records they omit, and a malformed drop is quarantined with its line number. [Knowledge Inbox](docs/guide/recipes/04-knowledge-inbox.md#evidence-drops)
+- Owner `memory_search` finds live evidence in lexical and hybrid search. `memory_read` opens evidence locators with the full text, original URL and author. Both mark evidence as third-party. [Evidence search](docs/guide/search.md#evidence)
+- Shell jobs can publish evidence feed snapshots with `output: inbox:<name>.evidence.jsonl`. [Commit history recipe](docs/guide/recipes/04-knowledge-inbox.md#worked-example-commit-history-as-evidence)
+
+### Changed
+
+- `memory_search` and `memory_read` use the knowledge read authority. Wiki filtering runs before ranking and the result limit. Filtered reads return the missing-record response for hidden wiki or graph records and raw inbox locators.
+- Channel allowlist rows can set `domains` to filter graph reads to matching or `public` facts. Filtered rows require a bound agent and token authentication. Scheduled announcements and media attachments skip filtered DMs.
+- `dartclaw serve` upgrades the released 0.29 PostgreSQL schema in place, preserves existing records and leaves existing graph facts unlabelled. A database last opened with 0.28.1 must open once with a 0.29.x build before upgrading. [PostgreSQL](docs/guide/postgresql.md#initialize-and-check-readiness)
+- Channel-started tasks and workflows inherit their allowlist row's reader. A filtered or unloaded row cannot use owner memory or start a sub-agent session. [Channel readers](docs/guide/context-engine.md#channel-members)
+- `context_research` filters shared candidates and citations by the caller's reader. Work delegated by a filtered row uses the same shared records without private memory. The synthesis worker can call no DartClaw MCP tool.
+- `context_research` cites visible evidence with its original URL, author and third-party mark when the default harness supports toolless turns. It returns `withheldLayers` when an admitted hit is withheld. With the inbox enabled, startup and `dartclaw doctor` report withholding separately from channel exposure. [Evidence in research](docs/guide/context-engine.md#evidence-and-the-synthesis-provider)
+- Research source links recheck visibility as the reader whose research minted them. Removed readers and records that leave view show "This source is no longer available." Pre-upgrade links become public-only when a filtered reader is configured. [Source links](docs/guide/context-engine.md#channel-members)
+- The Knowledge Hub shows domain labels or **Unlabelled** on wiki pages, facts and evidence results. Evidence appears only in search results. Wiki lint counts and lists unlabelled pages when a filtered reader is configured. [Knowledge Hub](docs/guide/web-ui-and-api.md)
+
+### Fixed
+
+- Task push-back restores the originating channel session's agent binding and reader from the stored channel row. Feedback for a named agent is skipped if the row is gone or points to a different agent.
+- Workflow steps keep their channel attribution when the stored run origin has no reply destination.
+- Replies in a thread bound to a task now stay in the incoming channel conversation. The channel agent receives the task ID and continues with the channel’s history and permissions, including while the task is in review. Existing bindings work without rebinding. Task binding responses identify the task by ID and omit the former `sessionKey` (HTTP) or `session_key` (MCP) field. The HTTP binding route returns 409 for a finished task. [Thread binding](docs/guide/google-chat.md#thread-binding)
+- `schedule_upsert` refuses schedule changes from filtered or unloaded channel readers. A container can use contextual tools only during a live harness turn. [Tool access for channel lanes](docs/guide/scheduling.md#cron-jobs)
+
 ## [0.29.1] - 2026-12-10
 
 ### Added

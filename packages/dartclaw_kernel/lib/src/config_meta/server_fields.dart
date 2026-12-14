@@ -435,6 +435,10 @@ const Map<String, FieldMeta> _serverFields = {
           type: ConfigFieldType.string,
           description: 'Bearer credential written as a \${VAR} environment reference. A literal value, or a reference resolving to nothing, refuses to start.',
         ),
+        'domains': EntryFieldMeta(
+          type: ConfigFieldType.stringList,
+          description: 'Shared graph facts with one of these labels or the public label are visible to this client. Omit to see all graph facts. An empty list sees only public facts. Changes require a restart.',
+        ),
       },
     ),
   ),

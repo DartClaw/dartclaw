@@ -296,6 +296,54 @@ void main() {
       expect(continuityResets, unorderedEquals([whatsappSession.id, signalSession.id]));
     });
 
+    for (final hasPlainPeer in [true, false]) {
+      test('announce skips filtered DMs and keeps SSE (plain peer: $hasPlainPeer)', () async {
+        const plain = '+46700000001';
+        const filtered = '+46700000002';
+        const publicOnly = '+46700000003';
+        final rows = GroupConfigResolver.fromChannelEntries(
+          {},
+          dms: {
+            ChannelType.whatsapp: [
+              const GroupEntry(id: plain),
+              GroupEntry(
+                id: filtered,
+                agent: 'eng-helper',
+                domains: DomainLabels.parse(['eng'], field: 'domains'),
+              ),
+              const GroupEntry(id: publicOnly, agent: 'eng-helper', domains: DomainLabels.empty),
+            ],
+          },
+        );
+        final active = [if (hasPlainPeer) plain, filtered, publicOnly];
+        final byPeer = {
+          for (final peer in active)
+            peer: await _createChannelSession(
+              sessions,
+              SessionKey.dmPerChannelContact(channelType: 'whatsapp', peerId: peer),
+            ),
+        };
+        final whatsapp = FakeChannel(type: ChannelType.whatsapp, ownedJids: active.toSet());
+        final sse = sseBroadcast.subscribe();
+        final service = _makeService(
+          sessions: sessions,
+          sseBroadcast: sseBroadcast,
+          channels: [whatsapp],
+          rows: rows,
+          messages: messages,
+        );
+        await service.deliver(mode: DeliveryMode.announce, jobId: 'summary', result: 'owner summary');
+        expect(await _nextSseFrame(sse), startsWith('event: announce\n'));
+        expect(whatsapp.sentMessages.map((sent) => sent.$1), [if (hasPlainPeer) plain]);
+        for (final entry in byPeer.entries) {
+          expect(
+            (await messages.getMessages(entry.value.id)).map((message) => message.content),
+            entry.key == plain ? ['owner summary'] : isEmpty,
+          );
+        }
+      });
+    }
+
     test('announce records nothing for a target whose send failed', () async {
       const failingPeer = 'dm/contact/fail@s.whatsapp.net';
       const deliveredPeer = 'signal/+46700000001';
@@ -449,6 +497,7 @@ DeliveryService _makeService({
   required SessionService sessions,
   required SseBroadcast sseBroadcast,
   required List<Channel> channels,
+  GroupConfigResolver? rows,
   MessageService? messages,
   MemoryFileService? memoryFile,
   MessageRedactor? redactor,
@@ -469,6 +518,7 @@ DeliveryService _makeService({
       }) async => 'ok',
     ),
     config: const ChannelConfig.defaults(),
+    groupConfigResolver: rows,
   );
   for (final channel in channels) {
     manager.registerChannel(channel);

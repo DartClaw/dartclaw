@@ -38,7 +38,7 @@ final class VectorSynchronizationResult {
 
 /// Reconciles a derived vector projection with its current lexical source.
 final class VectorSynchronizer {
-  /// Creates a synchronizer for one `memory` or `conversation` corpus.
+  /// Creates a synchronizer for one memory, conversation or evidence corpus.
   new({
     required FullTextIndex lexicalIndex,
     required VectorIndex vectorIndex,

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' as core;
 import 'package:dartclaw_core/dartclaw_core.dart' show knownWikiProvenance;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
 import 'package:path/path.dart' as p;
 import 'package:yaml/yaml.dart';
 
@@ -165,7 +166,7 @@ class WikiPageStore {
   static const mergeShrinkFloor = 0.8;
 
   /// Frontmatter keys [writePage] owns; every other stored key is preserved.
-  static const _writerOwnedKeys = {'provenance', 'sources', 'confidence', 'last_updated', 'last_updated_by'};
+  static const _writerOwnedKeys = {'provenance', 'sources', 'domains', 'confidence', 'last_updated', 'last_updated_by'};
 
   static final _supplementLine = RegExp(r'^## Supplement(?: from (.+?))? \(\d{4}-\d{2}-\d{2}\)[ \t]*\r?$');
 
@@ -232,6 +233,9 @@ class WikiPageStore {
   /// A [WikiMergeMode.unchanged] merge moves no authorship field, and writes
   /// nothing at all when [sources] adds nothing to the page.
   ///
+  /// When a write occurs, [domains] replaces the stored labels. An empty set
+  /// removes the key. A null argument preserves the stored value, even if invalid.
+  ///
   /// Throws [ArgumentError] for a slug that escapes the wiki directory, an
   /// unsupported [confidence], a blank [body], or a collision with no settled
   /// [merge]. Throws [WikiPageUnreadable] when a page is stored for [slug] but
@@ -247,6 +251,7 @@ class WikiPageStore {
     String provenance = 'llm-authored',
     String confidence = 'medium',
     WikiPageMerge? merge,
+    DomainLabels? domains,
   }) async {
     bootstrap();
     if (body.trim().isEmpty) throw ArgumentError('wiki page body must not be blank');
@@ -257,6 +262,7 @@ class WikiPageStore {
       final frontmatter = _frontmatter(
         provenance: provenance,
         sources: sources,
+        domains: domains,
         confidence: safeConfidence,
         lastUpdated: now.toUtc().toIso8601String(),
         lastUpdatedBy: lastUpdatedBy,
@@ -279,6 +285,7 @@ class WikiPageStore {
       final unchanged = _frontmatter(
         provenance: existing.provenance,
         sources: unioned,
+        domains: domains,
         confidence: existing.confidence,
         lastUpdated: existing.lastUpdated,
         lastUpdatedBy: existing.lastUpdatedBy,
@@ -306,6 +313,7 @@ class WikiPageStore {
     final frontmatter = _frontmatter(
       provenance: _mergedProvenance(existing, provenance),
       sources: unioned,
+      domains: domains,
       confidence: _weakerConfidence(existing.confidence, safeConfidence),
       lastUpdated: now.toUtc().toIso8601String(),
       lastUpdatedBy: lastUpdatedBy,
@@ -491,6 +499,7 @@ class WikiPageStore {
   static String _frontmatter({
     required String? provenance,
     required List<String> sources,
+    DomainLabels? domains,
     required String? confidence,
     required String? lastUpdated,
     required String? lastUpdatedBy,
@@ -498,11 +507,13 @@ class WikiPageStore {
   }) {
     final extras = <String, Object?>{'contradicts': const [], 'related': const [], ...preserved}
       ..removeWhere((key, value) => _writerOwnedKeys.contains(key));
+    final writeDomains = domains?.values.isNotEmpty ?? preserved.containsKey('domains');
     return [
       '---',
       if (provenance != null) 'provenance: ${_yamlScalar(provenance)}',
       'sources:',
       ...sources.map((source) => '  - ${_yamlString(source)}'),
+      if (writeDomains) 'domains: ${_yamlLiteral(domains?.values ?? preserved['domains'])}',
       if (confidence != null) 'confidence: ${_yamlScalar(confidence)}',
       if (lastUpdated != null) 'last_updated: ${_yamlScalar(lastUpdated)}',
       if (lastUpdatedBy != null) 'last_updated_by: ${_yamlString(lastUpdatedBy)}',
@@ -531,15 +542,20 @@ class WikiPageStore {
       ? value
       : _yamlString(value);
 
-  /// Re-emits a preserved frontmatter value. JSON is a YAML subset, so encoding
-  /// round-trips lists, maps, and scalars without a second serializer.
-  static String _yamlLiteral(Object? value) => jsonEncode(_plainYaml(value));
+  // Keep JSON-compatible bytes and use flow YAML for values JSON cannot express.
+  static String _yamlLiteral(Object? value) => switch (value) {
+    Map<Object?, Object?>() => '{${value.entries.map(_yamlField).join(',')}}',
+    List<Object?>() => '[${value.map(_yamlLiteral).join(',')}]',
+    double(isNaN: true) => '.nan',
+    double(isInfinite: true, :final isNegative) => isNegative ? '-.inf' : '.inf',
+    String() || num() || bool() || null => jsonEncode(value),
+    _ => _yamlString('$value'),
+  };
 
-  static Object? _plainYaml(Object? value) {
-    if (value is Map) return {for (final entry in value.entries) '${entry.key}': _plainYaml(entry.value)};
-    if (value is List) return [for (final item in value) _plainYaml(item)];
-    if (value is String || value is num || value is bool || value == null) return value;
-    return '$value';
+  static String _yamlField(MapEntry<Object?, Object?> entry) {
+    final key = _yamlLiteral(entry.key);
+    final value = _yamlLiteral(entry.value);
+    return entry.key is String ? '$key:$value' : '? $key: $value';
   }
 
   /// Reduces [input] to the `[a-z0-9-]` slug its page is stored under.

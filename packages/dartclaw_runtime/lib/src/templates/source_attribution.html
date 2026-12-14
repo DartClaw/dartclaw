@@ -4,6 +4,7 @@
   <button tl:if="${attributed}"
           type="button"
           class="citation-marker"
+          data-dc-attribution-target="marker"
           data-action="click->dc-attribution#toggle mouseenter->dc-attribution#show"
           tl:attr="aria-label=${ariaLabel}">
     [<span tl:text="${marker}">1</span>]
@@ -12,12 +13,18 @@
   <span tl:if="${attributed}" class="attribution-popover card-elevated" hidden="hidden" data-dc-attribution-target="popover">
     <span class="attribution-popover-head">
       <span class="layer-badge" tl:classappend="${layerClass}" tl:text="${layerLabel}">Wiki</span>
-      <a class="source-link" tl:attr="href=${sourceHref}" tl:text="${sourceLabel}">Source</a>
+      <a class="source-link" tl:attr="href=${sourceHref},rel=${sourceRel}" tl:text="${sourceLabel}">Source</a>
     </span>
+    <tl:block tl:if="${evidenceAttribution}" tl:utext="${evidenceAttribution}"></tl:block>
+    <span tl:if="${labelsHtml}" tl:utext="${labelsHtml}"></span>
     <span class="source-excerpt" tl:text="${excerpt}">Source excerpt</span>
-    <a class="source-open-link" tl:attr="href=${sourceHref}">Open source</a>
+    <a class="source-open-link" tl:attr="href=${sourceHref},rel=${sourceRel}">Open source</a>
   </span>
   <span tl:unless="${attributed}" class="unverified-flag">Unverified</span>
+</span>
+
+<span tl:fragment="evidenceAttribution" class="t-caption text-muted">
+  <span tl:text="${provenance}">third-party</span> · <span tl:text="${author}">Author</span>
 </span>
 
 <p tl:fragment="citationStatement" class="attribution-statement" tl:classappend="${stateClass}">

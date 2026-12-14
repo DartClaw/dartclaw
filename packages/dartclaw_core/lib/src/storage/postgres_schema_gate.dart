@@ -1,14 +1,6 @@
-import 'dart:convert';
-
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
-import '../task/review_feedback.dart';
-import 'review_feedback_repository.dart';
 import 'schema_identity.dart';
-
-/// One object group the 0.29 shape adds to the released 0.28.x shape: a task-store table with its indexes, plus an
-/// optional data step that runs after the DDL inside the transition's transaction.
-typedef _SchemaAddition = ({String table, Future<void> Function(DatabaseBackend tx)? data});
 
 /// Classifies and prepares the current PostgreSQL schema.
 abstract final class PostgresSchemaGate {
@@ -19,27 +11,23 @@ abstract final class PostgresSchemaGate {
     )
   ''';
   static const _markerRowSql = 'INSERT INTO dartclaw_schema (id, epoch) VALUES (1, 1)';
-  // A story adding a 0.29 table appends it here and to `schema_identity.dart`; the transition admits exactly the
-  // union of these additions.
-  static const List<_SchemaAddition> _transitionAdditions = [
-    (table: 'review_feedback', data: _backfillPushBacks),
-    (table: 'prompt_job_runs', data: null),
-    (table: 'improvement_proposals', data: null),
-    (table: 'improvement_held_patterns', data: null),
-    (table: 'improvement_signal_reads', data: null),
-  ];
-  static final _memoryTable = SchemaTable('memory_chunks', [
-    ...SchemaIdentity.search.tables.firstWhere((table) => table.name == 'memory_chunks').columns,
-    const SchemaColumn('content_tsv', 'TSVECTOR', notNull: true),
-  ]);
-  static const _memoryIndex = SchemaIndex('memory_chunks_content_tsv_idx', 'memory_chunks', ['content_tsv']);
-  static final _conversationTable = SchemaTable('conversation_chunks', [
-    ...SchemaIdentity.search.tables.firstWhere((table) => table.name == 'conversation_chunks').columns,
-    const SchemaColumn('content_tsv', 'TSVECTOR', notNull: true),
-  ]);
-  static const _conversationIndex = SchemaIndex('conversation_chunks_content_tsv_idx', 'conversation_chunks', [
-    'content_tsv',
-  ]);
+  static const _upgradeGuidance =
+      'If this database was last opened by DartClaw 0.28.1, open it once with a 0.29.x build first.';
+  static const _transition = (
+    core: [
+      (
+        difference: 'missing column kg_facts.domains',
+        sql: "ALTER TABLE kg_facts ADD COLUMN domains TEXT[] NOT NULL DEFAULT '{}'",
+      ),
+      (difference: 'missing table evidence_records', sql: createEvidenceRecords),
+      (difference: 'missing table evidence_chunks', sql: createEvidenceChunks),
+      (difference: 'missing or mismatched index evidence_chunks_content_tsv_idx', sql: createEvidenceChunksIndex),
+    ],
+    vectors: [
+      (difference: 'missing table evidence_vectors', sql: createEvidenceVectors),
+      (difference: 'missing index evidence_vectors_lookup_idx', sql: createEvidenceVectorsIndex),
+    ],
+  );
   static final _vectorTables = SchemaIdentity.vectors.tables.map(_postgresVectorTable).toList(growable: false);
   static final _vectorIndexes = SchemaIdentity.vectors.indexes;
 
@@ -110,33 +98,31 @@ abstract final class PostgresSchemaGate {
   static Future<void> prepareVectorProjection(DatabaseBackend backend, {required String databaseIdentity}) async {
     await validateCurrent(backend, databaseIdentity: databaseIdentity);
     final found = await _relations(backend);
-    final present = _vectorTables.where((table) => found.contains(table.name)).toList(growable: false);
     final indexes = await _indexes(backend);
-    final presentIndexes = _vectorIndexes
-        .where((index) => indexes.any((row) => row['indexname'] == index.name))
-        .toList(growable: false);
-    if (present.isEmpty && presentIndexes.isEmpty) {
+    if (!_vectorTables.any((table) => found.contains(table.name)) &&
+        !_vectorIndexes.any((index) => indexes.any((row) => row['indexname'] == index.name))) {
       await _bootstrapVectors(backend);
       return;
     }
-    if (present.length != _vectorTables.length || presentIndexes.length != _vectorIndexes.length) {
-      throw _vectorProjectionRefusal(databaseIdentity, [
-        for (final table in _vectorTables)
-          if (!found.contains(table.name)) 'missing table ${table.name}',
-        for (final index in _vectorIndexes)
-          if (!indexes.any((row) => row['indexname'] == index.name)) 'missing index ${index.name}',
-      ]);
+    final differences = await _vectorDifferences(backend, found, indexes);
+    if (differences.isEmpty) return;
+    if (_matchesPredecessor(differences, _transition.vectors)) {
+      await backend.transaction((tx) async {
+        for (final addition in _transition.vectors) {
+          await tx.execute(addition.sql);
+        }
+        final remaining = await _vectorDifferences(tx, await _relations(tx), await _indexes(tx));
+        if (remaining.isNotEmpty) throw _vectorProjectionRefusal(databaseIdentity, remaining);
+      });
+      return;
     }
-    final differences = await _vectorDifferences(backend, indexes);
-    if (differences.isNotEmpty) throw _vectorProjectionRefusal(databaseIdentity, differences);
+    throw _vectorProjectionRefusal(databaseIdentity, differences);
   }
 
-  /// Creates an empty schema, validates an exact current schema, or applies the one admitted transition.
+  /// Bootstraps an empty namespace or prepares a supported schema.
   ///
-  /// The transition takes the exact released 0.28.x shape (epoch 1 marker, the 0.29 tables and their indexes the only
-  /// differences), creates those objects, backfills one `push_back` feedback row per task `pushBack` event, and
-  /// re-validates the full identity before committing, all in one transaction. Every other shape refuses without
-  /// mutation.
+  /// The transition requires the 0.29 schema, re-validates before committing,
+  /// and leaves incompatible schemas untouched.
   static Future<void> prepare(DatabaseBackend backend, {required String databaseIdentity}) async {
     final found = await _relations(backend);
     if (found.isEmpty) {
@@ -161,8 +147,8 @@ abstract final class PostgresSchemaGate {
     final differences = await _differences(backend, found);
     final epoch = await _epoch(backend, found);
     if (epoch.isCurrent && differences.isEmpty) return;
-    final released = epoch.isCurrent && _sameSet(differences, _transitionRepairs());
-    if (released && admitTransition) {
+    final priorShape = epoch.isCurrent && _matchesPredecessor(differences, _transition.core);
+    if (priorShape && admitTransition) {
       await _applyTransition(backend, databaseIdentity);
       return;
     }
@@ -170,77 +156,25 @@ abstract final class PostgresSchemaGate {
       storeName: databaseIdentity,
       foundEpoch: epoch.found,
       differences: [...differences, ...epoch.differences],
-      action: released
+      action: priorShape
           ? 'Start `dartclaw serve` against $databaseIdentity to apply the one supported schema transition from '
-                'the released 0.28.x shape.'
-          : 'Back up $databaseIdentity, then reset/recreate it for this release or restore a compatible database.',
+                'the released 0.29 shape.'
+          : 'Back up $databaseIdentity, then reset/recreate it for this release or restore a compatible database.'
+                '${epoch.isCurrent ? ' $_upgradeGuidance' : ''}',
     );
   }
 
-  /// The gate differences the released 0.28.x shape reports: each added table, then each of its indexes.
-  static List<String> _transitionRepairs() => [
-    for (final addition in _transitionAdditions) 'missing table ${addition.table}',
-    for (final addition in _transitionAdditions)
-      for (final index in _additionIndexes(addition)) 'missing or mismatched index ${index.name}',
-  ];
-
-  static Iterable<SchemaIndex> _additionIndexes(_SchemaAddition addition) =>
-      SchemaIdentity.tasks.indexes.where((index) => index.table == addition.table);
+  static bool _matchesPredecessor(List<String> differences, List<({String difference, String sql})> additions) =>
+      differences.length == additions.length &&
+      additions.every((addition) => differences.contains(addition.difference));
 
   static Future<void> _applyTransition(DatabaseBackend backend, String databaseIdentity) {
     return backend.transaction((tx) async {
-      for (final addition in _transitionAdditions) {
-        final indexes = _additionIndexes(addition).map((index) => index.name).toSet();
-        for (final sql in SchemaIdentity.tasks.bootstrapStatements) {
-          final index = RegExp(r'^CREATE (?:UNIQUE )?INDEX (\w+)\s').firstMatch(sql)?.group(1);
-          if (sql.startsWith('CREATE TABLE ${addition.table} ') || indexes.contains(index)) {
-            await tx.execute(sql);
-          }
-        }
-      }
-      for (final addition in _transitionAdditions) {
-        await addition.data?.call(tx);
+      for (final addition in _transition.core) {
+        await tx.execute(addition.sql);
       }
       await _validate(tx, await _relations(tx), databaseIdentity, admitTransition: false);
     });
-  }
-
-  /// Records every task push-back the 0.28.x store kept as a `push_back` feedback row.
-  ///
-  /// Details and times are decoded here rather than in SQL: details that are not a JSON object with a string
-  /// `comment` give empty text instead of failing the transition, and the offset-less local event time becomes UTC.
-  /// Row ids derive from event ids, so the backfill is deterministic.
-  static Future<void> _backfillPushBacks(DatabaseBackend tx) async {
-    final events = await tx.query('''
-      SELECT e.id, e.task_id, e.timestamp, e.details, t.project_id, t.workflow_run_id
-      FROM task_events e LEFT JOIN tasks t ON t.id = e.task_id
-      WHERE e.kind = 'pushBack'
-      ORDER BY e.timestamp, e.id
-    ''');
-    final feedback = ReviewFeedbackRepository(tx);
-    for (final event in events) {
-      await feedback.append(
-        ReviewFeedback(
-          id: 'push-back-${event['id']}',
-          taskId: event['task_id'] as String,
-          runId: event['workflow_run_id'] as String?,
-          projectId: event['project_id'] as String?,
-          resolution: ReviewFeedbackResolution.pushBack,
-          text: _pushBackComment(event['details'] as String),
-          resolver: const ReviewResolver(kind: ReviewResolverKind.unknown, surface: 'unknown'),
-          createdAt: DateTime.parse(event['timestamp'] as String),
-        ),
-      );
-    }
-  }
-
-  static String _pushBackComment(String details) {
-    try {
-      if (jsonDecode(details) case {'comment': final String comment}) return comment;
-    } on FormatException {
-      // Unparseable details keep the push-back, with empty text.
-    }
-    return '';
   }
 
   static Future<Set<String>> _relations(DatabaseBackend backend) async {
@@ -263,17 +197,9 @@ abstract final class PostgresSchemaGate {
       for (final sql in statements) {
         await tx.execute(sql);
       }
-      await tx.execute(SchemaIdentity.search.bootstrapStatements.first);
-      await tx.execute('ALTER TABLE memory_chunks ADD COLUMN content_tsv tsvector NOT NULL');
-      await tx.execute('CREATE INDEX memory_chunks_content_tsv_idx ON memory_chunks USING gin (content_tsv)');
-      final conversationTable = SchemaIdentity.search.bootstrapStatements.firstWhere(
-        (sql) => sql.trimLeft().startsWith('CREATE TABLE conversation_chunks'),
-      );
-      await tx.execute(conversationTable);
-      await tx.execute('ALTER TABLE conversation_chunks ADD COLUMN content_tsv tsvector NOT NULL');
-      await tx.execute(
-        'CREATE INDEX conversation_chunks_content_tsv_idx ON conversation_chunks USING gin (content_tsv)',
-      );
+      for (final sql in SchemaIdentity.search.bootstrapStatements) {
+        await tx.execute(sql);
+      }
       await tx.execute(_markerTableSql);
       await tx.execute(_markerRowSql);
     });
@@ -287,9 +213,17 @@ abstract final class PostgresSchemaGate {
     });
   }
 
-  static Future<List<String>> _vectorDifferences(DatabaseBackend backend, List<Map<String, Object?>> indexes) async {
+  static Future<List<String>> _vectorDifferences(
+    DatabaseBackend backend,
+    Set<String> found,
+    List<Map<String, Object?>> indexes,
+  ) async {
     final differences = <String>[];
     for (final table in _vectorTables) {
+      if (!found.contains(table.name)) {
+        differences.add('missing table ${table.name}');
+        continue;
+      }
       final rows = await backend.query(
         '''
           SELECT column_name, data_type, is_nullable, column_default, is_identity, udt_schema, udt_name
@@ -322,12 +256,7 @@ abstract final class PostgresSchemaGate {
           differences.add('missing column ${table.name}.${column.name}');
           continue;
         }
-        final typeMatches = column.type == 'PUBLIC.VECTOR'
-            ? actual['data_type'] == 'USER-DEFINED' &&
-                  actual['udt_schema'] == 'public' &&
-                  actual['udt_name'] == 'vector'
-            : actual['data_type'] == _postgresType(column.type);
-        if (!typeMatches ||
+        if (!_matchesPostgresType(column.type, actual) ||
             (actual['is_nullable'] == 'NO') != column.notNull ||
             primaryNames.contains(column.name) != column.primaryKey ||
             actual['is_identity'] == 'YES' ||
@@ -340,10 +269,13 @@ abstract final class PostgresSchemaGate {
     final byName = {for (final row in indexes) row['indexname'] as String: row};
     for (final index in _vectorIndexes) {
       final actual = byName[index.name];
-      final definition = actual?['indexdef'] as String?;
-      if (actual == null ||
-          actual['tablename'] != index.table ||
-          definition!.toUpperCase().contains(' UNIQUE ') != index.unique ||
+      if (actual == null) {
+        differences.add('missing index ${index.name}');
+        continue;
+      }
+      final definition = actual['indexdef'] as String;
+      if (actual['tablename'] != index.table ||
+          definition.toUpperCase().contains(' UNIQUE ') != index.unique ||
           !_sameList(_indexColumns(definition), index.columns) ||
           !RegExp(r'\bUSING btree\s*\(', caseSensitive: false).hasMatch(definition) ||
           RegExp(r'\bWHERE\b', caseSensitive: false).hasMatch(definition)) {
@@ -363,8 +295,7 @@ abstract final class PostgresSchemaGate {
     final differences = <String>[];
     final tables = [
       ...SchemaIdentity.tasks.tables,
-      _memoryTable,
-      _conversationTable,
+      ...SchemaIdentity.search.tables,
       const SchemaTable('dartclaw_schema', [
         SchemaColumn('id', 'BIGINT', primaryKey: true),
         SchemaColumn('epoch', 'BIGINT', notNull: true),
@@ -377,7 +308,7 @@ abstract final class PostgresSchemaGate {
       }
       final rows = await backend.query(
         '''
-          SELECT column_name, data_type, is_nullable, column_default, is_identity
+          SELECT column_name, data_type, is_nullable, column_default, is_identity, udt_schema, udt_name
           FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = ?
           ''',
@@ -403,7 +334,7 @@ abstract final class PostgresSchemaGate {
           continue;
         }
         final identityDefault = column.type == 'INTEGER' && column.primaryKey;
-        if (actual['data_type'] != _postgresType(column.type) ||
+        if (!_matchesPostgresType(column.type, actual) ||
             (actual['is_nullable'] == 'NO') != column.notNull && !column.primaryKey ||
             primaryNames.contains(column.name) != column.primaryKey ||
             (actual['is_identity'] == 'YES') != identityDefault ||
@@ -419,18 +350,20 @@ abstract final class PostgresSchemaGate {
       WHERE schemaname = current_schema()
     ''');
     final byName = {for (final row in indexes) row['indexname'] as String: row};
-    for (final index in [...SchemaIdentity.tasks.indexes, _memoryIndex, _conversationIndex]) {
+    for (final index in [...SchemaIdentity.tasks.indexes, ...SchemaIdentity.search.indexes]) {
       final actual = byName[index.name];
-      final definition = actual?['indexdef'] as String?;
-      final columns = definition == null ? const <String>[] : _indexColumns(definition);
-      if (actual == null ||
-          actual['tablename'] != index.table ||
-          definition!.toUpperCase().contains(' UNIQUE ') != index.unique ||
-          !_sameList(columns, index.columns) ||
-          (index == _memoryIndex || index == _conversationIndex) &&
+      if (actual == null) {
+        differences.add('missing or mismatched index ${index.name}');
+        continue;
+      }
+      final definition = actual['indexdef'] as String;
+      if (actual['tablename'] != index.table ||
+          definition.toUpperCase().contains(' UNIQUE ') != index.unique ||
+          !_sameList(_indexColumns(definition), index.columns) ||
+          SchemaIdentity.search.indexes.contains(index) &&
               (!RegExp(r'\bUSING gin\s*\(', caseSensitive: false).hasMatch(definition) ||
                   RegExp(r'\bWHERE\b', caseSensitive: false).hasMatch(definition))) {
-        differences.add('missing or mismatched index ${index.name}');
+        differences.add('mismatched index ${index.name}');
       }
     }
     return differences;
@@ -480,7 +413,7 @@ abstract final class PostgresSchemaGate {
       storeName: databaseIdentity,
       foundEpoch: '${SchemaIdentity.currentEpoch}',
       differences: differences,
-      action: 'Reset and rebuild only memory_vectors and conversation_vectors.',
+      action: 'Reset and rebuild only memory_vectors, conversation_vectors and evidence_vectors.',
     );
   }
 }
@@ -495,6 +428,13 @@ SchemaTable _postgresVectorTable(SchemaTable table) => SchemaTable(table.name, [
       primaryKey: column.primaryKey,
     ),
 ]);
+
+bool _matchesPostgresType(String declared, Map<String, Object?> actual) => switch (declared) {
+  'TEXT[]' => actual['data_type'] == 'ARRAY' && actual['udt_schema'] == 'pg_catalog' && actual['udt_name'] == '_text',
+  'PUBLIC.VECTOR' =>
+    actual['data_type'] == 'USER-DEFINED' && actual['udt_schema'] == 'public' && actual['udt_name'] == 'vector',
+  _ => actual['data_type'] == _postgresType(declared),
+};
 
 String _postgresType(String declaredType) => switch (declaredType) {
   'TEXT' => 'text',
@@ -522,9 +462,6 @@ List<String> _indexColumns(String definition) {
       .map((column) => column.trim().replaceAll('"', ''))
       .toList(growable: false);
 }
-
-bool _sameSet(List<String> left, List<String> right) =>
-    left.length == right.length && left.toSet().containsAll(right) && right.toSet().containsAll(left);
 
 bool _sameList(List<String> left, List<String> right) {
   if (left.length != right.length) return false;

@@ -55,6 +55,24 @@ void main() {
       expect(() => RunOrigin.fromJson(const {'surface': 'web', 'starter': 7}), throwsFormatException);
     });
 
+    test('a stored admitting row round-trips and participates in equality', () {
+      final json = {...slackOrigin.toJson(), 'admittingRow': 'channel:slack:group:C0ENG'};
+      final origin = RunOrigin.fromJson(json);
+
+      expect(origin.toJson(), json);
+      expect(origin, isNot(slackOrigin));
+      expect(origin, isNot(RunOrigin.fromJson({...json, 'admittingRow': 'channel:slack:group:C0OTHER'})));
+    });
+
+    test('a present admitting row must be a reader ID', () {
+      for (final invalid in ['owner', 'channel:slack:group', 7, null]) {
+        expect(
+          () => RunOrigin.fromJson({'surface': 'slack', 'admittingRow': invalid}),
+          throwsA(isA<FormatException>().having((error) => error.message, 'message', contains('admittingRow'))),
+        );
+      }
+    });
+
     test('two origins differing only in starter are unequal', () {
       const withStarter = RunOrigin(surface: 'web', starter: 'operator');
       expect(withStarter, isNot(const RunOrigin(surface: 'web')));

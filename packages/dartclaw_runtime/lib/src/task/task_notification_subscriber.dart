@@ -158,7 +158,6 @@ class TaskNotificationSubscriber {
           channelType: origin.channelType,
           threadId: post.threadId,
           taskId: task.id,
-          sessionKey: origin.sessionKey,
           createdAt: now,
           lastActivity: now,
         ),

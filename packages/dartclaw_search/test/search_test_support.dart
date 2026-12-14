@@ -1,5 +1,5 @@
 import 'package:dartclaw_search/dartclaw_search.dart';
-import 'package:dartclaw_kernel/dartclaw_kernel.dart' show FullTextSearchScope, ScopedFullTextIndex;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels, FullTextSearchScope, ScopedFullTextIndex;
 
 final class FakeFullTextIndex implements ScopedFullTextIndex {
   new({Iterable<SearchDocument> documents = const [], Iterable<SearchResult> searchResults = const []})
@@ -14,6 +14,8 @@ final class FakeFullTextIndex implements ScopedFullTextIndex {
   int countCalls = 0;
   int? lastSearchLimit;
   FullTextSearchScope? lastSearchScope;
+  DomainLabels? lastSearchLabels;
+  DomainLabels? lastFetchLabels;
   final owners = <String, List<String>>{};
   bool failSearch = false;
   bool failFetch = false;
@@ -32,15 +34,20 @@ final class FakeFullTextIndex implements ScopedFullTextIndex {
   Future<List<SearchResult>> searchScoped(
     String naturalLanguageQuery, {
     required String userId,
-    required FullTextSearchScope scope,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
     int limit = 20,
   }) async {
     (owners['search'] ??= []).add(userId);
     searchCalls++;
     lastSearchLimit = limit;
     lastSearchScope = scope;
+    lastSearchLabels = anyLabelOf;
     if (failSearch) throw StateError('lexical failed');
-    return searchResults.where((result) => _allows(result.metadata, scope)).take(limit).toList(growable: false);
+    return searchResults
+        .where((result) => (scope == null || _allows(result.metadata, scope)) && _hasLabel(result.id, anyLabelOf))
+        .take(limit)
+        .toList(growable: false);
   }
 
   @override
@@ -73,14 +80,18 @@ final class FakeFullTextIndex implements ScopedFullTextIndex {
   Future<List<SearchDocument>> fetchScoped(
     Iterable<String> ids, {
     required String userId,
-    required FullTextSearchScope scope,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
   }) async {
+    lastFetchLabels = anyLabelOf;
     (owners['fetch'] ??= []).add(userId);
     fetchCalls++;
     if (failFetch) throw StateError('fetch failed');
     return [
       for (final id in ids)
-        if (documents[id] case final document? when _allows(document.metadata, scope)) document,
+        if (documents[id] case final document?
+            when (scope == null || _allows(document.metadata, scope)) && _hasLabel(id, anyLabelOf))
+          document,
     ];
   }
 
@@ -93,12 +104,22 @@ final class FakeFullTextIndex implements ScopedFullTextIndex {
   }
 
   @override
-  Future<int> countMatches(String naturalLanguageQuery, {required String userId, FullTextSearchScope? scope}) async {
+  Future<int> countMatches(
+    String naturalLanguageQuery, {
+    required String userId,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
+  }) async {
     (owners['count'] ??= []).add(userId);
     countCalls++;
     if (failCount) throw StateError('count failed');
-    return searchResults.where((result) => scope == null || _allows(result.metadata, scope)).length;
+    return searchResults
+        .where((result) => (scope == null || _allows(result.metadata, scope)) && _hasLabel(result.id, anyLabelOf))
+        .length;
   }
+
+  bool _hasLabel(String id, DomainLabels? anyLabelOf) =>
+      anyLabelOf == null || (documents[id]?.labels.values.any(anyLabelOf.values.contains) ?? false);
 
   @override
   Future<void> upsert(Iterable<SearchDocument> next, {required String userId, Set<String> retire = const {}}) async {
@@ -157,19 +178,31 @@ final class FakeVectorIndex implements VectorIndex {
   bool failSearch = false;
   bool failList = false;
 
+  final labelsByDocument = <String, DomainLabels>{};
+  DomainLabels? lastSearchLabels;
+
   @override
   Future<List<VectorMatch>> search(
     List<double> queryVector, {
     required String userId,
     required String modelFingerprint,
     int limit = 20,
+    DomainLabels? anyLabelOf,
   }) async {
     (owners['search'] ??= []).add(userId);
     searchCalls++;
     lastSearchLimit = limit;
     searchFingerprints.add(modelFingerprint);
+    lastSearchLabels = anyLabelOf;
     if (failSearch) throw StateError('vector search failed');
-    return matches.take(limit).toList(growable: false);
+    return matches
+        .where(
+          (match) =>
+              anyLabelOf == null ||
+              (labelsByDocument[match.documentId]?.values.any(anyLabelOf.values.contains) ?? false),
+        )
+        .take(limit)
+        .toList(growable: false);
   }
 
   @override

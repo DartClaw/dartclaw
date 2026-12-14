@@ -3,7 +3,6 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'dart:async';
 import 'dart:io';
 
-import 'package:dartclaw_acp/dartclaw_acp.dart';
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
@@ -293,7 +292,7 @@ class ServeCommand extends Command<void> {
         messageRedactor: messageRedactor,
         platformCapabilities: _platformCapabilities,
         runWorkflowSkillsBootstrap: _runWorkflowSkillsBootstrap,
-        harnessRegistrars: const [AcpHarnessRegistrar()],
+        harnessRegistrars: cliHarnessRegistrars,
       );
       final server = runtime.server!;
 

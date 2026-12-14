@@ -194,6 +194,14 @@ into the field they follow, so keep operator notes above the first entry.
 ### wiki/ -- Synthesized Knowledge
 Use `wiki/` for durable, source-backed pages that organize knowledge from memory, user-provided documents, and explicit
 sources. Canonical personal memory records user context and experience; `wiki/` pages are curated summaries and references.
+
+The optional `domains` frontmatter list labels a page. DartClaw trims, lowercases, and deduplicates labels, which
+can contain ASCII letters, digits, hyphens, and underscores. Set them by editing the page or calling `wiki_write` with
+`domains`. A call that omits `domains` keeps the stored value, and `domains: []` removes the key. Inbox extraction
+uses its configured labels when it creates a page and keeps the stored value on every merge. An invalid hand-edited
+value counts as unlabelled and survives writes that omit labels. The Knowledge Hub shows page labels or
+**Unlabelled**, and wiki lint lists unlabelled pages when a filtered reader is configured. [Reader visibility](context-engine.md#what-each-caller-sees)
+
 Treat the inbox as a curated source queue for bounded corpora such as a project, meeting set, or product spec set, not
 as a firehose for unrelated material. A knowledge-inbox write never silently replaces a page that already exists: a
 second, page-scoped merge turn is shown the stored page and the new synthesis and declares whether they belong on one

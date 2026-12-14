@@ -8,6 +8,7 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
 import '../concurrency/session_lock_manager.dart' show SessionLockNow, SessionLockTimerFactory;
+import '../knowledge/knowledge_read_authority.dart';
 import '../mcp/harness_mcp_bearers.dart';
 import '../mcp/step_tools_caller_policy.dart';
 import '../mcp/mcp_server.dart'
@@ -15,7 +16,14 @@ import '../mcp/mcp_server.dart'
 import 'model_catalogue_discovery.dart';
 import 'storage_wiring.dart';
 import 'security_wiring.dart';
-import 'provider_resolution.dart' show sanitizeProviderRequestEnvironment, selectedCredentialRefusal;
+import 'provider_resolution.dart'
+    show
+        codexGuardBypassApproval,
+        collectRegisteredProviderEntries,
+        logicalAgentProviderId,
+        registrationOwning,
+        sanitizeProviderRequestEnvironment,
+        selectedCredentialRefusal;
 
 part 'harness_wiring_guards.dart';
 part 'harness_wiring_memory.dart';
@@ -132,21 +140,8 @@ class HarnessWiring {
   /// before activation settles.
   List<HarnessRegistration> _registrations = const [];
 
-  /// The registration owning [providerId], or `null` when none does.
-  ///
-  /// First claim wins, and this is the single ownership answer every registrar
-  /// lookup below shares: resolving the owned entry one way and the credential
-  /// overlay the other would present one registration's binary under another's
-  /// credential isolation.
-  HarnessRegistration? _registrationOwning(String providerId) {
-    for (final registration in _registrations) {
-      if (registration.providerEntries.containsKey(providerId)) return registration;
-    }
-    return null;
-  }
-
   String? _registrarContainerProfile(String providerId) =>
-      _registrationOwning(ProviderIdentity.normalize(providerId))?.containerProfileFor?.call(providerId);
+      registrationOwning(_registrations, providerId)?.containerProfileFor?.call(providerId);
 
   /// The overlay a registration owning a provider presents, for the lanes that
   /// build a spawn or probe environment outside this class.
@@ -161,7 +156,7 @@ class HarnessWiring {
   /// the first-party arm there would hand DartClaw's own credential to a
   /// third-party provider.
   Map<String, String>? _registrarCredentialOverlay(String providerId, Map<String, String> environment) {
-    final registration = _registrationOwning(ProviderIdentity.normalize(providerId));
+    final registration = registrationOwning(_registrations, providerId);
     if (registration == null) return null;
     return registration.credentialOverlayFor?.call(providerId, environment) ?? environment;
   }
@@ -174,7 +169,7 @@ class HarnessWiring {
   Map<String, ProviderEntry> get registeredProviderEntries => _registrarProviderEntries;
 
   /// The owned provider entries, first claim winning.
-  Map<String, ProviderEntry> get _registrarProviderEntries => firstClaimProviderEntries(_registrations);
+  Map<String, ProviderEntry> get _registrarProviderEntries => collectRegisteredProviderEntries(_registrations);
 
   Set<String> get _registrarProviderIds => _registrarProviderEntries.keys.toSet();
 
@@ -259,11 +254,15 @@ class HarnessWiring {
   ({String bearer, void Function(AgentHarness) bind}) _mintMcpBearer({String? logicalAgentId, List<String>? tools}) {
     AgentHarness? owner;
     final agentPolicy = logicalAgentId == null ? null : _HostAgentToolPolicy(logicalAgentId, this);
+    final requested = _requestedToolPolicy(agentId: logicalAgentId, allowedTools: tools);
+    final allowedTools = _deniesAllTools(requested) ? const <String>[] : tools;
     final bearer = mcpBearers.mint(
       McpCaller(
         identity: () => _mcpCallerOf(_activeTurnContextOf(owner), logicalAgentId),
-        turn: () => _activeTurnOf(owner),
-        policy: tools == null ? agentPolicy : StepToolsCallerPolicy(tools, _ownMcpToolCanonicals, also: agentPolicy),
+        turn: () => _activeTurnContextOf(owner)?.provenance,
+        policy: allowedTools == null
+            ? agentPolicy
+            : StepToolsCallerPolicy(allowedTools, _ownMcpToolCanonicals, also: agentPolicy),
       ),
     );
     return (
@@ -277,8 +276,6 @@ class HarnessWiring {
 
   static HarnessTurnContext? _activeTurnContextOf(AgentHarness? harness) =>
       harness is HarnessTurnContextSink ? (harness as HarnessTurnContextSink).activeTurnContext : null;
-
-  static TurnProvenance? _activeTurnOf(AgentHarness? harness) => _activeTurnContextOf(harness)?.provenance;
 
   /// Whom a host harness's MCP call serves: the session its running turn is bound to, as the host memory tools
   /// read it from the same turn context, and the logical agent it was leased for.
@@ -316,6 +313,20 @@ class HarnessWiring {
   }
 
   CredentialHealthMonitor? _credentialHealth;
+  KnowledgeReadAuthority? _knowledgeReadAuthority;
+
+  /// The web surfaces resolve this only after MCP tool registration binds it.
+  KnowledgeReadAuthority? get knowledgeReadAuthority => _knowledgeReadAuthority;
+
+  /// Binds the knowledge read authority once the server composes its MCP tools.
+  set knowledgeReadAuthority(KnowledgeReadAuthority value) => _knowledgeReadAuthority = value;
+
+  /// Whether a turn must be kept out of owner memory even when the server surface is absent.
+  bool refusesOwnerMemory(TurnProvenance? turn, {required String memoryPrincipal}) {
+    final authority = _knowledgeReadAuthority;
+    if (authority == null) return memoryPrincipal == 'owner' && turn?.admittingRow != null;
+    return authority.restrictedOwnerMemoryReader(turn, memoryPrincipal: memoryPrincipal) != null;
+  }
 
   /// Binds the single credential-health writer, built several wiring steps
   /// after this class and therefore not a constructor argument.
@@ -510,13 +521,7 @@ class HarnessWiring {
           memoryFile: context.file,
           corpusService: context.corpus,
           searchBackend: _storage.searchBackendFor(context.principal),
-          nativeSourceResolver: context.principal == 'owner'
-              ? LiveMemorySourceResolver(
-                  wiki: WikiSearchSource(workspaceDir: config.workspaceDir),
-                  kg: _storage.kg,
-                  inbox: KnowledgeInboxReadService(workspaceDir: config.workspaceDir),
-                )
-              : null,
+          nativeSourceResolver: context.principal == 'owner' ? const LiveMemorySourceResolver() : null,
           selfImprovement: selfImprovement,
         );
         _workspaceMemoryHandlers[context.principal] = handlers;
@@ -690,6 +695,7 @@ class HarnessWiring {
     }
 
     _policyResolver.hostOverrideWarnings().forEach(warn);
+    channelExposureWarnings(config, registrations: _registrations).forEach(warn);
     _policyResolver.failClosedWarnings(agents: _agentDefs).forEach(warn);
     _policyResolver
         .providerCompatibilityWarnings(
@@ -716,6 +722,8 @@ class HarnessWiring {
         registration.warnings.forEach(warn);
       }
     }
+    if (evidenceWithheldNotice(config, _harnessFactory) case final notice?) warn(notice);
+
     // Each runner gets its own TaskToolFilterGuard so per-task/per-turn
     // allowedTools enforcement is isolated across concurrent runners.
     final primaryFilter = TaskToolFilterGuard();
@@ -792,7 +800,7 @@ class HarnessWiring {
         );
         _harness = primaryHarness;
         primaryBearer?.bind(primaryHarness);
-        _primaryContainer?.bindActiveTurn(() => _activeTurnOf(primaryHarness));
+        _primaryContainer?.bindActiveTurn(() => _activeTurnContextOf(primaryHarness));
         _wireCompactionCallbacks(primaryHarness);
       }
     } catch (e, st) {
@@ -881,10 +889,7 @@ class HarnessWiring {
             _logicalAgentSessions.agentDefinition(agentId) ?? (throw StateError('Unknown agent: $agentId'));
         final trimmedModel = definition.model?.trim();
         final trimmedEffort = definition.effort?.trim();
-        final configuredProvider = definition.provider?.trim();
-        final agentProviderId = configuredProvider == null || configuredProvider.isEmpty
-            ? defaultProviderId
-            : ProviderIdentity.normalize(configuredProvider);
+        final agentProviderId = logicalAgentProviderId(definition, defaultProviderId);
         Session? session;
         if (createSession) {
           final policy = _policyResolver.resolveForAgent(definition, providerId: agentProviderId);
@@ -1234,7 +1239,7 @@ class HarnessWiring {
           );
           if (lease != null) _workerContainers[runner] = lease;
           workerBearer?.bind(workerHarness);
-          lease?.bindActiveTurn(() => _activeTurnOf(workerHarness));
+          lease?.bindActiveTurn(() => _activeTurnContextOf(workerHarness));
           return runner;
         } catch (_) {
           if (workerBearer != null) mcpBearers.revoke(workerBearer.bearer);
@@ -1295,10 +1300,15 @@ class HarnessWiring {
   /// Entries carry provider-native or canonical spellings, so they are
   /// normalized first and a native-spelled entry is not silently dropped.
   Set<String> _requestedHostTools({String? agentId, List<String>? allowedTools}) {
-    final requested = allowedTools?.toSet() ?? (agentId == null ? null : _agentMap[agentId])?.allowedTools;
-    if (requested == null) return const {};
+    final requested = _requestedToolPolicy(agentId: agentId, allowedTools: allowedTools);
+    if (requested == null || _deniesAllTools(requested)) return const {};
     return requested.map(ToolPolicyCascade.normalizeEntry).toSet().difference(_providerRunTools);
   }
+
+  Iterable<String>? _requestedToolPolicy({String? agentId, List<String>? allowedTools}) =>
+      allowedTools ?? (agentId == null ? null : _agentMap[agentId])?.allowedTools;
+
+  static bool _deniesAllTools(Iterable<String>? policy) => policy?.contains(TaskToolFilterGuard.noToolsPolicy) ?? false;
 
   static final _providerRunTools = {
     CanonicalTool.shell.stableName,
@@ -1533,20 +1543,16 @@ class HarnessWiring {
     }
 
     final providers = {...config.providers.entries.keys, defaultProviderId};
-    for (final target
-        in providers
-            .map((id) => resolveProviderTarget(config, id, registeredProviders: _registrarProviderEntries))
-            .where((target) => target.family == ProviderIdentity.codex)) {
-      final approvalValue = target.options['approval'];
-      final approval = approvalValue is String && approvalValue.trim().isNotEmpty ? approvalValue.trim() : null;
-      if (approval != 'on-request') {
-        _log.warning(
-          'Tool-restricted agent or job turns are configured while a Codex harness uses approval: '
-          '${approval ?? 'not explicitly set'} – '
-          'host tool-policy enforcement is partial or inactive for that harness; use approval: on-request for the '
-          'broadest available interception',
-        );
-      }
+    for (final id in providers) {
+      final target = resolveProviderTarget(config, id, registeredProviders: _registrarProviderEntries);
+      final approval = codexGuardBypassApproval(target);
+      if (approval == null) continue;
+      _log.warning(
+        'Tool-restricted agent or job turns are configured while a Codex harness uses approval: '
+        '$approval – '
+        'host tool-policy enforcement is partial or inactive for that harness; use approval: on-request for the '
+        'broadest available interception',
+      );
     }
     for (final registration in _registrations) {
       registration.toolPolicyWarnings.forEach(_log.warning);

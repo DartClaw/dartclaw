@@ -1,6 +1,9 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show WikiSearchSource;
+
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -35,6 +38,7 @@ void main() {
     String provenance = 'llm-authored',
     WikiPageMerge merge = const WikiPageMerge(mode: WikiMergeMode.supplement),
     DateTime? now,
+    DomainLabels? domains,
   }) => wiki.writePage(
     slug: slug,
     title: 'Page',
@@ -45,7 +49,93 @@ void main() {
     confidence: confidence,
     provenance: provenance,
     merge: merge,
+    domains: domains,
   );
+
+  group('domain frontmatter', () {
+    Map<String, Object?> frontmatter(String slug) =>
+        WikiPageStore.parseFrontmatter(WikiPageStore.splitFrontmatter(readPage(slug))!.frontmatter!)!;
+
+    test('writes normalized labels after sources on create', () async {
+      final domains = DomainLabels.parse([' Eng ', 'eng', 'ops'], field: 'domains');
+
+      await write('labelled', domains: domains);
+
+      expect(frontmatter('labelled')['domains'], ['eng', 'ops']);
+      expect(WikiSearchSource.pageDomains(readPage('labelled')).values, ['eng', 'ops']);
+      expect(readPage('labelled'), matches(RegExp(r'  - "inbox/second\.md"\ndomains:.*\nconfidence:')));
+    });
+
+    test('an omitted or empty label set leaves the unlabelled page bytes unchanged', () async {
+      await write('omitted');
+      await write('empty', domains: DomainLabels.empty);
+
+      const baseline = '''
+---
+provenance: llm-authored
+sources:
+  - "inbox/second.md"
+confidence: medium
+last_updated: "2026-05-02T00:00:00.000Z"
+last_updated_by: "cron:knowledge-inbox"
+contradicts: []
+related: []
+---
+# Page
+
+Machine supplement body.
+''';
+      expect(readPage('omitted'), baseline);
+      expect(readPage('empty'), baseline);
+    });
+
+    for (final mode in WikiMergeMode.values) {
+      test('${mode.name} writes keep, replace, or remove labels as requested', () async {
+        storePage(
+          'labelled',
+          _rawPage(sources: 'sources: [prior]', body: 'Prior synthesis body.', extra: 'domains: [eng]'),
+        );
+        final merge = WikiPageMerge(mode: mode);
+
+        await write('labelled', merge: merge);
+        expect(frontmatter('labelled')['domains'], ['eng']);
+
+        await write(
+          'labelled',
+          merge: merge,
+          sources: ['third'],
+          domains: DomainLabels.parse(['sales'], field: 'domains'),
+        );
+        expect(frontmatter('labelled')['domains'], ['sales']);
+
+        await write('labelled', merge: merge, sources: ['fourth'], domains: DomainLabels.empty);
+        expect(frontmatter('labelled'), isNot(contains('domains')));
+      });
+    }
+
+    for (final (input, value, labels) in <(String, Object?, List<String>)>[
+      ('eng', 'eng', []),
+      ('[Sales!]', ['Sales!'], []),
+      ('', null, []),
+      ('[Eng]', ['Eng'], ['eng']),
+      ('{1: ops, "1": eng}', {1: 'ops', '1': 'eng'}, []),
+      ('.inf', double.infinity, []),
+    ]) {
+      test('reads and preserves the hand-edited value "$input"', () async {
+        storePage(
+          'edited',
+          _rawPage(sources: 'sources: [prior]', body: 'Prior synthesis body.', extra: 'domains: $input'),
+        );
+        expect(WikiSearchSource.pageDomains(readPage('edited')).values, labels);
+
+        await write('edited');
+
+        final saved = frontmatter('edited');
+        expect(saved, containsPair('domains', value));
+        expect(WikiSearchSource.pageDomains(readPage('edited')).values, labels);
+      });
+    }
+  });
 
   group('a collision keeps what the page already held', () {
     test('a supplement keeps the prior body and unions the prior sources', () async {

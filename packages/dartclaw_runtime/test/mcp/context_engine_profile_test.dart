@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/mcp/context_engine_profile.dart';
 import 'package:dartclaw_runtime/src/mcp/kg_tools.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
@@ -141,11 +142,16 @@ void main() {
     setUp(() async {
       backend = await openPreparedTaskBackend();
       kg = InMemoryTemporalKnowledgeGraphService();
+      final authority = KnowledgeReadAuthority(
+        kg: kg,
+        mcpClients: [const McpClientConfig(name: 'ide', tokenReference: 'IDE', token: 'test')],
+        auditLogger: auditLogger,
+      );
       handler = McpProtocolHandler(auditLogger: auditLogger);
-      handler.registerTool(KgQueryTool(kg: kg));
-      handler.registerTool(KgTimelineTool(kg: kg));
-      handler.registerTool(KgAddTool(kg: kg));
-      handler.registerTool(KgContradictionsTool(kg: kg));
+      handler.registerTool(KgQueryTool(authority: authority));
+      handler.registerTool(KgTimelineTool(authority: authority));
+      handler.registerTool(KgAddTool(kg: kg, authority: authority));
+      handler.registerTool(KgContradictionsTool(authority: authority));
       handler.registerTool(_ContextResearchProbe());
       handler.registerTool(MemoryReadTool(handler: (args, _) async => {'echo': args}));
       handler.registerTool(MemorySearchTool(handler: (args, _) async => {'echo': args}));

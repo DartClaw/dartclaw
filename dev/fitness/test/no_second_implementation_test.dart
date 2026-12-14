@@ -45,7 +45,8 @@ const _preMilestoneDuplicateCount = 10;
 // as a class does. `extension on X` (anonymous) has no name and does not match.
 final _declaration = RegExp(
   '^$dartDeclarationModifiers'
-  r'(?:class|enum|mixin|typedef|extension\s+type|extension\s+(?!on\b))\s*([A-Za-z_]\w*)',
+  r'(?:class\s+(?:const\s+)?|(?:enum|mixin|typedef|extension\s+type)\s+|extension\s+(?!on\b))'
+  r'([A-Za-z_]\w*)',
 );
 
 /// `typedef Foo = bar.Foo;` — a re-export under the owner's own name.
@@ -189,6 +190,7 @@ void main() {
         'class Foo {',
         'abstract class Foo {',
         'final class Foo implements Bar {',
+        'final class const Foo(final int value);',
         'sealed class Foo {',
         'enum Foo { a, b }',
         'mixin Foo on Bar {',
@@ -201,6 +203,7 @@ void main() {
 
     test('skips private declarations and indented (nested) ones', () {
       expect(_declaration.firstMatch('class _Foo {')?.group(1), '_Foo');
+      expect(_declaration.firstMatch('final class const _Foo(final int value);')?.group(1), '_Foo');
       expect(_declaration.hasMatch('  class Foo {'), isFalse);
     });
 

@@ -1,13 +1,13 @@
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart'
     show McpCaller, McpCallerContext, McpCallerIdentity, McpCallerPolicy;
-import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeGuard;
+import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeGuard, InMemoryTemporalKnowledgeGraphService;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -47,12 +47,14 @@ String _longBody(String marker) =>
 void main() {
   late Directory tempDir;
   late WikiPageStore wiki;
+  late KnowledgeReadAuthority authority;
   late RecordingGuardAuditLogger audit;
 
   setUp(() {
     tempDir = Directory.systemTemp.createTempSync('dartclaw_wiki_write_tool_');
     wiki = WikiPageStore(workspaceDir: tempDir.path);
     audit = RecordingGuardAuditLogger();
+    authority = KnowledgeReadAuthority(kg: InMemoryTemporalKnowledgeGraphService(), mcpClients: const []);
   });
 
   tearDown(() {
@@ -65,7 +67,7 @@ void main() {
     Future<ToolResult?> Function(McpCallerContext context)? contextualWriteGuard,
   }) =>
       McpProtocolHandler(guardChain: chain, auditLogger: sink)
-        ..registerTool(WikiWriteTool(wiki: wiki, contextualWriteGuard: contextualWriteGuard));
+        ..registerTool(WikiWriteTool(wiki: wiki, authority: authority, contextualWriteGuard: contextualWriteGuard));
 
   McpProtocolHandler passingHandler() => handlerWith(
     chain: GuardChain(guards: [FakeGuard.pass()]),
@@ -75,6 +77,217 @@ void main() {
   File pageFile(String slug) => File(p.join(tempDir.path, 'wiki', '$slug.md'));
 
   List<(String, String)> auditRows() => [for (final entry in audit.entries) (entry.tool ?? '', entry.decision ?? '')];
+
+  test('restricted rows get the same wiki refusal for existing and missing slugs', () async {
+    final rawPage = pageFile('sales-plan');
+    rawPage.parent.createSync(recursive: true);
+    rawPage.writeAsStringSync('---\ndomains: [sales]\n---\n# Sales plan\n');
+    final stored = rawPage.readAsBytesSync();
+    final rows = GroupConfigResolver.fromChannelEntries(
+      {
+        ChannelType.slack: GroupEntry.parseList([
+          {
+            'id': 'C0ENG',
+            'agent': 'eng-helper',
+            'domains': ['eng'],
+          },
+        ], field: 'slack.group_allowlist'),
+      },
+      dms: {
+        ChannelType.slack: const [GroupEntry(id: 'U0ANA')],
+      },
+    );
+    final scoped = WikiWriteTool(
+      wiki: wiki,
+      authority: KnowledgeReadAuthority(
+        kg: InMemoryTemporalKnowledgeGraphService(),
+        mcpClients: [],
+        allowlistRows: rows,
+      ),
+      contextualWriteGuard: (caller) async {
+        expect(caller.turn?.senderId, 'admin');
+        return null;
+      },
+    );
+    McpCallerContext caller(AllowlistKind kind, String id) => McpCallerContext(
+      authorityId: 'fixture',
+      sourceEvent: 'test',
+      turn: TurnProvenance.channel(
+        channelType: ChannelType.slack,
+        sessionKey: 'test',
+        senderId: 'admin',
+        admittingRow: AllowlistRowRef(ChannelType.slack, kind, id),
+      ),
+    );
+    Future<ToolResult> write(String slug, McpCallerContext callerContext) => scoped.callWithContext({
+      'slug': slug,
+      'title': 'Fresh notes',
+      'body': 'New content.',
+      'sources': ['inbox/note.md'],
+    }, callerContext);
+
+    final filtered = caller(AllowlistKind.group, 'C0ENG');
+    final hidden = await write('sales-plan', filtered) as ToolResultError;
+    final absent = await write('fresh-notes', filtered) as ToolResultError;
+    expect(hidden.message, absent.message);
+    expect(hidden.message, contains('channel:slack:group:C0ENG'));
+    final unresolved = await write('fresh-notes', caller(AllowlistKind.group, 'C0GONE')) as ToolResultError;
+    expect(unresolved.message, contains('channel:slack:group:C0GONE'));
+    expect(rawPage.readAsBytesSync(), stored);
+    expect(pageFile('fresh-notes').existsSync(), isFalse);
+
+    final allowed = await write('fresh-notes', caller(AllowlistKind.dm, 'U0ANA')) as ToolResultText;
+    expect(jsonDecode(allowed.content), {
+      'slug': 'fresh-notes',
+      'outcome': 'created',
+      'path': 'wiki/fresh-notes.md',
+      'sources': ['inbox/note.md'],
+    });
+    expect(pageFile('fresh-notes').existsSync(), isTrue);
+  });
+
+  group('wiki_write domains', () {
+    const args = {
+      'slug': 'release-notes',
+      'title': 'Release notes',
+      'body': 'A synthesis of the release.',
+      'sources': ['inbox/release.md'],
+    };
+
+    Map<String, Object?> frontmatter(String slug) => WikiPageStore.parseFrontmatter(
+      WikiPageStore.splitFrontmatter(pageFile(slug).readAsStringSync())!.frontmatter!,
+    )!;
+
+    test('create and rewrite without domains keep the unlabelled page bytes', () async {
+      final handler = McpProtocolHandler()
+        ..registerTool(WikiWriteTool(wiki: wiki, authority: authority, now: () => DateTime.utc(2026, 5, 2)));
+      const start = '''
+---
+provenance: llm-authored
+sources:
+  - "inbox/release.md"
+''';
+      const end = '''
+confidence: medium
+last_updated: "2026-05-02T00:00:00.000Z"
+last_updated_by: "agent-tool"
+contradicts: []
+related: []
+---
+# Release notes
+
+''';
+      final page = pageFile('release-notes');
+
+      final created = _payload(_result(await _call(handler, 'wiki_write', args)));
+      expect(created['outcome'], 'created');
+      expect(page.readAsBytesSync(), utf8.encode('$start${end}A synthesis of the release.\n'));
+
+      final updated = _payload(
+        _result(
+          await _call(handler, 'wiki_write', {
+            ...args,
+            'body': 'A revised synthesis of the release.',
+            'sources': ['inbox/update.md'],
+          }),
+        ),
+      );
+      expect(updated['outcome'], 'integrated');
+      expect(
+        page.readAsBytesSync(),
+        utf8.encode('$start  - "inbox/update.md"\n${end}A revised synthesis of the release.\n'),
+      );
+    });
+
+    test('adds normalized labels without changing the result keys', () async {
+      final handler = passingHandler();
+      final labelled = _payload(
+        _result(
+          await _call(handler, 'wiki_write', {
+            ...args,
+            'domains': [' Eng ', 'eng', 'ops'],
+          }),
+        ),
+      );
+      final unlabelled = _payload(_result(await _call(handler, 'wiki_write', {...args, 'slug': 'unlabelled'})));
+
+      expect(labelled.keys, unorderedEquals(['slug', 'outcome', 'path', 'sources']));
+      expect(unlabelled.keys, unorderedEquals(labelled.keys));
+      expect(WikiSearchSource.pageDomains(pageFile('release-notes').readAsStringSync()).values, ['eng', 'ops']);
+      expect(frontmatter('unlabelled'), isNot(contains('domains')));
+    });
+
+    test('an update keeps omitted labels, replaces given labels, and clears an empty set', () async {
+      final handler = passingHandler();
+      final created = _result(
+        await _call(handler, 'wiki_write', {
+          ...args,
+          'domains': ['eng'],
+        }),
+      );
+      expect(_payload(created)['outcome'], 'created');
+
+      for (final (update, labels) in [
+        ({'body': 'First revision of the release.'}, ['eng']),
+        (
+          {
+            'body': 'Second revision of the release.',
+            'domains': ['sales'],
+          },
+          ['sales'],
+        ),
+        ({'body': 'Final revision of the release.', 'domains': <String>[]}, <String>[]),
+      ]) {
+        final updated = _result(await _call(handler, 'wiki_write', {...args, ...update}));
+        expect(_payload(updated)['outcome'], 'integrated');
+        expect(WikiSearchSource.pageDomains(pageFile('release-notes').readAsStringSync()).values, labels);
+      }
+      expect(frontmatter('release-notes'), isNot(contains('domains')));
+    });
+
+    test('malformed labels name the value and leave new and existing pages untouched', () async {
+      final handler = passingHandler();
+      final created = _result(
+        await _call(handler, 'wiki_write', {
+          ...args,
+          'domains': ['eng'],
+        }),
+      );
+      expect(_payload(created)['outcome'], 'created');
+      final before = pageFile('release-notes').readAsBytesSync();
+
+      for (final (slug, domains, detail) in [
+        ('draft', ['eng team'], 'eng team'),
+        ('release-notes', ['Sales!'], 'Sales!'),
+        ('draft', 'ops', 'ops'),
+      ]) {
+        final refused = _result(await _call(handler, 'wiki_write', {...args, 'slug': slug, 'domains': domains}));
+        expect(refused['isError'], isTrue);
+        expect(_text(refused), contains(detail));
+      }
+      expect(pageFile('draft').existsSync(), isFalse);
+      expect(pageFile('release-notes').readAsBytesSync(), before);
+    });
+
+    for (final (input, value) in <(String, Object?)>[
+      ('eng', 'eng'),
+      ('[Sales!]', ['Sales!']),
+      ('', null),
+    ]) {
+      test('an update preserves the invalid hand-edited value "$input"', () async {
+        pageFile('release-notes')
+          ..parent.createSync(recursive: true)
+          ..writeAsStringSync('---\ndomains: $input\n---\n# Release notes\n\nOld summary.\n');
+
+        final updated = _result(await _call(passingHandler(), 'wiki_write', args));
+
+        expect(_payload(updated)['outcome'], 'integrated');
+        final saved = frontmatter('release-notes');
+        expect(saved, containsPair('domains', value));
+        expect(WikiSearchSource.pageDomains(pageFile('release-notes').readAsStringSync()), DomainLabels.empty);
+      });
+    }
+  });
 
   group('S08 wiki_write authors through the one page-store entry point', () {
     test('a first write creates the page with its provenance frontmatter', () async {
@@ -300,7 +513,7 @@ void main() {
       final handler = passingHandler();
       expect(handler.toolAccess, containsPair('wiki_write', McpToolAccess.write));
 
-      final schema = WikiWriteTool(wiki: wiki).inputSchema;
+      final schema = WikiWriteTool(wiki: wiki, authority: authority).inputSchema;
       expect(schema['additionalProperties'], false);
       // Provenance is the store's to decide; a model-supplied one would let a
       // tool-authored page claim the search-trusted tier.

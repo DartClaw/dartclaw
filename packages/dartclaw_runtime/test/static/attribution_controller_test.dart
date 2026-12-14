@@ -9,7 +9,7 @@ import 'controller_test_support.dart';
 void main() {
   final controller = controllerAsset('dc_attribution_controller.js');
 
-  test('hover dismissal, Escape, click pinning and teardown all hold', () async {
+  test('popover positioning, hover dismissal, Escape, click pinning and teardown all hold', () async {
     await expectNodeHarness(_attributionHarness, [(await controller).absolute.uri.toString()]);
   });
 }
@@ -24,6 +24,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Minimal document stub that records listeners so teardown can be asserted.
 const listeners = [];
 globalThis.document = {
+  documentElement: { clientWidth: 1280 },
   addEventListener(type, fn, capture) { listeners.push({ type, fn, capture }); },
   removeEventListener(type, fn, capture) {
     const i = listeners.findIndex((l) => l.type === type && l.fn === fn && l.capture === capture);
@@ -35,21 +36,29 @@ globalThis.document = {
   count(type) { return listeners.filter((l) => l.type === type).length; },
 };
 
+globalThis.window = document;
 globalThis.Stimulus = { Controller: class {} };
 
 const module = await import(process.argv[2] ?? process.argv[1]);
 const DcAttributionController = module.default;
 
 function makeController() {
-  const popover = { hidden: true };
+  const popover = {
+    hidden: true,
+    style: {},
+    contains(node) { return node === inside; },
+    getBoundingClientRect() { return { right: 442 + (parseInt(this.style.left, 10) || 0) }; },
+  };
   const inside = {};
+  const marker = { focus() { document.activeElement = this; } };
   const element = { contains: (node) => node === inside || node === popover };
   const c = new DcAttributionController();
   c.element = element;
   c.hasPopoverTarget = true;
   c.popoverTarget = popover;
+  c.markerTarget = marker;
   c.connect();
-  return { c, popover, inside };
+  return { c, popover, inside, marker };
 }
 
 // 1. Hover open, pointer away -> closes after the delay, not before.
@@ -95,13 +104,15 @@ function makeController() {
   [a, b, d].forEach((x) => x.c.disconnect());
 }
 
-// 4. Escape closes a hover-opened popover, via a document listener.
+// 4. Escape closes a popover and returns focus from the popup links.
 {
-  const { c, popover } = makeController();
+  const { c, popover, inside, marker } = makeController();
   c.show();
+  document.activeElement = inside;
   assert(document.count('keydown') === 1, 'Escape must be bound on document, not the marker');
   document.fire('keydown', { key: 'Escape' });
   assert(popover.hidden === true, 'Escape should close the popover');
+  assert(document.activeElement === marker, 'Escape from a popup link should return focus to the marker');
   assert(document.count('keydown') === 0, 'the keydown listener must come off when it closes');
   c.disconnect();
 }
@@ -171,5 +182,18 @@ function makeController() {
   assert(listeners.length === 0, 'no orphaned listeners may survive disconnect');
 }
 
+// A popover opened around a wrapped citation marker stays inside the viewport.
+{
+  const { c, popover } = makeController();
+  document.documentElement.clientWidth = 375;
+  c.show();
+  assert(popover.getBoundingClientRect().right <= 375, 'popover right edge must stay inside the viewport');
+  document.documentElement.clientWidth = 1280;
+  window.fire('resize');
+  assert(popover.getBoundingClientRect().right === 442, 'growing the viewport restores the marker alignment');
+  c.hide();
+  assert(window.count('resize') === 0, 'closing removes the resize listener');
+  c.disconnect();
+}
 console.log('attribution controller harness ok');
 ''';

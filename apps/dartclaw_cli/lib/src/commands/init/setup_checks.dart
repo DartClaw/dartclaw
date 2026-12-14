@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
+        HarnessFactory,
+        HarnessRegistrar,
+        HarnessRegistration,
         LoginStoreCollisionError,
         NamedCredentialStore,
         PostgresBackend,
@@ -15,8 +18,11 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart'
     show
         ContainerManager,
         RunCommand,
+        anyChannelEnabled,
+        channelExposureWarnings,
         dartclawVersion,
         defaultProviderExecutable,
+        evidenceWithheldNotice,
         formatUptime,
         primaryRunsInContainer,
         resolveChannelConfig,
@@ -198,6 +204,7 @@ class SetupChecks {
   final Future<Map<String, dynamic>?> Function(DartclawConfig config, String? serverOverride)? _serverHealth;
   final DatabaseReadinessCheck _databaseReadiness;
   final SlackClientFactory _slackClientFactory;
+  final List<HarnessRegistrar> _harnessRegistrars;
 
   new({
     Future<BinaryProbe> Function(String executable)? probeBinary,
@@ -210,6 +217,7 @@ class SetupChecks {
     Future<Map<String, dynamic>?> Function(DartclawConfig config, String? serverOverride)? serverHealth,
     DatabaseReadinessCheck? databaseReadiness,
     SlackClientFactory? slackClientFactory,
+    List<HarnessRegistrar> harnessRegistrars = cliHarnessRegistrars,
   }) : _probeBinary = probeBinary ?? _defaultProbeBinary,
        _portFree = portFree ?? _defaultPortFree,
        _writeProbeFile = writeProbeFile ?? _defaultWriteProbeFile,
@@ -219,7 +227,8 @@ class SetupChecks {
        _runCommand = runCommand ?? Process.run,
        _serverHealth = serverHealth,
        _databaseReadiness = databaseReadiness ?? _defaultDatabaseReadiness,
-       _slackClientFactory = slackClientFactory ?? ((botToken) => SlackWebApiClient(botToken: botToken));
+       _slackClientFactory = slackClientFactory ?? ((botToken) => SlackWebApiClient(botToken: botToken)),
+       _harnessRegistrars = harnessRegistrars;
 
   /// Whether [port] can be bound, using the same probe [preflight] and
   /// [diagnose] run.
@@ -545,6 +554,21 @@ class SetupChecks {
       );
     }
     rows.addAll(await _containerRows(config, capabilities, serverRunning: server != null));
+    if (anyChannelEnabled(config)) rows.add(_channelExposureRow(config));
+
+    final evidenceNotice = evidenceWithheldNotice(config, HarnessFactory());
+    if (evidenceNotice != null) {
+      rows.add(
+        DiagnosticRow(
+          id: 'context_research.evidence',
+          status: DiagnosticStatus.warn,
+          summary: 'Evidence is withheld from research synthesis.',
+          detail: [evidenceNotice],
+          remediation: 'See docs/guide/context-engine.md#evidence-and-the-synthesis-provider.',
+        ),
+      );
+    }
+
     final slack = resolveChannelConfig<SlackConfig>(config, ChannelType.slack);
     if (slack.enabled) {
       var credentials = config.credentials;
@@ -557,6 +581,27 @@ class SetupChecks {
     }
     if (!capabilities.posixSignalsAvailable) rows.addAll(await _windowsRows(config, capabilities));
     return DiagnosticReport(rows, server: server, missingDirectories: missingDirectories);
+  }
+
+  DiagnosticRow _channelExposureRow(DartclawConfig config) {
+    const id = 'channels.exposure';
+    final List<HarnessRegistration> declared;
+    try {
+      declared = [for (final registrar in _harnessRegistrars) registrar.declare(config)];
+    } on Object catch (error) {
+      return DiagnosticRow(id: id, status: DiagnosticStatus.skip, summary: 'Harness declaration refused: $error');
+    }
+    final warnings = channelExposureWarnings(config, registrations: declared);
+    if (warnings.isEmpty) {
+      return const DiagnosticRow(id: id, status: DiagnosticStatus.pass, summary: 'No channel exposure warnings.');
+    }
+    return DiagnosticRow(
+      id: id,
+      status: DiagnosticStatus.warn,
+      summary: 'Channel configuration exposes owner memory, private memory or shared knowledge.',
+      detail: warnings,
+      remediation: 'See docs/guide/security.md § Channel exposure warnings.',
+    );
   }
 
   List<DiagnosticRow> _skippedConfigRows(PlatformCapabilities capabilities, {bool includeValid = false}) => [

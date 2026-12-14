@@ -404,7 +404,10 @@ void main() {
     createdHarnesses.single.setTurnContext(
       HarnessTurnContext(sessionId: 's', turnId: 't', source: 'channel', agentName: 'main', provenance: turn),
     );
-    expect(authority.activeTurn!(), turn);
+    expect(authority.activeTurn!()?.provenance, turn);
+    const webTurn = HarnessTurnContext(sessionId: 's', turnId: 'web-t', source: 'web', agentName: 'main');
+    createdHarnesses.single.setTurnContext(webTurn);
+    expect(authority.activeTurn!(), same(webTurn));
     createdHarnesses.single.setTurnContext(null);
     expect(authority.activeTurn!(), isNull);
     expect(
@@ -447,10 +450,10 @@ void main() {
           provenance: turnFrom(sender),
         ),
       );
-      seen.add(authority.activeTurn!()?.senderId);
+      seen.add(authority.activeTurn!()?.provenance?.senderId);
       worker.setTurnContext(null);
     }
-    seen.add(authority.activeTurn!()?.senderId);
+    seen.add(authority.activeTurn!()?.provenance?.senderId);
 
     expect(seen, ['users/alice', 'users/bob', null]);
   });
@@ -1049,6 +1052,13 @@ void main() {
     expect(harnessWiring!.workflowBridgedMcpTools(const ['web_fetch', 'web_search']), {
       'web_search',
     }, reason: 'a native-spelled global deny of WebFetch must remove the canonical web_fetch grant');
+  });
+
+  test('the no-tools policy grants no bridged MCP tool, even with an explicit tool beside it', () async {
+    await wireAll();
+
+    expect(harnessWiring!.workflowBridgedMcpTools(const [TaskToolFilterGuard.noToolsPolicy]), isEmpty);
+    expect(harnessWiring!.workflowBridgedMcpTools(const [TaskToolFilterGuard.noToolsPolicy, 'memory_search']), isEmpty);
   });
 
   test('the workflow one-shot grant resolver drops an unservable grant so no MCP bridge is falsely declared', () async {

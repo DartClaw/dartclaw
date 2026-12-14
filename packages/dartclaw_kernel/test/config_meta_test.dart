@@ -238,7 +238,7 @@ void main() {
 
     test('all channel allowlists share the structured row declaration', () {
       final fields = [
-        for (final channel in ['google_chat', 'signal', 'whatsapp'])
+        for (final channel in ['google_chat', 'signal', 'slack', 'whatsapp'])
           for (final list in ['dm_allowlist', 'group_allowlist']) ConfigMeta.fields['channels.$channel.$list']!,
       ];
 
@@ -246,11 +246,12 @@ void main() {
       expect(fields.map((field) => field.entry).toSet(), hasLength(1));
       final entry = fields.first.entry! as ObjectEntry;
       expect(entry.requiredFields, ['id']);
-      expect(entry.fields.keys, unorderedEquals(['id', 'name', 'project', 'model', 'effort', 'agent']));
+      expect(entry.fields.keys, unorderedEquals(['id', 'name', 'project', 'model', 'effort', 'agent', 'domains']));
       expect(entry.fields['id']!.minLength, 1);
       expect(entry.fields['id']!.pattern, r'\S');
       expect(entry.fields['agent']!.type, ConfigFieldType.string);
       expect(entry.fields['agent']!.pattern, r'\S');
+      expect(entry.fields['domains']!.type, ConfigFieldType.stringList);
     });
 
     test('JSON key mapping is complete and stable for representative fields', () {

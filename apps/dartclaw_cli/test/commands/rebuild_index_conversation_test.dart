@@ -363,5 +363,6 @@ final class _TestVectorIndex implements VectorIndex {
     required String userId,
     required String modelFingerprint,
     int limit = 20,
+    DomainLabels? anyLabelOf,
   }) async => throw UnimplementedError('search is outside rebuild command coverage');
 }

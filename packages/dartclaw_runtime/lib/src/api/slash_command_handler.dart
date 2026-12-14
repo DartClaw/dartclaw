@@ -19,6 +19,7 @@ class SlashCommandHandler implements SlashCommandExecutor {
   final TaskService? _taskService;
   final SessionService? _sessionService;
   final ChannelManager? _channelManager;
+  final AllowlistRowRef? Function(String? groupId, String peerId)? _admittingRowFor;
   final BudgetEnforcer? _budgetEnforcer;
   final PauseController? _pauseController;
   final Future<EmergencyStopResult> Function(String stoppedBy)? _onEmergencyStop;
@@ -31,6 +32,7 @@ class SlashCommandHandler implements SlashCommandExecutor {
     TaskService? taskService,
     SessionService? sessionService,
     ChannelManager? channelManager,
+    AllowlistRowRef? Function(String? groupId, String peerId)? admittingRowFor,
     BudgetEnforcer? budgetEnforcer,
     PauseController? pauseController,
     Future<EmergencyStopResult> Function(String stoppedBy)? onEmergencyStop,
@@ -42,6 +44,7 @@ class SlashCommandHandler implements SlashCommandExecutor {
   }) : _taskService = taskService,
        _sessionService = sessionService,
        _channelManager = channelManager,
+       _admittingRowFor = admittingRowFor,
        _budgetEnforcer = budgetEnforcer,
        _pauseController = pauseController,
        _onEmergencyStop = onEmergencyStop,
@@ -111,12 +114,14 @@ class SlashCommandHandler implements SlashCommandExecutor {
       return _cardBuilder.errorNotification(title: 'Missing Description', errorSummary: 'Usage: /new <description>');
     }
 
+    final groupId = resolveGroupJid(spaceType: spaceType ?? '', spaceName: spaceName);
     final origin = RunOrigin(
       surface: ChannelType.googlechat.name,
       channelType: ChannelType.googlechat.name,
       recipientId: spaceName,
-      sessionKey: _deriveSessionKey(spaceName: spaceName, senderJid: senderJid, spaceType: spaceType),
+      sessionKey: _deriveSessionKey(spaceName: spaceName, senderJid: senderJid, groupId: groupId),
       senderId: senderJid,
+      admittingRow: _admittingRowFor?.call(groupId, senderJid),
     );
 
     try {
@@ -180,7 +185,8 @@ class SlashCommandHandler implements SlashCommandExecutor {
       );
     }
 
-    final sessionKey = _deriveSessionKey(spaceName: spaceName, senderJid: senderJid, spaceType: spaceType);
+    final groupId = resolveGroupJid(spaceType: spaceType ?? '', spaceName: spaceName);
+    final sessionKey = _deriveSessionKey(spaceName: spaceName, senderJid: senderJid, groupId: groupId);
 
     try {
       final session = await _findActiveSessionByKey(sessionKey);
@@ -431,24 +437,24 @@ class SlashCommandHandler implements SlashCommandExecutor {
     );
   }
 
-  String _deriveSessionKey({required String spaceName, required String senderJid, String? spaceType}) {
+  String _deriveSessionKey({required String spaceName, required String senderJid, required String? groupId}) {
     final channelManager = _channelManager;
     if (channelManager != null) {
       return channelManager.deriveSessionKey(
         ChannelMessage(
           channelType: ChannelType.googlechat,
           senderJid: senderJid,
-          groupJid: spaceType == 'DM' ? null : spaceName,
+          groupJid: groupId,
           text: '',
           metadata: {'spaceName': spaceName},
         ),
       );
     }
 
-    if (spaceType == 'DM') {
+    if (groupId == null) {
       return SessionKey.dmPerChannelContact(channelType: ChannelType.googlechat.name, peerId: senderJid);
     }
-    return SessionKey.groupShared(channelType: ChannelType.googlechat.name, groupId: spaceName);
+    return SessionKey.groupShared(channelType: ChannelType.googlechat.name, groupId: groupId);
   }
 
   Future<Session?> _findActiveSessionByKey(String sessionKey) async {

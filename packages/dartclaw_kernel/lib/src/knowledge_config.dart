@@ -1,3 +1,5 @@
+import 'domain_labels.dart';
+
 /// Knowledge automation configuration.
 class KnowledgeConfig {
   /// Inbox drop-folder processing configuration.
@@ -46,6 +48,9 @@ class KnowledgeInboxConfig {
   /// Reasoning effort for the extraction turn.
   final String effort;
 
+  /// Labels applied to newly created wiki pages and facts from extraction.
+  final DomainLabels? domains;
+
   /// Creates a [KnowledgeInboxConfig] value.
   const new({
     required this.enabled,
@@ -55,6 +60,7 @@ class KnowledgeInboxConfig {
     required this.processedRetentionDays,
     required this.deliveryMode,
     required this.effort,
+    this.domains,
   });
 
   /// Creates a [KnowledgeInboxConfig.defaults] value.
@@ -65,7 +71,8 @@ class KnowledgeInboxConfig {
       retryAttempts = 2,
       processedRetentionDays = 30,
       deliveryMode = 'announce',
-      effort = 'medium';
+      effort = 'medium',
+      domains = null;
 
   @override
   bool operator ==(Object other) =>
@@ -77,11 +84,20 @@ class KnowledgeInboxConfig {
           retryAttempts == other.retryAttempts &&
           processedRetentionDays == other.processedRetentionDays &&
           deliveryMode == other.deliveryMode &&
-          effort == other.effort;
+          effort == other.effort &&
+          domains == other.domains;
 
   @override
-  int get hashCode =>
-      Object.hash(enabled, intervalMinutes, maxBytes, retryAttempts, processedRetentionDays, deliveryMode, effort);
+  int get hashCode => Object.hash(
+    enabled,
+    intervalMinutes,
+    maxBytes,
+    retryAttempts,
+    processedRetentionDays,
+    deliveryMode,
+    effort,
+    domains,
+  );
 }
 
 /// Wiki lint scheduler settings.

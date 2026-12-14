@@ -133,6 +133,8 @@ void main() {
 
   File feedFile([String name = 'mail.json']) => File(p.join(dataDir.path, 'feeds', name));
 
+  File inboxFile() => File(p.join(DartclawConfig.workspaceDirFor(dataDir.path), 'inbox', 'feed.evidence.jsonl'));
+
   /// Drives one fire of [id] to settlement — retries included — and returns
   /// only once `ScheduleService` has released the job.
   ///
@@ -359,6 +361,61 @@ void main() {
       await runToCompletion(composed.service, 'mail-feed');
 
       expect(await feedFile('mail/inbox.json').readAsString(), 'ok');
+    });
+
+    test('a clean fire publishes its full stdout to the inbox and replaces it on the next fire', () async {
+      final file = inboxFile();
+      expect(file.parent.existsSync(), isFalse);
+      final results = <String>[];
+      final subscription = Logger.root.onRecord
+          .where((record) => record.loggerName == 'ScheduleService' && record.message.contains(': result\n'))
+          .listen((record) => results.add(record.message));
+      addTearDown(subscription.cancel);
+
+      for (final stdout in ['first snapshot\n', '\uFEFFsecond snapshot 雪\n']) {
+        final composed = serviceFor(
+          compose([
+            entry(args: ['echo', stdout], output: 'inbox:feed.evidence.jsonl'),
+          ]),
+        );
+        composed.service.start();
+        await runToCompletion(composed.service, 'mail-feed');
+
+        expect(await file.readAsBytes(), utf8.encode(stdout));
+        if (!Platform.isWindows) expect((file.statSync().mode & 0x1ff).toRadixString(8), '600');
+        expect(file.parent.listSync().map((entry) => p.basename(entry.path)), ['feed.evidence.jsonl']);
+        expect(feedFile().parent.existsSync(), isFalse);
+        expect(
+          results.removeAt(0),
+          'Job "mail-feed": result\nwrote ${utf8.encode(stdout).length} bytes '
+          'to inbox/feed.evidence.jsonl (exit 0)',
+        );
+        expect(results, isEmpty);
+        expect(composed.failures, isEmpty);
+      }
+    });
+
+    test('a failing fire leaves a waiting evidence drop intact and alerts', () async {
+      final file = inboxFile();
+      await file.parent.create(recursive: true);
+      const earlier = '{"source":"git:example","mode":"snapshot","wipe":true}\n';
+      await file.writeAsString(earlier);
+
+      for (final (argument, reason) in [('fail', 'exited 3'), ('empty', 'exited 0 without writing to stdout')]) {
+        final composed = serviceFor(
+          compose([
+            entry(args: [argument], output: 'inbox:feed.evidence.jsonl'),
+          ]),
+        );
+        composed.service.start();
+        await runToCompletion(composed.service, 'mail-feed');
+
+        expect(await file.readAsString(), earlier);
+        expect(file.parent.listSync().map((entry) => p.basename(entry.path)), ['feed.evidence.jsonl']);
+        expect(feedFile().parent.existsSync(), isFalse);
+        expect(composed.failures.single.jobId, 'mail-feed');
+        expect(composed.failures.single.error, contains(reason));
+      }
     });
   });
 

@@ -998,7 +998,7 @@ class _ContainerAuthorityLease implements ContainerAuthorityLease {
   ContainerExecutor get container => manager;
 
   @override
-  void bindActiveTurn(TurnProvenance? Function() activeTurn) => authority.activeTurn = activeTurn;
+  void bindActiveTurn(HarnessTurnContext? Function() activeTurn) => authority.activeTurn = activeTurn;
 
   @override
   Future<void> release() async {

@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_slack/dartclaw_slack.dart' show SlackConfig, SlackHistoryFeed;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
@@ -46,6 +47,7 @@ class SchedulingWiring {
     required MessageRedactor messageRedactor,
     BehaviorFileService? behavior,
     ConfigNotifier? configNotifier,
+    bool Function()? hasFilteredReader,
   }) : _eventBus = eventBus,
        _storage = storage,
        _channel = channel,
@@ -56,7 +58,8 @@ class SchedulingWiring {
        _credentialHealth = credentialHealth,
        _messageRedactor = messageRedactor,
        _behavior = behavior,
-       _configNotifier = configNotifier;
+       _configNotifier = configNotifier,
+       _hasFilteredReader = hasFilteredReader;
 
   final DartclawConfig config;
   final EventBus _eventBus;
@@ -70,6 +73,7 @@ class SchedulingWiring {
   final MessageRedactor _messageRedactor;
   final BehaviorFileService? _behavior;
   final ConfigNotifier? _configNotifier;
+  final bool Function()? _hasFilteredReader;
 
   static final _log = Logger('SchedulingWiring');
 
@@ -295,9 +299,11 @@ class SchedulingWiring {
         turns: turns,
         sessions: sessions,
         kg: _storage.kg,
+        evidence: _storage.evidence,
         maxBytes: inboxConfig.maxBytes,
         retryAttempts: inboxConfig.retryAttempts,
         processedRetentionDays: inboxConfig.processedRetentionDays,
+        defaultDomains: inboxConfig.domains,
         effort: inboxConfig.effort,
         workerProviderId: config.agent.provider,
         workerPolicy: backgroundPolicy,
@@ -317,6 +323,38 @@ class SchedulingWiring {
       _systemJobNames.add('knowledge-inbox');
     }
 
+    final slackConfig = resolveChannelConfig<SlackConfig>(config, ChannelType.slack);
+    final historyFeed = slackConfig.historyFeed;
+    if (historyFeed.enabled) {
+      const id = SlackHistoryFeed.jobId;
+      final slack = _channel.slackChannel;
+      if (slack == null) {
+        _log.warning('$id is enabled but the Slack channel could not be initialized.');
+      } else {
+        final feed = SlackHistoryFeed(
+          api: slack.api,
+          kv: kvService,
+          inbox: Directory(p.join(config.workspaceDir, 'inbox')),
+          config: slackConfig,
+        );
+        _scheduledJobs.add(
+          ScheduledJob(
+            id: id,
+            scheduleType: ScheduleType.interval,
+            intervalMinutes: historyFeed.intervalMinutes,
+            onExecute: feed.runOnce,
+          ),
+        );
+        _displayJobs.add({
+          'name': id,
+          'schedule': 'every ${historyFeed.intervalMinutes} minutes',
+          'delivery': 'none',
+          'status': 'active',
+        });
+        _systemJobNames.add(id);
+      }
+    }
+
     final wikiLintConfig = config.knowledge.wikiLint;
     if (wikiLintConfig.enabled) {
       _scheduledJobs.add(
@@ -325,7 +363,11 @@ class SchedulingWiring {
           scheduleType: ScheduleType.interval,
           intervalMinutes: wikiLintConfig.intervalMinutes,
           deliveryMode: _knowledgeDeliveryMode(wikiLintConfig.deliveryMode),
-          onExecute: () async => (await lintWikiPages(wiki, kg: _storage.kg)).summary(),
+          onExecute: () async => (await lintWikiPages(
+            wiki,
+            kg: _storage.kg,
+            reportUnlabelled: _hasFilteredReader?.call() ?? false,
+          )).summary(),
         ),
       );
       _displayJobs.add({

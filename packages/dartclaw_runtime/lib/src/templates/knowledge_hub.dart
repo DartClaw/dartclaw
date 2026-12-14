@@ -1,3 +1,5 @@
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
+
 import '../knowledge/knowledge_hub_service.dart';
 import 'components.dart';
 import 'layout.dart';
@@ -14,6 +16,9 @@ final class KnowledgeHubItemView {
   final String sourceLabel;
   final bool sourceResolved;
   final String attributionHtml;
+  final DomainLabels? labels;
+  final String? evidenceAttribution;
+  final String? sourceRel;
 
   const new({
     required this.layerClass,
@@ -24,6 +29,9 @@ final class KnowledgeHubItemView {
     required this.sourceLabel,
     required this.sourceResolved,
     required this.attributionHtml,
+    this.labels,
+    this.evidenceAttribution,
+    this.sourceRel,
   });
 }
 
@@ -54,9 +62,12 @@ String knowledgeHubTemplate({
           'title': item.title,
           'snippet': item.snippet,
           'sourceHref': item.sourceHref,
+          'sourceRel': item.sourceRel,
+          'evidenceAttribution': item.evidenceAttribution,
           'sourceLabel': item.sourceLabel,
           'sourceResolved': item.sourceResolved,
           'attributionHtml': item.attributionHtml,
+          'labelsHtml': item.labels == null ? null : domainLabelsHtml(item.labels!),
         },
     ],
     'layerChips': [
@@ -118,6 +129,7 @@ String _emptyStateHtml(KnowledgeHubLayer layer, String query) {
       'Durable facts and preferences appear here as sessions capture them.',
     ),
     KnowledgeHubLayer.inbox => ('Inbox is clear', 'Captured items awaiting triage appear here.'),
+    KnowledgeHubLayer.evidence => ('Search to find evidence', 'Search for text from the original sources.'),
     KnowledgeHubLayer.all => (
       'No knowledge recorded yet',
       'Wiki pages, graph facts, memories and inbox items appear here as they are captured.',

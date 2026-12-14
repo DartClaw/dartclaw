@@ -387,30 +387,43 @@ final class _ControllableFullTextIndex implements ScopedFullTextIndex {
   }
 
   @override
-  Future<int> countMatches(String naturalLanguageQuery, {required String userId, FullTextSearchScope? scope}) {
+  Future<int> countMatches(
+    String naturalLanguageQuery, {
+    required String userId,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
+  }) {
     _check();
-    return _delegate.countMatches(naturalLanguageQuery, userId: userId, scope: scope);
+    return _delegate.countMatches(naturalLanguageQuery, userId: userId, scope: scope, anyLabelOf: anyLabelOf);
   }
 
   @override
   Future<List<SearchDocument>> fetchScoped(
     Iterable<String> ids, {
     required String userId,
-    required FullTextSearchScope scope,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
   }) {
     _check();
-    return _delegate.fetchScoped(ids, userId: userId, scope: scope);
+    return _delegate.fetchScoped(ids, userId: userId, scope: scope, anyLabelOf: anyLabelOf);
   }
 
   @override
   Future<List<SearchResult>> searchScoped(
     String naturalLanguageQuery, {
     required String userId,
-    required FullTextSearchScope scope,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
     int limit = 20,
   }) {
     _check();
-    return _delegate.searchScoped(naturalLanguageQuery, userId: userId, scope: scope, limit: limit);
+    return _delegate.searchScoped(
+      naturalLanguageQuery,
+      userId: userId,
+      scope: scope,
+      anyLabelOf: anyLabelOf,
+      limit: limit,
+    );
   }
 
   @override

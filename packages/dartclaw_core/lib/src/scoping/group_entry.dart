@@ -1,6 +1,6 @@
-/// A structured allowlist row – a DM peer or a group – carrying an optional
-/// display name, project binding, model override, effort override and the
-/// logical agent the conversation is bound to.
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
+
+/// An allowlist row for a DM peer or a group.
 ///
 /// Plain-string allowlist entries are represented as `GroupEntry(id: id)` with
 /// all optional fields null — functionally equivalent to the previous
@@ -26,7 +26,14 @@ class GroupEntry {
   /// means the primary agent.
   final String? agent;
 
-  const new({required this.id, this.name, this.project, this.model, this.effort, this.agent});
+  /// Null allows all shared records. An empty set allows only public records.
+  final DomainLabels? domains;
+
+  const new({required this.id, this.name, this.project, this.model, this.effort, this.agent, this.domains});
+
+  /// Whether the row carries any setting beyond its id.
+  bool get hasSettings =>
+      name != null || project != null || model != null || effort != null || agent != null || domains != null;
 
   /// Parses a mixed YAML list of strings and maps into a [GroupEntry] list.
   ///
@@ -37,18 +44,20 @@ class GroupEntry {
   /// - `Map` items with an `id` key become fully structured entries.
   /// - `Map` items without `id`, non-string/non-map items, and maps with an
   ///   empty `id` are skipped with a warning via [onWarning].
-  /// - Duplicate IDs: last entry wins (with warning).
+  /// - Duplicate IDs: last entry wins. A repeated map row warns, or throws
+  ///   [FormatException] if either row declares [domains].
   /// - Whitespace-only [name] is treated as null.
   /// - Unknown keys in a map entry are ignored with a warning.
   static List<GroupEntry> parseList(List<dynamic>? raw, {required String field, void Function(String)? onWarning}) {
     if (raw == null || raw.isEmpty) return const [];
 
     final seen = <String, GroupEntry>{};
-    const knownKeys = {'id', 'name', 'project', 'model', 'effort', 'agent'};
+    const knownKeys = {'id', 'name', 'project', 'model', 'effort', 'agent', 'domains'};
 
     for (final item in raw) {
+      final GroupEntry entry;
       if (item is String) {
-        seen[item] = GroupEntry(id: item);
+        entry = GroupEntry(id: item);
       } else if (item is Map) {
         final idRaw = item['id'];
         if (idRaw is! String || idRaw.trim().isEmpty) {
@@ -80,13 +89,31 @@ class GroupEntry {
           );
         }
 
-        if (seen.containsKey(id)) {
-          onWarning?.call('$field: duplicate id "$id" — last entry wins');
-        }
-        seen[id] = GroupEntry(id: id, name: name, project: project, model: model, effort: effort, agent: agent);
+        final domains = item.containsKey('domains')
+            ? DomainLabels.parse(item['domains'], field: 'channels.$field: row "$id" domains')
+            : null;
+        entry = GroupEntry(
+          id: id,
+          name: name,
+          project: project,
+          model: model,
+          effort: effort,
+          agent: agent,
+          domains: domains,
+        );
       } else {
         onWarning?.call('$field: invalid item type "${item.runtimeType}" — skipping: $item');
+        continue;
       }
+
+      final previous = seen[entry.id];
+      if (previous != null) {
+        if (previous.domains != null || entry.domains != null) {
+          throw FormatException('channels.$field: duplicate id "${entry.id}" on rows declaring domains.');
+        }
+        if (item is Map) onWarning?.call('$field: duplicate id "${entry.id}" — last entry wins');
+      }
+      seen[entry.id] = entry;
     }
 
     return seen.values.toList();
@@ -106,12 +133,14 @@ class GroupEntry {
           project == other.project &&
           model == other.model &&
           effort == other.effort &&
-          agent == other.agent;
+          agent == other.agent &&
+          domains == other.domains;
 
   @override
-  int get hashCode => Object.hash(id, name, project, model, effort, agent);
+  int get hashCode => Object.hash(id, name, project, model, effort, agent, domains);
 
   @override
   String toString() =>
-      'GroupEntry(id: $id, name: $name, project: $project, model: $model, effort: $effort, agent: $agent)';
+      'GroupEntry(id: $id, name: $name, project: $project, model: $model, effort: $effort, agent: $agent'
+      '${domains == null ? '' : ', domains: ${domains!.values}'})';
 }

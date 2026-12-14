@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 796" width="1000" height="796" role="img" aria-labelledby="title desc">
   <title id="title">Derived search projections</title>
-  <desc id="desc">Two corpora are projected into PostgreSQL: the memory corpus of each principal and the transcripts of durable chat-facing sessions. Each is projected by a projection class into a lexical chunk table; in hybrid mode a VectorSynchronizer embeds the chunks into a vector table. Live writes, startup reconciliation and dartclaw rebuild-index keep the rows current; none of them changes the canonical files.</desc>
+  <desc id="desc">Memory, conversations and third-party evidence each have a lexical chunk table in PostgreSQL. In hybrid mode each corpus has its own vector table. Evidence chunks change in the same transaction as their records. Vectors follow after commit and at startup.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -73,6 +73,10 @@
     svg:has(#cproj:hover) .edges :is(.f-cproj,.t-cproj) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#cchunks:hover) .edges :is(.f-cchunks,.t-cchunks) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#cvec:hover) .edges :is(.f-cvec,.t-cvec) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#erecords:hover) .edges :is(.f-erecords,.t-erecords) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#eproj:hover) .edges :is(.f-eproj,.t-eproj) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#echunks:hover) .edges :is(.f-echunks,.t-echunks) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#evec:hover) .edges :is(.f-evec,.t-evec) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#live:hover) .edges :is(.f-live,.t-live) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#startup:hover) .edges :is(.f-startup,.t-startup) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#rebuild:hover) .edges :is(.f-rebuild,.t-rebuild) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
@@ -90,105 +94,141 @@
   <text class="panel-kick" x="36" y="724">DETAILS</text>
   <g class="d0"><text class="p1" x="36" y="748">Hover a stage for what it projects and how it recovers; its connections light up. Click it to open its section.</text><text class="p2" x="36" y="768">Inside a rendered document this image is static. Click it to open the interactive SVG.</text></g>
 
-  <text class="kick" x="24" y="32">DATA FLOW · CANONICAL FILES TO SEARCH ROWS</text>
+  <text class="kick" x="24" y="32">DATA FLOW · CANONICAL SOURCES TO SEARCH ROWS</text>
   <text class="title" x="24" y="58">Derived search projections</text>
-  <text class="lede" x="24" y="80">Search rows are projections of canonical files. They are rebuilt from the sources, never the other way round.</text>
+  <text class="lede" x="24" y="80">Memory and chat project files into search rows. Evidence projects live records and keeps their attribution.</text>
 
-  <g class="k-store"><rect class="band" x="16" y="104" width="476" height="422" rx="14"/><text class="kick" x="32" y="126">MEMORY · PER PRINCIPAL: owner, agent:&lt;id&gt;</text></g>
-  <g class="k-store"><rect class="band" x="508" y="104" width="476" height="422" rx="14"/><text class="kick" x="524" y="126">CONVERSATION · DURABLE CHAT-FACING SESSIONS</text></g>
+  <g class="k-store"><rect class="band" x="16" y="104" width="312" height="422" rx="14"/><text class="kick" x="32" y="126">MEMORY · OWNER OR NAMED AGENT</text></g>
+  <g class="k-store"><rect class="band" x="344" y="104" width="312" height="422" rx="14"/><text class="kick" x="360" y="126">CONVERSATION · DURABLE CHAT SESSIONS</text></g>
+  <g class="k-store"><rect class="band" x="672" y="104" width="312" height="422" rx="14"/><text class="kick" x="688" y="126">EVIDENCE · SHARED CORPUS</text></g>
   <g class="k-host"><rect class="band" x="16" y="542" width="968" height="116" rx="14"/><text class="kick" x="32" y="564">WHAT KEEPS THE ROWS CURRENT</text></g>
 
   <g class="edges">
-    <g class="e  f-mcorpus t-mproj"><path d="M202,200 V238"/><text class="el" x="210" y="225" text-anchor="start">validated entries</text></g>
-    <g class="e  f-mproj t-mchunks"><path d="M202,304 V342"/><text class="el" x="210" y="329" text-anchor="start">SearchDocument chunks</text></g>
-    <g class="e dash f-mchunks t-mvec"><path d="M202,408 V446"/><text class="el" x="210" y="430" text-anchor="start">VectorSynchronizer: embeds missing chunks</text></g>
-    <g class="e  f-cmsgs t-cproj"><path d="M694,200 V238"/><text class="el" x="702" y="225" text-anchor="start">user and assistant messages</text></g>
-    <g class="e  f-cproj t-cchunks"><path d="M694,304 V342"/><text class="el" x="702" y="329" text-anchor="start">one chunk per message</text></g>
-    <g class="e dash f-cchunks t-cvec"><path d="M694,408 V446"/><text class="el" x="702" y="430" text-anchor="start">VectorSynchronizer: embeds missing chunks</text></g>
+    <g class="e  f-mcorpus t-mproj"><path d="M172,200 V238"/><text class="el" x="180" y="225" text-anchor="start">validated entries</text></g>
+    <g class="e  f-mproj t-mchunks"><path d="M172,304 V342"/><text class="el" x="180" y="329" text-anchor="start">document chunks</text></g>
+    <g class="e dash f-mchunks t-mvec"><path d="M172,408 V446"/><text class="el" x="180" y="430" text-anchor="start">embed missing chunks</text></g>
+    <g class="e  f-cmsgs t-cproj"><path d="M500,200 V238"/><text class="el" x="508" y="225" text-anchor="start">eligible messages</text></g>
+    <g class="e  f-cproj t-cchunks"><path d="M500,304 V342"/><text class="el" x="508" y="329" text-anchor="start">one chunk per message</text></g>
+    <g class="e dash f-cchunks t-cvec"><path d="M500,408 V446"/><text class="el" x="508" y="430" text-anchor="start">embed missing chunks</text></g>
+    <g class="e main f-erecords t-eproj"><path d="M828,200 V238"/><text class="el" x="836" y="225" text-anchor="start">live records</text></g>
+    <g class="e main f-eproj t-echunks"><path d="M828,304 V342"/><text class="el" x="836" y="329" text-anchor="start">same transaction</text></g>
+    <g class="e dash f-echunks t-evec"><path d="M828,408 V446"/><text class="el" x="836" y="430" text-anchor="start">after commit</text></g>
   </g>
 
   <a href="../data-model.md#memory-corpus"><g class="n tint k-store" id="mcorpus">
-    <rect class="box" x="32" y="136" width="360" height="64" rx="9"/>
-    <text class="name" x="44" y="159">canonical memory corpus</text>
-    <g class="badge"><rect x="293" y="147" width="89" height="16" rx="8"/><text x="338" y="159">FILE BACKUP</text></g>
+    <rect class="box" x="32" y="136" width="280" height="64" rx="9"/>
+    <text class="name" x="44" y="159">canonical memory</text>
+    <g class="badge"><rect x="213" y="147" width="89" height="16" rx="8"/><text x="258" y="159">FILE BACKUP</text></g>
     <text class="sub" x="44" y="177">validated Markdown corpus of one workspace</text>
     <text class="sub" x="44" y="193">only topic, archive, observation, learning</text>
     <g class="d"><text class="p1" x="36" y="748"><tspan class="b">canonical memory corpus</tspan> · validated canonical memory of one principal; only topic, archive, observation and learning entries are projected</text><text class="p2" x="36" y="768">MEMORY.md, errors.md and MEMORY.audit.md are never indexed, and wiki/ is read in place, so it has no PostgreSQL projection.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n tint k-host" id="mproj">
-    <rect class="box" x="32" y="240" width="360" height="64" rx="9"/>
+    <rect class="box" x="32" y="240" width="280" height="64" rx="9"/>
     <text class="name mono-name" x="44" y="263">MemoryIndexProjection</text>
     <text class="sub" x="44" y="281">document id = entry locator</text>
     <text class="sub" x="44" y="297">role, provenance, entry revision</text>
     <g class="d"><text class="p1" x="36" y="748"><tspan class="b">MemoryIndexProjection</tspan> · documents(corpus) makes one chunked SearchDocument per entry, with role, provenance, entry_id and entry_revision</text><text class="p2" x="36" y="768">packages/dartclaw_core/lib/src/memory/memory_index_projection.dart. Live writes call it from a post-commit hook registered on the corpus.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n line k-store" id="mchunks">
-    <rect class="box" x="32" y="344" width="360" height="64" rx="9"/>
+    <rect class="box" x="32" y="344" width="280" height="64" rx="9"/>
     <text class="name mono-name" x="44" y="367">memory_chunks</text>
-    <g class="badge"><rect x="321" y="355" width="61" height="16" rx="8"/><text x="352" y="367">REBUILD</text></g>
+    <g class="badge"><rect x="241" y="355" width="61" height="16" rx="8"/><text x="272" y="367">REBUILD</text></g>
     <text class="sub" x="44" y="385">content_tsv + GIN index</text>
     <text class="sub" x="44" y="401">rows scoped by user_id = principal</text>
     <g class="d"><text class="p1" x="36" y="748"><tspan class="b">memory_chunks</tspan> · PostgresFtsIndex over memory_chunks; the text-search configuration is database.fts_language</text><text class="p2" x="36" y="768">Rows are scoped by user_id (owner or agent:&lt;id&gt;). After a language change, restart and run dartclaw rebuild-index.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n ghost k-store" id="mvec">
-    <rect class="box" x="32" y="448" width="360" height="64" rx="9"/>
+    <rect class="box" x="32" y="448" width="280" height="64" rx="9"/>
     <text class="name mono-name" x="44" y="471">memory_vectors</text>
-    <g class="badge"><rect x="328" y="459" width="54" height="16" rx="8"/><text x="355" y="471">HYBRID</text></g>
+    <g class="badge"><rect x="248" y="459" width="54" height="16" rx="8"/><text x="275" y="471">HYBRID</text></g>
     <text class="sub" x="44" y="489">embedding public.vector</text>
     <text class="sub" x="44" y="505">fingerprint, dimension</text>
     <g class="d"><text class="p1" x="36" y="748"><tspan class="b">memory_vectors</tspan> · PostgresVectorIndex: transactional mutations; ranking scoped by user_id and filtered to the query fingerprint and dimension</text><text class="p2" x="36" y="768">VectorSynchronizer reuses a vector only if content hash and provider fingerprint match, and refuses a late result whose source changed.</text></g>
   </g></a>
   <a href="../data-model.md#sessions-and-messages"><g class="n tint k-store" id="cmsgs">
-    <rect class="box" x="524" y="136" width="360" height="64" rx="9"/>
-    <text class="name mono-name" x="536" y="159">messages.ndjson</text>
-    <g class="badge"><rect x="785" y="147" width="89" height="16" rx="8"/><text x="830" y="159">FILE BACKUP</text></g>
-    <text class="sub" x="536" y="177">durable chat-facing sessions</text>
-    <text class="sub" x="536" y="193">types user, main, channel, archive</text>
+    <rect class="box" x="360" y="136" width="280" height="64" rx="9"/>
+    <text class="name mono-name" x="372" y="159">messages.ndjson</text>
+    <g class="badge"><rect x="541" y="147" width="89" height="16" rx="8"/><text x="586" y="159">FILE BACKUP</text></g>
+    <text class="sub" x="372" y="177">durable chat-facing sessions</text>
+    <text class="sub" x="372" y="193">types user, main, channel, archive</text>
     <g class="d"><text class="p1" x="36" y="748"><tspan class="b">messages.ndjson</tspan> · transcripts of durable user, main, channel and archive sessions; temporary conversations are never indexed</text><text class="p2" x="36" y="768">Only user and assistant messages the ConversationState shows are projected; queued, held or removed input is excluded.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n tint k-host" id="cproj">
-    <rect class="box" x="524" y="240" width="360" height="64" rx="9"/>
-    <text class="name mono-name" x="536" y="263">ConversationIndexProjection</text>
-    <text class="sub" x="536" y="281">document id = message UUID</text>
-    <text class="sub" x="536" y="297">one chunk per message</text>
+    <rect class="box" x="360" y="240" width="280" height="64" rx="9"/>
+    <text class="name mono-name" x="372" y="263">ConversationIndexProjection</text>
+    <text class="sub" x="372" y="281">document id = message UUID</text>
+    <text class="sub" x="372" y="297">one chunk per message</text>
     <g class="d"><text class="p1" x="36" y="748"><tspan class="b">ConversationIndexProjection</tspan> · one document and one chunk per user or assistant message that ConversationState.includesMessage shows</text><text class="p2" x="36" y="768">ConversationIndexer, an observer of MessageService and SessionService, keeps it current on one serialized chain; archival keeps the rows.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n line k-store" id="cchunks">
-    <rect class="box" x="524" y="344" width="360" height="64" rx="9"/>
-    <text class="name mono-name" x="536" y="367">conversation_chunks</text>
-    <g class="badge"><rect x="813" y="355" width="61" height="16" rx="8"/><text x="844" y="367">REBUILD</text></g>
-    <text class="sub" x="536" y="385">content_tsv + GIN index</text>
-    <text class="sub" x="536" y="401">user_id = pinned workspace principal or owner</text>
+    <rect class="box" x="360" y="344" width="280" height="64" rx="9"/>
+    <text class="name mono-name" x="372" y="367">conversation_chunks</text>
+    <g class="badge"><rect x="569" y="355" width="61" height="16" rx="8"/><text x="600" y="367">REBUILD</text></g>
+    <text class="sub" x="372" y="385">content_tsv + GIN index</text>
+    <text class="sub" x="372" y="401">user_id = pinned principal or owner</text>
     <g class="d"><text class="p1" x="36" y="748"><tspan class="b">conversation_chunks</tspan> · PostgresFtsIndex over conversation_chunks; rows use the principal pinned on the session, or owner when it has none</text><text class="p2" x="36" y="768">A session that crosses the chat-facing boundary gains or loses its rows; deleting or clearing a session removes them.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n ghost k-store" id="cvec">
-    <rect class="box" x="524" y="448" width="360" height="64" rx="9"/>
-    <text class="name mono-name" x="536" y="471">conversation_vectors</text>
-    <g class="badge"><rect x="820" y="459" width="54" height="16" rx="8"/><text x="847" y="471">HYBRID</text></g>
-    <text class="sub" x="536" y="489">embedding public.vector</text>
-    <text class="sub" x="536" y="505">fingerprint, dimension</text>
+    <rect class="box" x="360" y="448" width="280" height="64" rx="9"/>
+    <text class="name mono-name" x="372" y="471">conversation_vectors</text>
+    <g class="badge"><rect x="576" y="459" width="54" height="16" rx="8"/><text x="603" y="471">HYBRID</text></g>
+    <text class="sub" x="372" y="489">embedding public.vector</text>
+    <text class="sub" x="372" y="505">fingerprint, dimension</text>
     <g class="d"><text class="p1" x="36" y="748"><tspan class="b">conversation_vectors</tspan> · PostgresVectorIndex over conversation_vectors, fed by its own VectorSynchronizer</text><text class="p2" x="36" y="768">An embedding failure leaves the lexical index current; a changed provider or model makes earlier vectors ineligible until reconciled.</text></g>
   </g></a>
+  <a href="../data-model.md#34-tables"><g class="n tint k-store" id="erecords">
+    <rect class="box" x="688" y="136" width="280" height="64" rx="9"/>
+    <text class="name mono-name" x="700" y="159">evidence_records</text>
+    <text class="sub" x="700" y="177">attributed third-party records</text>
+    <text class="sub" x="700" y="193">snapshots can tombstone a record</text>
+    <g class="d"><text class="p1" x="36" y="748"><tspan class="b">evidence_records</tspan> · PostgreSQL is the authority for live records and their tombstones.</text><text class="p2" x="36" y="768">Each record has a stable locator, source URL, author and domain labels.</text></g>
+  </g></a>
+  <a href="../data-model.md#derived-search-indexes"><g class="n tint k-host" id="eproj">
+    <rect class="box" x="688" y="240" width="280" height="64" rx="9"/>
+    <text class="name mono-name" x="700" y="263">EvidenceProjection</text>
+    <text class="sub" x="700" y="281">document id = evidence locator</text>
+    <text class="sub" x="700" y="297">title and body split into chunks</text>
+    <g class="d"><text class="p1" x="36" y="748"><tspan class="b">EvidenceProjection</tspan> · Chunks keep the original URL, author, creation time and labels.</text><text class="p2" x="36" y="768">A failed apply rolls back the source records and the lexical projection together.</text></g>
+  </g></a>
+  <a href="../data-model.md#derived-search-indexes"><g class="n line k-store" id="echunks">
+    <rect class="box" x="688" y="344" width="280" height="64" rx="9"/>
+    <text class="name mono-name" x="700" y="367">evidence_chunks</text>
+    <text class="sub" x="700" y="385">content_tsv + GIN index</text>
+    <text class="sub" x="700" y="401">label overlap before ranking</text>
+    <g class="d"><text class="p1" x="36" y="748"><tspan class="b">evidence_chunks</tspan> · Each row belongs to the shared corpus and stores the record's domain labels.</text><text class="p2" x="36" y="768">A changed FTS language applies to a row when an ingest reprojects it.</text></g>
+  </g></a>
+  <a href="../data-model.md#derived-search-indexes"><g class="n ghost k-store" id="evec">
+    <rect class="box" x="688" y="448" width="280" height="64" rx="9"/>
+    <text class="name mono-name" x="700" y="471">evidence_vectors</text>
+    <g class="badge"><rect x="904" y="459" width="54" height="16" rx="8"/><text x="931" y="471">HYBRID</text></g>
+    <text class="sub" x="700" y="489">embedding public.vector</text>
+    <text class="sub" x="700" y="505">labels checked on the live chunk</text>
+    <g class="d"><text class="p1" x="36" y="748"><tspan class="b">evidence_vectors</tspan> · Vector retrieval tests labels on the live chunk before ranking candidates.</text><text class="p2" x="36" y="768">VectorSynchronizer reconciles changed locators after commit and the whole corpus at hybrid startup.</text></g>
+  </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n tint k-host" id="live">
-    <rect class="box" x="32" y="576" width="296" height="70" rx="9"/>
+    <rect class="box" x="32" y="576" width="296" height="76" rx="9"/>
     <text class="name mono-name" x="44" y="599">live writes</text>
-    <text class="sub" x="44" y="617">memory: post-commit hook on the corpus</text>
-    <text class="sub" x="44" y="633">chat: ConversationIndexer, one queue</text>
+    <text class="sub" x="44" y="616">memory: post-commit corpus hook</text>
+    <text class="sub" x="44" y="630">chat: ConversationIndexer, one queue</text>
+    <text class="sub" x="44" y="644">evidence: lexical in the apply transaction</text>
     <g class="d"><text class="p1" x="36" y="748"><tspan class="b">live writes</tspan> · memory writes re-project through a post-commit hook; conversation rows follow MessageService and SessionService</text><text class="p2" x="36" y="768">A failed projection marks the index degraded or is logged; it never fails the write or message persistence. Later rebuilds reconcile missed work.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n tint k-host" id="startup">
-    <rect class="box" x="352" y="576" width="296" height="70" rx="9"/>
+    <rect class="box" x="352" y="576" width="296" height="76" rx="9"/>
     <text class="name mono-name" x="364" y="599">startup reconcile</text>
-    <text class="sub" x="364" y="617">health evidence current: validate rows</text>
-    <text class="sub" x="364" y="633">stale or degraded: rebuild that principal</text>
+    <text class="sub" x="364" y="616">health evidence current: validate rows</text>
+    <text class="sub" x="364" y="630">stale or degraded: rebuild that principal</text>
+    <text class="sub" x="364" y="644">hybrid: reconcile evidence vectors</text>
     <g class="d"><text class="p1" x="36" y="748"><tspan class="b">startup reconcile</tspan> · ensureCurrentBatched compares the canonical revision and fingerprint with .dartclaw-memory-index.json</text><text class="p2" x="36" y="768">Health is healthy, degraded, rebuilding or unknown; an interrupted rebuilding reads as degraded. Conversation follows a memory rebuild.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n tint k-host" id="rebuild">
-    <rect class="box" x="672" y="576" width="296" height="70" rx="9"/>
+    <rect class="box" x="672" y="576" width="296" height="76" rx="9"/>
     <text class="name mono-name" x="684" y="599">dartclaw rebuild-index</text>
     <g class="badge"><rect x="897" y="587" width="61" height="16" rx="8"/><text x="928" y="599">STOPPED</text></g>
-    <text class="sub" x="684" y="617">memory: one transaction per principal</text>
-    <text class="sub" x="684" y="633">conversation: clear, then repopulate</text>
+    <text class="sub" x="684" y="616">memory: one transaction per principal</text>
+    <text class="sub" x="684" y="630">conversation: clear, then repopulate</text>
+    <text class="sub" x="684" y="644">evidence chunks: maintained by ingestion</text>
     <g class="d"><text class="p1" x="36" y="748"><tspan class="b">dartclaw rebuild-index</tspan> · run with DartClaw stopped: each principal's memory rows are populated, validated and swapped in one transaction</text><text class="p2" x="36" y="768">Conversation rows are cleared, then repopulated, so a crash can leave them partial until rerun. NDJSON, wiki pages and KG facts are never changed.</text></g>
   </g></a>
   <g transform="translate(24,674)">

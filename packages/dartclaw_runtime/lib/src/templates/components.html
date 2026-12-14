@@ -32,6 +32,12 @@
   <span tl:if="${dot}" class="status-dot" tl:classappend="'status-dot--' + ${dot}" aria-hidden="true"></span>
   <span tl:text="${text}">status</span></span>
 
+<span tl:fragment="domainLabels" class="chip-row" aria-label="Domain labels">
+  <span tl:each="label : ${labels}" class="chip">
+    <span class="chip-name" tl:text="${label}">Domain</span>
+  </span>
+</span>
+
 <div tl:fragment="metricCard" class="card card-metric"
      tl:classappend="'card-metric--' + ${color}">
   <div class="metric-value t-metric" tl:classappend="${valueAbsent} ? 'value-absent' : ''"

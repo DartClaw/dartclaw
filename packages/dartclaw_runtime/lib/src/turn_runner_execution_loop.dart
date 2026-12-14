@@ -192,40 +192,45 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
         late final TurnResult result;
         try {
           final accountingBefore = await _beginSessionAccounting(sessionId, turnId);
-          if (_worker case final HarnessTurnContextSink sink) {
-            final session = await _sessions?.getSession(sessionId);
-            final allowOperatorApproval =
-                turnCtx?.isHumanInput == true &&
-                source == 'web' &&
-                (session?.type == SessionType.user || session?.type == SessionType.main);
-            sink.setTurnContext(
-              HarnessTurnContext(
-                sessionId: sessionId,
-                turnId: turnId,
-                source: source,
-                agentName: turnCtx?.agentName ?? 'main',
-                turnTimeout: effectiveTurnTimeout > Duration.zero
-                    ? effectiveTurnTimeout + const Duration(seconds: 60)
-                    : Duration.zero,
-                allowOperatorApproval: allowOperatorApproval,
-                provenance: turnCtx?.provenance,
-              ),
+          final TurnResult providerResult;
+          try {
+            if (_worker case final HarnessTurnContextSink sink) {
+              final session = await _sessions?.getSession(sessionId);
+              final allowOperatorApproval =
+                  turnCtx?.isHumanInput == true &&
+                  source == 'web' &&
+                  (session?.type == SessionType.user || session?.type == SessionType.main);
+              sink.setTurnContext(
+                HarnessTurnContext(
+                  sessionId: sessionId,
+                  turnId: turnId,
+                  source: source,
+                  agentName: turnCtx?.agentName ?? 'main',
+                  turnTimeout: effectiveTurnTimeout > Duration.zero
+                      ? effectiveTurnTimeout + const Duration(seconds: 60)
+                      : Duration.zero,
+                  allowOperatorApproval: allowOperatorApproval,
+                  provenance: turnCtx?.provenance,
+                ),
+              );
+            }
+            if (_externallyCompletedTurns.contains(turnId)) return;
+            providerResult = await _worker.turn(
+              sessionId: sessionId,
+              agentId: TurnRunner._harnessAgentId(turnCtx?.agentName),
+              messages: messages,
+              systemPrompt: systemPrompt,
+              directory: turnCtx?.directory,
+              model: turnCtx?.model,
+              effort: turnCtx?.effort,
+              maxTurns: turnCtx?.maxTurns,
+              outputSchema: turnCtx?.outputSchema,
+              providerSessionId: turnCtx?.providerSessionId,
+              requestProviderSessionResume: turnCtx?.requestProviderSessionResume ?? false,
             );
+          } finally {
+            if (_worker case final HarnessTurnContextSink sink) sink.setTurnContext(null);
           }
-          if (_externallyCompletedTurns.contains(turnId)) return;
-          final providerResult = await _worker.turn(
-            sessionId: sessionId,
-            agentId: TurnRunner._harnessAgentId(turnCtx?.agentName),
-            messages: messages,
-            systemPrompt: systemPrompt,
-            directory: turnCtx?.directory,
-            model: turnCtx?.model,
-            effort: turnCtx?.effort,
-            maxTurns: turnCtx?.maxTurns,
-            outputSchema: turnCtx?.outputSchema,
-            providerSessionId: turnCtx?.providerSessionId,
-            requestProviderSessionResume: turnCtx?.requestProviderSessionResume ?? false,
-          );
           var measuredResult = _normalizeTurnUsage(
             sessionId,
             providerResult,
@@ -240,7 +245,6 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
           }
           result = measuredResult;
         } finally {
-          if (_worker case final HarnessTurnContextSink sink) sink.setTurnContext(null);
           _postProviderTurns.add(turnId);
           runtimeWait.dispose();
           runtimeWait = null;

@@ -149,6 +149,29 @@ and costs is in [Agents § Binding a channel conversation to an agent](agents.md
 
 When `require_mention: true`, DartClaw only responds when the bot is explicitly mentioned in group spaces. Registered slash commands are exempt from that check — a slash command names the app explicitly — but they are still subject to `dm_access` and `group_access`; see [Slash Commands](#slash-commands).
 
+### Reader domains
+
+Put `domains` on a DM or group row to limit shared knowledge reads to records with any listed label or the
+`public` label. Omit the key for the full shared corpus or use `domains: []` for public records only. This group row uses the
+`eng-helper` agent, which must be declared in `agent.agents`.
+
+```yaml
+channels:
+  google_chat:
+    group_allowlist:
+      - id: "spaces/AAA"
+        agent: eng-helper
+        domains: [eng]
+```
+
+Startup refuses malformed labels, a row with domains but no bound agent, and a filtered row without
+`gateway.auth_mode: token`. Within one list, a duplicate ID is refused if either row has domains.
+Restart to apply a change to the row's domains. A source link minted for the row shows
+"This source is no longer available" once the record is relabelled out of view or a restart removes the row. See
+[channel readers](context-engine.md#channel-members).
+Bind one agent per domain set so its private memory stays within that set. See
+[channel exposure warnings](security.md#channel-exposure-warnings).
+
 ## Admin Approval Caveat
 
 Many Google Workspace environments require an administrator to approve or publish the Chat app before users can add it to spaces or DM it. If the bot looks correctly configured but nobody can reach it, check Workspace admin approval and app visibility first.
@@ -201,15 +224,16 @@ The numeric IDs must match DartClaw's default `SlashCommandParser` mapping. Dart
 
 Slash commands run the same inbound access checks as ordinary messages: a sender `dm_access` denies, a sender still awaiting pairing approval, or a space `group_access` blocks gets no command execution and no reply. `require_mention` is the one check they skip. `/stop`, `/pause` and `/resume` additionally require an admin sender (`governance.admin_senders`); `/new`, `/reset` and `/status` act within what the sender's own session already grants, so passing the inbound checks is enough for them.
 
+`/new` records the conversation's admitting allowlist row as part of the task's origin. The task inherits that
+reader and its `domains`. [Channel readers](context-engine.md#channel-members)
+
 This guide documents the supported Console-based setup flow for slash commands. If you automate Chat app configuration by API or Terraform, keep the command IDs aligned with the mapping above.
 
 ## Thread Binding
 
-Sending `/bind <taskId>` inside a thread routes that thread's messages to the task's agent session; `/unbind`
-removes the binding. Both read the thread the message arrived in, which is why they stay reserved commands: the
-agent's own `task_bind` tool carries no channel context and has to be told which thread to bind
-(`task_id`, `channel_type`, `thread_id`) — see [Tasks](tasks.md#agent-tool-surface). Use `/bind` for "this thread",
-and `task_bind` when the thread is already known by name.
+Use `/bind <taskId>` to associate the current thread with a task. Use `/unbind` in the same thread to remove the
+binding. The agent's `task_bind` tool takes the task ID, channel type and thread ID explicitly.
+[Task binding tools](tasks.md#agent-tool-surface)
 
 Binding is thread-scoped and opt-in through `features.thread_binding.enabled`. It works on every channel that carries a
 per-message thread identity, which is what a binding is keyed by: Google Chat (the thread resource name, such as
@@ -218,9 +242,13 @@ answers `Cannot bind — this message is not in a thread.` rather than binding t
 `/unbind`, because its slash payload carries no thread. A thread that a workflow run posts into cannot be bound to a
 task; the reply names the run.
 
+A reply continues the channel conversation and gives the channel agent the bound task ID. It uses the channel's
+history and permissions even when the task has yet to start or is already in review. Existing bindings work
+without rebinding.
+
 With the flag on, the first notification of a task started from a Google Chat space (queued to running) opens a thread
-in that space and binds it, so later status changes and review requests post into the same thread and replies there
-reach the task's agent. With it off, Google Chat still shows task notifications as cards, but each one is a separate
+in that space and binds it, so later status changes and review requests post into the same thread.
+With it off, Google Chat still shows task notifications as cards, but each one is a separate
 message. The card layout is the same either way.
 
 Workflow runs post to Google Chat too: a run started from a Chat thread posts its started, awaiting-approval and

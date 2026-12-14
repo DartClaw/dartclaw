@@ -153,7 +153,7 @@
     <rect class="box" x="252" y="286" width="724" height="90" rx="9"/>
     <text class="name" x="264" y="309">notifications in the Space thread</text>
     <text class="sub" x="264" y="327">task and run posts return to the conversation that asked</text>
-    <text class="sub" x="264" y="343">thread binding on: replies in a task's thread go to that task's session</text>
+    <text class="sub" x="264" y="343">thread binding on: channel replies get the task ID as context</text>
     <g class="chip k-sec"><rect x="264" y="352" width="219" height="16" rx="8"/><text x="271" y="364">/bind, /unbind: admin sender only</text></g>
     <g class="d"><text class="p1" x="36" y="676"><tspan class="b">notifications in the Space thread</tspan> · posts go back to the asking conversation; with thread_binding enabled the first task post opens a thread</text><text class="p2" x="36" y="696">A binding ends when the task is terminal or idles 60 min. A run posts in the request's thread or a run thread; /unbind cannot remove a run binding.</text></g>
   </g></a>

@@ -45,6 +45,27 @@ void main() {
 
     tearDown(() => manager.dispose());
 
+    test('delivery can find only the loaded DM row for a peer', () {
+      const dm = GroupEntry(id: 'peer');
+      final withRows = ChannelManager(
+        queue: queue,
+        config: const ChannelConfig.defaults(),
+        groupConfigResolver: GroupConfigResolver.fromChannelEntries(
+          {
+            ChannelType.whatsapp: const [GroupEntry(id: 'group')],
+          },
+          dms: {
+            ChannelType.whatsapp: const [dm],
+          },
+        ),
+      );
+
+      expect(withRows.resolveDmRow(ChannelType.whatsapp, 'peer'), dm);
+      expect(withRows.resolveDmRow(ChannelType.whatsapp, 'group'), isNull);
+      expect(withRows.resolveDmRow(ChannelType.slack, 'peer'), isNull);
+      expect(manager.resolveDmRow(ChannelType.whatsapp, 'peer'), isNull);
+    });
+
     test('registerChannel adds to channels list', () {
       expect(manager.channels, hasLength(1));
       expect(manager.channels.first.name, 'fake');
@@ -528,11 +549,8 @@ void main() {
       expect((await repo.getById(task.id))!.status, TaskStatus.review);
     });
 
-    test('bridge receives correct sessionKey derived by ChannelManager', () async {
-      String? receivedSessionKey;
-      final capturingBridge = _SessionKeyCapturingBridge(onHandle: (key) => receivedSessionKey = key);
-
-      manager = ChannelManager(queue: queue, config: const ChannelConfig.defaults(), taskBridge: capturingBridge);
+    test('normal routing uses the derived conversation key after the bridge', () async {
+      manager = ChannelManager(queue: queue, config: const ChannelConfig.defaults(), taskBridge: ChannelTaskBridge());
       manager.registerChannel(channel);
 
       manager.handleInboundMessage(
@@ -540,7 +558,7 @@ void main() {
       );
       await flushAsync();
 
-      expect(receivedSessionKey, isNotNull);
+      final receivedSessionKey = queue.enqueued.single.sessionKey;
       expect(receivedSessionKey, contains('whatsapp'));
       expect(receivedSessionKey, contains(Uri.encodeComponent('sender@s.whatsapp.net')));
     });
@@ -658,24 +676,4 @@ void main() {
       bound.dispose();
     });
   });
-}
-
-/// A minimal bridge that captures the sessionKey passed to tryHandle and
-/// always returns false (falls through to queue).
-class _SessionKeyCapturingBridge extends ChannelTaskBridge {
-  final void Function(String sessionKey) onHandle;
-
-  new({required this.onHandle});
-
-  @override
-  Future<bool> tryHandle(
-    ChannelMessage message,
-    Channel channel, {
-    required String sessionKey,
-    void Function(ChannelMessage, Channel, String)? enqueue,
-    ThreadBinding? boundThreadBinding,
-  }) async {
-    onHandle(sessionKey);
-    return false;
-  }
 }

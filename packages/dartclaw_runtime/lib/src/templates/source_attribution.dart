@@ -1,6 +1,8 @@
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
     show CitationLayer, CitationSourceResolver, CitationStatement, SourceRef;
 
+import 'components.dart';
 import 'loader.dart';
 
 final class _ResolvedSourceAttribution {
@@ -32,11 +34,17 @@ Future<String> sourceAttributionFragment({
   bool showLayerBadge = true,
   bool? resolved,
 }) async {
-  final attributed = sourceRef != null && (resolved ?? await resolver.resolves(sourceRef));
+  final live = sourceRef == null
+      ? null
+      : resolved == null
+      ? await resolver.resolve(sourceRef)
+      : resolved
+      ? sourceRef
+      : null;
   return _renderSourceAttribution(
     _ResolvedSourceAttribution(
-      sourceRef: sourceRef,
-      attributed: attributed,
+      sourceRef: live,
+      attributed: live != null,
       marker: marker,
       excerpt: excerpt,
       showLayerBadge: showLayerBadge,
@@ -102,10 +110,11 @@ Future<List<_ResolvedSourceAttribution>> _statementAttributions(
   final attributions = <_ResolvedSourceAttribution>[];
   for (var i = 0; i < sourceRefs.length; i++) {
     final ref = sourceRefs[i];
+    final live = await resolver.resolve(ref);
     attributions.add(
       _ResolvedSourceAttribution(
-        sourceRef: ref,
-        attributed: await resolver.resolves(ref),
+        sourceRef: live,
+        attributed: live != null,
         marker: markerBySourceKey[_sourceKey(ref)] ?? i + 1,
       ),
     );
@@ -115,9 +124,16 @@ Future<List<_ResolvedSourceAttribution>> _statementAttributions(
 
 String _sourceKey(SourceRef ref) => '${ref.layer.wireName}\u{1f}${ref.locator}';
 
+String evidenceAttributionHtml(SourceRef sourceRef) => _renderFragment(
+  fragment: 'evidenceAttribution',
+  context: {'provenance': sourceRef.provenance, 'author': sourceRef.author},
+);
+
 String _renderSourceAttribution(_ResolvedSourceAttribution attribution) {
   final sourceRef = attribution.sourceRef;
   final attributed = attribution.attributed && sourceRef != null;
+  final evidence = attributed && sourceRef.layer == CitationLayer.evidence;
+
   return _renderFragment(
     fragment: 'sourceAttribution',
     context: {
@@ -129,8 +145,10 @@ String _renderSourceAttribution(_ResolvedSourceAttribution attribution) {
       'layerClass': attributed ? 'layer-badge--${sourceRef.layer.wireName}' : '',
       'layerLabel': attributed ? citationSourceRoleLabel(sourceRef) : '',
       'sourceHref': attributed ? _sourceHref(sourceRef) : '',
+      'sourceRel': evidence ? 'noopener noreferrer' : null,
       'sourceLabel': attributed ? sourceRef.label : '',
-      'locator': attributed ? sourceRef.locator : '',
+      'evidenceAttribution': evidence ? evidenceAttributionHtml(sourceRef) : null,
+      'labelsHtml': evidence ? domainLabelsHtml(sourceRef.labels ?? DomainLabels.empty) : null,
       'excerpt': attribution.excerpt ?? (attributed ? sourceRef.label : ''),
       'ariaLabel': attributed ? 'Citation ${attribution.marker}: ${sourceRef.label}' : '',
     },
@@ -155,14 +173,16 @@ String citationSourceRoleLabel(SourceRef ref) => switch ((ref.layer, ref.role)) 
   (CitationLayer.kg, _) => 'KG',
   (CitationLayer.inbox, _) => 'Inbox',
   (CitationLayer.memory, _) => 'Memory',
+  (CitationLayer.evidence, _) => 'Evidence',
 };
 
-String _sourceHref(SourceRef ref) {
+String? _sourceHref(SourceRef ref) {
   final encoded = ref.locator.split('/').map(Uri.encodeComponent).join('/');
   return switch (ref.layer) {
     CitationLayer.wiki => '/knowledge/wiki/$encoded',
     CitationLayer.kg => '/knowledge/timeline#fact-$encoded',
     CitationLayer.memory => '/memory?source=$encoded',
     CitationLayer.inbox => '/knowledge?layer=inbox&source=$encoded',
+    CitationLayer.evidence => ref.url,
   };
 }

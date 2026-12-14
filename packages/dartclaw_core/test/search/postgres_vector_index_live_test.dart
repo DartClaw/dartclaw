@@ -11,6 +11,67 @@ import 'package:test/test.dart';
 import '../storage/postgres_live_support.dart';
 
 void main() {
+  test('evidence vector ranks only current chunks with overlapping labels', () async {
+    await withPostgresBackend((backend, _) async {
+      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+      await PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: backend.databaseIdentity);
+      final lexical = PostgresFtsIndex(backend, table: PostgresFtsTable.evidenceChunks, language: 'english');
+      final index = PostgresVectorIndex(backend, table: VectorTable.evidenceChunks);
+      final labels = <String, List<String>>{
+        for (var i = 1; i <= 30; i++) 'sales-$i': ['sales'],
+        'eng-a': ['eng'],
+        'eng-b': ['eng'],
+        'eng-c': ['eng'],
+        'eng-d': ['eng'],
+        'mixed': ['eng', 'sales'],
+        'public': ['public'],
+        'unlabelled': [],
+        'removed': ['eng'],
+      };
+      await lexical.upsert([
+        for (final entry in labels.entries)
+          SearchDocument(
+            id: entry.key,
+            chunks: ['relevant'],
+            timestamp: DateTime.utc(2026),
+            metadata: const {'url': 'https://example.com/release', 'author': 'Kim'},
+            labels: DomainLabels.parse(entry.value, field: 'domains'),
+          ),
+      ], userId: 'shared');
+      await index.upsert([
+        for (final id in labels.keys)
+          VectorRecord(
+            documentId: id,
+            chunkIndex: 0,
+            contentHash: 'hash',
+            modelFingerprint: 'model',
+            vector: id.startsWith('sales-') || id == 'removed' ? [1, 0] : [1, 0.5],
+          ),
+      ], userId: 'shared');
+      await lexical.delete(['removed'], userId: 'shared');
+
+      Future<List<String>> ranked(DomainLabels? domains) async => [
+        for (final hit in await index.search(
+          [1, 0],
+          userId: 'shared',
+          modelFingerprint: 'model',
+          anyLabelOf: domains,
+          limit: 5,
+        ))
+          hit.documentId,
+      ];
+      final allowed = DomainLabels.parse(['eng', 'public'], field: 'domains');
+      expect(await ranked(allowed), ['eng-a', 'eng-b', 'eng-c', 'eng-d', 'mixed']);
+      expect(await ranked(DomainLabels.parse(['public'], field: 'domains')), ['public']);
+      expect(await ranked(null), ['removed', 'sales-1', 'sales-10', 'sales-11', 'sales-12']);
+      final memory = PostgresVectorIndex(backend, table: VectorTable.memoryChunks);
+      await expectLater(
+        memory.search([1, 0], userId: 'shared', modelFingerprint: 'model', anyLabelOf: allowed),
+        throwsArgumentError,
+      );
+    });
+  });
+
   test('real pgvector isolates owner, corpus, fingerprint, and dimension', () async {
     await withPostgresBackend((backend, namespace) async {
       await PostgresSchemaGate.preflightVectorExtension(backend, databaseIdentity: backend.databaseIdentity);

@@ -3,13 +3,16 @@ import 'dart:io';
 import 'package:dartclaw_acp/dartclaw_acp.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:dartclaw_runtime/src/config/channel_exposure_warnings.dart';
 import 'package:dartclaw_runtime/src/runtime/harness_wiring.dart';
+import 'package:dartclaw_runtime/src/runtime/provider_resolution.dart';
 import 'package:dartclaw_runtime/src/runtime/security_wiring.dart';
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
+import '../config/channel_exposure_fixture.dart';
 import 'harness_wiring_fixture.dart';
 
 Never _unexpectedExit(int code) {
@@ -37,7 +40,7 @@ void main() {
       ),
       credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')}),
       gateway: const GatewayConfig(authMode: 'none'),
-      security: const SecurityConfig(contentGuardFailOpen: true),
+      security: const SecurityConfig(contentGuardEnabled: false),
     );
     await writeWorkspacePromptFiles(config.workspaceDir);
     eventBus = EventBus();
@@ -53,22 +56,41 @@ void main() {
   HarnessFactory fakeFactory(Iterable<String> providerIds) {
     final factory = HarnessFactory();
     for (final providerId in providerIds) {
-      factory.register(providerId, (_) => FakeAgentHarness(promptStrategy: PromptStrategy.append));
+      factory.register(
+        providerId,
+        (_) => FakeAgentHarness(promptStrategy: PromptStrategy.append, supportsNoWorkTools: providerId == 'claude'),
+      );
     }
     return factory;
   }
 
-  Future<List<String>> wireAndCollectHarnessMessages(Iterable<String> providerIds) async {
+  Future<List<String>> wireAndCollectHarnessMessages(
+    Iterable<String> providerIds, {
+    bool containerCapable = false,
+  }) async {
     final records = <LogRecord>[];
     final subscription = Logger('HarnessWiring').onRecord.listen(records.add);
     try {
       storage = await wireTestStorage(config: config, eventBus: eventBus, exitFn: _unexpectedExit);
-      security = await wireTestSecurity(
-        config: config,
-        dataDir: tempDir.path,
-        eventBus: eventBus,
-        exitFn: _unexpectedExit,
-      );
+      if (containerCapable) {
+        final capable = ContainerCapableSecurityWiring(
+          config: config.copyWith(container: const ContainerConfig()),
+          dataDir: tempDir.path,
+          localRepositoryDir: tempDir.path,
+          eventBus: eventBus,
+          exitFn: _unexpectedExit,
+          auditLogger: GuardAuditLogger(dataDir: tempDir.path),
+        );
+        await capable.wire(agentDefs: config.agent.definitions);
+        security = capable;
+      } else {
+        security = await wireTestSecurity(
+          config: config,
+          dataDir: tempDir.path,
+          eventBus: eventBus,
+          exitFn: _unexpectedExit,
+        );
+      }
       harnessWiring = await wireTestHarness(
         config: config,
         dataDir: tempDir.path,
@@ -171,6 +193,58 @@ void main() {
     expect(messages, contains(contains('approval: not explicitly set')));
   });
 
+  for (final (provider, inboxEnabled, withSlack) in [
+    ('codex', true, false),
+    ('codex', true, true),
+    ('claude', true, true),
+    ('codex', false, true),
+  ]) {
+    test('startup evidence notice for $provider, inbox=$inboxEnabled, slack=$withSlack', () async {
+      if (provider == 'codex') configureCodex();
+      config = config.copyWith(
+        knowledge: inboxEnabled
+            ? const KnowledgeConfig(
+                inbox: KnowledgeInboxConfig(
+                  enabled: true,
+                  intervalMinutes: 5,
+                  maxBytes: 1024 * 1024,
+                  retryAttempts: 2,
+                  processedRetentionDays: 30,
+                  deliveryMode: 'announce',
+                  effort: 'medium',
+                ),
+              )
+            : const KnowledgeConfig.defaults(),
+        channels: withSlack
+            ? const ChannelConfig(
+                channelConfigs: {
+                  'slack': {
+                    'enabled': true,
+                    'group_access': 'allowlist',
+                    'group_allowlist': [
+                      {
+                        'id': 'C0ENG',
+                        'agent': 'worker',
+                        'domains': ['eng'],
+                      },
+                    ],
+                  },
+                },
+              )
+            : config.channels,
+      );
+      final messages = await wireAndCollectHarnessMessages([provider]);
+      final notices = messages.where((message) => message.contains('context_research withholds evidence'));
+      if (provider == 'codex' && inboxEnabled) {
+        final expected = evidenceWithheldNotice(config, fakeFactory([provider]));
+        expect(notices.single, expected);
+        expect(channelExposureWarnings(config), isNot(contains(expected)));
+      } else {
+        expect(notices, isEmpty);
+      }
+    });
+  }
+
   group('unhardened primary on channel ingress', () {
     const warningFragment = 'the primary agent runs on the host with every tool while a channel is enabled';
 
@@ -187,36 +261,8 @@ void main() {
       );
     }
 
-    Future<List<String>> wireWithContainerCapableHost() async {
-      final records = <LogRecord>[];
-      final subscription = Logger('HarnessWiring').onRecord.listen(records.add);
-      try {
-        storage = await wireTestStorage(config: config, eventBus: eventBus, exitFn: _unexpectedExit);
-        final capable = ContainerCapableSecurityWiring(
-          config: config,
-          dataDir: tempDir.path,
-          localRepositoryDir: tempDir.path,
-          eventBus: eventBus,
-          exitFn: _unexpectedExit,
-          auditLogger: GuardAuditLogger(dataDir: tempDir.path),
-        );
-        await capable.wire(agentDefs: [AgentDefinition.searchAgent()]);
-        security = capable;
-        harnessWiring = await wireTestHarness(
-          config: config,
-          dataDir: tempDir.path,
-          harnessFactory: fakeFactory(const ['claude']),
-          exitFn: _unexpectedExit,
-          storage: storage!,
-          security: capable,
-          eventBus: eventBus,
-          serverRefGetter: () => throw UnimplementedError('serverRefGetter should not be called'),
-        );
-        return records.map((record) => record.message).toList();
-      } finally {
-        await subscription.cancel();
-      }
-    }
+    Future<List<String>> wireWithContainerCapableHost() =>
+        wireAndCollectHarnessMessages(['claude'], containerCapable: true);
 
     test('warns for a host primary with no deny list while a channel is enabled', () async {
       configureChannelDeployment();
@@ -257,6 +303,50 @@ void main() {
       final messages = await wireAndCollectHarnessMessages(['claude']);
 
       expect(messages, isNot(contains(contains(warningFragment))));
+    });
+  });
+
+  group('channel exposure', () {
+    Iterable<String> exposure(Iterable<String> messages) =>
+        messages.where((message) => message.startsWith('Channel exposure:'));
+
+    test('startup logs each shared evaluation result once, in condition order', () async {
+      config = exposedProviderConfig(config, allConditions: true);
+      final registrations = [const AcpHarnessRegistrar().declare(config)];
+      final expected = channelExposureWarnings(config, registrations: registrations);
+      expect(expected, hasLength(7));
+
+      final messages = await wireAndCollectHarnessMessages([
+        'claude',
+        'codex-never',
+        'codex-unset',
+      ], containerCapable: true);
+
+      expect(exposure(messages), expected);
+    });
+
+    test('filtered Codex rows warn even with no tool policy', () async {
+      config = exposedProviderConfig(config);
+      final messages = await wireAndCollectHarnessMessages([
+        'claude',
+        'codex-never',
+        'codex-unset',
+      ], containerCapable: true);
+
+      expect(
+        exposure(messages),
+        containsAll([
+          allOf(contains('a-never'), contains('Codex approval: never')),
+          allOf(contains('a-unset'), contains('Codex approval: not explicitly set')),
+        ]),
+      );
+      expect(messages, isNot(contains(startsWith('Tool-restricted agent or job turns'))));
+    });
+
+    test('a deployment with no exposure emits no exposure lines', () async {
+      config = quietExposureConfig(config);
+
+      expect(exposure(await wireAndCollectHarnessMessages(['claude'], containerCapable: true)), isEmpty);
     });
   });
 

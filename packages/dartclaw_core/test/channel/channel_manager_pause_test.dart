@@ -145,22 +145,14 @@ void main() {
       expect(sent.first.$2.text, contains('full'));
     });
 
-    test('when paused — bound-thread messages are queued with the bound session key', () async {
+    test('when paused — thread replies are queued with the channel session key and thread metadata', () async {
       sent.clear();
       queue = makeQueue();
       final spyChannel = _SpyChannel(ownedJids: {'spaces/AAAA', 'users/123'}, sentOut: sent);
-      final binding = ThreadBinding.task(
-        channelType: ChannelType.googlechat.name,
-        threadId: 'spaces/AAAA/threads/THREAD-1',
-        taskId: 'task-123',
-        sessionKey: 'task-session-key',
-        createdAt: DateTime.parse('2026-03-21T10:00:00Z'),
-        lastActivity: DateTime.parse('2026-03-21T10:00:00Z'),
-      );
       manager = ChannelManager(
         queue: queue,
         config: const ChannelConfig.defaults(),
-        taskBridge: _BoundThreadBridge(binding),
+        taskBridge: ChannelTaskBridge(),
         isPaused: () => true,
         enqueueForPause: (msg, ch, sk) {
           queued.add((msg, ch, sk));
@@ -183,7 +175,8 @@ void main() {
 
       expect(dispatched, isEmpty);
       expect(queued, hasLength(1));
-      expect(queued.single.$3, 'task-session-key');
+      expect(queued.single.$3, SessionKey.groupShared(channelType: 'googlechat', groupId: 'spaces/AAAA'));
+      expect(queued.single.$1.metadata['threadName'], 'spaces/AAAA/threads/THREAD-1');
       expect(sent, hasLength(1));
       expect(sent.single.$2.text, contains('queued'));
     });
@@ -213,28 +206,5 @@ class _SpyChannel extends Channel {
   @override
   Future<void> sendMessage(String recipientId, ChannelResponse response) async {
     sentOut.add((recipientId, response));
-  }
-}
-
-class _BoundThreadBridge extends ChannelTaskBridge {
-  final ThreadBinding binding;
-
-  new(this.binding);
-
-  @override
-  bool isReservedCommand(String text) => false;
-
-  @override
-  ThreadBinding? lookupThreadBinding(ChannelMessage message, Channel channel) => binding;
-
-  @override
-  Future<bool> tryHandle(
-    ChannelMessage message,
-    Channel channel, {
-    required String sessionKey,
-    void Function(ChannelMessage, Channel, String)? enqueue,
-    ThreadBinding? boundThreadBinding,
-  }) async {
-    return false;
   }
 }

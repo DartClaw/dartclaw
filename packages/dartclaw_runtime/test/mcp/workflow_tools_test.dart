@@ -154,6 +154,20 @@ void main() {
       expect(workflows.lastOrigin, const RunOrigin(surface: 'web', sessionKey: 'agent:main:web:abc', starter: 'agent'));
     });
 
+    for (final delegated in [false, true]) {
+      test('copies the admitting row from a ${delegated ? 'delegated' : 'live'} channel turn', () async {
+        final turn = TurnProvenance.channel(
+          channelType: ChannelType.slack,
+          recipientId: 'C0ENG',
+          sessionKey: 'agent:main:group:slack:C0ENG',
+          admittingRow: AllowlistRowRef.parse('channel:slack:group:C0ENG'),
+          delegated: delegated,
+        );
+        toolResult(await callTool(hostHarness(() => turn), 'workflow_run', arguments: runArguments));
+        expect(workflows.lastOrigin?.toJson(), containsPair('admittingRow', 'channel:slack:group:C0ENG'));
+      });
+    }
+
     test('a scheduled prompt turn records cron and nothing else', () async {
       toolResult(
         await callTool(

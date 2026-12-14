@@ -91,6 +91,7 @@ const requiredTaskTables = <String>{
   'improvement_proposals',
   'improvement_held_patterns',
   'improvement_signal_reads',
+  'evidence_records',
   'dartclaw_schema',
 };
 

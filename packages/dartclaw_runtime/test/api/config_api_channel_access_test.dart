@@ -196,6 +196,9 @@ channels:
           'channels.slack.require_mention',
           'channels.slack.mention_patterns',
           'channels.slack.streaming',
+          'channels.slack.history_feed.enabled',
+          'channels.slack.history_feed.interval_minutes',
+          'channels.slack.history_feed.channels',
           'channels.google_chat.enabled',
           'channels.google_chat.service_account',
           'channels.google_chat.oauth_credentials',
@@ -234,6 +237,13 @@ channels:
       expect(waDmAccess['type'], 'enum');
       expect(waDmAccess['allowedValues'], ['open', 'disabled', 'allowlist', 'pairing']);
 
+      for (final (key, type) in const [('enabled', 'bool'), ('interval_minutes', 'int'), ('channels', 'string[]')]) {
+        final path = 'channels.slack.history_feed.$key';
+        final field = fields[path] as Map<String, dynamic>;
+        expect(field['mutable'], 'restart', reason: path);
+        expect(field['type'], type, reason: path);
+      }
+
       final gcServiceAccount = fields['channels.google_chat.service_account'] as Map<String, dynamic>;
       expect(gcServiceAccount['mutable'], 'readonly');
       expect(gcServiceAccount['type'], 'string');
@@ -241,6 +251,46 @@ channels:
   });
 
   group('PATCH /api/config channel access fields', () {
+    test('accepts row domains for restart and rejects a scalar on the same field', () async {
+      File(configPath).writeAsStringSync('''
+agent:
+  agents:
+    eng-helper:
+      prompt: Team helper.
+''', mode: FileMode.append);
+      const field = 'channels.slack.dm_allowlist';
+      final client = adminApi(createRouter());
+      final accepted = await client.expectJsonObject(
+        'PATCH',
+        '/api/config',
+        json: {
+          field: [
+            {
+              'id': 'U0BOB',
+              'agent': 'eng-helper',
+              'domains': ['eng'],
+            },
+          ],
+        },
+      );
+      expect(accepted['pendingRestart'], contains(field));
+      final written = File(configPath).readAsStringSync();
+      expect(written, contains('domains:'));
+
+      final refused = await client.expectJsonObject(
+        'PATCH',
+        '/api/config',
+        status: 400,
+        json: {
+          field: [
+            {'id': 'U0BOB', 'agent': 'eng-helper', 'domains': 'eng'},
+          ],
+        },
+      );
+      expect(refused['errors'], contains(containsPair('field', '$field[0].domains')));
+      expect(File(configPath).readAsStringSync(), written);
+    });
+
     test('valid dm_access change returns pendingRestart', () async {
       final router = createRouter();
       final body = await adminApi(router)

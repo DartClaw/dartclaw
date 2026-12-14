@@ -96,8 +96,7 @@ class PauseController {
 
   /// Drain the queue and return grouped messages per conversation route.
   ///
-  /// Messages sharing a session but arriving from different DM rows remain
-  /// separate so replay retains each row's agent and model overrides.
+  /// Replay keeps each DM row and native thread separate, even in a shared session.
   /// Clears the queue and unpauses atomically.
   /// Returns `null` if not currently paused.
   List<PausedChannelTurn>? drain() {
@@ -122,12 +121,14 @@ class PauseController {
   // ---- Private helpers ----
 
   List<PausedChannelTurn> _collapseQueue() {
-    final byRoute = <({String sessionKey, Channel channel, String conversationId}), List<_QueuedMessage>>{};
+    final byRoute =
+        <({String sessionKey, Channel channel, String conversationId, String? threadId}), List<_QueuedMessage>>{};
     for (final entry in _queue) {
       final route = (
         sessionKey: entry.sessionKey,
         channel: entry.channel,
         conversationId: entry.message.groupJid ?? entry.message.senderJid,
+        threadId: entry.channel.threadedNotifications?.extractThread(entry.message.metadata),
       );
       byRoute.putIfAbsent(route, () => []).add(entry);
     }

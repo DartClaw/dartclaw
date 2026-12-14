@@ -91,6 +91,37 @@ void main() {
       }
     });
 
+    test('channel domains require an array of strings in every allowlist', () {
+      for (final channel in ['google_chat', 'signal', 'slack', 'whatsapp']) {
+        for (final list in ['dm_allowlist', 'group_allowlist']) {
+          final field = 'channels.$channel.$list';
+          expect(
+            validator.validate({
+              field: [
+                {
+                  'id': 'peer',
+                  'agent': 'ana',
+                  'domains': ['eng'],
+                },
+              ],
+            }),
+            isEmpty,
+          );
+          expect(
+            validator
+                .validate({
+                  field: [
+                    {'id': 'peer', 'agent': 'ana', 'domains': 'eng'},
+                  ],
+                })
+                .single
+                .field,
+            '$field[0].domains',
+          );
+        }
+      }
+    });
+
     test('rejects incomplete or blank structured channel allowlist rows', () {
       for (final channel in ['google_chat', 'signal', 'whatsapp']) {
         for (final list in ['dm_allowlist', 'group_allowlist']) {

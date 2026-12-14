@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 742" width="1000" height="742" role="img" aria-labelledby="title desc">
   <title id="title">Thread binding lifecycle</title>
-  <desc id="desc">Writers create task and run bindings in ThreadBindingStore, which persists them to thread-bindings.json. ThreadBindingLifecycleManager and explicit unbind remove task bindings, the run subscriber removes its run binding, ThreadBindingRouter reads task bindings on every inbound message, and reconcile drops bindings of terminal or unknown targets at startup.</desc>
+  <desc id="desc">ThreadBindingStore persists task and run bindings. Channel dispatch adds a bound task ID to the turn context, and lifecycle cleanup removes expired or finished bindings.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -92,7 +92,7 @@
 
   <text class="kick" x="24" y="32">LIFECYCLE · ThreadBindingStore</text>
   <text class="title" x="24" y="58">Thread binding lifecycle</text>
-  <text class="lede" x="24" y="80">A task binding routes a thread to a task session; a run binding only holds a run's thread, so the idle sweep skips it.</text>
+  <text class="lede" x="24" y="80">A task binding adds context to channel replies. A run binding holds a thread for workflow notifications.</text>
 
   <text class="kick" x="24" y="116" text-anchor="start">CREATE</text>
   <text class="kick" x="744" y="116" text-anchor="start">REMOVE</text>
@@ -121,13 +121,13 @@
     <text class="sub" x="36" y="203">no features flag needed</text>
     <g class="d"><text class="p1" x="36" y="694"><tspan class="b">run notification</tspan> · task/workflow_run_notification_subscriber.dart; writes ThreadBinding.run for a run on chat_notifications</text><text class="p2" x="36" y="714">Not written for a run posted into its origin thread. The store exists when workflow.chat_notifications is configured even with thread_binding off.</text></g>
   </g></a>
-  <a href="../channel-messaging-architecture.md#53-routing-and-lifecycle"><g class="n tint k-host" id="c_task">
+  <a href="../channel-messaging-architecture.md#53-reply-context-and-lifecycle"><g class="n tint k-host" id="c_task">
     <rect class="box" x="24" y="262" width="240" height="82" rx="9"/>
     <text class="name" x="36" y="285">task notification</text>
     <text class="sub" x="36" y="303">TaskNotificationSubscriber</text>
     <text class="sub" x="36" y="319">first post (queued to running)</text>
     <text class="sub" x="36" y="335">opens thread task-&lt;id&gt;</text>
-    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">task notification</tspan> · task/task_notification_subscriber.dart; the flag on, a channel-originated task first post writes the binding</text><text class="p2" x="36" y="714">The binding carries the task origin's session key. Only a channel that declares ThreadedNotifications can hold one.</text></g>
+    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">task notification</tspan> · task/task_notification_subscriber.dart; the flag on, a channel-originated task first post writes the binding</text><text class="p2" x="36" y="714">The binding carries the task ID. Only a channel that declares ThreadedNotifications can hold one.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#54-writers-and-conflicts"><g class="n tint k-host" id="c_bind">
     <rect class="box" x="24" y="366" width="240" height="82" rx="9"/>
@@ -142,17 +142,16 @@
     <text class="name mono-name" x="358" y="159">ThreadBinding.run</text>
     <g class="badge"><rect x="555" y="147" width="89" height="16" rx="8"/><text x="600" y="159">NEVER SWEPT</text></g>
     <text class="sub" x="358" y="177">holds the thread a run posts into</text>
-    <text class="sub" x="358" y="193">routes nothing: router lookups skip it</text>
     <text class="sub" x="358" y="209">explicit unbind cannot remove it</text>
-    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">ThreadBinding.run</tspan> · targetId is the run ID, no sessionKey; exempt from the sweep: a run can wait at an approval longer than the timeout</text><text class="p2" x="36" y="714">Only the run subscriber deletes it (deleteByTarget in _closeRun, after the terminal post and any unresolved-approval edit) or startup reconcile.</text></g>
+    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">ThreadBinding.run</tspan> · targetId is the run ID; exempt from the sweep: a run can wait at an approval longer than the timeout</text><text class="p2" x="36" y="714">Only the run subscriber deletes it (deleteByTarget in _closeRun, after the terminal post and any unresolved-approval edit) or startup reconcile.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#52-model-and-store"><g class="n solid k-store" id="task">
     <rect class="box" x="346" y="262" width="308" height="194" rx="9"/>
     <text class="name mono-name" x="358" y="285">ThreadBinding.task</text>
     <g class="badge"><rect x="555" y="273" width="89" height="16" rx="8"/><text x="600" y="285">IDLE 60 MIN</text></g>
-    <text class="sub" x="358" y="303">routes the thread to a task session</text>
-    <text class="sub" x="358" y="319">sessionKey: the task's session</text>
-    <text class="sub" x="358" y="335">lastActivity: set on every routed message</text>
+    <text class="sub" x="358" y="303">associates the thread with a task</text>
+    <text class="sub" x="358" y="319">targetId: the task ID</text>
+    <text class="sub" x="358" y="335">lastActivity: refreshed at dispatch</text>
     <text class="sub" x="358" y="351">removed by: terminal task, idle sweep,</text>
     <text class="sub" x="358" y="367">explicit unbind, startup reconcile</text>
     <text class="mono" x="358" y="383">key: &lt;channelType&gt;::&lt;threadId&gt;</text>
@@ -165,13 +164,13 @@
     <text class="sub" x="756" y="187">deletes it after final post</text>
     <g class="d"><text class="p1" x="36" y="694"><tspan class="b">run finished</tspan> · deleteByTarget(ThreadBindingKind.run, runId) once the run ends, after the terminal post and any unresolved-approval edit</text><text class="p2" x="36" y="714">A run that is cancelled by an approval timeout is edited to "No longer pending" first.</text></g>
   </g></a>
-  <a href="../channel-messaging-architecture.md#53-routing-and-lifecycle"><g class="n tint k-host" id="r_term">
+  <a href="../channel-messaging-architecture.md#53-reply-context-and-lifecycle"><g class="n tint k-host" id="r_term">
     <rect class="box" x="744" y="272" width="224" height="48" rx="9"/>
     <text class="name" x="756" y="291">terminal task</text>
     <text class="sub" x="756" y="307">on TaskStatusChangedEvent</text>
     <g class="d"><text class="p1" x="36" y="694"><tspan class="b">terminal task</tspan> · deleteByTaskId when the task reaches accepted, rejected, cancelled or failed; cleanup operations are serialized</text><text class="p2" x="36" y="714">A persistence failure is logged and never blocks later cleanup; dispose() cancels new work and drains pending writes.</text></g>
   </g></a>
-  <a href="../channel-messaging-architecture.md#53-routing-and-lifecycle"><g class="n tint k-host" id="r_idle">
+  <a href="../channel-messaging-architecture.md#53-reply-context-and-lifecycle"><g class="n tint k-host" id="r_idle">
     <rect class="box" x="744" y="334" width="224" height="48" rx="9"/>
     <text class="name" x="756" y="353">idle sweep</text>
     <text class="sub" x="756" y="369">every 5 min, idle over 60 min</text>
@@ -181,22 +180,22 @@
     <rect class="box" x="744" y="412" width="224" height="48" rx="9"/>
     <text class="name" x="756" y="431">explicit unbind</text>
     <text class="sub" x="756" y="447">/unbind, task_unbind, API DELETE</text>
-    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">explicit unbind</tspan> · /unbind, task_unbind and DELETE /api/tasks/&lt;id&gt;/bindings/... remove one task binding on request</text><text class="p2" x="36" y="714">A thread held by a run binding answers a conflict naming the run; no writer can remove it.</text></g>
+    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">explicit unbind</tspan> · /unbind or DELETE /api/tasks/&lt;id&gt;/bindings/... remove one binding. task_unbind removes all bindings for the task.</text><text class="p2" x="36" y="714">A thread held by a run binding answers a conflict naming the run.</text></g>
   </g></a>
-  <a href="../channel-messaging-architecture.md#24-channelmanager"><g class="n tint k-host" id="mgr">
+  <a href="../channel-messaging-architecture.md#71-messagequeue"><g class="n tint k-host" id="mgr">
     <rect class="box" x="24" y="516" width="240" height="64" rx="9"/>
-    <text class="name mono-name" x="36" y="539">ChannelManager</text>
-    <text class="sub" x="36" y="557">handleInboundMessage</text>
-    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">ChannelManager</tspan> · asks ThreadBindingRouter for a binding on every inbound message, before the pause check</text><text class="p2" x="36" y="714">The thread comes from the owning channel's ThreadedNotifications.extractThread, so reads and writes agree on the key.</text></g>
+    <text class="name mono-name" x="36" y="539">MessageQueue</text>
+    <text class="sub" x="36" y="557">dispatches with the channel key</text>
+    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">MessageQueue</tspan> · passes the queued message and its ordinary channel session key to dispatch</text><text class="p2" x="36" y="714">The thread identity comes from the owning channel's ThreadedNotifications.extractThread.</text></g>
   </g></a>
-  <a href="../channel-messaging-architecture.md#53-routing-and-lifecycle"><g class="n tint k-host" id="router">
+  <a href="../channel-messaging-architecture.md#53-reply-context-and-lifecycle"><g class="n tint k-host" id="router">
     <rect class="box" x="346" y="516" width="254" height="76" rx="9"/>
-    <text class="name mono-name" x="358" y="539">ThreadBindingRouter</text>
-    <text class="sub" x="358" y="557">lookupThreadBinding: task only</text>
-    <text class="sub" x="358" y="573">awaits lastActivity, then enqueues</text>
-    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">ThreadBindingRouter</tspan> · thread_binding_router.dart; returns a binding only if it is a task binding, so a run binding never answers</text><text class="p2" x="36" y="714">The lastActivity write is awaited before the message is enqueued on binding.sessionKey.</text></g>
+    <text class="name" x="358" y="539">Channel dispatch</text>
+    <text class="sub" x="358" y="557">looks up the current task binding</text>
+    <text class="sub" x="358" y="573">adds task ID to turn context</text>
+    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">Channel dispatch</tspan> · refreshes lastActivity and supplies the task ID to the active channel turn</text><text class="p2" x="36" y="714">The incoming channel session supplies the reader, history and execution policy.</text></g>
   </g></a>
-  <a href="../channel-messaging-architecture.md#53-routing-and-lifecycle"><g class="n tint k-host" id="recon">
+  <a href="../channel-messaging-architecture.md#53-reply-context-and-lifecycle"><g class="n tint k-host" id="recon">
     <rect class="box" x="744" y="516" width="224" height="76" rx="9"/>
     <text class="name mono-name" x="756" y="539">reconcileThreadBindings</text>
     <text class="sub" x="756" y="557">drops bindings of terminal or</text>

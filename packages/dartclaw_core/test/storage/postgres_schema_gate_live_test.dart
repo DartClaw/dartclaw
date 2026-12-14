@@ -1,8 +1,6 @@
 @Tags(['integration'])
 library;
 
-import 'dart:convert';
-
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:test/test.dart';
@@ -26,11 +24,29 @@ void main() {
         expect(names, contains(table.name));
       }
       expect((await backend.query('SELECT id, epoch FROM dartclaw_schema')).single, {'id': 1, 'epoch': 1});
+      expect(await backend.query('SELECT source, external_id FROM evidence_records'), isEmpty);
+      expect(await backend.query('SELECT id FROM evidence_chunks'), isEmpty);
+      final evidenceIndexes = await backend.query("""
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = 'evidence_records'
+      """);
+      expect(evidenceIndexes.single['indexname'], 'evidence_records_pkey');
+      expect(evidenceIndexes.single['indexdef'], contains('(source, external_id)'));
       final origin = await backend.query('''
         SELECT data_type, is_nullable FROM information_schema.columns
         WHERE table_schema = current_schema() AND table_name = 'workflow_runs' AND column_name = 'origin_json'
       ''');
       expect(origin.single, {'data_type': 'text', 'is_nullable': 'YES'});
+      final domains = await backend.query('''
+        SELECT data_type, udt_name, is_nullable, column_default FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'kg_facts' AND column_name = 'domains'
+      ''');
+      expect(domains.single, {
+        'data_type': 'ARRAY',
+        'udt_name': '_text',
+        'is_nullable': 'NO',
+        'column_default': "'{}'::text[]",
+      });
       for (final table in ['memory_chunks', 'conversation_chunks']) {
         final vector = await backend.query('''
         SELECT column_name, data_type, is_nullable FROM information_schema.columns
@@ -76,13 +92,7 @@ void main() {
           () => PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity),
           throwsA(isA<StateError>()),
         );
-        final owned = await backend.query('''
-          SELECT table_name FROM information_schema.tables
-          WHERE table_schema = current_schema() AND table_name LIKE ANY (
-            ARRAY['tasks', 'goals', 'agent_executions', 'workflow_%', 'task_%', 'turns', 'kg_facts',
-                  'memory_chunks', 'conversation_chunks', 'dartclaw_schema'])
-        ''');
-        expect(owned, isEmpty, reason: 'failure at statement $failAt');
+        expect(await _fullCatalog(backend), isEmpty, reason: 'failure at statement $failAt');
         failing.disableFailure();
         await PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity);
       });
@@ -160,103 +170,79 @@ void main() {
     });
   });
 
-  group('released 0.28.x transition', () {
-    test('creates the 0.29 tables once, backfills every task push-back, and a second prepare writes nothing', () async {
-      await withPostgresBackend((backend, _) async {
-        await _prepareReleasedStore(backend);
-        final rowsBefore = await _releasedRows(backend);
-        final marker = await backend.query('SELECT id, epoch FROM dartclaw_schema');
+  test('a current database missing an evidence record column refuses without changing the catalog', () async {
+    await withPostgresBackend((backend, _) async {
+      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+      await backend.execute('ALTER TABLE evidence_records DROP COLUMN author');
+      final before = await _fullCatalog(backend);
 
-        await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+      final error = await _refusal(backend);
 
-        final rows = await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter());
-        expect(
-          [for (final row in rows) (row.id, row.taskId, row.projectId, row.text, row.resolver.surface)],
-          unorderedEquals([
-            ('push-back-event-a1', 'task-a', 'acme', 'Read the skills first', 'unknown'),
-            ('push-back-event-a2', 'task-a', 'acme', 'Add a test', 'unknown'),
-            ('push-back-event-gone', 'task-gone', null, 'Wrong module', 'unknown'),
-            ('push-back-event-bad', 'task-a', 'acme', '', 'unknown'),
-          ]),
-        );
-        expect(
-          {for (final row in rows) row.id: row.createdAt},
-          {
-            'push-back-event-a1': DateTime.parse(_eventTimes['event-a1']!).toUtc(),
-            'push-back-event-a2': DateTime.parse(_eventTimes['event-a2']!).toUtc(),
-            'push-back-event-gone': DateTime.parse(_eventTimes['event-gone']!).toUtc(),
-            'push-back-event-bad': DateTime.parse(_eventTimes['event-bad']!).toUtc(),
-          },
-        );
-        expect(rows.map((row) => row.createdAt.isUtc), everyElement(isTrue));
-        expect(rows.map((row) => row.resolution), everyElement(ReviewFeedbackResolution.pushBack));
-        expect(rows.map((row) => row.resolver.kind), everyElement(ReviewResolverKind.unknown));
-        expect(await backend.query('SELECT id, epoch FROM dartclaw_schema'), marker);
-        expect(await _releasedRows(backend), rowsBefore);
-        final promptJobRunIndexes = await backend.query('''
-          SELECT indexname FROM pg_indexes
-          WHERE schemaname = current_schema() AND tablename = 'prompt_job_runs' ORDER BY indexname
-        ''');
-        expect(promptJobRunIndexes.map((row) => row['indexname']), [
-          'idx_prompt_job_runs_job',
-          'idx_prompt_job_runs_started',
-          'idx_prompt_job_runs_status',
-          'prompt_job_runs_pkey',
-        ]);
-        expect(await backend.query('SELECT id FROM prompt_job_runs'), isEmpty);
-        final improvementIndexes = await backend.query('''
-          SELECT indexname FROM pg_indexes
-          WHERE schemaname = current_schema() AND tablename LIKE 'improvement_%' ORDER BY indexname
-        ''');
-        expect(improvementIndexes.map((row) => row['indexname']), [
-          'idx_improvement_held_patterns_pattern',
-          'idx_improvement_proposals_pattern',
-          'idx_improvement_proposals_project_state',
-          'idx_improvement_proposals_run',
-          'idx_improvement_signal_reads_project',
-          'improvement_held_patterns_pkey',
-          'improvement_proposals_pkey',
-          'improvement_signal_reads_pkey',
-        ]);
-        await _expectNoImprovementRows(backend);
-
-        final repeat = FailingDatabaseBackend(backend, failAt: 1);
-        await PostgresSchemaGate.prepare(repeat, databaseIdentity: backend.databaseIdentity);
-        expect(repeat.executeCount, 0);
-        expect(await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter()), hasLength(4));
-        await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
-      });
+      expect(error.differences, ['missing column evidence_records.author']);
+      expect(await _fullCatalog(backend), before);
     });
+  });
+
+  group('released 0.29 schema transition', () {
+    test(
+      'adds domains and empty evidence storage once, keeping existing tasks, facts, and Factory Loop records',
+      () async {
+        await withPostgresBackend((backend, _) async {
+          await _prepareReleasedStore(backend);
+          final rowsBefore = await _unlabelledFactRows(backend);
+          expect(rowsBefore, hasLength(2));
+          final tasksBefore = await backend.query('SELECT * FROM tasks ORDER BY id');
+          final factoryRowsBefore = await _factoryRows(backend);
+          expect(factoryRowsBefore.values.map((rows) => rows.length), everyElement(1));
+          final memoryBefore = await backend.query('SELECT id, text, content_tsv::text FROM memory_chunks ORDER BY id');
+          final conversationBefore = await backend.query(
+            'SELECT id, text, content_tsv::text FROM conversation_chunks ORDER BY id',
+          );
+          expect(memoryBefore, hasLength(1));
+          expect(conversationBefore, hasLength(1));
+          expect(tasksBefore, hasLength(1));
+          final marker = await backend.query('SELECT id, epoch FROM dartclaw_schema');
+
+          await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+
+          expect(await backend.query('SELECT id, epoch FROM dartclaw_schema'), marker);
+          expect(await _unlabelledFactRows(backend), rowsBefore);
+          expect(await backend.query('SELECT * FROM tasks ORDER BY id'), tasksBefore);
+          expect(await _factoryRows(backend), factoryRowsBefore);
+          expect(
+            await backend.query('SELECT id, text, content_tsv::text FROM memory_chunks ORDER BY id'),
+            memoryBefore,
+          );
+          expect(
+            await backend.query('SELECT id, text, content_tsv::text FROM conversation_chunks ORDER BY id'),
+            conversationBefore,
+          );
+          expect(await backend.query('SELECT source, external_id FROM evidence_records'), isEmpty);
+          expect(await backend.query('SELECT id FROM evidence_chunks'), isEmpty);
+          expect(await backend.query("SELECT id FROM kg_facts WHERE domains <> '{}'::text[]"), isEmpty);
+
+          final repeat = FailingDatabaseBackend(backend, failAt: 1);
+          await PostgresSchemaGate.prepare(repeat, databaseIdentity: backend.databaseIdentity);
+          expect(repeat.executeCount, 0);
+          await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
+        });
+      },
+    );
 
     test('every other shape refuses and leaves the catalog unchanged', () async {
+      const invalidMarkers = {'absent marker', 'empty marker', 'non-1 marker', 'duplicated marker', 'malformed marker'};
       final refusedShapes = <String, List<String>>{
-        'the released 0.27 shape': ['ALTER TABLE workflow_runs DROP COLUMN origin_json'],
-        '0.28.x plus another missing column': ['ALTER TABLE workflow_runs DROP COLUMN workflow_worktree_json'],
-        '0.28.x plus another missing table': ['DROP TABLE kg_facts'],
-        '0.28.x plus a mismatched column': [
+        'released 0.28.1': _dropFactoryTables,
+        'released 0.27': [..._dropFactoryTables, 'ALTER TABLE workflow_runs DROP COLUMN origin_json'],
+        'legacy plus another missing column': ['ALTER TABLE workflow_runs DROP COLUMN workflow_worktree_json'],
+        'legacy plus another missing table': ['DROP TABLE kg_facts'],
+        'legacy with a missing 0.29 index': ['DROP INDEX idx_improvement_held_patterns_pattern'],
+        'legacy plus a mismatched column': [
           'ALTER TABLE workflow_runs ALTER COLUMN error_message TYPE bigint USING NULL',
         ],
-        'review_feedback missing one of its indexes': [
-          ..._additionDdl('review_feedback'),
-          'DROP INDEX idx_review_feedback_created',
-        ],
-        'review_feedback present but no prompt_job_runs': _additionDdl('review_feedback'),
-        'prompt_job_runs missing one of its indexes': [
-          ..._additionDdl('prompt_job_runs'),
-          'DROP INDEX idx_prompt_job_runs_started',
-        ],
-        'improvement_proposals missing one of its indexes': [
-          ..._additionDdl('improvement_proposals'),
-          'DROP INDEX idx_improvement_proposals_pattern',
-        ],
-        'improvement_held_patterns missing its unique index': [
-          ..._additionDdl('improvement_held_patterns'),
-          'DROP INDEX idx_improvement_held_patterns_pattern',
-        ],
-        'improvement_signal_reads missing its index': [
-          ..._additionDdl('improvement_signal_reads'),
-          'DROP INDEX idx_improvement_signal_reads_project',
-        ],
+        'domains of a different array type': ["ALTER TABLE kg_facts ADD COLUMN domains bigint[] NOT NULL DEFAULT '{}'"],
+        'domains without a default': ['TRUNCATE kg_facts', 'ALTER TABLE kg_facts ADD COLUMN domains TEXT[] NOT NULL'],
+        'nullable domains': ["ALTER TABLE kg_facts ADD COLUMN domains TEXT[] DEFAULT '{}'"],
         'absent marker': ['DROP TABLE dartclaw_schema'],
         'empty marker': ['DELETE FROM dartclaw_schema'],
         'non-1 marker': ['UPDATE dartclaw_schema SET epoch = 2'],
@@ -276,13 +262,43 @@ void main() {
           final before = await _fullCatalog(backend);
           final error = await _refusal(backend);
           expect(error.action, contains('reset/recreate'), reason: entry.key);
-          expect(error.action, isNot(contains('0.28.x')), reason: entry.key);
+          expect(
+            error.action,
+            invalidMarkers.contains(entry.key) ? isNot(contains(_upgradeGuidance)) : endsWith(_upgradeGuidance),
+            reason: entry.key,
+          );
           expect(await _fullCatalog(backend), before, reason: entry.key);
         });
       }
     });
 
-    test('validateCurrent refuses the exact 0.28.x shape without writing and names dartclaw serve', () async {
+    test('a legacy store with a conflicting evidence index refuses before applying any DDL', () async {
+      await withPostgresBackend((backend, _) async {
+        await _prepareReleasedStore(backend);
+        await backend.execute(
+          'CREATE INDEX evidence_chunks_content_tsv_idx ON conversation_chunks USING gin (content_tsv)',
+        );
+        final before = await _fullCatalog(backend);
+        final recording = FailingDatabaseBackend(backend, failAt: 1);
+
+        await expectLater(
+          () => PostgresSchemaGate.prepare(recording, databaseIdentity: backend.databaseIdentity),
+          throwsA(
+            isA<SchemaIncompatibleException>()
+                .having(
+                  (error) => error.differences,
+                  'differences',
+                  contains('mismatched index evidence_chunks_content_tsv_idx'),
+                )
+                .having((error) => error.action, 'action', contains('reset/recreate')),
+          ),
+        );
+        expect(recording.executeCount, 0);
+        expect(await _fullCatalog(backend), before);
+      });
+    });
+
+    test('validateCurrent refuses the exact 0.29 shape without writing and names dartclaw serve', () async {
       await withPostgresBackend((backend, _) async {
         await _prepareReleasedStore(backend);
         final before = await _fullCatalog(backend);
@@ -293,27 +309,15 @@ void main() {
         expect(
           error.differences,
           unorderedEquals([
-            'missing table review_feedback',
-            'missing or mismatched index idx_review_feedback_task',
-            'missing or mismatched index idx_review_feedback_run',
-            'missing or mismatched index idx_review_feedback_project',
-            'missing or mismatched index idx_review_feedback_created',
-            'missing table prompt_job_runs',
-            'missing or mismatched index idx_prompt_job_runs_job',
-            'missing or mismatched index idx_prompt_job_runs_status',
-            'missing or mismatched index idx_prompt_job_runs_started',
-            'missing table improvement_proposals',
-            'missing or mismatched index idx_improvement_proposals_project_state',
-            'missing or mismatched index idx_improvement_proposals_run',
-            'missing or mismatched index idx_improvement_proposals_pattern',
-            'missing table improvement_held_patterns',
-            'missing or mismatched index idx_improvement_held_patterns_pattern',
-            'missing table improvement_signal_reads',
-            'missing or mismatched index idx_improvement_signal_reads_project',
+            'missing column kg_facts.domains',
+            'missing table evidence_records',
+            'missing table evidence_chunks',
+            'missing or mismatched index evidence_chunks_content_tsv_idx',
           ]),
         );
         expect(error.action, contains('dartclaw serve'));
-        expect(error.action, contains('released 0.28.x shape'));
+        expect(error.action, contains('released 0.29 shape'));
+        expect(error.action, isNot(contains(_upgradeGuidance)));
         expect(error.action, isNot(contains('reset')));
         expect(error.action, isNot(contains('recreate')));
         expect(recording.executeCount, 0);
@@ -321,7 +325,7 @@ void main() {
       });
     });
 
-    test('a failed statement at any position, backfill inserts included, rolls back and a retry converges', () async {
+    test('a failed statement at any position rolls the transition back and a retry converges', () async {
       var statementCount = 0;
       await withPostgresBackend((backend, _) async {
         await _prepareReleasedStore(backend);
@@ -329,15 +333,13 @@ void main() {
         await PostgresSchemaGate.prepare(recording, databaseIdentity: backend.databaseIdentity);
         statementCount = recording.executeCount;
       });
-      // review_feedback and its four indexes, prompt_job_runs and its three, improvement_proposals and its three,
-      // improvement_held_patterns and improvement_signal_reads with one each, then four backfilled push-backs.
-      expect(statementCount, 21);
+      expect(statementCount, 4);
 
       for (var failAt = 1; failAt <= statementCount; failAt++) {
         await withPostgresBackend((backend, _) async {
           await _prepareReleasedStore(backend);
           final before = await _fullCatalog(backend);
-          final rowsBefore = await _releasedRows(backend);
+          final factoryRowsBefore = await _factoryRows(backend);
           final failing = FailingDatabaseBackend(backend, failAt: failAt);
 
           await expectLater(
@@ -347,36 +349,34 @@ void main() {
           );
 
           expect(await _fullCatalog(backend), before, reason: 'failure at statement $failAt');
-          expect(await _releasedRows(backend), rowsBefore, reason: 'failure at statement $failAt');
+          expect(await _factoryRows(backend), factoryRowsBefore, reason: 'failure at statement $failAt');
+          expect(await backend.query('SELECT epoch FROM dartclaw_schema'), [
+            {'epoch': 1},
+          ]);
           failing.disableFailure();
           await PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity);
           await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
-          expect(await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter()), hasLength(4));
-          expect(await backend.query('SELECT id FROM prompt_job_runs'), isEmpty);
-          await _expectNoImprovementRows(backend);
         });
       }
     });
 
-    for (final (label, executes) in [('reading the push-backs', 17), ('re-validating', 21)]) {
-      test('a failure while $label rolls the transition back', () async {
-        await withPostgresBackend((backend, _) async {
-          await _prepareReleasedStore(backend);
-          final before = await _fullCatalog(backend);
-          final failing = FailingDatabaseBackend(backend, failAt: 1000, failQueryAfterExecutes: executes);
+    test('a failure while re-validating rolls the column and table back', () async {
+      await withPostgresBackend((backend, _) async {
+        await _prepareReleasedStore(backend);
+        final before = await _fullCatalog(backend);
+        final failing = FailingDatabaseBackend(backend, failAt: 1000, failQueryAfterExecutes: 4);
 
-          await expectLater(
-            () => PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity),
-            throwsA(isA<StateError>()),
-          );
+        await expectLater(
+          () => PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity),
+          throwsA(isA<StateError>()),
+        );
 
-          expect(await _fullCatalog(backend), before);
-          failing.disableFailure();
-          await PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity);
-          await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
-        });
+        expect(await _fullCatalog(backend), before);
+        failing.disableFailure();
+        await PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity);
+        await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
       });
-    }
+    });
   });
 }
 
@@ -413,66 +413,36 @@ Future<SchemaIncompatibleException> _validateRefusal(DatabaseBackend backend) as
   }
 }
 
-/// Local, offset-less event times as `TaskEventService` writes them.
-const _eventTimes = {
-  'event-a1': '2026-05-01T09:00:00.000',
-  'event-a2': '2026-05-02T09:30:00.250',
-  'event-gone': '2026-05-03T10:00:00.000',
-  'event-bad': '2026-05-04T11:00:00.000',
-};
-
-/// Builds the released 0.28.x shape: the current schema without the 0.29 tables, holding task A (project `acme`)
-/// with two push-backs, a push-back of a deleted task, one with malformed details, and a status event.
 Future<void> _prepareReleasedStore(PostgresBackend backend) async {
   await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-  await backend.execute('DROP TABLE review_feedback');
-  await backend.execute('DROP TABLE prompt_job_runs');
-  await backend.execute('DROP TABLE improvement_proposals');
-  await backend.execute('DROP TABLE improvement_held_patterns');
-  await backend.execute('DROP TABLE improvement_signal_reads');
-  await backend.execute(
-    '''
-    INSERT INTO tasks (id, title, description, type, status, created_at, project_id)
-    VALUES ('task-a', 'Add retry to sync', 'Retry failed syncs.', 'coding', 'review', ?, 'acme')
-    ''',
-    ['2026-05-01T08:00:00.000'],
-  );
+  await backend.execute('DROP TABLE evidence_chunks');
+  await backend.execute('DROP TABLE evidence_records');
   await backend.execute('''
-    INSERT INTO workflow_runs (id, definition_name, status, started_at, updated_at)
-    VALUES ('run-a', 'released-workflow', 'completed', '2026-01-01T00:00:00.000Z', '2026-01-01T00:05:00.000Z')
-    ''');
-  for (final (id, taskId, kind, details) in [
-    ('event-a1', 'task-a', 'pushBack', jsonEncode({'comment': 'Read the skills first'})),
-    ('event-a2', 'task-a', 'pushBack', jsonEncode({'comment': 'Add a test'})),
-    ('event-gone', 'task-gone', 'pushBack', jsonEncode({'comment': 'Wrong module'})),
-    ('event-bad', 'task-a', 'pushBack', '{not json'),
-    ('event-status', 'task-a', 'statusChanged', jsonEncode({'oldStatus': 'running', 'newStatus': 'review'})),
-  ]) {
-    await backend.execute('INSERT INTO task_events (id, task_id, timestamp, kind, details) VALUES (?, ?, ?, ?, ?)', [
-      id,
-      taskId,
-      _eventTimes[id] ?? '2026-05-01T08:30:00.000',
-      kind,
-      details,
-    ]);
-  }
+    INSERT INTO memory_chunks (text, source, chunk_index, content_tsv)
+    VALUES ('memory row', 'fixture', 0, to_tsvector('simple', 'memory row'))
+  ''');
+  await backend.execute('''
+    INSERT INTO conversation_chunks (message_id, user_id, text, chunk_index, session_id, role, created_at, content_tsv)
+    VALUES ('message', 'owner', 'conversation row', 0, 'session', 'user', '2026-01-01', to_tsvector('simple', 'conversation row'))
+  ''');
+  await backend.execute('ALTER TABLE kg_facts DROP COLUMN domains');
+  await _seedFactoryRows(backend);
+  await backend.execute("""
+    INSERT INTO tasks (id, title, description, type, created_at)
+    VALUES ('existing', 'Existing task', 'Preserve this record.', 'prompt', '2026-01-01T00:00:00.000Z')
+  """);
+  await backend.execute('''
+    INSERT INTO kg_facts (entity, predicate, value, valid_from, source)
+    VALUES ('release', 'status', 'first', '2026-01-01T00:00:00.000Z', 'test'),
+           ('release', 'status', 'second', '2026-01-02T00:00:00.000Z', 'test')
+  ''');
 }
 
-Future<List<List<Map<String, Object?>>>> _releasedRows(PostgresBackend backend) async => [
-  await backend.query('SELECT * FROM tasks ORDER BY id'),
-  await backend.query('SELECT * FROM task_events ORDER BY id'),
-  await backend.query('SELECT * FROM workflow_runs ORDER BY id'),
-];
-
-List<String> _additionDdl(String table) => SchemaIdentity.tasks.bootstrapStatements
-    .where((sql) => sql.contains(RegExp('^CREATE (TABLE|(UNIQUE )?INDEX \\w+\\s+ON) $table\\b')))
-    .toList(growable: false);
-
-Future<void> _expectNoImprovementRows(PostgresBackend backend) async {
-  for (final table in ['improvement_proposals', 'improvement_held_patterns', 'improvement_signal_reads']) {
-    expect(await backend.query('SELECT * FROM $table'), isEmpty, reason: table);
-  }
-}
+Future<List<Map<String, Object?>>> _unlabelledFactRows(PostgresBackend backend) => backend.query('''
+  SELECT id, entity, predicate, value, valid_from, valid_to, source, owner, invalidated_at, invalidation_reason,
+         created_at
+  FROM kg_facts ORDER BY id
+  ''');
 
 Future<List<Map<String, Object?>>> _fullCatalog(PostgresBackend backend) => backend.query('''
   SELECT 'column' AS kind, table_name || '.' || column_name AS name,
@@ -482,3 +452,45 @@ Future<List<Map<String, Object?>>> _fullCatalog(PostgresBackend backend) => back
   SELECT 'index', indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema()
   ORDER BY kind, name
 ''');
+
+const _upgradeGuidance = 'If this database was last opened by DartClaw 0.28.1, open it once with a 0.29.x build first.';
+
+// The 0.29 upgrade fixture derives its 0.28.x shape by removing these five objects and their indexes.
+const _factoryTables = [
+  'review_feedback',
+  'prompt_job_runs',
+  'improvement_proposals',
+  'improvement_held_patterns',
+  'improvement_signal_reads',
+];
+
+final _dropFactoryTables = [for (final table in _factoryTables) 'DROP TABLE $table'];
+
+Future<Map<String, List<Map<String, Object?>>>> _factoryRows(PostgresBackend backend) async => {
+  for (final table in _factoryTables) table: await backend.query('SELECT * FROM $table'),
+};
+
+Future<void> _seedFactoryRows(PostgresBackend backend) async {
+  await backend.execute('''
+    INSERT INTO review_feedback (id, task_id, project_id, resolution, text, resolver_kind, surface, created_at)
+    VALUES ('feedback', 'existing', 'project', 'push_back', 'Keep this feedback.', 'unknown', 'unknown', '2026-01-03')
+  ''');
+  await backend.execute('''
+    INSERT INTO prompt_job_runs (id, job_id, started_at, ended_at, status, input_tokens)
+    VALUES ('prompt-run', 'report', '2026-01-03', '2026-01-04', 'completed', 12)
+  ''');
+  await backend.execute('''
+    INSERT INTO improvement_proposals
+      (id, project_id, run_id, pattern, problem, fix, target_kind, target, cited_runs_json, evidence_count, created_at)
+    VALUES ('proposal', 'project', 'run', 'setup', 'Repeated setup miss', 'Document setup', 'skill', 'setup',
+            '[]', 3, '2026-01-03')
+  ''');
+  await backend.execute('''
+    INSERT INTO improvement_held_patterns (id, project_id, pattern, target_kind, target, problem, updated_at)
+    VALUES ('held', 'project', 'checks', 'skill', 'checks', 'Skipped checks', '2026-01-04')
+  ''');
+  await backend.execute('''
+    INSERT INTO improvement_signal_reads (run_id, project_id, read_until, supplied_json, read_at, completed_at)
+    VALUES ('run', 'project', '2026-01-03', '{}', '2026-01-04', '2026-01-05')
+  ''');
+}

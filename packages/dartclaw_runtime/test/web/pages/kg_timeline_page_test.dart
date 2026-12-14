@@ -11,6 +11,7 @@ import 'package:dartclaw_testing/dartclaw_testing.dart'
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
+import '../../helpers/knowledge_label_fixture.dart';
 import '../../test_utils.dart';
 
 void main() {
@@ -66,6 +67,25 @@ void main() {
     expect(html, contains('valid_from'));
     expect(html, contains('valid_to'));
     expect(html, contains('ongoing'));
+  });
+
+  test('each timeline fact displays its own normalized labels or the unlabelled mark', () async {
+    await seedKnowledgeLabels(tempDir, kg);
+    final html = await _renderHtml(KgTimelinePage(kgGetter: () => kg), sessions);
+    final cards = RegExp(r'<article[^>]+id="fact-[0-9]+"[^>]*>[\s\S]*?</article>')
+        .allMatches(html)
+        .map((m) => m[0]!)
+        .toList();
+    expect(cards, hasLength(3));
+    for (final (value, labels) in [
+      ('engineering', ['eng']),
+      ('sales', ['public', 'sales']),
+      ('unlabelled', <String>[]),
+    ]) {
+      final card = cards.singleWhere((card) => card.contains('audience: $value'));
+      expect(RegExp(r'class="chip-name">([^<]+)<').allMatches(card).map((m) => m[1]), labels);
+      expect(card.contains('>Unlabelled<'), labels.isEmpty);
+    }
   });
 
   test('keeps superseded and contradicting facts visible', () async {
@@ -364,7 +384,7 @@ final class _NeverResolver implements CitationSourceResolver {
   const new();
 
   @override
-  Future<bool> resolves(SourceRef ref) async => false;
+  Future<SourceRef?> resolve(SourceRef ref) async => null;
 }
 
 final class _ThrowingKg extends TemporalKnowledgeGraphService {

@@ -224,10 +224,10 @@
   <a href="../security-architecture.md#source-links"><g class="n tint k-sec" id="src">
     <rect class="box" x="696" y="364" width="276" height="88" rx="9"/>
     <text class="name mono-name" x="708" y="387">/knowledge/source</text>
-    <text class="sub" x="708" y="405">signed link token, verified before</text>
-    <text class="sub" x="708" y="421">any file or database read</text>
+    <text class="sub" x="708" y="405">signed reader checked on each open</text>
+    <text class="sub" x="708" y="421">currently visible wiki or graph source</text>
     <g class="chip k-sec"><rect x="708" y="428" width="119" height="16" rx="8"/><text x="715" y="440">→ AuthRateLimiter</text></g>
-    <g class="d"><text class="p1" x="36" y="668"><tspan class="b">/knowledge/source</tspan> · GET /knowledge/source?t=&lt;token&gt;: an exact auth-exempt path serving wiki pages and graph facts only</text><text class="p2" x="36" y="688">Every refusal is the wiki view's single 404; a missing or invalid token is a failed auth, and a valid link never counts or resets.</text></g>
+    <g class="d"><text class="p1" x="36" y="668"><tspan class="b">/knowledge/source</tspan> · signed {layer, locator, reader, iat} token</text><text class="p2" x="36" y="688">The read authority rechecks visibility. Every refusal says “This source is no longer available.”</text></g>
   </g></a>
   <a href="../security-architecture.md#http-authentication"><g class="n solid k-sec" id="limiter">
     <rect class="box" x="696" y="484" width="276" height="68" rx="9"/>

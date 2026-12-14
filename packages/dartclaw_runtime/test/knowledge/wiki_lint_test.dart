@@ -7,6 +7,8 @@ import 'package:dartclaw_testing/dartclaw_testing.dart'
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../helpers/knowledge_label_fixture.dart';
+
 void main() {
   late Directory workspace;
   late WikiPageStore wiki;
@@ -31,6 +33,35 @@ void main() {
     expect(report.provenanceInconsistencies.join('\n'), contains('broken.md: missing YAML frontmatter'));
     expect(report.summary(), contains('provenance-inconsistency=1 [broken.md: missing YAML frontmatter]'));
     expect(page.readAsStringSync(), before);
+  });
+
+  test('lint adds only the unlabelled category on request', () async {
+    seedWikiLintLabels(workspace);
+    final ordinary = await lintWikiPages(wiki);
+    final report = await lintWikiPages(wiki, reportUnlabelled: true);
+
+    expect(ordinary.unlabelledPages, isNull);
+    expect(ordinary.summary(), isNot(contains('unlabelled=')));
+    expect(report.unlabelledPages, unorderedEquals(['notes.md', 'draft.md', 'empty.md', 'broken.md']));
+    expect(report.summary(), contains('unlabelled=4'));
+    expect(report.summary().split(' unlabelled=').first, ordinary.summary());
+  });
+
+  test('an unlabelled README counts as a finding by itself', () async {
+    final ordinary = await lintWikiPages(wiki);
+    final report = await lintWikiPages(wiki, reportUnlabelled: true);
+
+    expect(ordinary.hasFindings, isFalse);
+    expect(report.unlabelledPages, ['README.md']);
+    expect(report.hasFindings, isTrue);
+  });
+
+  test('lint includes an unlabelled README but excludes a page it could not read', () async {
+    storePage('too-large.md', 'x' * (MemoryResourceLimits.sourceBytes + 1));
+    final report = await lintWikiPages(wiki, reportUnlabelled: true);
+
+    expect(report.unlabelledPages, ['README.md']);
+    expect(report.degradations.single.locator, 'too-large.md');
   });
 
   test('lint stops at the fixed file ceiling and reports degraded coverage', () async {

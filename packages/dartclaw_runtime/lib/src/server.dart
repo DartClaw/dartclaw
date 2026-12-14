@@ -59,6 +59,7 @@ import 'memory/memory_prune_service.dart';
 import 'memory/memory_admin_service.dart';
 import 'mcp/harness_mcp_bearers.dart';
 import 'mcp/mcp_router.dart';
+import 'knowledge/knowledge_read_authority.dart';
 import 'mcp/mcp_server.dart';
 import 'improvement/improvement_inbox.dart' show ImprovementInbox;
 import 'observability/run_metrics_query.dart';
@@ -821,6 +822,7 @@ class DartclawServer {
       memoryPruneService: _memoryPruneService,
       memoryIndex: _observability.memoryIndex,
       kgService: _web.kgService,
+      knowledgeReadAuthorityGetter: _web.knowledgeReadAuthorityGetter,
       cookieSecure: _core.config?.auth.cookieSecure ?? false,
       trustedProxies: _core.config?.auth.trustedProxies ?? const [],
       rateLimiter: _authRateLimiter,
@@ -906,25 +908,29 @@ class DartclawServer {
     pipeline = pipeline.addMiddleware(
       originHostGuardMiddleware(localAdminHost: _core.config?.server.host ?? 'localhost'),
     );
-    // Cascade: pass through to styled 404 when router finds no matching route.
-    final cascade = Cascade()
-        .add(router.call)
-        .add(
-          (_) => Response.notFound(
-            errorPageTemplate(
-              404,
-              'Page Not Found',
-              'The requested page does not exist.',
-              appName: _appName,
-              sidebarHtml: _navOnlySidebarHtml(),
-              topbarHtml: pageTopbarTemplate(
-                title: 'Page Not Found',
-                restartBannerHtml: restartBannerHtml(_core.dataDir),
+    final cascade =
+        Cascade(
+              shouldCascade: (response) =>
+                  (response.statusCode == 404 || response.statusCode == 405) &&
+                  response.context[handledNotFoundContextKey] != true,
+            )
+            .add(router.call)
+            .add(
+              (_) => Response.notFound(
+                errorPageTemplate(
+                  404,
+                  'Page Not Found',
+                  'The requested page does not exist.',
+                  appName: _appName,
+                  sidebarHtml: _navOnlySidebarHtml(),
+                  topbarHtml: pageTopbarTemplate(
+                    title: 'Page Not Found',
+                    restartBannerHtml: restartBannerHtml(_core.dataDir),
+                  ),
+                ),
+                headers: htmlHeaders,
               ),
-            ),
-            headers: htmlHeaders,
-          ),
-        );
+            );
     return pipeline.addHandler(cascade.handler);
   }
 

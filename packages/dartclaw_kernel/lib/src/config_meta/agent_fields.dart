@@ -465,6 +465,13 @@ const Map<String, FieldMeta> _agentFields = {
     mutability: ConfigMutability.restart,
     description: 'Reasoning effort of the extraction turn. Billed per file — lower it for raw material you genuinely want compressed.',
   ),
+  'knowledge.inbox.domains': FieldMeta(
+    yamlPath: 'knowledge.inbox.domains',
+    jsonKey: 'knowledge.inbox.domains',
+    type: ConfigFieldType.stringList,
+    mutability: ConfigMutability.restart,
+    description: 'Default domain labels for new wiki pages and knowledge-graph facts created by inbox extraction.',
+  ),
   'knowledge.wiki_lint.enabled': FieldMeta(
     yamlPath: 'knowledge.wiki_lint.enabled',
     jsonKey: 'knowledge.wikiLint.enabled',
@@ -978,7 +985,7 @@ const Map<String, FieldMeta> _agentFields = {
         ),
         'output': EntryFieldMeta(
           type: ConfigFieldType.string,
-          description: 'Where a shell command\'s stdout is written, relative to the data directory\'s feeds/ folder. Required for that kind, and a path leaving feeds/ is refused.',
+          description: 'Required shell stdout destination. Use a path relative to the data directory\'s feeds/ folder or inbox:<name>.evidence.jsonl for a complete snapshot in the knowledge inbox. Paths outside these destinations are refused.',
           nullable: true,
         ),
         'timeout_seconds': EntryFieldMeta(

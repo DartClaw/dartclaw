@@ -216,13 +216,12 @@ class ReservedCommandHandler {
         channelType: channelType,
         threadId: threadId,
         taskId: task.id,
-        sessionKey: task.sessionId ?? SessionKey.taskSession(taskId: task.id),
         createdAt: now,
         lastActivity: now,
       ),
     );
 
-    await _sendResponse(channel, message, 'Bound to task ${task.id}. Messages here now route to the task session.');
+    await _sendResponse(channel, message, 'Bound to task ${task.id}.');
     return 'executed';
   }
 

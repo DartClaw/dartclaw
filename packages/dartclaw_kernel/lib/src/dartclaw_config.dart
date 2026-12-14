@@ -22,6 +22,7 @@ import 'context_config.dart';
 import 'credential_registry.dart';
 import 'credentials_config.dart';
 import 'database_config.dart';
+import 'domain_labels.dart';
 import 'duration_parser.dart' show tryParseDuration;
 import 'env_substitute.dart';
 import 'execution_policy.dart';

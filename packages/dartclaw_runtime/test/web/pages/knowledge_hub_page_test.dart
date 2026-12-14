@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/web/pages/knowledge_hub_page.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart'
@@ -11,6 +12,7 @@ import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
 import '../../test_utils.dart';
+import '../../helpers/knowledge_label_fixture.dart';
 import '../../helpers/search_index_test_support.dart';
 
 void main() {
@@ -66,6 +68,90 @@ void main() {
     expect(html, contains('href="/knowledge/wiki/wiki/onboarding.md"'));
     expect(html, contains('source-attribution'));
     expect(html, contains('citation-marker'));
+  });
+
+  test('Hub shows sorted labels on their own rows and marks only unlabelled records', () async {
+    await seedKnowledgeLabels(tempDir, kg);
+    _writeFile(tempDir, 'inbox/release-note.md', 'The release arrived.');
+    await memory.replaceAll([
+      SearchDocument(
+        id: '00000000-0000-4000-8000-000000000002',
+        chunks: const ['The release memory.'],
+        metadata: const {'source': 'memory', 'role': 'memory', 'provenance': 'unknown'},
+        timestamp: DateTime.utc(2026),
+      ),
+    ], userId: 'owner');
+
+    for (final path in ['/knowledge?q=release', '/knowledge?layer=wiki']) {
+      final html = await _renderHtml(tempDir, sessions, memory, kg, path: path);
+      final cards = _resultCards(html);
+      for (final (slug, labels) in [
+        ('release', ['eng', 'ops']),
+        ('pricing', ['public']),
+        ('draft', <String>[]),
+        ('notes', <String>[]),
+      ]) {
+        _expectLabels(cards.singleWhere((card) => card.contains('href="/knowledge/wiki/wiki/$slug.md"')), labels);
+      }
+      if (path.contains('q=')) {
+        for (final (value, labels) in [
+          ('engineering', ['eng']),
+          ('sales', ['public', 'sales']),
+          ('unlabelled', <String>[]),
+        ]) {
+          _expectLabels(cards.singleWhere((card) => card.contains('audience: $value')), labels);
+        }
+        for (final layer in ['memory', 'inbox']) {
+          final card = cards.singleWhere((card) => card.contains('layer-badge--$layer'));
+          expect(card, isNot(contains('class="chip-name"')));
+          expect(card, isNot(contains('>Unlabelled<')));
+        }
+      }
+    }
+  });
+
+  test('Hub shows live evidence and external attribution only for a search', () async {
+    final fixture = await seedKnowledgeEvidence();
+    final wiki = WikiSearchSource(workspaceDir: tempDir.path);
+    final evidence = EvidenceStore(fixture.store);
+    final page = KnowledgeHubPage(
+      hubGetter: () => knowledgeHubServiceForWorkspace(
+        workspaceDir: tempDir.path,
+        memoryIndex: memory,
+        kg: kg,
+        searchBackend: ComposedSearchBackend(
+          personal: LexicalSearchBackend(index: memory),
+          wiki: wiki,
+          evidence: (query, {required limit, anyLabelOf, diagnostics}) async => fixture.hits,
+        ),
+        knowledgeReads: KnowledgeReadAuthority(kg: kg, mcpClients: const [], wiki: wiki, evidence: evidence),
+      ),
+    );
+    for (final path in ['/knowledge?q=release', '/knowledge?q=release&layer=evidence']) {
+      final html = await _renderHtml(tempDir, sessions, memory, kg, path: path, page: page);
+      final cards = _resultCards(html).where((card) => card.contains('layer-badge--evidence')).toList();
+      expect(cards, hasLength(2));
+      for (final (card, id, author, label) in [(cards[0], 1, 'kim', 'eng'), (cards[1], 2, 'lee', 'Unlabelled')]) {
+        expect(card, contains('>EVIDENCE<'));
+        final row = card.split('class="source-attribution').first;
+        expect(row, contains('>third-party<'));
+        expect(row, contains('>$author<'));
+        expect(row, contains('>$label<'));
+        final linkAttrs = 'href="https://example.com/c/$id" rel="noopener noreferrer"';
+        expect(row, matches(RegExp('<h2 class="knowledge-result-title">\\s*<a $linkAttrs>')));
+        expect(row, contains('<a class="source-link" $linkAttrs>'));
+        expect(card, isNot(contains('href="/knowledge/')));
+      }
+      expect(html, isNot(contains('retired record')));
+    }
+    for (final path in ['/knowledge', '/knowledge?layer=evidence', '/knowledge?q=release&layer=wiki']) {
+      final html = await _renderHtml(tempDir, sessions, memory, kg, path: path, page: page);
+      expect(_resultCards(html).where((card) => card.contains('layer-badge--evidence')), isEmpty);
+      if (path == '/knowledge?layer=evidence') {
+        expect(html, contains('Search to find evidence'));
+        expect(html, contains('name="q"'));
+      }
+    }
   });
 
   test('S01 renders canonical memory roles as distinct operator labels', () async {
@@ -156,6 +242,47 @@ void main() {
     expect(html, isNot(contains('Merge memory keeps durable context.')));
   });
 
+  test('the Hub resolves a labelled wiki citation as owner when a filtered client is configured', () async {
+    _writeFile(tempDir, 'wiki/sales.md', '---\ndomains: [sales]\n---\n# Sales Review\nSales rollup evidence.');
+    final reads = KnowledgeReadAuthority(
+      kg: kg,
+      wiki: WikiSearchSource(workspaceDir: tempDir.path),
+      mcpClients: [
+        McpClientConfig(
+          name: 'eng',
+          tokenReference: 'ENG',
+          token: 'eng',
+          domains: DomainLabels.parse(['eng'], field: 'domains'),
+        ),
+      ],
+    );
+    KnowledgeHubPage page({SearchBackend? searchBackend}) => KnowledgeHubPage(
+      hubGetter: () => knowledgeHubServiceForWorkspace(
+        workspaceDir: tempDir.path,
+        memoryIndex: memory,
+        kg: kg,
+        knowledgeReads: reads,
+        searchBackend: searchBackend,
+      ),
+    );
+    final html = await _renderHtml(tempDir, sessions, memory, kg, path: '/knowledge?q=rollup', page: page());
+    expect(html, contains('Sales Review'));
+    expect(html, contains('/knowledge/wiki/wiki/sales.md'));
+    expect(html, isNot(contains('Unverified')));
+
+    final staleHtml = await _renderHtml(
+      tempDir,
+      sessions,
+      memory,
+      kg,
+      path: '/knowledge?q=rollup&layer=wiki',
+      page: page(searchBackend: const _UnresolvedSearchBackend()),
+    );
+    expect(staleHtml, contains('private wiki snippet'));
+    expect(staleHtml, contains('Unverified'));
+    expect(staleHtml, isNot(contains('wiki/private-source.md')));
+  });
+
   test('unresolved sources are checked once and expose no authoritative title or link', () async {
     final resolver = _RecordingResolver();
     final page = KnowledgeHubPage(
@@ -215,6 +342,14 @@ Future<Response> _render({required String path, required KnowledgeHubPage page, 
   );
 }
 
+Iterable<String> _resultCards(String html) =>
+    RegExp(r'<article class="card knowledge-result-body">[\s\S]*?</article>').allMatches(html).map((m) => m[0]!);
+
+void _expectLabels(String html, List<String> labels) {
+  expect(RegExp(r'class="chip-name">([^<]+)<').allMatches(html).map((m) => m[1]), labels);
+  expect(html.contains('>Unlabelled<'), labels.isEmpty);
+}
+
 void _writeFile(Directory tempDir, String relativePath, String body) {
   final file = File('${tempDir.path}/$relativePath');
   file.parent.createSync(recursive: true);
@@ -255,6 +390,7 @@ final class _RoleSearchBackend implements SearchBackend {
     int limit = 10,
     String userId = 'owner',
     Set<SearchResultLayer>? layers,
+    DomainLabels? anyLabelOf,
   }) async {
     const roles = ['topic', 'archive', 'observation', 'learning'];
     return MemorySearchOutcome(
@@ -290,6 +426,7 @@ final class _UnresolvedSearchBackend implements SearchBackend {
     int limit = 10,
     String userId = 'owner',
     Set<SearchResultLayer>? layers,
+    DomainLabels? anyLabelOf,
   }) async {
     return MemorySearchOutcome(
       results: [
@@ -321,8 +458,8 @@ final class _RecordingResolver implements CitationSourceResolver {
   final refs = <SourceRef>[];
 
   @override
-  Future<bool> resolves(SourceRef ref) async {
+  Future<SourceRef?> resolve(SourceRef ref) async {
     refs.add(ref);
-    return false;
+    return null;
   }
 }

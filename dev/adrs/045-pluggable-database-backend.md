@@ -2,9 +2,13 @@
 
 **0.27 amendment (2026-09-20):** [ADR-060](060-postgresql-only-storage.md) supersedes the dual-backend/default policy for 0.27. Its implementation is pending. The current-schema gate, PostgreSQL security/ownership and file-authority contracts below remain; 0.26 shipped both engines.
 
-**0.28 amendment (2026-10-06):** the compatibility gate admits one bounded transition from the released 0.27 PostgreSQL schema, adding the nullable `workflow_runs.origin_json` column so retained runs read as origin `unknown`. See § 0.28 Amendment: Preserve Pre-Origin Workflow Runs. Every other old, newer, unmarked, malformed or partial shape still refuses.
+**0.30 amendment:** the compatibility gate admits one bounded transition from the released 0.29 PostgreSQL
+schema, adding `kg_facts.domains`, `evidence_records` and `evidence_chunks`. Hybrid mode adds
+`evidence_vectors` separately. See [Preserve Unlabelled Graph Facts](#030-amendment-preserve-unlabelled-graph-facts).
 
-**0.29 amendment (2026-11-26):** the one admitted transition now starts from the released 0.28.x schema and replaces the 0.27 one: it creates the `review_feedback` table and its indexes and backfills one row per task push-back, creates the empty `prompt_job_runs` table and its indexes, and creates the empty `improvement_proposals`, `improvement_held_patterns` and `improvement_signal_reads` tables and their indexes. A 0.27 store refuses and starts once on 0.28.x first. See § 0.29 Amendment: Keep Review Feedback.
+**0.28 amendment (2026-10-06, superseded by 0.29):** the compatibility gate admits one bounded transition from the released 0.27 PostgreSQL schema, adding the nullable `workflow_runs.origin_json` column so retained runs read as origin `unknown`. See § 0.28 Amendment: Preserve Pre-Origin Workflow Runs. Every other old, newer, unmarked, malformed or partial shape still refuses.
+
+**0.29 amendment (2026-11-26, superseded by 0.30):** the one admitted transition starts from the released 0.28.x schema and replaces the 0.27 one: it creates the `review_feedback` table and its indexes and backfills one row per task push-back, creates the empty `prompt_job_runs` table and its indexes, and creates the empty `improvement_proposals`, `improvement_held_patterns` and `improvement_signal_reads` tables and their indexes. A 0.27 store refuses and starts once on 0.28.x first. See § 0.29 Amendment: Keep Review Feedback.
 
 **Status:** Accepted — 2026-07-24; schema-evolution strategy amended 2026-07-30. Proposed 2026-07-01; council-reviewed and remediated 2026-07-24; owner accepted all eight council-surfaced posture/contract decisions same day (§ Decided Posture & Contracts). **Demand gate satisfied (owner, 2026-07-24):** multi-language (Swedish) FTS is a requirement; phases 1+2 are committed together as one milestone. **Amendment (owner, 2026-07-30):** while DartClaw is pre-alpha and makes no storage-compatibility promise, the milestone uses current-schema bootstrap plus a compatibility gate rather than a versioned migration runner. Phase 3 (`pgvector`) moved into Phase B after ADR-050 resolved its prerequisite. **Scheduling amendment (owner, 2026-08-07):** the current release became 0.23 and the queued correctness bundle became 0.24, shifting this milestone from 0.23 to **0.25**. No implementation started. See Proposed Sequencing. **Compatibility-baseline amendment (2026-09-08):** the 2026-08-14 rebase changed the supported baseline from exact 0.23 to exact 0.24; the 2026-09-02 rebase changed it from exact 0.24 to exact released 0.25.
 **Local-state mechanism amendment (2026-09-08, owner decision 2026-08-07, TD-115):** turn recovery now uses `turn_state.json`; webhook dedup uses `webhook_deliveries/` markers. Both remain instance-local and outside the database abstraction. Decisions #3 and Q4 below carry the current mechanism.
@@ -323,3 +327,19 @@ Planned for 0.29 (plan shared decision "One admitted schema transition", owner-d
 **Alternatives rejected.** Keeping the 0.27 transition beside the new one is a chain. An epoch bump with reset loses every operator's tasks and runs. Recovering earlier gate rounds from revise-step task descriptions is partial and carries no resolver, so only task push-backs are backfilled.
 
 **Consequence.** A 0.27 store starts once on a 0.28.x binary before 0.29. A 0.28.1 binary still opens a transitioned 0.29 store, because extra tables are tolerated. Read-only commands (`cleanup`, `workflow status`, `doctor`) refuse a 0.28.x store until `dartclaw serve` has run once.
+
+---
+
+## 0.30 Amendment: Preserve Unlabelled Graph Facts
+
+The one admitted transition starts from the released 0.29 PostgreSQL schema. It recognizes epoch 1 with only
+`kg_facts.domains`, `evidence_records` and `evidence_chunks` with its GIN index missing. `prepare` adds
+`domains TEXT[] NOT NULL DEFAULT '{}'` and creates the empty evidence tables, preserving existing IDs and values.
+It verifies the full resulting catalog inside the same transaction. `validateCurrent` refuses that shape and names
+`dartclaw serve` as the remedy.
+
+In hybrid mode the vector projection separately recognizes the prior two-table shape, adds an empty
+`evidence_vectors` table and lookup index in one transaction, and preserves existing memory and conversation vectors.
+
+The epoch stays at 1. This supersedes 0.29's upgrade from the 0.28.1 schema. An operator whose database was last
+opened with 0.28.1 must open it once with a 0.29.x build before upgrading to 0.30.

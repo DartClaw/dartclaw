@@ -27,7 +27,7 @@ void main() {
         isReservedCommand: (_) => false,
       );
 
-      final handled = await bridge.tryHandle(makeMessage(), channel, sessionKey: 'agent:main:dm:whatsapp:sender');
+      final handled = await bridge.tryHandle(makeMessage(), channel);
 
       expect(handled, isTrue);
       expect(channel.sentMessages, hasLength(1));
@@ -49,7 +49,7 @@ void main() {
         isReservedCommand: (_) => false,
       );
 
-      final handled = await bridge.tryHandle(makeMessage(), channel, sessionKey: 'agent:main:dm:whatsapp:sender');
+      final handled = await bridge.tryHandle(makeMessage(), channel);
 
       expect(handled, isTrue);
       expect(channel.sentMessages, hasLength(1));
@@ -73,22 +73,14 @@ void main() {
         isReservedCommand: isStop,
       );
 
-      final mention = await bridge.tryHandle(
-        makeMessage(text: '@advisor please review this'),
-        channel,
-        sessionKey: 'agent:main:dm:whatsapp:sender',
-      );
+      final mention = await bridge.tryHandle(makeMessage(text: '@advisor please review this'), channel);
 
       expect(mention, isTrue);
       expect(reservedTexts, isEmpty);
       expect(channel.sentMessages, hasLength(1));
       expect(channel.sentMessages.single.$2.text, contains('Rate limit reached'));
 
-      final stop = await bridge.tryHandle(
-        makeMessage(text: '/stop'),
-        channel,
-        sessionKey: 'agent:main:dm:whatsapp:sender',
-      );
+      final stop = await bridge.tryHandle(makeMessage(text: '/stop'), channel);
 
       expect(stop, isTrue);
       expect(reservedTexts, ['/stop']);
@@ -105,11 +97,7 @@ void main() {
         isReservedCommand: (_) => false,
       );
 
-      final handled = await bridge.tryHandle(
-        makeMessage(senderJid: 'admin@s.whatsapp.net'),
-        channel,
-        sessionKey: 'agent:main:dm:whatsapp:admin',
-      );
+      final handled = await bridge.tryHandle(makeMessage(senderJid: 'admin@s.whatsapp.net'), channel);
 
       // Not consumed by rate limit — falls through (no task trigger configured = false)
       expect(handled, isFalse);
@@ -126,11 +114,7 @@ void main() {
         isReservedCommand: (_) => false,
       );
 
-      final handled = await bridge.tryHandle(
-        makeMessage(text: 'accept abc123'),
-        channel,
-        sessionKey: 'agent:main:dm:whatsapp:sender',
-      );
+      final handled = await bridge.tryHandle(makeMessage(text: 'accept abc123'), channel);
 
       expect(handled, isTrue);
       expect(channel.sentMessages, hasLength(1));
@@ -147,11 +131,7 @@ void main() {
         isReservedCommand: (text) => text.startsWith('/stop'),
       );
 
-      final handled = await bridge.tryHandle(
-        makeMessage(text: '/status'),
-        channel,
-        sessionKey: 'agent:main:dm:whatsapp:sender',
-      );
+      final handled = await bridge.tryHandle(makeMessage(text: '/status'), channel);
 
       expect(handled, isTrue);
       expect(channel.sentMessages, hasLength(1));
@@ -168,29 +148,17 @@ void main() {
         isReservedCommand: (text) => text.startsWith('/stop'),
       );
 
-      final handled = await bridge.tryHandle(
-        makeMessage(text: '/stop'),
-        channel,
-        sessionKey: 'agent:main:dm:whatsapp:sender',
-      );
+      final handled = await bridge.tryHandle(makeMessage(text: '/stop'), channel);
 
       expect(handled, isFalse);
       expect(channel.sentMessages, isEmpty);
     });
 
-    test('bound-thread traffic is still subject to per-sender rate limiting', () async {
+    test('threaded messages are subject to per-sender rate limiting', () async {
       final limiter = SlidingWindowRateLimiter(limit: 5, window: const Duration(minutes: 5));
       for (var i = 0; i < 5; i++) {
         limiter.check('sender@s.whatsapp.net');
       }
-      final binding = ThreadBinding.task(
-        channelType: ChannelType.googlechat.name,
-        threadId: 'spaces/AAAA/threads/THREAD-1',
-        taskId: 'task-123',
-        sessionKey: 'bound-session-key',
-        createdAt: DateTime.parse('2026-03-21T10:00:00Z'),
-        lastActivity: DateTime.parse('2026-03-21T10:00:00Z'),
-      );
 
       final bridge = ChannelTaskBridge(
         perSenderRateLimiter: limiter,
@@ -206,9 +174,6 @@ void main() {
           metadata: const {'spaceName': 'spaces/AAAA', 'threadName': 'spaces/AAAA/threads/THREAD-1'},
         ),
         channel,
-        sessionKey: 'default-session',
-        boundThreadBinding: binding,
-        enqueue: (_, _, _) => fail('rate-limited bound-thread traffic must not enqueue'),
       );
 
       expect(handled, isTrue);
@@ -227,7 +192,7 @@ void main() {
 
       for (var i = 0; i < 100; i++) {
         channel.sentMessages.clear();
-        final handled = await bridge.tryHandle(makeMessage(), channel, sessionKey: 'agent:main:dm:whatsapp:sender');
+        final handled = await bridge.tryHandle(makeMessage(), channel);
         expect(handled, isFalse);
         expect(channel.sentMessages, isEmpty);
       }
@@ -239,7 +204,7 @@ void main() {
 
       for (var i = 0; i < 20; i++) {
         channel.sentMessages.clear();
-        final handled = await bridge.tryHandle(makeMessage(), channel, sessionKey: 'agent:main:dm:whatsapp:sender');
+        final handled = await bridge.tryHandle(makeMessage(), channel);
         expect(handled, isFalse);
         expect(channel.sentMessages, isEmpty);
       }

@@ -2,6 +2,36 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('only attributed results add URL and author to the retrieval record', () {
+    const ordinary = MemorySearchResult(text: 'release', source: 'original', score: 1);
+    expect(ordinary.toRetrievalJson(), {
+      'role': 'memory',
+      'snippet': 'release',
+      'provenance': 'unknown',
+      'locator': 'original',
+      'score': 1,
+    });
+    const evidence = MemorySearchResult(
+      text: 'release',
+      source: 'git:repo',
+      score: 1,
+      role: 'evidence',
+      provenance: 'third-party',
+      locator: 'evidence:record',
+      url: 'https://example.com/commit',
+      author: 'Kim',
+    );
+    expect(evidence.toRetrievalJson(), {
+      'role': 'evidence',
+      'snippet': 'release',
+      'provenance': 'third-party',
+      'locator': 'evidence:record',
+      'score': 1,
+      'url': 'https://example.com/commit',
+      'author': 'Kim',
+    });
+  });
+
   test('search snippets are bounded without splitting Unicode scalars', () {
     final result = MemorySearchResult(
       text: '${'x' * (MemorySearchResult.maxSnippetCharacters - 1)}🦅tail',

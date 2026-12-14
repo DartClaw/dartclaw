@@ -196,6 +196,35 @@ void main() {
     expect(worker.contexts.map((context) => context?.provenance), [first, null, null, null]);
   });
 
+  test('the harness loses turn authority when the provider returns, before usage accounting completes', () async {
+    final worker = _ContextAwareHarness();
+    final runner = buildRunner(worker);
+    final accountingStarted = Completer<void>();
+    final finishAccounting = Completer<void>();
+    runner.setContextTelemetryObserver((_) async {
+      accountingStarted.complete();
+      await finishAccounting.future;
+    });
+    final session = await sessions.getOrCreateMainSession();
+    final turnId = await runner.startTurn(session.id, [
+      {'role': 'user', 'content': 'run the provider turn'},
+    ]);
+
+    await worker.turnInvoked;
+    final dispatchedTurn = worker.activeTurnContext?.turnId;
+    worker.completeSuccess(const TurnResult(inputTokens: 7, outputTokens: 3));
+    await accountingStarted.future;
+    final contextDuringAccounting = worker.activeTurnContext;
+    final stillSettling = runner.isActive(session.id);
+    finishAccounting.complete();
+    final outcome = await runner.waitForOutcome(session.id, turnId);
+
+    expect(dispatchedTurn, turnId);
+    expect(contextDuringAccounting, isNull);
+    expect(stillSettling, isTrue);
+    expect((outcome.status, outcome.inputTokens, outcome.outputTokens), (TurnStatus.completed, 7, 3));
+  });
+
   test('turn timeout cancels once with wall-clock attribution', () async {
     final worker = FakeAgentHarness();
     final runner = buildRunner(worker, turnTimeout: const Duration(milliseconds: 200));

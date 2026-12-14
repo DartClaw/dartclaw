@@ -360,10 +360,12 @@ final class PostgresVectorTestBackend implements DatabaseBackend {
   }
 
   static String _table(String sql) {
-    final memory = RegExp(r'\bmemory_vectors\b').hasMatch(sql);
-    final conversation = RegExp(r'\bconversation_vectors\b').hasMatch(sql);
-    if (memory == conversation) throw StateError('SQL must name exactly one vector table: $sql');
-    return memory ? 'memory_vectors' : 'conversation_vectors';
+    final matches = SchemaIdentity.vectors.tables
+        .map((table) => table.name)
+        .where((table) => RegExp('\\b$table\\b').hasMatch(sql))
+        .toList();
+    if (matches.length != 1) throw StateError('SQL must name exactly one vector table: $sql');
+    return matches.single;
   }
 
   static String _key(String table, String owner, String documentId, int chunkIndex) =>
@@ -479,7 +481,7 @@ final class PostgresVectorSchemaTestBackend implements DatabaseBackend {
   @override
   Future<int> execute(String sql, [List<Object?> parameters = const []]) async {
     executed.add(sql);
-    if (sql.contains('memory_vectors') || sql.contains('conversation_vectors')) {
+    if (SchemaIdentity.vectors.tables.any((table) => sql.contains(table.name))) {
       _vectorExecuteCount++;
       if (_vectorExecuteCount == failVectorExecuteAt) throw StateError('injected vector bootstrap failure');
     }
@@ -557,7 +559,7 @@ final class PostgresVectorSchemaTestBackend implements DatabaseBackend {
   }
 
   SchemaTable _table(String name) {
-    if (name == 'memory_vectors' || name == 'conversation_vectors') {
+    if (_vectorTables.any((table) => table.name == name)) {
       return _vectorTables.firstWhere((table) => table.name == name);
     }
     return _baseTables.firstWhere((table) => table.name == name);
@@ -578,15 +580,18 @@ final class PostgresVectorSchemaTestBackend implements DatabaseBackend {
       'column_default': identity ? null : _postgresDefault(column.defaultValue),
       'is_identity': identity ? 'YES' : 'NO',
       'udt_schema': vector && !mismatch ? 'public' : 'pg_catalog',
-      'udt_name': vector && !mismatch ? 'vector' : _postgresType(column.type),
+      'udt_name': switch (column.type) {
+        'PUBLIC.VECTOR' when !mismatch => 'vector',
+        'TEXT[]' => '_text',
+        _ => _postgresType(column.type),
+      },
     };
   }
 
   List<Map<String, Object?>> _indexes() {
     final indexes = [
       ...SchemaIdentity.tasks.indexes,
-      const SchemaIndex('memory_chunks_content_tsv_idx', 'memory_chunks', ['content_tsv']),
-      const SchemaIndex('conversation_chunks_content_tsv_idx', 'conversation_chunks', ['content_tsv']),
+      ...SchemaIdentity.search.indexes,
       for (final index in SchemaIdentity.vectors.indexes)
         if (vectorIndexes.contains(index.name)) index,
     ];
@@ -605,14 +610,7 @@ final class PostgresVectorSchemaTestBackend implements DatabaseBackend {
 
 final _baseTables = <SchemaTable>[
   ...SchemaIdentity.tasks.tables,
-  SchemaTable('memory_chunks', [
-    ...SchemaIdentity.search.tables.firstWhere((table) => table.name == 'memory_chunks').columns,
-    const SchemaColumn('content_tsv', 'TSVECTOR', notNull: true),
-  ]),
-  SchemaTable('conversation_chunks', [
-    ...SchemaIdentity.search.tables.firstWhere((table) => table.name == 'conversation_chunks').columns,
-    const SchemaColumn('content_tsv', 'TSVECTOR', notNull: true),
-  ]),
+  ...SchemaIdentity.search.tables,
   const SchemaTable('dartclaw_schema', [
     SchemaColumn('id', 'BIGINT', primaryKey: true),
     SchemaColumn('epoch', 'BIGINT', notNull: true),
@@ -634,6 +632,7 @@ final _vectorTables = <SchemaTable>[
 
 String _postgresType(String type) => switch (type) {
   'TEXT' => 'text',
+  'TEXT[]' => 'ARRAY',
   'INTEGER' || 'BIGINT' => 'bigint',
   'REAL' => 'double precision',
   'BLOB' => 'bytea',

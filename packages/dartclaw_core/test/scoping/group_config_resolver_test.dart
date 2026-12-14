@@ -14,11 +14,11 @@ void main() {
       expect(result.name, 'Dev Team');
     });
 
-    test('returns null for plain-string entry (no overrides)', () {
+    test('returns the plain-string group row', () {
       final resolver = GroupConfigResolver.fromChannelEntries({
         ChannelType.whatsapp: [const GroupEntry(id: 'grp-plain')],
       });
-      expect(resolver.resolve(ChannelType.whatsapp, 'grp-plain'), isNull);
+      expect(resolver.resolve(ChannelType.whatsapp, 'grp-plain'), const GroupEntry(id: 'grp-plain'));
     });
 
     test('returns null for unknown groupId', () {
@@ -50,11 +50,16 @@ void main() {
       expect(result.project, isNull);
     });
 
-    test('entry with only id (no overrides) is not stored', () {
+    test('rowFor returns the plain group row for its exact reference', () {
       final resolver = GroupConfigResolver.fromChannelEntries({
         ChannelType.signal: [const GroupEntry(id: 'grp-1')],
       });
-      expect(resolver.resolve(ChannelType.signal, 'grp-1'), isNull);
+      expect(
+        resolver.rowFor(const AllowlistRowRef(ChannelType.signal, AllowlistKind.group, 'grp-1')),
+        const GroupEntry(id: 'grp-1'),
+      );
+      expect(resolver.rowFor(const AllowlistRowRef(ChannelType.signal, AllowlistKind.dm, 'grp-1')), isNull);
+      expect(resolver.rowFor(const AllowlistRowRef(ChannelType.signal, AllowlistKind.group, 'other')), isNull);
     });
   });
 
@@ -92,15 +97,17 @@ void main() {
       expect(resolver.resolveRow(ChannelType.signal, peerId: '+46700000001')?.agent, 'ana');
     });
 
-    test('a plain-string DM row resolves to null', () {
+    test('a plain-string DM row resolves by peer and reference', () {
       final resolver = GroupConfigResolver.fromChannelEntries(
         {},
         dms: {
           ChannelType.signal: [const GroupEntry(id: '+46700000002')],
         },
       );
-      expect(resolver.resolveDm(ChannelType.signal, '+46700000002'), isNull);
-      expect(resolver.resolveRow(ChannelType.signal, peerId: '+46700000002'), isNull);
+      const row = GroupEntry(id: '+46700000002');
+      expect(resolver.resolveDm(ChannelType.signal, '+46700000002'), row);
+      expect(resolver.resolveRow(ChannelType.signal, peerId: '+46700000002'), row);
+      expect(resolver.rowFor(const AllowlistRowRef(ChannelType.signal, AllowlistKind.dm, '+46700000002')), row);
     });
 
     test('a group id and a peer id with the same literal value do not collide', () {

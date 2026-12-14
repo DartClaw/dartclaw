@@ -1,3 +1,4 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show DmAccessMode, GroupEntry;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
 import 'package:dartclaw_signal/dartclaw_signal.dart';
@@ -53,15 +54,61 @@ Object _parseChannelConfig(DartclawConfig config, ChannelType channelType) {
 bool anyChannelEnabled(DartclawConfig config) => enabledChannelTypes(config).isNotEmpty;
 
 /// The channel types whose section resolves to `enabled: true`, in [ChannelType] order.
-///
-/// The `switch` is exhaustive over [ChannelType] so a new channel cannot be
-/// silently folded in as "not enabled".
-Iterable<ChannelType> enabledChannelTypes(DartclawConfig config) => channelConfigTypes.where(
-  (channelType) => switch (channelType) {
-    ChannelType.googlechat => resolveChannelConfig<GoogleChatConfig>(config, channelType).enabled,
-    ChannelType.signal => resolveChannelConfig<SignalConfig>(config, channelType).enabled,
-    ChannelType.slack => resolveChannelConfig<SlackConfig>(config, channelType).enabled,
-    ChannelType.whatsapp => resolveChannelConfig<WhatsAppConfig>(config, channelType).enabled,
-    ChannelType.web => false,
-  },
-);
+Iterable<ChannelType> enabledChannelTypes(DartclawConfig config) =>
+    channelAllowlists(config).where((channel) => channel.enabled).map((channel) => channel.type);
+
+// These rows remain available for config admission even when the channel is disabled.
+final class ChannelAllowlists(
+  final ChannelType type,
+  final String key,
+  final bool enabled,
+  final DmAccessMode dmAccess,
+  final GroupAccessMode groupAccess,
+  final List<GroupEntry> dmRows,
+  final List<GroupEntry> groupRows,
+) {
+  String get groupPath => 'channels.$key.group_allowlist';
+
+  List<({String path, List<GroupEntry> rows})> get lists => [
+    (path: 'channels.$key.dm_allowlist', rows: dmRows),
+    (path: groupPath, rows: groupRows),
+  ];
+}
+
+Iterable<ChannelAllowlists> channelAllowlists(DartclawConfig config) sync* {
+  for (final type in channelConfigTypes) {
+    final (key, enabled, dmAccess, groupAccess, dmRows, groupRows) = switch (resolveChannelConfig<Object>(
+      config,
+      type,
+    )) {
+      GoogleChatConfig(
+        :final enabled,
+        :final dmAccess,
+        :final groupAccess,
+        :final dmAllowlist,
+        :final groupAllowlist,
+      ) =>
+        ('google_chat', enabled, dmAccess, groupAccess, dmAllowlist, groupAllowlist),
+      SignalConfig(:final enabled, :final dmAccess, :final groupAccess, :final dmAllowlist, :final groupAllowlist) => (
+        'signal',
+        enabled,
+        dmAccess,
+        groupAccess,
+        dmAllowlist,
+        groupAllowlist,
+      ),
+      SlackConfig(:final enabled, :final dmAccess, :final groupAccess, :final dmAllowlist, :final groupAllowlist) => (
+        'slack',
+        enabled,
+        dmAccess,
+        groupAccess,
+        dmAllowlist,
+        groupAllowlist,
+      ),
+      WhatsAppConfig(:final enabled, :final dmAccess, :final groupAccess, :final dmAllowlist, :final groupAllowlist) =>
+        ('whatsapp', enabled, dmAccess, groupAccess, dmAllowlist, groupAllowlist),
+      final other => throw StateError('Unexpected channel config ${other.runtimeType}'),
+    };
+    yield ChannelAllowlists(type, key, enabled, dmAccess, groupAccess, dmRows, groupRows);
+  }
+}

@@ -135,6 +135,39 @@ channels:
   });
 
   group('allowlist', () {
+    test('settings add and remove preserve the other rows and their domains', () async {
+      File(configPath).writeAsStringSync('''
+channels:
+  slack:
+    enabled: true
+    dm_allowlist:
+      - {id: U0BOB, agent: eng-helper, domains: [sales]}
+    group_allowlist:
+      - {id: C0ENG, agent: eng-helper, domains: [eng]}
+      - C0OLD
+''');
+      final client = api();
+      await client.expectJsonObject('POST', '/api/config/channels/slack/dm-allowlist', json: {'entry': 'U0NEW'});
+      await client.expectJsonObject('DELETE', '/api/config/channels/slack/group-allowlist', json: {'entry': 'C0OLD'});
+
+      expect(storedDmRows(), [
+        {
+          'id': 'U0BOB',
+          'agent': 'eng-helper',
+          'domains': ['sales'],
+        },
+        'U0NEW',
+      ]);
+      final document = loadYaml(File(configPath).readAsStringSync()) as YamlMap;
+      expect(document['channels']['slack']['group_allowlist'], [
+        {
+          'id': 'C0ENG',
+          'agent': 'eng-helper',
+          'domains': ['eng'],
+        },
+      ]);
+    });
+
     test('the DM allowlist is readable, appendable and removable, and the controller follows', () async {
       final read = await api().expectJsonObject('GET', '/api/config/channels/slack/dm-allowlist');
       expect(read['allowlist'], ['U1']);

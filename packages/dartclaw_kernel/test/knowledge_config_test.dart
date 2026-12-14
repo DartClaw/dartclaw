@@ -19,6 +19,46 @@ void main() {
     expect(config.knowledge.inbox.effort, 'medium');
   });
 
+  group('inbox domain defaults', () {
+    KnowledgeInboxConfig inboxWith(String fields) {
+      const path = 'dartclaw.yaml';
+      return DartclawConfig.load(
+        configPath: path,
+        fileReader: (file) => file == path ? 'knowledge:\n  inbox:\n    $fields\n' : null,
+      ).knowledge.inbox;
+    }
+
+    test('normalizes labels and distinguishes an absent default from an empty list', () {
+      final labelled = inboxWith('domains: [Eng, eng]');
+      final sameLabels = inboxWith('domains: [eng]');
+      final unlabelled = inboxWith('domains: []');
+      final unspecified = inboxWith('enabled: false');
+
+      expect(labelled.domains?.values, ['eng']);
+      expect(unlabelled.domains, DomainLabels.empty);
+      expect(unspecified.domains, isNull);
+      expect(labelled, sameLabels);
+      expect(labelled.hashCode, sameLabels.hashCode);
+      expect(labelled, isNot(inboxWith('domains: [sales]')));
+      expect(unlabelled, isNot(unspecified));
+    });
+
+    for (final (input, detail) in [('[Sales!]', 'Sales!'), ('eng', 'eng'), ('', 'must be a list')]) {
+      test('refuses an invalid inbox default ($detail)', () {
+        expect(
+          () => inboxWith('domains: $input'),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains('knowledge.inbox.domains'), contains(detail)),
+            ),
+          ),
+        );
+      });
+    }
+  });
+
   test('parses typed knowledge scheduler config', () {
     final config = DartclawConfig.load(
       configPath: 'dartclaw.yaml',

@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:dartclaw_kernel/dartclaw_kernel.dart' show FullTextSearchScope;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels, FullTextSearchScope;
 import 'package:dartclaw_search/dartclaw_search.dart';
 import 'package:test/test.dart';
 
@@ -11,6 +11,83 @@ const betaHash = 'f44e64e75f3948e9f73f8dfa94721c4ce8cbb4f265c4790c702b2d41cfbf27
 const gammaHash = 'be9d587defa1f0c09ef49eb17e206983a5f8f8289e4281860bd0ee5a19592c67';
 
 void main() {
+  test('label-scoped hybrid search keeps an admitted vector-only candidate', () async {
+    final domains = DomainLabels.parse(['eng', 'public'], field: 'domains');
+    SearchDocument labelled(String id, String text, String label) => SearchDocument(
+      id: id,
+      chunks: [text],
+      metadata: const {'kind': 'evidence'},
+      timestamp: DateTime.utc(2026),
+      labels: DomainLabels.parse([label], field: 'domains'),
+    );
+    final documents = [
+      labelled('nearest-hidden', 'alpha', 'sales'),
+      labelled('vector-only', 'beta', 'eng'),
+      labelled('lexical', 'alpha', 'public'),
+    ];
+    final lexical = FakeFullTextIndex(
+      documents: documents,
+      searchResults: [
+        lexicalResult('lexical', 'alpha', 0, 1, metadata: const {'kind': 'evidence'}),
+      ],
+    );
+    final vectors = FakeVectorIndex(
+      matches: [
+        VectorMatch(documentId: 'nearest-hidden', chunkIndex: 0, contentHash: alphaHash, score: 1),
+        VectorMatch(documentId: 'vector-only', chunkIndex: 0, contentHash: betaHash, score: 0.9),
+      ],
+    )..labelsByDocument.addEntries(documents.map((doc) => MapEntry(doc.id, doc.labels)));
+    final search = HybridSearch(
+      lexicalIndex: lexical,
+      vectorIndex: vectors,
+      embeddingProvider: FakeEmbeddingProvider(),
+      sourceLayer: 'evidence',
+    );
+    SearchDiagnostics? diagnostics;
+    final results = await search.search(
+      'alpha',
+      userId: 'shared',
+      anyLabelOf: domains,
+      diagnostics: (result) => diagnostics = result,
+    );
+    expect(results.map((result) => result.id), ['vector-only', 'lexical']);
+    expect(lexical.lastSearchLabels, domains);
+    expect(lexical.lastFetchLabels, domains);
+    expect(vectors.lastSearchLabels, domains);
+    expect(diagnostics!.candidates.map((result) => result.sourceLayer), ['evidence', 'evidence']);
+    expect(diagnostics!.unembeddedCount, isNull);
+    final metadata = FullTextSearchScope(metadataKey: 'kind', acceptedValues: {'evidence'});
+    expect(
+      (await search.search('alpha', userId: 'shared', anyLabelOf: domains, scope: metadata)).map((result) => result.id),
+      ['lexical'],
+    );
+  });
+
+  test('unfiltered evidence diagnostics do not inventory the full corpus', () async {
+    final lexical = FakeFullTextIndex(
+      documents: [
+        document('a', ['alpha']),
+      ],
+      searchResults: [lexicalResult('a', 'alpha', 0, 1)],
+    );
+    final vectors = FakeVectorIndex();
+    final search = HybridSearch(
+      lexicalIndex: lexical,
+      vectorIndex: vectors,
+      embeddingProvider: FakeEmbeddingProvider(),
+      sourceLayer: 'evidence',
+    );
+    SearchDiagnostics? diagnostics;
+
+    final results = await search.search('alpha', userId: 'shared', diagnostics: (value) => diagnostics = value);
+
+    expect(results.single.id, 'a');
+    expect(diagnostics!.candidates.single.sourceLayer, 'evidence');
+    expect(diagnostics!.unembeddedCount, isNull);
+    expect(lexical.listCalls, 0);
+    expect(vectors.listCalls, 0);
+  });
+
   test('equal fused scores prefer keyword rank before vector rank and identity', () async {
     final keywordIds = List.generate(20, (index) => 'keyword-$index');
     final vectorIds = List.generate(20, (index) => 'vector-$index');

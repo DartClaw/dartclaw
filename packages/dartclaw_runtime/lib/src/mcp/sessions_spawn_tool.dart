@@ -2,13 +2,20 @@ import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 
+import '../knowledge/knowledge_reader.dart';
+import 'mcp_server.dart' show ContextualMcpTool, McpCallerContext;
 import 'mcp_utils.dart';
 
 /// MCP tool that creates a logical-agent session and runs its first turn.
-class SessionsSpawnTool implements McpTool {
+class SessionsSpawnTool extends ContextualMcpTool {
   final LogicalAgentSessionService _sessions;
+  final KnowledgeReader? Function(TurnProvenance? turn) _restrictedReaderFor;
 
-  new({required LogicalAgentSessionService sessions}) : _sessions = sessions;
+  new({
+    required LogicalAgentSessionService sessions,
+    required KnowledgeReader? Function(TurnProvenance? turn) restrictedReaderFor,
+  }) : _sessions = sessions,
+       _restrictedReaderFor = restrictedReaderFor;
 
   @override
   String get name => 'sessions_spawn';
@@ -43,7 +50,10 @@ class SessionsSpawnTool implements McpTool {
   McpToolAccess get access => McpToolAccess.write;
 
   @override
-  Future<ToolResult> call(Map<String, dynamic> args) async {
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
+    if (_restrictedReaderFor(context.turn) case final reader?) {
+      return ToolResult.error('$name is refused for reader ${reader.id}');
+    }
     final result = await _sessions.handleSessionsSpawn(args);
     final text = extractMcpText(result);
     if (result['isError'] == true) return ToolResult.error(text);

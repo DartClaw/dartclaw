@@ -2899,13 +2899,8 @@ input.form-input--search::-webkit-search-cancel-button {
   }
 }
 
-/* The four layers take the chart ramp by fixed index (chart-1/-2 are aliased
-   onto --accent/--info, the selection and state hues these variants exist to
-   escape). The hue carries the tint and border only: DESIGN.md § Extended
-   palette scopes mauve/teal/pink/sky to decorative and data-viz use, and as
-   caption-size text --pink and --sky measure 1.98:1 and 2.06:1 on their own
-   light-theme tint. Text stays --fg, which clears AA on every variant in both
-   themes (light 5.62-6.00:1, dark 8.93-9.31:1). */
+/* Keep the assigned chart indices stable across layers. Use the hue for tint
+   and border only: --fg keeps the caption-size text readable in both themes. */
 .layer-badge {
   display: inline-flex;
   align-items: center;
@@ -2941,9 +2936,14 @@ input.form-input--search::-webkit-search-cancel-button {
   background: color-mix(in srgb, var(--chart-6) 10%, var(--bg-base));
 }
 
+.layer-badge--evidence {
+  border-color: color-mix(in srgb, var(--chart-1) 45%, transparent);
+  background: color-mix(in srgb, var(--chart-1) 10%, var(--bg-base));
+}
+
 .knowledge-summary-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--sp-2);
 }
 

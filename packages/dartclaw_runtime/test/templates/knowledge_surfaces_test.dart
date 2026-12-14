@@ -1,3 +1,5 @@
+import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:dartclaw_runtime/src/templates/components.dart';
 import 'package:dartclaw_runtime/src/knowledge/knowledge_hub_service.dart';
 import 'package:dartclaw_runtime/src/templates/kg_timeline.dart';
 import 'package:dartclaw_runtime/src/templates/knowledge_hub.dart';
@@ -10,6 +12,24 @@ import '../test_utils.dart';
 void main() {
   setUpAll(() async => initTemplates(await resolveTemplatesDir()));
   tearDownAll(() => resetTemplates());
+
+  group('domain labels', () {
+    test('uses one chip row with normalized labels in order', () {
+      final fragment = domainLabelsHtml(DomainLabels.parse(['ops', 'eng'], field: 'labels'));
+      expect(RegExp('class="chip-row"').allMatches(fragment), hasLength(1));
+      expect(
+        RegExp(r'<span class="chip">\s*<span class="chip-name">([^<]+)</span>').allMatches(fragment).map((m) => m[1]),
+        ['eng', 'ops'],
+      );
+    });
+
+    test('uses a muted Unlabelled badge for an empty set', () {
+      final fragment = domainLabelsHtml(DomainLabels.empty);
+      expect(fragment, contains('class="status-badge status-badge-muted"'));
+      expect(fragment, contains('>Unlabelled<'));
+      expect(fragment, isNot(contains('class="chip"')));
+    });
+  });
 
   final SidebarData sidebarData = (
     main: null,

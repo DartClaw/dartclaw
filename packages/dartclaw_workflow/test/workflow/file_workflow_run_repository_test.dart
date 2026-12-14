@@ -139,13 +139,14 @@ void main() {
   }
 
   group('run origin', () {
-    const origin = RunOrigin(
+    final origin = RunOrigin(
       surface: 'googlechat',
       channelType: 'googlechat',
       recipientId: 'spaces/AAA',
       threadId: 'spaces/AAA/threads/T1',
       sessionKey: 'agent:main:group:googlechat:spaces%2FAAA',
       senderId: 'users/42',
+      admittingRow: AllowlistRowRef.parse('channel:googlechat:group:spaces/AAA'),
     );
 
     WorkflowRun started(String id) => WorkflowRun(

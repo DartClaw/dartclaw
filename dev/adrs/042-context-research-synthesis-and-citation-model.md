@@ -61,6 +61,20 @@ validated knowledge-inbox pipeline put accepted outputs onto the shared surface.
 describe published facts without exposing their stored private source field. The named-client profile is therefore
 exactly `context_research`, `kg_query`, and `kg_timeline`; it no longer exposes personal-memory search or reads.
 
+## Amendment (0.30) – evidence and toolless research
+
+`KnowledgeReadAuthority` admits evidence under the same reader as wiki and temporal KG results. Live evidence is a
+separate layer and has its own retrieval budget. The citation resolver reopens the record for that reader and
+supplies its stored `url` and `author`, `role: evidence` and `provenance: third-party`. Domain labels are available to
+the in-process citation view. The packet emits the external URL and carries no domain labels or signed DartClaw
+source link for evidence.
+
+The same default-harness capability that routes synthesis gates evidence. A turn receiving evidence must enforce
+an empty work-tool policy on the assigned harness. If the default harness cannot do so, synthesis receives the other
+layers and the packet includes `withheldLayers: ["evidence"]` when an admitted hit was withheld. With the inbox
+enabled, startup and `doctor` report the condition independently of channel exposure. The closed synthesis reply
+schema accepts source identities only. Malformed replies fail the call, superseding the original fallback.
+
 ### Positive
 
 - Agents get one compact MCP result instead of coordinating multiple raw retrieval tools.

@@ -338,6 +338,7 @@ final class WorkflowTaskExecutorTestContext {
   Future<void> setUp({
     String tempPrefix = 'dartclaw_task_executor_test_',
     MessageService Function(String baseDir)? messageServiceFactory,
+    TaskRepository? taskRepository,
   }) async {
     await _harness.setUp(tempPrefix: tempPrefix, messageServiceFactory: messageServiceFactory);
     agentExecutions = InMemoryAgentExecutionRepository();
@@ -345,7 +346,7 @@ final class WorkflowTaskExecutorTestContext {
     workflowStepExecutions = InMemoryWorkflowStepExecutionRepository();
     executionTransactor = const InMemoryExecutionRepositoryTransactor();
     _harness.tasks = TaskService(
-      InMemoryTaskRepository(),
+      taskRepository ?? InMemoryTaskRepository(),
       agentExecutionRepository: agentExecutions,
       executionTransactor: executionTransactor,
     );

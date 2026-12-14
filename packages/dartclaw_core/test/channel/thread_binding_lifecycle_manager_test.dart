@@ -17,7 +17,6 @@ void main() {
       String channelType = 'googlechat',
       String threadId = 'spaces/X/threads/Y',
       String taskId = 'task-abc',
-      String sessionKey = 'sk:1',
       DateTime? lastActivity,
     }) {
       final now = lastActivity ?? DateTime.now();
@@ -25,7 +24,6 @@ void main() {
         channelType: channelType,
         threadId: threadId,
         taskId: taskId,
-        sessionKey: sessionKey,
         createdAt: now,
         lastActivity: now,
       );

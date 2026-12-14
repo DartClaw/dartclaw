@@ -2,6 +2,75 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:test/test.dart';
 
 void main() {
+  group('reader domains', () {
+    const field = 'slack.group_allowlist';
+    const id = 'C0ENG';
+
+    test('omission, empty and normalized sets are distinct', () {
+      final rows = GroupEntry.parseList([
+        id,
+        {'id': 'C0PUBLIC', 'domains': <Object?>[]},
+        {
+          'id': 'C0OPS',
+          'domains': [' Eng ', 'eng'],
+        },
+      ], field: field);
+      expect(rows.map((row) => row.domains?.values), [
+        null,
+        <String>[],
+        ['eng'],
+      ]);
+      expect(rows.map((row) => row.hasSettings), [false, true, true]);
+      expect(rows[1], isNot(const GroupEntry(id: 'C0PUBLIC')));
+    });
+
+    for (final (input, diagnostic) in <(Object?, String)>[
+      (['Sales!'], 'Sales!'),
+      ('eng', 'eng'),
+      (null, 'must be a list'),
+    ]) {
+      test('rejects malformed domains with row context: $input', () {
+        expect(
+          () => GroupEntry.parseList([
+            {'id': id, 'domains': input},
+          ], field: field),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains('channels.$field'), contains(id), contains(diagnostic)),
+            ),
+          ),
+        );
+      });
+    }
+
+    test('either list order refuses a duplicate involving domains', () {
+      const filtered = {
+        'id': id,
+        'agent': 'eng-helper',
+        'domains': ['eng'],
+      };
+      for (final rows in [
+        [id, filtered],
+        [filtered, id],
+      ]) {
+        expect(
+          () => GroupEntry.parseList(rows, field: field),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains('channels.$field'), contains(id), contains('duplicate')),
+            ),
+          ),
+        );
+      }
+      expect(GroupEntry.parseList([filtered], field: 'slack.dm_allowlist').single.id, id);
+      expect(GroupEntry.parseList([id], field: field).single.id, id);
+    });
+  });
+
   group('GroupEntry.parseList', () {
     test('null input returns empty list', () {
       expect(GroupEntry.parseList(null, field: 'x.group_allowlist'), isEmpty);

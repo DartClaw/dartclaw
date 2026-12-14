@@ -100,8 +100,12 @@ void main() {
         for (final position in positions)
           if (position['required'] case final List<Object?> names) names.join(','),
       ];
-      expect(required.where((names) => names == 'id'), hasLength(8), reason: 'channel allowlist rows require id');
-      expect(required, hasLength(10));
+      expect(
+        required.where((names) => names == 'id'),
+        hasLength(9),
+        reason: 'allowlist and Slack feed rows require id',
+      );
+      expect(required, hasLength(11));
     });
 
     test('every read-only field describes itself as file-only', () {
@@ -115,6 +119,26 @@ void main() {
   });
 
   group('entry-shaped fields', () {
+    test('Slack history feed channels accept IDs and closed maps with optional domain labels', () {
+      final items = _node(schema, 'channels.slack.history_feed.channels.[]');
+      expect(validateAgainstSchema('C0ENG', items), isEmpty);
+      expect(validateAgainstSchema({'id': 'C0ENG', 'domains': <String>[]}, items), isEmpty);
+      expect(validateAgainstSchema({'id': 'C0ENG', 'domains': 'eng'}, items), isNotEmpty);
+      expect(
+        validateAgainstSchema({
+          'id': 'C0ENG',
+          'domain': ['eng'],
+        }, items),
+        isNotEmpty,
+      );
+      expect(
+        validateAgainstSchema({
+          'domains': ['eng'],
+        }, items),
+        isNotEmpty,
+      );
+    });
+
     test('all channel allowlists accept a plain id or a closed structured row', () {
       for (final channel in ['google_chat', 'signal', 'whatsapp']) {
         for (final list in ['dm_allowlist', 'group_allowlist']) {

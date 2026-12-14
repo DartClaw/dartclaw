@@ -1,12 +1,23 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show WorkspaceService;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart'
+    show AuditLogReader, DartclawRuntime, ResolvedAssets, WorkspaceService;
+import 'package:dartclaw_runtime/src/behavior/behavior_file_service.dart';
+import 'package:dartclaw_runtime/src/execution_policy_resolver.dart';
+import 'package:dartclaw_runtime/src/mcp/mcp_server.dart' show McpCaller, McpCallerIdentity, mcpStewardPrincipal;
+import 'package:dartclaw_runtime/src/runtime/channel_agent_binding.dart';
+import 'package:dartclaw_runtime/src/runtime/channel_wiring.dart' show dispatchChannelTurn;
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import '../mcp/mcp_test_support.dart' show callTool, harnessRunning, resultPayload, resultText, toolResult;
+import 'channel_wiring_test_support.dart' show RecordingChannelTurnManager;
 
 void main() {
   late Directory root;
@@ -99,6 +110,77 @@ void main() {
     }
   });
 
+  test('a filtered channel turn reads only its bound agent memory', () async {
+    final agent = _agent(root, 'eng-helper');
+    final config = _config(root, [agent]);
+    await _prepare(config);
+    await seedCanonicalMemory(
+      config.workspaceDir,
+      topics: const {
+        'general': ['OWNER-ONLY'],
+      },
+    );
+    await seedCanonicalMemory(
+      agent.workspace!.directory,
+      topics: const {
+        'general': ['ENG-HELPER-ONLY'],
+      },
+    );
+    final wiring = await _wire(config);
+    final turns = RecordingChannelTurnManager();
+    addTearDown(turns.executions.dispose);
+    final row = GroupEntry(
+      id: 'C0ENG',
+      agent: agent.id,
+      domains: DomainLabels.parse(['eng'], field: 'domains'),
+    );
+    final binder = ChannelAgentBinder(
+      agents: {agent.id: agent},
+      policyResolver: ExecutionPolicyResolver(config: config, availableContainerProfiles: const {}),
+      defaultProviderId: 'claude',
+      behavior: BehaviorFileService(workspaceDir: config.workspaceDir),
+    );
+
+    try {
+      const sender = 'U0ANA';
+      final key = SessionKey.groupShared(agentId: agent.id, channelType: 'slack', groupId: row.id);
+      await dispatchChannelTurn(
+        sessions: wiring.sessions,
+        messages: wiring.messages,
+        turnManagerGetter: () => turns,
+        sessionKey: key,
+        message: 'Recall the notes',
+        channelType: ChannelType.slack,
+        senderJid: sender,
+        groupJid: row.id,
+        binding: binder.bind(row),
+        provenance: TurnProvenance.channel(
+          channelType: ChannelType.slack,
+          sessionKey: key,
+          senderId: sender,
+          admittingRow: AllowlistRowRef(ChannelType.slack, AllowlistKind.group, row.id),
+        ),
+      );
+
+      final turn = turns.reserved.single;
+      final memory = await wiring.memoryContextForCaller(sessionId: turn.sessionId, agentId: turn.agentName);
+      expect(memory.principal, 'agent:eng-helper');
+      expect((await wiring.memoryIndex.search('ONLY', userId: memory.principal)).map((item) => item.chunk), [
+        'ENG-HELPER-ONLY',
+      ]);
+      expect((await wiring.memoryIndex.search('OWNER', userId: 'owner')).map((item) => item.chunk), ['OWNER-ONLY']);
+      for (final wrongAgent in ['main', null]) {
+        await expectLater(
+          wiring.memoryContextForCaller(sessionId: turn.sessionId, agentId: wrongAgent),
+          throwsA(isA<StateError>().having((error) => error.message, 'message', contains('does not match'))),
+        );
+      }
+    } finally {
+      await wiring.messages.dispose();
+      await wiring.dispose();
+    }
+  });
+
   test('one invalid configured corpus stays unavailable without replacing owner memory', () async {
     final config = _config(root, [_agent(root, 'broken')]);
     await _prepare(config);
@@ -123,6 +205,178 @@ void main() {
       await wiring.messages.dispose();
       await wiring.dispose();
     }
+  });
+
+  test('delegated readers refuse owner memory once per call and keep shared-only research', () async {
+    final agent = _agent(root, 'eng-helper');
+    final config = DartclawConfig(
+      server: ServerConfig(dataDir: root.path),
+      agent: AgentConfig(provider: 'claude', definitions: [agent]),
+      providers: ProvidersConfig(
+        entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 0)},
+      ),
+      credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'fixture-key')}),
+      gateway: const GatewayConfig(token: 'fixture-gateway-token'),
+      // Content classification would invoke the host CLI independently of the fake harness.
+      security: const SecurityConfig(contentGuardEnabled: false),
+      channels: const ChannelConfig(
+        channelConfigs: {
+          'slack': {
+            'dm_allowlist': ['U0ANA'],
+            'group_allowlist': [
+              {
+                'id': 'C0ENG',
+                'agent': 'eng-helper',
+                'domains': ['eng'],
+              },
+            ],
+          },
+        },
+      ),
+    );
+    await _prepare(config);
+    await seedCanonicalMemory(
+      config.workspaceDir,
+      topics: const {
+        'general': ['OWNER-ONLY'],
+      },
+    );
+    await seedCanonicalMemory(
+      agent.workspace!.directory,
+      topics: const {
+        'general': ['ENG-HELPER-ONLY'],
+      },
+    );
+    var ownerLocator = '';
+    final indices = <PostgresFtsTable, InMemoryFullTextIndex>{};
+    final runtime = await DartclawRuntime.build(
+      config,
+      dataDir: root.path,
+      runtimeCwd: root.path,
+      port: 0,
+      harnessFactory: HarnessFactory()
+        ..register('claude', (_) {
+          final harness = FakeAgentHarness(supportsNoWorkTools: true);
+          unawaited(
+            harness.turnInvoked.then((_) {
+              harness.completeSuccess(
+                TurnResult(
+                  finalText: jsonEncode({
+                    'statements': [
+                      {
+                        'text': 'OWNER-ONLY',
+                        'sourceRefs': [
+                          {'layer': 'memory', 'locator': ownerLocator, 'role': 'topic'},
+                        ],
+                      },
+                    ],
+                  }),
+                ),
+              );
+            }),
+          );
+          return harness;
+        }),
+      taskBackendFactory: (_) async => openPreparedTaskBackend(),
+      taskBackendIsPrepared: true,
+      searchIndexFactory: (_, table, {required withinTransaction}) =>
+          indices.putIfAbsent(table, InMemoryFullTextIndex.new),
+      resolvedAssets: const ResolvedAssets.embedded(),
+      resolvedConfigPath: p.join(root.path, 'dartclaw.yaml'),
+      messageRedactor: MessageRedactor(),
+      runWorkflowSkillsBootstrap: false,
+      stderrLine: (_) {},
+      exitFn: (code) => fail('unexpected exit $code'),
+    );
+    addTearDown(runtime.shutdown);
+    final mcp = runtime.server!.mcpHandler;
+    final ownerSession = await runtime.sessionService.createSession(type: SessionType.task);
+    TurnProvenance channelTurn(String row, {bool delegated = true}) => TurnProvenance.channel(
+      channelType: ChannelType.slack,
+      sessionKey: 'channel-task',
+      admittingRow: AllowlistRowRef.parse(row),
+      delegated: delegated,
+    );
+    final owner = mcp.forCaller(harnessRunning(() => const TurnProvenance.web(), sessionId: ownerSession.id));
+    final search = toolResult(await callTool(owner, 'memory_search', arguments: {'query': 'OWNER-ONLY'}));
+    final hit = (resultPayload(search)['results'] as List).cast<Map<String, dynamic>>().single;
+    expect(hit.toString(), contains('OWNER-ONLY'));
+    ownerLocator = hit['locator'] as String;
+
+    const spawnArgs = {'agent': 'eng-helper', 'message': 'Start a session.'};
+    final spawned = resultPayload(toolResult(await callTool(owner, 'sessions_spawn', arguments: spawnArgs)));
+    final sendArgs = {'session_id': spawned['session_id'] as String, 'message': 'Follow up.'};
+
+    const eng = 'channel:slack:group:C0ENG';
+    const gone = 'channel:slack:group:C0GONE';
+    final restrictedSessions = [
+      (ownerSession, eng),
+      (await runtime.sessionService.createSession(type: SessionType.task), eng),
+      (await runtime.sessionService.createSession(type: SessionType.task), gone),
+    ];
+    final sessionsBefore = (await runtime.sessionService.listSessions()).map((session) => session.id).toSet();
+    for (final (session, row) in restrictedSessions) {
+      final caller = mcp.forCaller(harnessRunning(() => channelTurn(row), sessionId: session.id));
+      for (final (tool, args) in [
+        ('memory_search', {'query': 'OWNER-ONLY'}),
+        ('memory_read', {'locator': ownerLocator}),
+      ]) {
+        final result = toolResult(await callTool(caller, tool, arguments: args));
+        expect(result['isError'], isTrue, reason: '$tool for $row');
+        expect(resultText(result), contains(row));
+        expect(resultText(result), isNot(contains('OWNER-ONLY')));
+      }
+      final research = toolResult(await callTool(caller, 'context_research', arguments: {'query': 'OWNER-ONLY'}));
+      expect(research['isError'], isNull, reason: resultText(research));
+      expect(resultPayload(research)['status'], 'no_sources_found');
+      expect(resultText(research), isNot(contains('OWNER-ONLY')));
+      for (final (tool, arguments) in [('sessions_spawn', spawnArgs), ('sessions_send', sendArgs)]) {
+        final result = toolResult(await callTool(caller, tool, arguments: arguments));
+        expect(result['isError'], isTrue, reason: '$tool for $row');
+        expect(resultText(result), contains(row));
+      }
+    }
+    expect((await runtime.sessionService.listSessions()).map((session) => session.id).toSet(), sessionsBefore);
+    final audit = await AuditLogReader(dataDir: root.path).read(pageSize: 100);
+    final denied = audit.entries.where((entry) => entry.guard == 'KnowledgeReadAuthority');
+    expect(
+      denied.map((entry) => (entry.decision, entry.reader, entry.principal, entry.tool)),
+      unorderedEquals([
+        for (final row in [eng, eng, gone])
+          for (final tool in ['memory_search', 'memory_read']) ('deny', row, mcpStewardPrincipal, tool),
+        ('deny', gone, mcpStewardPrincipal, 'context_research'),
+      ]),
+    );
+
+    for (final turn in [
+      channelTurn('channel:slack:dm:U0ANA'),
+      const TurnProvenance.web(),
+      const TurnProvenance.cron(jobId: 'job'),
+    ]) {
+      final caller = mcp.forCaller(harnessRunning(() => turn, sessionId: ownerSession.id));
+      for (final (tool, args) in [
+        ('memory_search', {'query': 'OWNER-ONLY'}),
+        ('memory_read', {'locator': ownerLocator}),
+        ('context_research', {'query': 'OWNER-ONLY'}),
+      ]) {
+        final result = toolResult(await callTool(caller, tool, arguments: args));
+        expect(result['isError'], isNull, reason: resultText(result));
+        expect(resultText(result), contains('OWNER-ONLY'), reason: '${turn.surface} $tool');
+      }
+    }
+
+    final agentSession = await runtime.sessionService.createSession(workspace: agent.workspace);
+    final boundAgent = mcp.forCaller(
+      McpCaller(
+        identity: () =>
+            McpCallerIdentity(authorityId: 'agent:eng-helper', sessionId: agentSession.id, agentId: agent.id),
+        turn: () => channelTurn(eng, delegated: false),
+      ),
+    );
+    final private = toolResult(await callTool(boundAgent, 'memory_search', arguments: {'query': 'ONLY'}));
+    expect(private['isError'], isNull);
+    expect(resultText(private), contains('ENG-HELPER-ONLY'));
+    expect(resultText(private), isNot(contains('OWNER-ONLY')));
   });
 
   test('an unmarked managed home refuses before owner corpus or index activity', () async {

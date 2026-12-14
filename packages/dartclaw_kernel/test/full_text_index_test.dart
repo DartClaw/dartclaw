@@ -2,6 +2,18 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('documents carry normalized corpus labels and default to unlabelled', () {
+    final timestamp = DateTime.utc(2026);
+    final labelled = SearchDocument(
+      id: 'one',
+      chunks: ['text'],
+      timestamp: timestamp,
+      labels: DomainLabels.parse([' Public ', 'eng', 'eng'], field: 'domains'),
+    );
+    expect(labelled.labels.values, ['eng', 'public']);
+    expect(SearchDocument(id: 'two', chunks: ['text'], timestamp: timestamp).labels, DomainLabels.empty);
+  });
+
   test('search values retain immutable snapshots of caller collections', () {
     final chunks = ['original'];
     final metadata = {'source': 'original'};

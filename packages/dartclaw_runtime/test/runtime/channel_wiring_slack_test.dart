@@ -172,6 +172,7 @@ agent:
           threadId: 'C0456DEF:1700000000.000100',
           sessionKey: sessionKey,
           senderId: 'U1',
+          admittingRow: const AllowlistRowRef(ChannelType.slack, AllowlistKind.group, 'C0456DEF'),
         ),
       );
     });

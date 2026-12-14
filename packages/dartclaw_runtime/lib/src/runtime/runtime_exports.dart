@@ -5,6 +5,7 @@ export 'provider_resolution.dart'
         buildProviderProbeEnvironment,
         buildProviderSpawnEnvironment,
         defaultProviderExecutable,
+        evidenceWithheldNotice,
         prepareCodexSubscriptionHome,
         resolveCodexVendorExecutable,
         resolveProviderTarget;

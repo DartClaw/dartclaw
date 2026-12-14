@@ -154,7 +154,7 @@ void main() {
     });
   });
 
-  group('workspace git sync', () {
+  group('built-in schedule registration', () {
     late Directory tempDir;
     late EventBus eventBus;
 
@@ -170,6 +170,8 @@ void main() {
 
     Future<({SchedulingWiring scheduling, List<String> warnings, String workspaceDir})> wireScheduling({
       required bool containersEnabled,
+      bool? slackFeedEnabled,
+      bool slackCredentials = true,
     }) async {
       final config = DartclawConfig(
         server: ServerConfig(dataDir: tempDir.path, claudeExecutable: Platform.resolvedExecutable),
@@ -177,12 +179,50 @@ void main() {
         providers: ProvidersConfig(
           entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 0)},
         ),
-        credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')}),
+        credentials: CredentialsConfig(
+          entries: {
+            'anthropic': const CredentialEntry(apiKey: 'anthropic-key'),
+            if (slackFeedEnabled != null && slackCredentials) ...const {
+              'slack_bot': CredentialEntry(apiKey: 'fixture-bot'),
+              'slack_app': CredentialEntry(apiKey: 'fixture-app'),
+            },
+          },
+        ),
+        channels: ChannelConfig(
+          channelConfigs: {
+            if (slackFeedEnabled != null)
+              'slack': {
+                'enabled': true,
+                'bot_token_credential': 'slack_bot',
+                'app_token_credential': 'slack_app',
+                'history_feed': {
+                  'enabled': slackFeedEnabled,
+                  'interval_minutes': 15,
+                  'channels': ['C0ENG'],
+                },
+              },
+          },
+        ),
+        knowledge: slackFeedEnabled == null
+            ? const KnowledgeConfig.defaults()
+            : const KnowledgeConfig(
+                inbox: KnowledgeInboxConfig(
+                  enabled: true,
+                  intervalMinutes: 5,
+                  maxBytes: 1024,
+                  retryAttempts: 2,
+                  processedRetentionDays: 30,
+                  deliveryMode: 'none',
+                  effort: 'medium',
+                ),
+              ),
         gateway: const GatewayConfig(authMode: 'none'),
         workspace: const WorkspaceConfig(gitSyncEnabled: true),
       );
       final wired = await wireTestChannels(config, runtimeCwd: tempDir.path, eventBus: eventBus);
       addTearDown(wired.storage.dispose);
+      final slack = wired.channels.slackChannel;
+      if (slack != null) addTearDown(slack.api.close);
       final auditLogger = GuardAuditLogger(dataDir: tempDir.path);
       final security = containersEnabled
           ? ContainerCapableSecurityWiring(
@@ -290,5 +330,34 @@ void main() {
       expect(Directory(p.join(wired.workspaceDir, '.git')).existsSync(), isTrue);
       expect(wired.warnings, isNot(contains(contains('container isolation'))));
     });
+
+    test('a registered Slack channel adds a 15-minute feed, display entry, and reserved name', () async {
+      final wired = await wireScheduling(containersEnabled: false, slackFeedEnabled: true);
+      const id = 'slack-history-feed';
+      final job = wired.scheduling.scheduleService!.jobsForTesting.singleWhere((job) => job.id == id);
+
+      expect(job.scheduleType, ScheduleType.interval);
+      expect(job.intervalMinutes, 15);
+      expect(job.onExecute, isNotNull);
+      expect(wired.scheduling.systemJobNames.where((name) => name == id), [id]);
+      final display = wired.scheduling.displayJobs.singleWhere((job) => job['name'] == id);
+      expect(display['schedule'], 'every 15 minutes');
+      expect(display['runnable'], isNot(true));
+    });
+
+    for (final enabled in [false, true]) {
+      test('no feed is registered when ${enabled ? 'Slack fails to initialize' : 'the feed is disabled'}', () async {
+        final wired = await wireScheduling(
+          containersEnabled: false,
+          slackFeedEnabled: enabled,
+          slackCredentials: !enabled,
+        );
+        const id = 'slack-history-feed';
+        expect(wired.scheduling.scheduleService!.jobsForTesting.map((job) => job.id), isNot(contains(id)));
+        expect(wired.scheduling.systemJobNames, isNot(contains(id)));
+        expect(wired.scheduling.displayJobs.map((job) => job['name']), isNot(contains(id)));
+        expect(wired.warnings.where((warning) => warning.contains(id)), hasLength(enabled ? 1 : 0));
+      });
+    }
   });
 }

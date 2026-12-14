@@ -1,10 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/auth/hmac_signature.dart';
 import 'package:dartclaw_runtime/src/auth/session_token.dart' show createSessionToken, sessionTtl;
 import 'package:dartclaw_runtime/src/auth/source_link_token.dart';
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTemporalKnowledgeGraphService;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
@@ -49,20 +52,31 @@ void main() {
       String authMode = 'token',
       EventBus? eventBus,
       AuthRateLimiter? rateLimiter,
-    }) => webRoutes(
-      sessions,
-      messages,
-      kvService: kvService,
-      kgService: kg,
-      gatewayToken: gatewayToken,
-      eventBus: eventBus,
-      rateLimiter: rateLimiter,
-      config: DartclawConfig(
-        server: ServerConfig(dataDir: tempDir.path),
-        gateway: GatewayConfig(authMode: authMode),
-      ),
-      dataDir: tempDir.path,
-    );
+      List<McpClientConfig> clients = const [],
+      bool withAuthority = true,
+    }) {
+      final authority = withAuthority
+          ? KnowledgeReadAuthority(
+              kg: kg,
+              mcpClients: clients,
+              wiki: WikiSearchSource(workspaceDir: '${tempDir.path}/workspace'),
+            )
+          : null;
+      return webRoutes(
+        sessions,
+        messages,
+        kvService: kvService,
+        knowledgeReadAuthorityGetter: () => authority,
+        gatewayToken: gatewayToken,
+        eventBus: eventBus,
+        rateLimiter: rateLimiter,
+        config: DartclawConfig(
+          server: ServerConfig(dataDir: tempDir.path),
+          gateway: GatewayConfig(authMode: authMode),
+        ),
+        dataDir: tempDir.path,
+      );
+    }
 
     /// The route behind the real auth middleware, so a request with no credential proves the exemption.
     Handler sourceHandler({
@@ -70,12 +84,16 @@ void main() {
       String authMode = 'token',
       EventBus? eventBus,
       AuthRateLimiter? rateLimiter,
+      List<McpClientConfig> clients = const [],
+      bool withAuthority = true,
     }) {
       final router = sourceRouter(
         gatewayToken: gatewayToken,
         authMode: authMode,
         eventBus: eventBus,
         rateLimiter: rateLimiter,
+        clients: clients,
+        withAuthority: withAuthority,
       );
       if (authMode == 'none') return router.call;
       return const Pipeline()
@@ -88,11 +106,31 @@ void main() {
           .addHandler(router.call);
     }
 
-    String wikiToken(String locator, {String? signedWith = 'a', DateTime? now}) => createSourceLinkToken(
-      layer: 'wiki',
-      locator: locator,
-      key: signedWith == null ? null : signedWith * 64,
-      now: now,
+    String wikiToken(String locator, {String? signedWith = 'a', DateTime? now, String reader = 'owner'}) =>
+        createSourceLinkToken(
+          layer: 'wiki',
+          locator: locator,
+          reader: reader,
+          key: signedWith == null ? null : signedWith * 64,
+          now: now,
+        );
+
+    String legacyWikiToken(String locator) {
+      final payload = base64Url
+          .encode(
+            utf8.encode(
+              jsonEncode({'layer': 'wiki', 'locator': locator, 'iat': DateTime.now().millisecondsSinceEpoch}),
+            ),
+          )
+          .replaceAll('=', '');
+      return '$payload.${hmacSign('source-link\u0000$payload', key)}';
+    }
+
+    final eng = McpClientConfig(
+      name: 'eng',
+      tokenReference: 'ENG',
+      token: 'eng',
+      domains: DomainLabels.parse(['eng'], field: 'domains'),
     );
 
     Request get(String? token) =>
@@ -115,6 +153,39 @@ void main() {
       expect(body, isNot(contains('id="topbar"')));
       expect(body, isNot(contains('<div class="shell"')));
       expect(body, isNot(contains('restart-banner')));
+    });
+
+    test('a filtered wiki or graph source link never reveals its labels', () async {
+      File('${tempDir.path}/workspace/wiki/release.md')
+          .writeAsStringSync('---\ndomains: [eng, ops]\n---\n# Release\nRelease notes.');
+      final id = await kg.addFact(
+        entity: 'Release',
+        predicate: 'owner',
+        value: 'Engineering',
+        validFrom: '2026-01-01T00:00:00Z',
+        source: 'wiki/release.md',
+        domains: DomainLabels.parse(['eng'], field: 'domains'),
+      );
+      final handler = sourceHandler(gatewayToken: key, clients: [eng]);
+      for (final token in [
+        wikiToken('wiki/release.md', reader: 'mcp-client:eng'),
+        createSourceLinkToken(layer: 'kg', locator: '$id', reader: 'mcp-client:eng', key: key),
+      ]) {
+        final response = await handler(get(token));
+        expect(response.statusCode, 200);
+        final html = await response.readAsString();
+        expect(html.toLowerCase(), contains('release'));
+        expect(html, isNot(contains('ops')));
+        expect(html, isNot(contains('class="chip')));
+        expect(html, isNot(contains('Unlabelled')));
+      }
+    });
+
+    test('a signed link whose reader is gone returns the source refusal', () async {
+      final handler = sourceHandler(gatewayToken: key);
+      final response = await handler(get(wikiToken('wiki/onboarding.md', reader: 'mcp-client:ghost')));
+      expect(response.statusCode, 404);
+      expect(await response.readAsString(), contains('This source is no longer available.'));
     });
 
     test('frontmatter shows as a metadata line, never as body text, and sources stay private', () async {
@@ -186,7 +257,7 @@ void main() {
         validTo: '2026-12-31T00:00:00Z',
         source: 'PRIVATE-SOURCE-MARKER /home/operator/notes.md',
       );
-      final token = createSourceLinkToken(layer: 'kg', locator: '$id', key: key);
+      final token = createSourceLinkToken(layer: 'kg', locator: '$id', reader: 'owner', key: key);
 
       final res = await sourceHandler(gatewayToken: key)(get(token));
       final body = await res.readAsString();
@@ -219,10 +290,12 @@ void main() {
       await kg.invalidate(id: closed, invalidatedAt: '2026-03-01T00:00:00Z', reason: 'PRIVATE-REASON');
       final handler = sourceHandler(gatewayToken: key);
 
-      final openBody = await (await handler(get(createSourceLinkToken(layer: 'kg', locator: '$open', key: key))))
-          .readAsString();
-      final closedBody = await (await handler(get(createSourceLinkToken(layer: 'kg', locator: '$closed', key: key))))
-          .readAsString();
+      final openBody = await (await handler(
+        get(createSourceLinkToken(layer: 'kg', locator: '$open', reader: 'owner', key: key)),
+      )).readAsString();
+      final closedBody = await (await handler(
+        get(createSourceLinkToken(layer: 'kg', locator: '$closed', reader: 'owner', key: key)),
+      )).readAsString();
 
       expect(openBody, contains('ongoing'));
       expect(openBody, isNot(contains('Invalidated')));
@@ -231,7 +304,7 @@ void main() {
       expect(closedBody, isNot(contains('PRIVATE-REASON')));
     });
 
-    test('every refusal is the same 404 as the wiki view\'s not-found', () async {
+    test('every refusal is the same 404', () async {
       final id = await kg.addFact(
         entity: 'e',
         predicate: 'p',
@@ -244,7 +317,10 @@ void main() {
       final parts = valid.split('.');
       final goneToken = wikiToken('wiki/gone.md');
       File('${tempDir.path}/workspace/wiki/gone.md').deleteSync();
-      final handler = sourceHandler(gatewayToken: key);
+      File('${tempDir.path}/workspace/wiki/relabelled.md')
+          .writeAsStringSync('---\ndomains: [sales]\n---\nVisible elsewhere.');
+      File('${tempDir.path}/workspace/wiki/unreadable.md').writeAsBytesSync([0xff]);
+      final handler = sourceHandler(gatewayToken: key, clients: [eng]);
 
       final refusals = <String, Request>{
         'altered signature': get('${parts[0]}.${parts[1].substring(1)}'),
@@ -253,17 +329,22 @@ void main() {
           wikiToken('wiki/onboarding.md', now: DateTime.now().subtract(sessionTtl + const Duration(days: 1))),
         ),
         'deleted page': get(goneToken),
-        'removed fact': get(createSourceLinkToken(layer: 'kg', locator: '${id + 100}', key: key)),
+        'relabelled page': get(wikiToken('wiki/relabelled.md', reader: 'mcp-client:eng')),
+        'unreadable page': get(wikiToken('wiki/unreadable.md', reader: 'mcp-client:eng')),
+        'removed reader': get(wikiToken('wiki/onboarding.md', reader: 'mcp-client:ghost')),
+        'legacy unlabelled': get(legacyWikiToken('wiki/onboarding.md')),
+        'removed fact': get(createSourceLinkToken(layer: 'kg', locator: '${id + 100}', reader: 'owner', key: key)),
         'no token': get(null),
         'rotated gateway token': get(wikiToken('wiki/onboarding.md', signedWith: 'b')),
         'session cookie': get(createSessionToken(key)),
-        'unknown layer': get(createSourceLinkToken(layer: 'memory', locator: 'entry-1', key: key)),
+        'unknown layer': get(createSourceLinkToken(layer: 'memory', locator: 'entry-1', reader: 'owner', key: key)),
         'locator outside the wiki root': get(wikiToken('wiki/../secret.md')),
       };
-      final reference = await sourceRouter(gatewayToken: key).call(wikiViewGet('wiki/absent.md'));
+      final reference = await handler(get(goneToken));
       final referenceBody = await reference.readAsString();
 
       expect(reference.statusCode, 404);
+      expect(referenceBody, contains('This source is no longer available.'));
       for (final entry in refusals.entries) {
         final res = await handler(entry.value);
         expect(res.statusCode, reference.statusCode, reason: entry.key);
@@ -271,6 +352,18 @@ void main() {
         expect(await res.readAsString(), referenceBody, reason: entry.key);
         expect(res.headers.keys.map((name) => name.toLowerCase()), isNot(contains('set-cookie')), reason: entry.key);
       }
+    });
+
+    test('the authenticated wiki view retains its own missing response', () async {
+      final res = await sourceRouter(gatewayToken: key).call(wikiViewGet('wiki/absent.md'));
+      expect(res.statusCode, 404);
+      expect(await res.readAsString(), contains('Wiki source not found'));
+    });
+
+    test('a valid link is unavailable before the read authority is bound', () async {
+      final res = await sourceHandler(gatewayToken: key, withAuthority: false)(get(wikiToken('wiki/onboarding.md')));
+      expect(res.statusCode, 404);
+      expect(await res.readAsString(), contains('This source is no longer available.'));
     });
 
     group('failed authentication', () {
@@ -310,33 +403,40 @@ void main() {
 
       test('a valid link, and a valid link whose page is gone, fire nothing', () async {
         final goneToken = wikiToken('wiki/gone.md');
-        final handler = sourceHandler(gatewayToken: key, eventBus: eventBus);
+        final limiter = AuthRateLimiter(maxAttempts: 1);
+        final handler = sourceHandler(gatewayToken: key, eventBus: eventBus, rateLimiter: limiter, clients: [eng]);
 
         final open = await handler(get(wikiToken('wiki/onboarding.md')));
         final gone = await handler(get(goneToken));
+        final unadmitted = await handler(get(wikiToken('wiki/onboarding.md', reader: 'mcp-client:eng')));
+        final unknown = await handler(get(wikiToken('wiki/onboarding.md', reader: 'mcp-client:ghost')));
         await pumpEventQueue();
 
-        expect((open.statusCode, gone.statusCode), (200, 404));
+        expect((open.statusCode, gone.statusCode, unadmitted.statusCode, unknown.statusCode), (200, 404, 404, 404));
+        expect(limiter.shouldLimit('unknown'), isFalse);
         expect(failures, isEmpty, reason: 'a signed link is not a failed credential, whatever it points at');
       });
 
-      test(
-        'failures share the limiter: past its budget a forged token answers 429, a valid link still opens',
-        () async {
-          final limiter = AuthRateLimiter(maxAttempts: 2);
-          final handler = sourceHandler(gatewayToken: key, eventBus: eventBus, rateLimiter: limiter);
-          final forged = get(wikiToken('wiki/onboarding.md', signedWith: 'b'));
+      test('forged, expired and missing tokens share the limiter while a valid link still opens', () async {
+        final limiter = AuthRateLimiter(maxAttempts: 2);
+        final handler = sourceHandler(gatewayToken: key, eventBus: eventBus, rateLimiter: limiter);
+        final forged = get(wikiToken('wiki/onboarding.md', signedWith: 'b'));
+        final expired = get(
+          wikiToken('wiki/onboarding.md', now: DateTime.now().subtract(sessionTtl + const Duration(days: 1))),
+        );
 
-          final statuses = [for (var i = 0; i < 4; i++) (await handler(forged)).statusCode];
-          final open = await handler(get(wikiToken('wiki/onboarding.md')));
-          await pumpEventQueue();
+        final statuses = [
+          for (final request in [forged, expired, get(null), forged]) (await handler(request)).statusCode,
+        ];
+        final open = await handler(get(wikiToken('wiki/onboarding.md')));
+        await pumpEventQueue();
 
-          expect(statuses, [404, 404, 429, 429]);
-          expect(open.statusCode, 200);
-          expect(failures.map((event) => event.limited), [false, false, true, true]);
-          expect(limiter.shouldLimit('unknown'), isTrue, reason: 'a valid link does not reset the shared window');
-        },
-      );
+        expect(statuses, [404, 404, 429, 429]);
+        expect(open.statusCode, 200);
+        expect(failures.map((event) => event.limited), [false, false, true, true]);
+        expect(failures[1].reason, 'invalid_source_token');
+        expect(limiter.shouldLimit('unknown'), isTrue, reason: 'a valid link does not reset the shared window');
+      });
     });
 
     test('the standalone page carries no command palette and no shell or HTMX scripts', () async {
@@ -349,8 +449,9 @@ void main() {
         validFrom: '2026-01-01T00:00:00Z',
         source: 's',
       );
-      final fact = await (await handler(get(createSourceLinkToken(layer: 'kg', locator: '$id', key: key))))
-          .readAsString();
+      final fact = await (await handler(
+        get(createSourceLinkToken(layer: 'kg', locator: '$id', reader: 'owner', key: key)),
+      )).readAsString();
 
       for (final page in [wiki, fact]) {
         expect(page, isNot(contains('global-command-dialog')));
@@ -382,7 +483,7 @@ void main() {
       expect(open.statusCode, 200);
       expect(await open.readAsString(), contains('Shared `team` knowledge.'));
       expect(outside.statusCode, 404);
-      expect(await outside.readAsString(), contains('Wiki source not found'));
+      expect(await outside.readAsString(), contains('This source is no longer available.'));
     });
 
     test('a signed token is no credential under auth_mode none and a missing key refuses every link', () async {

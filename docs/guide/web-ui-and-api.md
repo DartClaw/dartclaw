@@ -175,9 +175,10 @@ brings it back.
 - **Always available**: The same values are served as JSON by `GET /api/providers`, so credential health is visible without any alert channel configured – see [Provider credential health](#provider-credential-health)
 
 **Knowledge Hub**
-- **Browse**: Open `/knowledge` to inspect wiki, temporal KG, memory, and inbox/search-derived knowledge in one read-only view
+- **Browse** the wiki, temporal KG, memory and inbox in the read-only `/knowledge` view. Evidence appears only in search results.
+- **Labels** appear on wiki and KG results, evidence search results, wiki pages and timeline fact cards. A record with no valid labels shows **Unlabelled**.
 - **Filter**: Use `q` and `layer` query parameters, for example `/knowledge?q=release&layer=kg`
-- **Attribution**: The shared source-attribution component keeps wiki pages, KG facts, memory entries, and inbox sources traceable
+- **Attribution** keeps wiki pages, KG facts, memory entries and inbox sources traceable. Evidence includes its third-party mark, original URL and author.
 - **Read-only**: Ingestion and invalidation remain MCP/tool or job operations
 
 **Memory lifecycle**
@@ -189,7 +190,7 @@ brings it back.
 **Temporal KG Timeline**
 - **Open**: Select **Timeline** within **Knowledge**, or open `/knowledge/timeline` directly
 - **As-of view**: Add `as_of=<ISO-8601 timestamp>` to inspect the graph at a point in time, for example `/knowledge/timeline?as_of=2026-01-01T00:00:00Z`
-- **Validity windows**: Facts render with valid-from/valid-until windows where present
+- **Fact cards** show validity windows where present and the fact’s labels or the **Unlabelled** mark.
 - **Contradictions and supersession**: Superseded or contradictory facts stay visible as timeline evidence
 
 ### Keyboard Shortcuts
@@ -1106,7 +1107,7 @@ is an ordinary `WARNING`, so a `logging.level` above that suppresses it along wi
 | `POST /memory/edit`, `POST /memory/remove` | Owner form actions for selected canonical entries |
 | `GET /knowledge` | Read-only knowledge hub across wiki, temporal KG, memory, and inbox/search-derived sources |
 | `GET /knowledge/timeline` | Read-only category-first temporal-KG timeline; accepts `category` and `as_of` query parameters |
-| `GET /knowledge/source?t=<token>` | One cited wiki page or knowledge graph fact, read-only and without navigation. Needs no session: the signed token is the credential, and every refusal is the same 404 as the wiki view's. A missing or invalid token counts as a failed authentication from that address (the same limit as the API's), and past it the route answers `429` |
+| `GET /knowledge/source?t=<token>` | Read-only wiki page or graph fact, without a session. The signed `{layer, locator, reader, iat}` token names the reader. The knowledge read authority rechecks the current record. Every refusal returns the same "This source is no longer available" `404`. Missing or invalid tokens spend the shared failed-auth budget and return `429` past its limit |
 | `GET /static/*` | Static assets (CSS, JS, vendored libraries) |
 
 The inbox API uses `conversation_revision` on every mutation so two viewers cannot silently overwrite one another:
@@ -1165,7 +1166,7 @@ Every run records its **run origin** once, at start, and never changes it. Run r
 }
 ```
 
-`surface` is `web` (the run form), `api`, `cli`, `github`, `cron`, a channel type name (`googlechat`, `whatsapp`, `signal`, `web` for a web-chat turn) for a run an agent started from that turn, `mcp` for a run started by an MCP client running no turn, or `unknown` for a run that was retained from before origin existed. The channel fields are filled only for a chat-channel turn and are `null` otherwise. `starter` names who started the run: `operator` for the run form, this API and the CLI, `github` for the webhook, and `agent` for the `workflow_run` tool. A run started before 0.29 has no `starter` key. The request body accepts a `surface` field with the single value `cli`, which the connected CLI sends; any other value is `400 INVALID_INPUT` and no run is created. No request field can set the recipient, thread, session key or sender.
+`surface` is `web` (the run form), `api`, `cli`, `github`, `cron`, a channel type name (`googlechat`, `slack`, `whatsapp`, `signal`, `web` for a web-chat turn) for a run an agent started from that turn, `mcp` for a run started by an MCP client running no turn, or `unknown` for a run that was retained from before origin existed. The channel fields are filled only for a chat-channel turn and are `null` otherwise. `admittingRow` is present when the host recorded the channel's allowlist row. `starter` names who started the run: `operator` for the run form, this API and the CLI, `github` for the webhook, and `agent` for the `workflow_run` tool. A run started before 0.29 has no `starter` key. The request accepts `"surface": "cli"` from the connected CLI and refuses every other value with `400 INVALID_INPUT`. The host supplies the recipient, thread, session key, sender and admitting row.
 
 ## Orchestration and Content MCP Tools
 
@@ -1181,8 +1182,8 @@ These tools let the agent start work and produce content on the owner's behalf, 
 | `workflow_request_changes` | `run_id`, `feedback` | Send a run waiting at an approval gate back to the gate's `revise` step with `feedback` (required, not blank); the step re-runs with it and the run returns to the gate. Only gates that name a `revise` step offer it, up to `maxRevisions` rounds; `workflow_status` shows the round and the limit. Same sender rule and audit as `workflow_resume`; the audit entry carries `revision n/max`, never the feedback. |
 | `schedule_upsert` | `id`, `type` (`prompt` or `task`), exactly one of `schedule` (cron) or `at` (ISO-8601 instant), `prompt` or `task`, optional `delivery`, `model`, `effort` | Create or replace a `scheduling.jobs` entry. Schedule validation and the config write go through the same seam the scheduling API uses, and that seam loads the job into the running scheduler before the tool answers — the result reports `loaded`, not a pending restart. Under `scheduling.mutation.approval: operator` the validated write is parked instead and the result is `{"id", "pending": true, "changeId"}` with no `loaded` key; an operator settles it on the Scheduling page. An `at` job runs once and then removes its own entry. A built-in job id is refused. A `type: shell` entry is file-only: `type` accepts only `prompt` and `task`, and an upsert naming an id a shell entry already holds is refused `invalid_request`. |
 | `schedule_list` | no arguments | List configured jobs with their cron expressions, whether the running server loaded them, and whether they are paused. Jobs the runtime registers itself are listed as built-in and cannot be edited through `schedule_upsert`; a configured entry the scheduler does not hold is one it could not compose, and the log says why. A `type: shell` row reports `editable: false` — the kind is file-only. |
-| `attach_media` | `path`, optional `caption` | Send a workspace file to the owner as a media attachment. The path must resolve — after symlink resolution — inside the workspace; anything that escapes it is refused and nothing is delivered. The recipient is the owner's active direct-message sessions and cannot be chosen in the call. |
-| `wiki_write` | `slug`, `title`, `body`, `sources`, optional `confidence` | Author a wiki page through the same entry point knowledge-inbox ingestion uses, so slug containment, frontmatter emission, provenance, the sources union and the shrink floor all apply. The slug must already be lowercase words joined by hyphens. Writing over a stored page replaces its body; a replacement materially shorter than what is stored is refused. |
+| `attach_media` | `path`, optional `caption` | Send a workspace file to the owner as a media attachment. The path must resolve — after symlink resolution — inside the workspace; anything that escapes it is refused and nothing is delivered. The call sends to the owner's active direct-message sessions and skips any DM row with `domains`. The recipient cannot be chosen in the call. |
+| `wiki_write` | `slug`, `title`, `body`, `sources`, optional `confidence`, `domains` | Author a wiki page through the same entry point knowledge-inbox ingestion uses, so slug containment, frontmatter emission, provenance, the sources union and the shrink floor all apply. The slug must already be lowercase words joined by hyphens. Writing over a stored page replaces its body; a replacement materially shorter than what is stored is refused. Pass a list of labels to set `domains`, omit it to keep the stored value, or pass an empty list to clear it. A channel reader with `domains` is refused for every slug. |
 
 Every refusal the tool itself makes is a tool-level error (a JSON-RPC success carrying `isError: true`) naming the reason — an invalid cron expression, a path that escapes the workspace, a missing workflow variable. JSON-RPC error codes stay with the dispatch seam's authorization and schema layers: an argument the closed schema does not name is answered with `-32602` before the tool runs.
 
@@ -1212,12 +1213,14 @@ The temporal knowledge graph stores source-linked facts with validity windows. I
 
 | Tool | Parameters | Description |
 |------|-----------|-------------|
-| `kg_add` | `entity`, `predicate`, `value`, `valid_from`, `source`, optional `valid_to` | Add a source-linked temporal fact. Returns `status: contradiction` instead of writing when an open fact with the same entity and predicate has a different value. |
+| `kg_add` | `entity`, `predicate`, `value`, `valid_from`, `source`, optional `valid_to`, `domains` | Add a source-linked temporal fact with optional domain labels. Returns `status: contradiction` instead of writing when a visible open fact with the same entity and predicate has a different value. |
 | `kg_query` | `entity`, optional `predicate`, `as_of`, `include_invalidated` | Query facts valid at `as_of`, or currently valid facts when omitted. Returns `status: no_result` with an empty fact list when nothing matches. |
 | `kg_timeline` | `entity`, optional `predicate` | Return the full timeline for an entity, including invalidation metadata. |
-| `kg_invalidate` | `id`, `invalidated_at`, `reason` | Close a fact without deleting its history. |
+| `kg_invalidate` | `id`, `invalidated_at`, `reason` | Close a fact without deleting its history. A reader with `domains` receives the missing-ID result for any fact the row cannot see. |
 | `kg_contradictions` | `entity`, `predicate`, `value` | Check whether an incoming fact conflicts with existing open facts. |
 
 Temporal fields must be ISO-8601 dates or timestamps. Date-only values are interpreted as UTC midnight; timestamps must include `Z` or an explicit offset.
 
-With `base_url` set, each wiki and knowledge graph source in a `context_research` packet carries a host-minted `url` that opens through `GET /knowledge/source`; memory sources carry none, and a `url` in the synthesis output is discarded. See [Context Engine Mode](context-engine.md#channel-members).
+With `base_url` set, `context_research` gives wiki and graph citations host-minted URLs bound to the research reader.
+`GET /knowledge/source` checks current visibility as that reader. Memory has no link, and evidence cites its external
+URL. The host discards URLs from the synthesis reply. [Context Engine Mode](context-engine.md#channel-members)

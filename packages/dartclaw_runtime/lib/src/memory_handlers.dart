@@ -7,6 +7,8 @@ import 'package:uuid/uuid.dart';
 
 import 'behavior/self_improvement_service.dart';
 import 'knowledge/knowledge_inbox_read_service.dart' show KnowledgeInboxReadService;
+import 'knowledge/knowledge_read_authority.dart';
+import 'mcp/mcp_server.dart' show McpCallerContext;
 import 'memory/live_memory_source_resolver.dart';
 import 'memory/memory_apply_service.dart';
 
@@ -51,13 +53,21 @@ typedef MemoryObserveWithContext = Future<Map<String, dynamic>> Function(
   MemoryCaptureContext context,
 );
 
+/// The authenticated reader and memory principal for one retrieval request.
+typedef MemoryReadContext = ({String userId, McpCallerContext caller, KnowledgeReadAuthority authority});
+
+typedef MemoryReadWithContext = Future<Map<String, dynamic>> Function(
+  Map<String, dynamic> params,
+  MemoryReadContext context,
+);
+
 /// Complete callback set for the built-in memory tools.
 typedef MemoryHandlers = ({
   MemoryApplyService applyService,
   MemoryObserveWithContext apply,
   MemoryObserveWithContext observe,
-  MemoryObserveWithContext search,
-  MemoryObserveWithContext read,
+  MemoryReadWithContext search,
+  MemoryReadWithContext read,
 });
 
 /// Creates the canonical memory capture and retrieval handlers.
@@ -214,7 +224,7 @@ MemoryHandlers createMemoryHandlers({
   Future<Map<String, dynamic>> apply(Map<String, dynamic> params, MemoryCaptureContext context) async =>
       _toolJson(await applyService.apply(params, userId: context.userId, provenance: context.toSourceRef()));
 
-  Future<Map<String, dynamic>> search(Map<String, dynamic> params, MemoryCaptureContext context) async {
+  Future<Map<String, dynamic>> search(Map<String, dynamic> params, MemoryReadContext context) async {
     _requireOnlyKeys(params, const {'query', 'limit'});
     final query = _requiredString(params, 'query');
     final limit = _memoryLimit(params['limit']);
@@ -222,7 +232,14 @@ MemoryHandlers createMemoryHandlers({
       final collectionRevision = (await corpus.manifest()).collectionRevision;
       return _toolJson({'collectionRevision': collectionRevision, 'results': const <Object>[]});
     }
-    final outcome = await searchBackend.search(query, limit: limit, userId: context.userId);
+    final outcome = await context.authority.searchMemory(
+      caller: context.caller,
+      tool: 'memory_search',
+      backend: searchBackend,
+      query: query,
+      limit: limit,
+      userId: context.userId,
+    );
     final collectionRevision = outcome.canonicalRevision ?? (await corpus.manifest()).collectionRevision;
     return _toolJson({
       'collectionRevision': collectionRevision,
@@ -232,7 +249,7 @@ MemoryHandlers createMemoryHandlers({
     });
   }
 
-  Future<Map<String, dynamic>> read(Map<String, dynamic> params, MemoryCaptureContext context) async {
+  Future<Map<String, dynamic>> read(Map<String, dynamic> params, MemoryReadContext context) async {
     _requireOnlyKeys(params, const {'locator', 'role', 'topic', 'limit'});
     final locator = _optionalString(params, 'locator');
     final roleName = _optionalString(params, 'role');
@@ -249,7 +266,8 @@ MemoryHandlers createMemoryHandlers({
       if (_isAuditDocumentLocator(locator)) {
         throw ArgumentError.value(locator, 'locator', 'audit records are not model-readable');
       }
-      if (!_isMemoryLocator(locator)) {
+      final isCanonicalLocator = _isCanonicalMemoryLocator(locator);
+      if (!isCanonicalLocator && !_isNativeMemoryLocator(locator)) {
         throw ArgumentError.value(locator, 'locator', 'must be a canonical UUID or recognized native locator');
       }
       final selection = await corpus.selectRecord(locator);
@@ -260,13 +278,17 @@ MemoryHandlers createMemoryHandlers({
         records.add(canonical);
       } else if (current != null && _isAuditLocator(current, locator)) {
         throw ArgumentError.value(locator, 'locator', 'audit records are not model-readable');
-      } else {
-        MemorySearchResult? native;
-        if (nativeSourceResolver != null && _isSourceOwnedNativeLocator(locator)) {
-          native = await nativeSourceResolver.resolve(locator, userId: context.userId);
-        } else if (!_isCanonicalMemoryLocator(locator)) {
-          native = await searchBackend.resolve(locator, userId: context.userId);
-        }
+      } else if (!isCanonicalLocator) {
+        final native = switch (nativeSourceResolver) {
+          final resolver? => await resolver.resolve(
+            locator,
+            userId: context.userId,
+            caller: context.caller,
+            authority: context.authority,
+          ),
+          null when context.userId != 'owner' => await searchBackend.resolve(locator, userId: context.userId),
+          null => null,
+        };
         if (native != null && native.role != 'audit') {
           records.add(_readResult(native));
         }
@@ -469,32 +491,25 @@ Map<String, Object?> _readResult(MemorySearchResult result) => {
   if (result.entryId != null) 'entryId': result.entryId,
   if (result.entryRevision != null) 'entryRevision': result.entryRevision,
   'content': result.text,
+  if (result.url != null) 'url': result.url,
+  if (result.author != null) 'author': result.author,
 };
 
 bool _isAuditLocator(CanonicalMemoryCorpus corpus, String locator) =>
     corpus.audit?.records.any((record) => record.entryId == locator) ?? false;
 
-bool _isMemoryLocator(String locator) {
-  if (_isCanonicalMemoryLocator(locator)) return true;
+bool _isNativeMemoryLocator(String locator) {
   final normalized = locator.replaceAll('\\', '/');
   if (normalized.startsWith('wiki/') && normalized.endsWith('.md')) {
     return !normalized.split('/').any((segment) => segment.isEmpty || segment == '.' || segment == '..');
   }
-  if (RegExp(r'^[1-9][0-9]*$').hasMatch(locator) || KnowledgeInboxReadService.supportsLocator(locator)) {
-    return true;
-  }
-  return false;
+  return RegExp(r'^[1-9][0-9]*$').hasMatch(locator) ||
+      KnowledgeInboxReadService.supportsLocator(locator) ||
+      EvidenceLocator.tryParse(locator) != null;
 }
 
 bool _isCanonicalMemoryLocator(String locator) =>
     RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$').hasMatch(locator);
-
-bool _isSourceOwnedNativeLocator(String locator) {
-  final normalized = locator.replaceAll('\\', '/');
-  return RegExp(r'^[1-9][0-9]*$').hasMatch(locator) ||
-      KnowledgeInboxReadService.supportsLocator(locator) ||
-      normalized.startsWith('wiki/');
-}
 
 bool _isAuditDocumentLocator(String locator) {
   return locator == 'MEMORY.audit.md';

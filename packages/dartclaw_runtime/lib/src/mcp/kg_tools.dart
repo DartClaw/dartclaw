@@ -1,8 +1,9 @@
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-
 import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+
+import '../knowledge/knowledge_read_authority.dart';
 
 import 'mcp_server.dart';
 
@@ -19,12 +20,18 @@ const systemKgPrincipal = 'system';
 /// MCP tool for adding source-linked temporal facts.
 class KgAddTool extends ContextualMcpTool {
   final TemporalKnowledgeGraphService kg;
+  final KnowledgeReadAuthority authority;
   final GuardAuditLogger? auditLogger;
   final KgPrincipalProvider principalProvider;
   final Future<ToolResult?> Function(McpCallerContext context)? contextualWriteGuard;
 
-  new({required this.kg, this.auditLogger, KgPrincipalProvider? principalProvider, this.contextualWriteGuard})
-    : principalProvider = principalProvider ?? _systemPrincipal;
+  new({
+    required this.kg,
+    required this.authority,
+    this.auditLogger,
+    KgPrincipalProvider? principalProvider,
+    this.contextualWriteGuard,
+  }) : principalProvider = principalProvider ?? _systemPrincipal;
 
   @override
   String get name => 'kg_add';
@@ -41,6 +48,10 @@ class KgAddTool extends ContextualMcpTool {
       'valid_from': {'type': 'string'},
       'valid_to': {'type': 'string'},
       'source': {'type': 'string'},
+      'domains': {
+        'type': 'array',
+        'items': {'type': 'string'},
+      },
     },
     ['entity', 'predicate', 'value', 'valid_from', 'source'],
   );
@@ -52,20 +63,29 @@ class KgAddTool extends ContextualMcpTool {
   Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
     final refusal = await contextualWriteGuard?.call(context);
     if (refusal != null) return refusal;
-    return _add(args);
-  }
-
-  Future<ToolResult> _add(Map<String, dynamic> args) async {
+    DomainLabels domains;
+    try {
+      domains = args.containsKey('domains')
+          ? DomainLabels.parse(args['domains'], field: 'domains')
+          : DomainLabels.empty;
+    } on FormatException catch (error) {
+      return ToolResult.error(error.message);
+    }
     final principal = principalProvider();
-    final contradictions = await kg.contradictions(
-      entity: _string(args, 'entity'),
-      predicate: _string(args, 'predicate'),
-      value: _string(args, 'value'),
+    final entity = _string(args, 'entity');
+    final predicate = _string(args, 'predicate');
+    final value = _string(args, 'value');
+    final contradictions = await authority.contradictions(
+      caller: context,
+      tool: name,
+      entity: entity,
+      predicate: predicate,
+      value: value,
     );
     if (contradictions.isNotEmpty) {
       final failure = await _auditFailureResult(
         auditLogger,
-        tool: 'kg_add',
+        tool: name,
         principal: principal,
         decision: 'deny',
         reason: 'contradiction',
@@ -73,11 +93,9 @@ class KgAddTool extends ContextualMcpTool {
       if (failure != null) return failure;
       return _jsonText({'status': 'contradiction', 'contradictions': _contradictionsJson(contradictions)});
     }
-    final entity = _string(args, 'entity');
-    final predicate = _string(args, 'predicate');
     final failure = await _auditFailureResult(
       auditLogger,
-      tool: 'kg_add',
+      tool: name,
       principal: principal,
       decision: 'allow',
       reason: 'entity=$entity predicate=$predicate',
@@ -86,21 +104,22 @@ class KgAddTool extends ContextualMcpTool {
     final id = await kg.addFact(
       entity: entity,
       predicate: predicate,
-      value: _string(args, 'value'),
+      value: value,
       validFrom: _string(args, 'valid_from'),
       validTo: args['valid_to'] as String?,
       source: _string(args, 'source'),
       owner: principal,
+      domains: domains,
     );
     return _jsonText({'status': 'added', 'id': id});
   }
 }
 
 /// MCP tool for querying valid facts.
-class KgQueryTool implements McpTool {
-  final TemporalKnowledgeGraphService kg;
+class KgQueryTool extends ContextualMcpTool {
+  final KnowledgeReadAuthority authority;
 
-  new({required this.kg});
+  new({required this.authority});
 
   @override
   String get name => 'kg_query';
@@ -123,23 +142,24 @@ class KgQueryTool implements McpTool {
   McpToolAccess get access => McpToolAccess.read;
 
   @override
-  Future<ToolResult> call(Map<String, dynamic> args) async {
-    final facts = await kg.query(
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
+    final facts = await authority.query(
+      caller: context,
+      tool: name,
       entity: _string(args, 'entity'),
       predicate: args['predicate'] as String?,
       asOf: args['as_of'] as String?,
       includeInvalidated: args['include_invalidated'] == true,
     );
-    if (facts.isEmpty) return _jsonText({'status': 'no_result', 'facts': []});
-    return _jsonText({'status': 'ok', 'facts': _factsJson(facts)});
+    return _factResult(facts);
   }
 }
 
 /// MCP tool for returning a fact timeline.
-class KgTimelineTool implements McpTool {
-  final TemporalKnowledgeGraphService kg;
+class KgTimelineTool extends ContextualMcpTool {
+  final KnowledgeReadAuthority authority;
 
-  new({required this.kg});
+  new({required this.authority});
 
   @override
   String get name => 'kg_timeline';
@@ -160,16 +180,21 @@ class KgTimelineTool implements McpTool {
   McpToolAccess get access => McpToolAccess.read;
 
   @override
-  Future<ToolResult> call(Map<String, dynamic> args) async {
-    final facts = await kg.timeline(entity: _string(args, 'entity'), predicate: args['predicate'] as String?);
-    if (facts.isEmpty) return _jsonText({'status': 'no_result', 'facts': []});
-    return _jsonText({'status': 'ok', 'facts': _factsJson(facts)});
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
+    final facts = await authority.timeline(
+      caller: context,
+      tool: name,
+      entity: _string(args, 'entity'),
+      predicate: args['predicate'] as String?,
+    );
+    return _factResult(facts);
   }
 }
 
 /// MCP tool for invalidating a fact while preserving history.
 class KgInvalidateTool extends ContextualMcpTool {
   final TemporalKnowledgeGraphService kg;
+  final KnowledgeReadAuthority authority;
   final GuardAuditLogger? auditLogger;
   final KgPrincipalProvider principalProvider;
   final String stewardPrincipal;
@@ -177,6 +202,7 @@ class KgInvalidateTool extends ContextualMcpTool {
 
   new({
     required this.kg,
+    required this.authority,
     this.auditLogger,
     KgPrincipalProvider? principalProvider,
     this.stewardPrincipal = systemKgPrincipal,
@@ -206,14 +232,11 @@ class KgInvalidateTool extends ContextualMcpTool {
   Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
     final refusal = await contextualWriteGuard?.call(context);
     if (refusal != null) return refusal;
-    return _invalidate(args);
-  }
 
-  Future<ToolResult> _invalidate(Map<String, dynamic> args) async {
     final principal = principalProvider();
     final id = (args['id'] as num).toInt();
     final reason = _string(args, 'reason');
-    if (!(await kg.factExists(id))) {
+    if (!(await authority.factVisible(context, id, tool: name))) {
       final failure = await _auditFailureResult(
         auditLogger,
         tool: 'kg_invalidate',
@@ -262,10 +285,10 @@ class KgInvalidateTool extends ContextualMcpTool {
 }
 
 /// MCP tool for cheap contradiction pre-screening.
-class KgContradictionsTool implements McpTool {
-  final TemporalKnowledgeGraphService kg;
+class KgContradictionsTool extends ContextualMcpTool {
+  final KnowledgeReadAuthority authority;
 
-  new({required this.kg});
+  new({required this.authority});
 
   @override
   String get name => 'kg_contradictions';
@@ -287,8 +310,10 @@ class KgContradictionsTool implements McpTool {
   McpToolAccess get access => McpToolAccess.read;
 
   @override
-  Future<ToolResult> call(Map<String, dynamic> args) async {
-    final contradictions = await kg.contradictions(
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
+    final contradictions = await authority.contradictions(
+      caller: context,
+      tool: name,
       entity: _string(args, 'entity'),
       predicate: _string(args, 'predicate'),
       value: _string(args, 'value'),
@@ -300,7 +325,8 @@ class KgContradictionsTool implements McpTool {
 
 ToolResult _jsonText(Map<String, Object?> payload) => ToolResult.text(jsonEncode(payload));
 
-List<Map<String, Object?>> _factsJson(List<KnowledgeFact> facts) => facts.map(_publishedFactJson).toList();
+ToolResult _factResult(List<KnowledgeFact> facts) =>
+    _jsonText({'status': facts.isEmpty ? 'no_result' : 'ok', 'facts': facts.map(_publishedFactJson).toList()});
 
 Map<String, Object?> _publishedFactJson(KnowledgeFact fact) => {...fact.toJson(), 'source': 'published'};
 

@@ -1,3 +1,4 @@
+import 'domain_labels.dart';
 import 'models.dart';
 
 /// Stable identity of one document chunk in an owner-scoped vector index.
@@ -107,12 +108,13 @@ abstract interface class VectorIndex {
   ///
   /// Implementations reject an empty or non-finite [queryVector], an empty
   /// [modelFingerprint], or a non-positive [limit]. Stored candidates with a
-  /// different vector dimension are excluded from ranking.
+  /// different vector dimension or outside [anyLabelOf] are excluded before ranking.
   Future<List<VectorMatch>> search(
     List<double> queryVector, {
     required String userId,
     required String modelFingerprint,
     int limit = 20,
+    DomainLabels? anyLabelOf,
   });
 
   /// Lists all records by document identity and then chunk position.

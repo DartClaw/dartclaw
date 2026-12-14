@@ -204,31 +204,24 @@ class HarnessFactory {
     if (providerId == null) {
       return AgentHarness.defaultSkillActivationLine(skill);
     }
-    final probe = _activationProbes[providerId];
-    if (probe != null) return probe.skillActivationLine(skill);
-    final factory = _factories[providerId];
-    if (factory == null) {
-      return AgentHarness.defaultSkillActivationLine(skill);
-    }
-    final created = factory(const HarnessFactoryConfig(cwd: '/'));
-    _activationProbes[providerId] = created;
-    return created.skillActivationLine(skill);
+    return _probeFor(providerId)?.skillActivationLine(skill) ?? AgentHarness.defaultSkillActivationLine(skill);
   }
 
   /// Returns verified provider-native skill capability for [providerId].
   bool supportsNativeSkillInvocationFor(String? providerId) {
     if (providerId == null) return false;
-    final probe = _activationProbes[providerId];
-    if (probe != null) {
-      return probe is NativeSkillCapabilityProvider &&
-          (probe as NativeSkillCapabilityProvider).supportsNativeSkillInvocation;
-    }
+    final probe = _probeFor(providerId);
+    return probe is NativeSkillCapabilityProvider &&
+        (probe as NativeSkillCapabilityProvider).supportsNativeSkillInvocation;
+  }
+
+  /// Whether the provider's harness can enforce an empty work-tool surface.
+  bool supportsNoWorkToolsFor(String providerId) => _probeFor(providerId)?.supportsNoWorkTools ?? false;
+
+  AgentHarness? _probeFor(String providerId) {
     final factory = _factories[providerId];
-    if (factory == null) return false;
-    final created = factory(const HarnessFactoryConfig(cwd: '/'));
-    _activationProbes[providerId] = created;
-    return created is NativeSkillCapabilityProvider &&
-        (created as NativeSkillCapabilityProvider).supportsNativeSkillInvocation;
+    if (factory == null) return null;
+    return _activationProbes.putIfAbsent(providerId, () => factory(const HarnessFactoryConfig(cwd: '/')));
   }
 
   /// Warns when the factory has no registered providers — indicates that

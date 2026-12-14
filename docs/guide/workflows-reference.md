@@ -151,7 +151,7 @@ Compound expressions split on `||` into OR groups and on `&&` inside each group.
 | `review_list` | Listing the tasks awaiting review |
 | `feedback_list` | Listing review feedback rows |
 | `improvement_signals` | Reading the calling run's project's owner feedback and recorded failures, for improvement proposals |
-| `task_bind` | Binding a named channel thread to a task session |
+| `task_bind` | Associating a named channel thread with a task ID |
 | `task_unbind` | Removing a task's thread bindings |
 | `mcp_call` | Other tools routed through an MCP server |
 

@@ -41,6 +41,25 @@ final class _FakeContainerExecutor implements ContainerExecutor {
 
 void main() {
   group('HarnessFactory', () {
+    test('probes no-work-tools capability without starting a harness and refreshes replacement registrations', () {
+      final factory = HarnessFactory();
+      var constructions = 0;
+      factory.register('custom', (_) {
+        constructions++;
+        return FakeAgentHarness(supportsNoWorkTools: true);
+      });
+
+      expect(factory.supportsNoWorkToolsFor('claude'), isTrue);
+      expect(factory.supportsNoWorkToolsFor('codex'), isFalse);
+      expect(factory.supportsNoWorkToolsFor('unknown'), isFalse);
+      expect(factory.supportsNoWorkToolsFor('custom'), isTrue);
+      expect(factory.supportsNoWorkToolsFor('custom'), isTrue);
+      expect(constructions, 1);
+
+      factory.register('custom', (_) => FakeAgentHarness());
+      expect(factory.supportsNoWorkToolsFor('custom'), isFalse);
+    });
+
     test('registers claude by default', () {
       final factory = HarnessFactory();
 

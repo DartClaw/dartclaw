@@ -201,8 +201,14 @@ Future<({ChannelWiring channels, StorageWiring storage})> wireTestChannels(
   MessageRedactor? messageRedactor,
   HealthService? healthService,
   ConfigNotifier? configNotifier,
+  TaskRepository? taskRepository,
 }) async {
-  final storage = await wireTestStorage(config: config, eventBus: eventBus, exitFn: neverExit);
+  final storage = await wireTestStorage(
+    config: config,
+    eventBus: eventBus,
+    exitFn: neverExit,
+    taskRepository: taskRepository,
+  );
   final task = TaskWiring(
     config: config,
     dataDir: config.server.dataDir,

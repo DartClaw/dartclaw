@@ -1,7 +1,7 @@
 import 'dart:io';
 
-import 'package:dartclaw_acp/dartclaw_acp.dart' show acpConfigFor;
-import 'package:dartclaw_core/dartclaw_core.dart' show LoginStoreCollisionError, NamedCredentialStore;
+import 'package:dartclaw_acp/dartclaw_acp.dart' show AcpHarnessRegistrar, acpConfigFor;
+import 'package:dartclaw_core/dartclaw_core.dart' show HarnessRegistrar, LoginStoreCollisionError, NamedCredentialStore;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show loadDartclawConfig;
 import 'package:path/path.dart' as p;
@@ -109,6 +109,9 @@ DartclawConfig primeHarnessSections(
 
 /// Harness sections composed into every production load by this CLI.
 const cliHarnessSectionPrimers = <String, void Function(DartclawConfig config)>{'acp': acpConfigFor};
+
+/// Harness registrars composed by serve and inspected by doctor.
+const cliHarnessRegistrars = <HarnessRegistrar>[AcpHarnessRegistrar()];
 
 /// A config file the CLI refused to load; [message] names the file and the
 /// problem. A [FormatException], so callers that report one keep working.

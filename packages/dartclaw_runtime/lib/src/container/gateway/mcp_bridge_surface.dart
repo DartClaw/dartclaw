@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:dartclaw_bridge/dartclaw_bridge.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show CanonicalTool, TurnProvenance;
+import 'package:dartclaw_core/dartclaw_core.dart' show CanonicalTool, HarnessTurnContext;
 
 import '../../mcp/mcp_server.dart';
 import 'gateway_models.dart';
@@ -15,12 +15,13 @@ import 'gateway_models.dart';
 final class McpBridgeSurface implements GatewaySurfaceHandler {
   /// The authority is acquired before server composition. The primary harness
   /// starts after MCP registration, so its first discovery sees the full surface.
+  /// An absent [activeTurn] or a null result refuses contextual calls.
   new({
     required McpProtocolHandler Function() handler,
     required this.principal,
     required Set<String> allowedCanonicalTools,
     void Function(GatewayPrincipal principal, String toolName)? onDenied,
-    TurnProvenance? Function()? activeTurn,
+    HarnessTurnContext? Function()? activeTurn,
     this.maxRequestBytes = 1024 * 1024,
   }) : _handler = handler,
        allowedCanonicalTools = Set.unmodifiable(allowedCanonicalTools),
@@ -34,7 +35,7 @@ final class McpBridgeSurface implements GatewaySurfaceHandler {
   final Set<String> allowedCanonicalTools;
 
   final McpProtocolHandler Function() _handler;
-  final TurnProvenance? Function()? _activeTurn;
+  final HarnessTurnContext? Function()? _activeTurn;
   final void Function(GatewayPrincipal principal, String toolName)? _onDenied;
 
   late final McpProtocolHandler _scoped = _callerHandler();
@@ -52,16 +53,15 @@ final class McpBridgeSurface implements GatewaySurfaceHandler {
             agentId: principal.logicalAgentId?.trim().isEmpty ?? true ? null : principal.logicalAgentId!.trim(),
           );
     return root.forCaller(
-      McpCaller(
+      McpCaller.container(
         identity: () => identity,
-        turn: () => _activeTurn?.call(),
+        activeTurn: () => _activeTurn?.call(),
         policy: _BridgeToolPolicy(
           principal: principal,
           allowedCanonicalTools: allowedCanonicalTools,
           toolCanonicals: root.toolCanonicals,
           onDenied: _onDenied,
         ),
-        guardsAsCaller: true,
       ),
     );
   }

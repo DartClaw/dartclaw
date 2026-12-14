@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:dartclaw_core/dartclaw_core.dart' show MemoryFileService;
 import 'package:path/path.dart' as p;
 
 import 'wiki_page_store.dart';
@@ -9,7 +10,8 @@ import 'wiki_page_store.dart';
 /// Returns null for every refusal (malformed locator, traversal, missing file, symlink
 /// escape, I/O failure), so callers can answer all of them identically and the
 /// refusal never reveals what exists in the workspace.
-String? readContainedWikiPage(String workspaceDir, String locator) {
+/// With [maxBytes], the read also refuses a page above that budget.
+String? readContainedWikiPage(String workspaceDir, String locator, {int? maxBytes}) {
   if (!locator.startsWith('wiki/') || !locator.endsWith('.md')) return null;
   final wikiRoot = p.normalize(p.absolute(p.join(workspaceDir, 'wiki')));
   final filePath = p.normalize(p.absolute(p.join(wikiRoot, locator.substring('wiki/'.length))));
@@ -24,8 +26,13 @@ String? readContainedWikiPage(String workspaceDir, String locator) {
     // Read the path that was verified, not the one that was requested: the
     // workspace is agent-writable, so re-resolving through `file` would let a
     // symlink swapped in after the check serve content from outside the root.
-    return File(canonicalFilePath).readAsStringSync();
+    final canonicalFile = File(canonicalFilePath);
+    return maxBytes == null
+        ? canonicalFile.readAsStringSync()
+        : MemoryFileService.readRegularFile(canonicalFile, maxBytes: maxBytes);
   } on FileSystemException {
+    return null;
+  } on FormatException {
     return null;
   }
 }

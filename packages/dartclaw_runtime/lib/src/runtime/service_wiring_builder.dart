@@ -101,6 +101,23 @@ TurnManager _composeTurns(
   agentDefinitions: (agentId) => harness.logicalAgentSessions.agentDefinition(agentId),
 );
 
+Future<ProviderStatusService> _composeProviderStatus(
+  DartclawConfig config,
+  HarnessWiring harness,
+  CredentialRegistry registry,
+) async {
+  final providerStatus = ProviderStatusService(
+    providers: ProvidersConfig(entries: harness.providerStatusEntries),
+    registry: registry,
+    defaultProvider: config.agent.provider,
+    executions: harness.executions,
+    credentialsDir: config.credentialsDir,
+    isHostExecution: harness.isHostExecution,
+  );
+  await providerStatus.probe();
+  return providerStatus;
+}
+
 DartclawServer _composeRuntimeServer(
   DartclawConfig config,
   String resolvedConfigPath,
@@ -246,6 +263,7 @@ DartclawServer _composeRuntimeServer(
       workflowRunControl: workflowRunControl,
       workflowDefinitionSource: workflowRegistry,
       kgService: storage.kg,
+      knowledgeReadAuthorityGetter: () => harness.knowledgeReadAuthority,
       contentGuardProvider: security.contentGuardProviderId,
       contentGuardModel: security.contentGuardModel,
       contentGuardFailOpen: security.contentGuardFailOpen,

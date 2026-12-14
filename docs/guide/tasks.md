@@ -189,12 +189,12 @@ When execution finishes, the task enters `review` with artifacts attached:
 - **Reject**: closes the task without re-queueing it and removes its worktree
 - **Push Back**: requires a comment, moves the task to `running`, and keeps its worktree
 
-The task page's review bar has one **Comment** field beside the three buttons. Push Back requires it; Accept and Reject
-store it as the review's comment when you fill it in, so a reject can say why.
+The task page's review bar has one **Comment** field beside the three buttons. Push Back requires it. Accept and Reject
+store it as the review's comment if you fill it in.
 
-Push-back does not re-run the task: the executor only dispatches `queued` tasks. When the task was created from a channel
-conversation, the feedback is started as a new turn in that conversation's session; a task created from the web UI or
-API gets no delivery. The comment is added to the task's prompt if it is dispatched again.
+Push-back leaves the task running. The executor picks up queued tasks and includes the comment if the task is
+dispatched again. Feedback begins a new turn in the originating channel session when available. It reaches a named
+agent only if the stored channel row can restore that agent's binding and reader.
 
 ### Review feedback
 
@@ -222,8 +222,8 @@ reports an error, and the task stays in `review`; an automatic accept fails the 
 summary. A held or refused attempt records nothing. Retrying an accept is safe: a merge that already landed is not
 applied twice, and a project task keeps the pull request its first attempt opened. List the rows with
 [`dartclaw feedback list`](cli-reference.md#feedback-list), [`GET /api/feedback`](web-ui-and-api.md#review-feedback)
-or the `feedback_list` tool. Standalone workflow runs keep no feedback. On upgrade from 0.28.x, `serve` records each
-earlier push-back once, with resolver kind `unknown`. The [improvement workflow](workflows.md#improvement-proposals)
+or the `feedback_list` tool. Standalone workflow runs keep no feedback. The 0.29 upgrade backfilled earlier push-backs
+with resolver kind `unknown`. DartClaw 0.30 preserves those rows. The [improvement workflow](workflows.md#improvement-proposals)
 reads the `admin` rows of a project and proposes a change for a correction that recurs across runs.
 
 `tasks.completion_action: accept` automatically accepts a task that reaches `review`, except when its worktree
@@ -268,7 +268,7 @@ argument the schema does not name is rejected before the tool runs.
 | `task_list` | optional `status`, `limit` (max 200, default 50) | matching tasks with full IDs, plus whether the listing was truncated |
 | `review_list` | no arguments | the tasks awaiting review, oldest first, with full IDs |
 | `task_review` | `task_id`, `action` (`accept`, `reject`, `push_back`), `feedback` (required for `push_back` only) | the task's full ID, title and new status |
-| `task_bind` | `task_id`, `channel_type` (a registered channel that threads: `googlechat`, `slack`), `thread_id` | the binding's session key |
+| `task_bind` | `task_id`, `channel_type` (a registered channel that threads: `googlechat`, `slack`), `thread_id` | the task, channel and thread identifiers, and whether the binding was created |
 | `task_unbind` | `task_id` | how many bindings were removed |
 | `feedback_list` | optional `project_id`, `task_id`, `run_id`, `step_id`, `resolution`, `resolver_kind`, `since` and `until` (ISO-8601 date-times), `limit` (max 200, default 50) | review feedback rows, newest first, in the `GET /api/feedback` row shape, plus whether the listing was truncated |
 
@@ -285,10 +285,10 @@ What these tools cannot do:
   does not declare a profile. No model-facing tool argument spells either setting.
 - **`task_create` cannot choose a creator.** The task's `createdBy` is host-assigned.
 - **`task_create` called during a channel message records that message as the task's origin.** The origin holds the
-  channel, conversation and sender, so the task posts its status and review requests back to that conversation and the
-  task's own turns act as that sender (a non-admin's task cannot change shared knowledge; see
-  [Governance](governance.md#admin-senders)). A task created from web chat records `web` with its session, from a
-  scheduled turn `cron`, and from a client running no turn `mcp`; none of these posts to a channel or acts as a sender.
+  channel, conversation, sender and any admitting allowlist row. The task posts back to that conversation and its
+  turns inherit the row's reader, including its `domains`. The sender determines whether the task can change shared
+  knowledge (see [Governance](governance.md#admin-senders)). A task created from web chat records `web` with its
+  session, from a scheduled turn `cron`, and from a client running no turn `mcp`.
 - **`task_review`, `task_bind` and `task_unbind` called during a channel message need an admin sender.** The sender is
   the host's record of that message, as for the card buttons and the `/bind` and `/unbind` commands; a refusal is
   audited. A task or workflow step never reviews or binds, even one an admin started. Web chat, scheduled turns and the
@@ -300,15 +300,13 @@ What these tools cannot do:
   (Google Chat and Slack).** A binding is keyed by the per-message thread identity that inbound routing reads from the
   channel, and only those channels send one: a Slack thread is named `<conversation ID>:<thread timestamp>`, a Google
   Chat thread by its resource name. Naming any other channel (WhatsApp, Signal) fails the tool's schema, because a
-  binding stored against a group would never route a message. The choices are read at each call, so they follow the
+  binding needs a thread identity. The choices are read at each call, so they follow the
   channels that are enabled.
 
-  Naming the thread explicitly is also the reach worth knowing about: an agent may bind **any** thread it can name,
-  as long as that thread is not already bound (to a task or to a workflow run) and the task is not terminal. It does not have to be a thread the agent
-  is talking in. Messages in a bound thread then route to the task's session, so a wrongly chosen thread quietly
-  changes where a conversation goes. A shared team channel holds other members' threads, and `task_bind` reaches them
-  too, so if you want it constrained, `task_bind` is a write-classified tool like any other - deny it in a guard rule,
-  or leave it out of the agent's allowlist. Every call is audited either way.
+  An agent may bind any free thread it can name to a non-terminal task. A reply stays in the incoming channel
+  conversation and gives its agent the task ID for context. The channel determines history, reader permissions and
+  execution policy. The binding itself grants no access to the task transcript. To constrain who can create bindings
+  in a shared channel, deny the write tool in a guard rule or leave it out of the agent's allowlist. Every call is audited.
 - **`task_review` with `push_back` reports the transition, not delivery.** Feedback delivery to the running agent is
   best-effort and unreported.
 

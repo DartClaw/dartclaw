@@ -148,7 +148,7 @@
     <text class="name mono-name" x="78" y="465">SlidingWindowRateLimiter</text>
     <text class="sub" x="78" y="481">per_sender.messages per window; 0 disables; admins exempt</text>
     <g class="chip k-sec"><rect x="440" y="453" width="70" height="16" rx="8"/><text x="447" y="465">→ refused</text></g>
-    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">SlidingWindowRateLimiter</tspan> · governance.rate_limits.per_sender.messages per window minutes, evaluated in the bridge</text><text class="p2" x="36" y="810">It runs before bound-thread routing, so a bound thread is no bypass; a refused sender gets a reply naming the limit.</text></g>
+    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">SlidingWindowRateLimiter</tspan> · governance.rate_limits.per_sender.messages per window minutes, evaluated in the bridge</text><text class="p2" x="36" y="810">The same limit applies to every thread. A refused sender gets a reply naming the limit.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#71-messagequeue"><g class="n tint k-host" id="queue">
     <rect class="box" x="40" y="526" width="480" height="56" rx="9"/>
@@ -185,9 +185,9 @@
   <a href="../channel-messaging-architecture.md#44-run-origin"><g class="n tint k-host" id="origin">
     <rect class="box" x="656" y="356" width="304" height="72" rx="9"/>
     <text class="name mono-name" x="668" y="379">RunOrigin</text>
-    <text class="sub" x="668" y="397">set by the host in task.configJson;</text>
-    <text class="sub" x="668" y="413">a chat start names its channel</text>
-    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">RunOrigin</tspan> · run_origin.dart: a surface plus, for a chat start, channel type, recipient, thread, session key and sender</text><text class="p2" x="36" y="810">Lets notification subscribers post where the task came from and later turns carry the requester identity.</text></g>
+    <text class="sub" x="668" y="397">the host records the channel, sender</text>
+    <text class="sub" x="668" y="413">and admitting row for a chat start</text>
+    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">RunOrigin</tspan> · run_origin.dart: surface, channel, recipient, thread, session key, sender and admitting row</text><text class="p2" x="36" y="810">Notifications use the origin conversation. Delegated turns carry its sender and admitting row.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#61-delivery"><g class="n tint k-host" id="notif">
     <rect class="box" x="656" y="452" width="304" height="72" rx="9"/>
@@ -200,9 +200,9 @@
     <rect class="box" x="656" y="548" width="304" height="84" rx="9"/>
     <text class="name" x="668" y="571">thread binding</text>
     <text class="sub" x="668" y="589">optional: features.thread_binding.enabled</text>
-    <text class="sub" x="668" y="605">a bound thread routes to the task session</text>
+    <text class="sub" x="668" y="605">gives channel replies the task ID</text>
     <text class="sub" x="668" y="621">bound at first post, /bind or task_bind</text>
-    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">thread binding</tspan> · a bound thread routes its messages to the task session, after the rate limit</text><text class="p2" x="36" y="810">The binding is removed when the task reaches a terminal state or sits idle past idle_timeout_minutes (default 60).</text></g>
+    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">thread binding</tspan> · supplies the task ID as context when the channel turn dispatches</text><text class="p2" x="36" y="810">The binding is removed when the task reaches a terminal state or sits idle past idle_timeout_minutes (default 60).</text></g>
   </g></a>
   <g transform="translate(24,716)">
     <g class="tint k-chan"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">participants</text>

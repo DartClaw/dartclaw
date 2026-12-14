@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
+
 /// Knowledge layer carried by a source reference in a citation packet.
 enum CitationLayer {
   /// Synthesized wiki page source.
@@ -12,7 +14,10 @@ enum CitationLayer {
   memory('memory'),
 
   /// Knowledge inbox file source.
-  inbox('inbox');
+  inbox('inbox'),
+
+  /// Attributed third-party evidence.
+  evidence('evidence');
 
   /// Stable JSON wire value.
   final String wireName;
@@ -25,6 +30,7 @@ enum CitationLayer {
     'kg' => CitationLayer.kg,
     'memory' => CitationLayer.memory,
     'inbox' => CitationLayer.inbox,
+    'evidence' => CitationLayer.evidence,
     _ => throw ArgumentError('unknown citation layer "$value"'),
   };
 }
@@ -34,7 +40,7 @@ final class SourceRef {
   /// Source layer that owns [locator].
   final CitationLayer layer;
 
-  /// Layer-local locator: wiki path, KG fact id, or memory source id.
+  /// Stable locator in the source layer.
   final String locator;
 
   /// Human-readable label shown to agents or UI renderers.
@@ -43,15 +49,33 @@ final class SourceRef {
   /// Role that owns [locator] when the layer contains multiple source roles.
   final String? role;
 
-  /// Link a reader opens to see the source, minted by the host after the reference resolved.
+  /// Host-resolved link to the source.
   final String? url;
 
+  /// Stored author for evidence.
+  final String? author;
+
+  /// Attribution provenance for evidence.
+  final String? provenance;
+
+  /// Domain labels for rendering in-process. They are omitted from the wire shape.
+  final DomainLabels? labels;
+
   /// Creates a source reference.
-  const new({required this.layer, required this.locator, required this.label, this.role, this.url});
+  const new({
+    required this.layer,
+    required this.locator,
+    required this.label,
+    this.role,
+    this.url,
+    this.author,
+    this.provenance,
+    this.labels,
+  });
 
   /// Hydrates a source reference from JSON.
   ///
-  /// Never reads `url`: a link is host-minted, so one in model output is dropped here.
+  /// Link and attribution fields come from the host and are ignored during hydration.
   factory fromJson(Map<String, dynamic> json) => SourceRef(
     layer: CitationLayer.fromWire(json['layer'] as String),
     locator: json['locator'] as String,
@@ -60,7 +84,16 @@ final class SourceRef {
   );
 
   /// This reference carrying [url].
-  SourceRef withUrl(String url) => SourceRef(layer: layer, locator: locator, label: label, role: role, url: url);
+  SourceRef withUrl(String url) => SourceRef(
+    layer: layer,
+    locator: locator,
+    label: label,
+    role: role,
+    url: url,
+    author: author,
+    provenance: provenance,
+    labels: labels,
+  );
 
   /// Converts this reference to the shared JSON wire shape.
   Map<String, dynamic> toJson() => {
@@ -69,6 +102,8 @@ final class SourceRef {
     'label': label,
     if (role != null) 'role': role,
     if (url != null) 'url': url,
+    if (author != null) 'author': author,
+    if (provenance != null) 'provenance': provenance,
   };
 }
 
@@ -115,7 +150,10 @@ final class CitationPacket {
   /// Retrieval layers that failed during this call.
   final List<String> degradedLayers;
 
-  /// True when retrieval found no matching source material.
+  /// Layers withheld from synthesis because the selected harness cannot run toolless.
+  final List<String> withheldLayers;
+
+  /// True when no matching source material was available to synthesis.
   final bool noSourcesFound;
 
   /// Creates a citation packet.
@@ -123,6 +161,7 @@ final class CitationPacket {
     required this.statements,
     required this.sourceList,
     this.degradedLayers = const [],
+    this.withheldLayers = const [],
     this.noSourcesFound = false,
   });
 
@@ -137,6 +176,7 @@ final class CitationPacket {
         .map(SourceRef.fromJson)
         .toList(),
     degradedLayers: ((json['degradedLayers'] as List?) ?? const []).cast<String>(),
+    withheldLayers: ((json['withheldLayers'] as List?) ?? const []).cast<String>(),
     noSourcesFound: json['noSourcesFound'] == true,
   );
 
@@ -145,14 +185,15 @@ final class CitationPacket {
     'statements': statements.map((statement) => statement.toJson()).toList(),
     'sourceList': sourceList.map((ref) => ref.toJson()).toList(),
     'degradedLayers': degradedLayers,
+    if (withheldLayers.isNotEmpty) 'withheldLayers': withheldLayers,
     'noSourcesFound': noSourcesFound,
   };
 }
 
 /// Shared locator resolver consumed by packet assembly and UI renderers.
 abstract interface class CitationSourceResolver {
-  /// Returns whether [ref] resolves to currently live source material.
-  Future<bool> resolves(SourceRef ref);
+  /// Returns a reference to currently live source material, or null if unavailable.
+  Future<SourceRef?> resolve(SourceRef ref);
 }
 
 /// Resolver backed by layer-local live locator sets.
@@ -174,13 +215,15 @@ final class CitationSourceIndexResolver implements CitationSourceResolver {
        _kgFactExists = kgFactExists ?? ((_) => false);
 
   @override
-  Future<bool> resolves(SourceRef ref) async {
-    return switch (ref.layer) {
+  Future<SourceRef?> resolve(SourceRef ref) async {
+    final live = switch (ref.layer) {
       CitationLayer.wiki => _wikiLocators.contains(ref.locator),
       CitationLayer.memory => _memoryLocators.contains(ref.locator),
       CitationLayer.inbox => _inboxLocators.contains(ref.locator),
       CitationLayer.kg => await _resolvesKg(ref.locator),
+      CitationLayer.evidence => false,
     };
+    return live ? ref : null;
   }
 
   Future<bool> _resolvesKg(String locator) async {

@@ -218,7 +218,7 @@ void main() {
       adminSenders = ['+4670000001', '+4670000002'];
       await insertRun('run-wa');
       await insertRun('run-sig');
-      await insertRun('run-sig-2');
+      final refusedBefore = jsonEncode((await insertRun('run-sig-2')).toJson());
 
       final whatsapp = toolResult(
         await _call(
@@ -251,8 +251,19 @@ void main() {
       expect(whatsapp['isError'], isNot(true));
       expect(signalAdmin['isError'], isNot(true));
       expect(signalOther['isError'], isTrue);
-      expect((await repository.getById('run-wa'))!.status, isNot(WorkflowRunStatus.awaitingApproval));
-      expect((await repository.getById('run-sig-2'))!.status, WorkflowRunStatus.awaitingApproval);
+      expect(resultPayload(whatsapp)['status'], 'running');
+      expect(resultPayload(signalAdmin)['status'], 'running');
+      expect(resultPayload(signalOther)['reason'], 'not_admin');
+
+      expect(
+        (await repository.getById('run-wa'))!.contextJson['data'],
+        containsPair('gate.approval.status', 'approved'),
+      );
+      expect(
+        (await repository.getById('run-sig'))!.contextJson['data'],
+        containsPair('gate.approval.status', 'approved'),
+      );
+      expect(jsonEncode((await repository.getById('run-sig-2'))!.toJson()), refusedBefore);
       expect(audit.entries.map((e) => (e.channel, e.peerId, e.decision)), [
         ('whatsapp', '+4670000001', 'allow'),
         ('signal', '+4670000002', 'allow'),

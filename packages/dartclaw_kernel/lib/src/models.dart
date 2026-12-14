@@ -380,6 +380,12 @@ class MemorySearchResult {
   /// Canonical entry revision, omitted for native sources such as wiki pages.
   final int? entryRevision;
 
+  /// Original URL for an attributed source.
+  final String? url;
+
+  /// Original author for an attributed source.
+  final String? author;
+
   /// Creates an immutable memory search result value.
   const new({
     required this.text,
@@ -391,6 +397,8 @@ class MemorySearchResult {
     String? locator,
     this.entryId,
     this.entryRevision,
+    this.url,
+    this.author,
   }) : locator = locator ?? source;
 
   /// Creates a result backed by one canonical entry identity.
@@ -442,6 +450,8 @@ class MemorySearchResult {
     'score': score,
     if (entryId != null) 'entryId': entryId,
     if (entryRevision != null) 'entryRevision': entryRevision,
+    if (url != null) 'url': url,
+    if (author != null) 'author': author,
   };
 }
 

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' as core;
@@ -34,10 +35,14 @@ class KnowledgeInboxService {
   final core.TurnManager turns;
   final core.SessionService sessions;
   final TemporalKnowledgeGraphService? kg;
+  final EvidenceStore evidence;
   final int maxBytes;
   final int retryAttempts;
   final Duration stabilityWindow;
   final int processedRetentionDays;
+
+  /// Labels for newly created wiki pages and facts from extraction.
+  final DomainLabels? defaultDomains;
 
   /// Reasoning effort for the extraction turn. Low effort measurably drops
   /// source material on curated inputs, so the default is deliberately not the
@@ -57,11 +62,13 @@ class KnowledgeInboxService {
     required this.wiki,
     required this.turns,
     required this.sessions,
+    required this.evidence,
     this.kg,
     this.maxBytes = 1024 * 1024,
     this.retryAttempts = 2,
     this.stabilityWindow = const Duration(seconds: 10),
     this.processedRetentionDays = 30,
+    this.defaultDomains,
     this.effort = 'medium',
     DateTime Function()? now,
     this.failureHook,
@@ -92,14 +99,67 @@ class KnowledgeInboxService {
     Directory(p.join(workspaceDir, 'skipped')).createSync(recursive: true);
     _cleanupProcessed();
 
-    final entries = inboxDir.listSync(followLinks: false).whereType<File>().toList()
-      ..sort((a, b) => a.path.compareTo(b.path));
+    final evidenceFiles = <File>[];
+    final entries = <File>[];
+    for (final file in inboxDir.listSync(followLinks: false).whereType<File>()) {
+      final path = file.path.toLowerCase();
+      if (path.endsWith('.tmp')) continue;
+      if (path.endsWith(EvidenceDrop.suffix)) {
+        evidenceFiles.add(file);
+      } else {
+        entries.add(file);
+      }
+    }
+    entries.sort((a, b) => a.path.compareTo(b.path));
     final processed = <String>[];
     final skipped = <KnowledgeInboxSkip>[];
     final quarantined = <KnowledgeInboxQuarantine>[];
     final contradictions = <KnowledgeInboxContradiction>[];
     final wikiMerges = <KnowledgeInboxWikiMerge>[];
     final coverage = <KnowledgeInboxCoverage>[];
+    final evidenceDrops = <String>[];
+    final blockedSources = <String, String>{};
+
+    final claimed = await _claimEvidenceFiles(inboxDir, evidenceFiles, requireStable: requireStable, skipped: skipped);
+    for (final file in claimed) {
+      final name = p.basename(file.path);
+      final EvidenceDrop drop;
+      try {
+        drop = await _readEvidenceDrop(file);
+      } on FormatException catch (error) {
+        quarantined.add(await _quarantine(file, name: name, attempts: 1, error: error.message));
+        continue;
+      } on FileSystemException catch (error) {
+        skipped.add(KnowledgeInboxSkip(file: name, reason: _readFailure(file, error)));
+        continue;
+      }
+
+      final earlier = blockedSources[drop.source];
+      if (earlier != null) {
+        skipped.add(KnowledgeInboxSkip(file: name, reason: 'waiting for earlier drop $earlier'));
+        continue;
+      }
+      final EvidenceDropResult result;
+      try {
+        result = await evidence.applyDrop(source: drop.source, mode: drop.mode, records: drop.records);
+      } catch (error) {
+        blockedSources[drop.source] = name;
+        skipped.add(KnowledgeInboxSkip(file: name, reason: 'evidence storage failed: $error'));
+        continue;
+      }
+
+      processed.add(name);
+      evidenceDrops.add(
+        '$name source=${drop.source} mode=${drop.mode.name} inserted=${result.inserted} '
+        'updated=${result.updated} unchanged=${result.unchanged} restored=${result.restored} '
+        'tombstoned=${result.tombstoned}',
+      );
+      final moveFailure = await _moveProcessed(file, name: name, attempts: 1);
+      if (moveFailure != null) {
+        quarantined.add(moveFailure);
+        if (file.existsSync()) blockedSources[drop.source] = name;
+      }
+    }
 
     for (final file in entries) {
       final name = p.basename(file.path);
@@ -174,17 +234,8 @@ class KnowledgeInboxService {
       final collision = outcome.collision;
       if (collision != null) wikiMerges.add(collision);
       coverage.add(outcome.coverage);
-      try {
-        await _move(file, p.join(workspaceDir, 'processed', name));
-      } catch (e) {
-        // The ingestion already landed, so the source must not stay in the inbox
-        // for the next run to ingest a second time. Quarantine is the only other
-        // destination, and it is reported as one so the count matches what is on
-        // disk; `_quarantine` records its own failure if that move fails too.
-        quarantined.add(
-          await _quarantine(file, name: name, attempts: attempt, error: 'ingested but could not leave the inbox: $e'),
-        );
-      }
+      final moveFailure = await _moveProcessed(file, name: name, attempts: attempt);
+      if (moveFailure != null) quarantined.add(moveFailure);
     }
 
     return KnowledgeInboxRunReport(
@@ -194,7 +245,96 @@ class KnowledgeInboxService {
       contradictions: contradictions,
       wikiMerges: wikiMerges,
       coverage: coverage,
+      evidenceDrops: evidenceDrops,
     );
+  }
+
+  Future<List<File>> _claimEvidenceFiles(
+    Directory inbox,
+    List<File> pending, {
+    required bool requireStable,
+    required List<KnowledgeInboxSkip> skipped,
+  }) async {
+    final staging = Directory(p.join(inbox.path, '.evidence-processing'));
+    final type = FileSystemEntity.typeSync(staging.path, followLinks: false);
+    if (type != FileSystemEntityType.notFound && type != FileSystemEntityType.directory) {
+      for (final file in pending) {
+        skipped.add(
+          KnowledgeInboxSkip(file: p.basename(file.path), reason: 'evidence processing path is not a directory'),
+        );
+      }
+      return [];
+    }
+    final claimed = <({File file, DateTime modified})>[];
+    if (type == FileSystemEntityType.directory) {
+      for (final slot in staging.listSync(followLinks: false).whereType<Directory>()) {
+        final contents = slot.listSync(followLinks: false);
+        if (contents.isEmpty) slot.deleteSync();
+        for (final file in contents.whereType<File>()) {
+          if (file.path.toLowerCase().endsWith(EvidenceDrop.suffix)) {
+            claimed.add((file: file, modified: file.statSync().modified));
+          }
+        }
+      }
+    }
+    for (final file in pending) {
+      final name = p.basename(file.path);
+      try {
+        final unstable = await _stabilityFailure(file, await file.length(), requireStable: requireStable);
+        if (unstable != null) {
+          skipped.add(KnowledgeInboxSkip(file: name, reason: unstable));
+          continue;
+        }
+        // Claim before reading so a fixed-name producer can publish its next
+        // snapshot during the database write without that snapshot being moved.
+        staging.createSync();
+        final slot = staging.createTempSync('drop-${now().microsecondsSinceEpoch}-');
+        final input = file.renameSync(p.join(slot.path, name));
+        claimed.add((file: input, modified: input.statSync().modified));
+      } on FileSystemException catch (error) {
+        skipped.add(KnowledgeInboxSkip(file: name, reason: _readFailure(file, error)));
+      }
+    }
+    claimed.sort((a, b) {
+      final byTime = a.modified.compareTo(b.modified);
+      if (byTime != 0) return byTime;
+      final byName = p.basename(a.file.path).compareTo(p.basename(b.file.path));
+      return byName == 0 ? a.file.path.compareTo(b.file.path) : byName;
+    });
+    return [for (final entry in claimed) entry.file];
+  }
+
+  Future<KnowledgeInboxQuarantine?> _moveProcessed(File file, {required String name, required int attempts}) async {
+    try {
+      await _move(file, p.join(workspaceDir, 'processed', name));
+      return null;
+    } on Object catch (error) {
+      // The writes already committed. Quarantine the file to avoid replaying it.
+      return _quarantine(file, name: name, attempts: attempts, error: 'ingested but could not leave the inbox: $error');
+    }
+  }
+
+  static void _checkEvidenceSize(int size) {
+    if (size > defaultProcessOutputLimitBytes) {
+      throw FormatException('line 1: evidence drop exceeds size limit: $size > $defaultProcessOutputLimitBytes bytes');
+    }
+  }
+
+  static Future<EvidenceDrop> _readEvidenceDrop(File file) async {
+    _checkEvidenceSize(await file.length());
+    final builder = await file
+        .openRead(0, defaultProcessOutputLimitBytes + 1)
+        .fold(BytesBuilder(copy: false), (bytes, chunk) => bytes..add(chunk));
+    _checkEvidenceSize(builder.length);
+    final bytes = builder.takeBytes();
+    final String text;
+    try {
+      text = utf8.decode(bytes);
+    } on FormatException catch (error) {
+      final line = 1 + bytes.take(error.offset ?? 0).where((byte) => byte == 0x0a).length;
+      throw FormatException('line $line: invalid UTF-8');
+    }
+    return EvidenceDrop.parse(text);
   }
 
   /// Moves a failed file to quarantine with error metadata, never letting an
@@ -245,23 +385,22 @@ class KnowledgeInboxService {
     try {
       final size = await file.length();
       if (size > maxBytes) return 'file exceeds size limit: $size > $maxBytes bytes';
-      if (requireStable) {
-        await Future<void>.delayed(stabilityWindow);
-        if (!file.existsSync()) return 'file disappeared before processing';
-        final secondSize = await file.length();
-        if (secondSize != size) return 'file is still changing';
-      }
-    } on FileSystemException catch (e) {
-      // A source can vanish or become unreadable mid-validation (concurrent
-      // move, operator cleanup, permissions); the exception must not abort the
-      // run. A vanished file is a terminal skip; a still-present but unreadable
-      // file is moved to skipped/ with its real error so it does not loop under
-      // a misleading "disappeared" reason.
-      if (!file.existsSync()) return 'file disappeared before processing';
-      return 'file could not be read: ${e.osError?.message ?? e.message}';
+      return await _stabilityFailure(file, size, requireStable: requireStable);
+    } on FileSystemException catch (error) {
+      return _readFailure(file, error);
     }
-    return null;
   }
+
+  Future<String?> _stabilityFailure(File file, int size, {required bool requireStable}) async {
+    if (!requireStable) return null;
+    await Future<void>.delayed(stabilityWindow);
+    if (!file.existsSync()) return 'file disappeared before processing';
+    return await file.length() == size ? null : 'file is still changing';
+  }
+
+  static String _readFailure(File file, FileSystemException error) => file.existsSync()
+      ? 'file could not be read: ${error.osError?.message ?? error.message}'
+      : 'file disappeared before processing';
 
   /// Commits one accepted [extraction] under the settled [merge] and returns the
   /// contradictions, wiki collision, and coverage the run report surfaces for
@@ -362,6 +501,7 @@ class KnowledgeInboxService {
         validFrom: fact.validFrom,
         validTo: fact.validTo,
         source: sourcePath,
+        domains: defaultDomains ?? DomainLabels.empty,
       );
     }
     // The wiki page is the last durable write, so a failure anywhere in this
@@ -377,6 +517,7 @@ class KnowledgeInboxService {
       now: now(),
       confidence: wikiConfidence,
       merge: merge == null ? null : WikiPageMerge(mode: merge.mode, removedContent: merge.removedContent),
+      domains: merge == null ? defaultDomains : null,
     );
     final name = p.basename(file.path);
     return (
@@ -820,6 +961,9 @@ class KnowledgeInboxRunReport {
   final List<KnowledgeInboxContradiction> contradictions;
   final List<KnowledgeInboxWikiMerge> wikiMerges;
 
+  /// One line of change counts per processed evidence drop.
+  final List<String> evidenceDrops;
+
   /// One entry per processed file.
   final List<KnowledgeInboxCoverage> coverage;
 
@@ -830,6 +974,7 @@ class KnowledgeInboxRunReport {
     this.contradictions = const [],
     this.wikiMerges = const [],
     this.coverage = const [],
+    this.evidenceDrops = const [],
   });
 
   String get summary {
@@ -848,6 +993,7 @@ class KnowledgeInboxRunReport {
       if (wikiMerges.isNotEmpty)
         'wiki merges: ${wikiMerges.map((item) => "${item.file} -> wiki/${item.slug}.md ${item.detail}").join("; ")}',
       if (coverage.isNotEmpty) 'coverage: ${coverage.map((item) => item.detail).join("; ")}',
+      if (evidenceDrops.isNotEmpty) 'evidence: ${evidenceDrops.join("; ")}',
     ].map(normalizeWhitespace).toList(growable: false);
     final counts =
         'Knowledge inbox run complete: processed=${processed.length} skipped=${skipped.length} '

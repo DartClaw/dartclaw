@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/src/channel/thread_binding_router.dart';
 import 'package:dartclaw_runtime/src/runtime/reserved_command_handler.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnManager;
@@ -235,7 +234,6 @@ void main() {
           channelType: 'googlechat',
           threadId: 'thread-bound',
           taskId: boundId,
-          sessionKey: SessionKey.taskSession(taskId: boundId),
           createdAt: now,
           lastActivity: now,
         ),
@@ -303,7 +301,7 @@ void main() {
       expect(channel.sentMessages.single.$2.text, 'No binding found for this thread.');
     });
 
-    test('every /bind reported as success writes a binding the router resolves', () async {
+    test('every /bind reported as success writes a binding the channel can resolve', () async {
       const threadTaskId = 'thread-bindable-task-full-id';
       const groupTaskId = 'group-bindable-task-full-id';
       for (final id in [threadTaskId, groupTaskId]) {
@@ -316,7 +314,6 @@ void main() {
         );
       }
       final store = await createBindingStore();
-      final router = ThreadBindingRouter(threadBindings: store, threadBindingEnabled: true);
 
       ChannelMessage threadMessage(String text) => ChannelMessage(
         channelType: ChannelType.googlechat,
@@ -332,17 +329,14 @@ void main() {
         text: text,
       );
 
-      // A thread carries the identity the router reads, so the binding round-trips.
       expect(await handle(threadMessage('/bind $threadTaskId'), threadBindingStore: store), 'executed');
-      expect(router.lookupThreadBinding(threadMessage('follow-up'), channel)?.targetId, threadTaskId);
+      final threadId = channel.threadedNotifications!.extractThread(threadMessage('follow-up').metadata)!;
+      expect(await store.recordTaskReply('googlechat', threadId, DateTime.now()), threadTaskId);
 
-      // A WhatsApp group carries none, so /bind must refuse rather than report a
-      // success the router can never honour.
       channel.sentMessages.clear();
       expect(await handle(groupMessage('/bind $groupTaskId'), threadBindingStore: store), 'rejected');
       expect(channel.sentMessages.single.$2.text, 'Cannot bind — this message is not in a thread.');
       expect(store.lookupByTask(groupTaskId), isEmpty);
-      expect(router.lookupThreadBinding(groupMessage('follow-up'), channel), isNull);
     });
 
     test('/bind and /unbind refuse a thread a workflow run holds, naming the run, and leave its binding', () async {

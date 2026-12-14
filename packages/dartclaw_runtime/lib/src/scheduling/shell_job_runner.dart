@@ -46,9 +46,9 @@ final class ShellJobFailure implements Exception {
 /// every outcome that is not a complete document — a non-zero exit, a timeout,
 /// an output pipe held open past [_pipeCloseGrace] after exit, stdout past
 /// [defaultProcessOutputLimitBytes], stdout that is not UTF-8, empty stdout, or
-/// a failed write — leaving whatever [outputFile] already held untouched. Zero bytes is refused with the rest: a legitimately empty payload
-/// is still `[]` or `{}`, and silently replacing a good feed with an empty file
-/// would hand the agent an authoritative-looking empty answer with no alert.
+/// a failed write — leaving whatever [outputFile] already held untouched.
+/// Zero bytes is also refused because silently replacing a good feed could
+/// give readers an authoritative-looking empty answer with no alert.
 Future<String> runShellJob({
   required String jobId,
   required ShellJobDefinition definition,
@@ -103,9 +103,14 @@ Future<String> runShellJob({
   }
   if (stdout.length == 0) throw ShellJobFailure(_summary(jobId, 'exited 0 without writing to stdout', stderr.text));
 
-  final String document;
+  String document;
   try {
-    document = utf8.decode(stdout.bytes);
+    final bytes = stdout.bytes;
+    document = utf8.decode(bytes);
+    // The UTF-8 decoder strips a leading BOM before the inbox's byte-exact write.
+    if (bytes case [0xef, 0xbb, 0xbf, ...] when definition.outputTarget == ShellJobOutputTarget.inbox) {
+      document = '\uFEFF$document';
+    }
   } on FormatException {
     throw ShellJobFailure(_summary(jobId, 'wrote stdout that is not valid UTF-8', stderr.text));
   }
@@ -116,7 +121,7 @@ Future<String> runShellJob({
   } catch (error) {
     throw ShellJobFailure(_summary(jobId, 'output could not be written', '$error'));
   }
-  return 'wrote ${stdout.length} bytes to feeds/${definition.output} (exit 0)';
+  return 'wrote ${stdout.length} bytes to ${definition.outputTarget.name}/${definition.output} (exit 0)';
 }
 
 /// Waits for [draining] within [_pipeCloseGrace]; `false` when the pipes are

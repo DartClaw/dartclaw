@@ -1,10 +1,22 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show GroupEntry;
+import 'package:dartclaw_core/dartclaw_core.dart' show GroupEntry, SessionService, TurnProvenance;
 
 import '../behavior/behavior_file_service.dart';
 import '../container/security_profile.dart';
 import '../execution_policy_resolver.dart';
+import '../turn_manager.dart';
 import 'harness_wiring.dart';
+import 'provider_resolution.dart';
+
+Future<Session> getOrCreateChannelSession(SessionService sessions, String sessionKey, ChannelAgentBinding? binding) =>
+    sessions.getOrCreateByKey(
+      sessionKey,
+      type: SessionType.channel,
+      provider: binding?.providerId,
+      securityProfile: binding?.policy.containerProfile,
+      executionMode: binding?.policy.mode,
+      workspace: binding?.definition.workspace,
+    );
 
 /// What a channel conversation bound to a logical agent runs as.
 final class ChannelAgentBinding {
@@ -25,6 +37,30 @@ final class ChannelAgentBinding {
 
   PromptScope get promptScope =>
       policy.containerProfile == SecurityProfile.restricted.id ? PromptScope.restricted : PromptScope.task;
+
+  Future<String> startTurn(
+    TurnManager turns,
+    String sessionId,
+    List<Map<String, dynamic>> messages, {
+    required String source,
+    required TurnProvenance provenance,
+    String? model,
+    String? effort,
+    TurnOrigin? origin,
+  }) async {
+    final turnId = await turns.reserveTurn(
+      sessionId,
+      agentName: definition.id,
+      model: model ?? _nonBlank(definition.model),
+      effort: effort ?? _nonBlank(definition.effort),
+      isHumanInput: true,
+      behaviorOverride: behavior,
+      promptScope: promptScope,
+      origin: origin,
+      provenance: provenance,
+    );
+    return executeReservedTurn(turns, sessionId, turnId, messages, source: source, agentName: definition.id);
+  }
 }
 
 /// Resolves an allowlist row's `agent` to its [ChannelAgentBinding] through the
@@ -67,13 +103,15 @@ final class ChannelAgentBinder {
     if (name == null) return null;
     final definition = _agents[name] ?? (throw StateError('Allowlist row "${row!.id}" binds undeclared agent "$name"'));
     definition.requireWorkspaceAvailable();
-    final configured = definition.provider?.trim();
-    final providerId = configured == null || configured.isEmpty
-        ? _defaultProviderId
-        : ProviderIdentity.normalize(configured);
+    final providerId = logicalAgentProviderId(definition, _defaultProviderId);
     final policy = _policyResolver.resolveForAgent(definition, providerId: providerId);
     final scope = policy.containerProfile == SecurityProfile.restricted.id ? PromptScope.restricted : PromptScope.task;
     final behavior = _behaviorSnapshot?.call(definition.id, scope) ?? _behavior.forAgentDefinition(definition);
     return ChannelAgentBinding(definition: definition, providerId: providerId, policy: policy, behavior: behavior);
   }
+}
+
+String? _nonBlank(String? value) {
+  final trimmed = value?.trim();
+  return trimmed == null || trimmed.isEmpty ? null : trimmed;
 }

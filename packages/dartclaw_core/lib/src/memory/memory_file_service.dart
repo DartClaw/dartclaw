@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:uuid/uuid.dart';
 
+import '../util/text_boundary.dart';
 import 'canonical_memory.dart';
 import 'memory_corpus.dart';
 import 'memory_corpus_service.dart';
@@ -157,7 +158,9 @@ class MemoryFileService {
       .replaceAll(RegExp(r'^>\s*', multiLine: true), '')
       .trim();
 
-  /// Splits text >maxChars at paragraph boundaries.
+  /// Splits longer text at paragraph, line or word boundaries.
+  ///
+  /// A hard cut keeps UTF-16 pairs together, even with a one-unit limit.
   static List<String> splitParagraphs(String text, {int maxChars = 500}) {
     if (text.length <= maxChars) return [text];
     final chunks = <String>[];
@@ -177,7 +180,7 @@ class MemoryFileService {
       remaining = remaining.trim();
       while (remaining.length > maxChars) {
         var end = remaining.lastIndexOf(' ', maxChars);
-        if (end <= 0) end = maxChars;
+        if (end <= 0) end = safeUtf16BreakPoint(remaining, maxChars);
         chunks.add(remaining.substring(0, end).trim());
         remaining = remaining.substring(end).trim();
       }

@@ -86,6 +86,10 @@ that reads untrusted channel content, turn approval on — or withhold `schedule
 `agent.disallowed_tools` — see
 [Hardening the primary agent for untrusted channels](security.md#hardening-the-primary-agent-for-untrusted-channels).
 
+A turn from a filtered or unloaded channel reader cannot use `schedule_upsert`. A container must have a live
+harness turn to call the tool. Operators can also schedule through the deployment-authenticated MCP endpoint,
+the Scheduling page or the jobs API.
+
 ### Operator approval for tool writes
 
 ```yaml
@@ -131,7 +135,7 @@ the two is accepted, and `at` must be an ISO-8601 instant in the future.
 
 | Mode | Behavior |
 |------|----------|
-| `announce` | Result streamed to connected web clients (SSE) and sent to every DM channel session's peer. The text is also recorded in each DM session it reached, so that session's next turn re-reads it from the transcript (that turn starts a fresh provider conversation). |
+| `announce` | Result streamed to connected web clients (SSE) and sent to active DM peers whose rows omit `domains` or have no loaded row. The text is also recorded in each DM session it reached, so that session's next turn re-reads it from the transcript (that turn starts a fresh provider conversation). |
 | `webhook` | Result POSTed to a configured URL |
 | `none` | Result logged but not delivered |
 
@@ -212,6 +216,8 @@ load as a duplicate job ID, the same way `memory-journal` is.
 
 ### Shell jobs
 
+For Slack, the built-in [history feed](slack.md#history-feed) imports channel history and thread replies when `channels.slack.history_feed` is enabled.
+
 A `type: shell` entry runs a command instead of a model turn. It exists for a credentialed data feed the agent only
 reads — a process holding a token that fetches data on a schedule — so the feed lives on the scheduler the deployment
 already runs, with the same cron and interval schedules, `enabled`, `retry.*`, failure alerting and on-demand run as
@@ -247,10 +253,11 @@ child process and nothing else: it is not written back to `dartclaw.yaml` and ne
 result. The child sees only the named credentials plus a minimal environment (`PATH`, `HOME`, `TZ` and similar) —
 the server's own `*_TOKEN`, `*_API_KEY` and `*_SECRET` variables are stripped before the credential is overlaid.
 
-**The output.** `output` is a path under `<data_dir>/feeds/`; an absolute path, or one that escapes `feeds/`, is
-refused at parse. On a clean run the command's stdout replaces that file atomically. On POSIX hosts the file is
-owner-only; on Windows it inherits the data directory's ACLs. The agent reads it as an ordinary file with `file_read`
-– no new permission is needed.
+**The output.** Set `output` to a relative path under `<data_dir>/feeds/` or to `inbox:<name>.evidence.jsonl` for
+a drop in the knowledge inbox. The inbox target takes one filename with a non-empty stem and no path separator,
+colon, or NUL. The parser refuses absolute paths and paths that escape `feeds/`. On a clean run stdout atomically
+replaces the destination. The file is owner-only on POSIX and inherits the data directory's ACLs on Windows.
+The agent reads files under `feeds/` with `file_read`. The inbox ingests evidence drops on its next pass.
 
 **When a fire fails.** A non-zero exit, a timeout, stdout over 16 MiB, stdout that is not valid UTF-8, an unwritable
 output, an exit-0 run whose output pipe another process still holds open two seconds later (a backgrounded helper
@@ -274,7 +281,8 @@ restart-tier section, a hand edit is applied at the next restart.
 **Trust and limits.** The command is operator-declared configuration carrying the same trust as `credentials.*`: no
 guard runs over it, and nothing validates what it does. A containerized agent lane does not see the host data
 directory, so a feed under `<data_dir>/feeds/` is readable by host-lane agents only; there is no `feeds/` mount
-convention for containers.
+convention for containers. Use snapshots for shell jobs that write to the inbox. A later fire replaces a drop still
+waiting at the same filename. [Worked evidence feed](recipes/04-knowledge-inbox.md#worked-example-commit-history-as-evidence)
 
 ## Scheduled Task Jobs
 

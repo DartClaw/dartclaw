@@ -90,6 +90,29 @@ void main() {
       });
     });
 
+    test('inbox domain defaults serialize normalized labels and preserve explicitly empty lists', () {
+      final runtime = RuntimeConfig(heartbeatEnabled: true, gitSyncEnabled: true, gitSyncPushEnabled: true);
+      final cases = <(String, List<String>?)>[
+        ('domains: [Eng, eng, sales]', ['eng', 'sales']),
+        ('domains: []', []),
+        ('enabled: true', null),
+      ];
+      for (final (fields, labels) in cases) {
+        const path = 'dartclaw.yaml';
+        final config = DartclawConfig.load(
+          configPath: path,
+          fileReader: (file) => file == path ? 'knowledge:\n  inbox:\n    $fields\n' : null,
+        );
+
+        final json = serializer.toJson(config, runtime: runtime);
+        final knowledge = json['knowledge'] as Map<String, dynamic>;
+        final inbox = knowledge['inbox'] as Map<String, dynamic>;
+
+        expect(inbox.containsKey('domains'), labels != null, reason: fields);
+        expect(inbox['domains'], labels, reason: fields);
+      }
+    });
+
     test('security.bashStep is serialized with defaults', () {
       final config = const DartclawConfig.defaults();
       final runtime = RuntimeConfig(heartbeatEnabled: true, gitSyncEnabled: true, gitSyncPushEnabled: true);

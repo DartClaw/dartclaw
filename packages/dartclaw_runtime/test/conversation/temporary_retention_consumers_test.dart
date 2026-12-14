@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/knowledge/wiki_page_store.dart';
 import 'package:dartclaw_runtime/src/mcp/kg_tools.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
@@ -59,13 +60,15 @@ void main() {
         },
       ),
     );
+    final authority = KnowledgeReadAuthority(kg: kg, mcpClients: const []);
     handler.registerTool(
       WikiWriteTool(
+        authority: authority,
         wiki: WikiPageStore(workspaceDir: root.path),
         contextualWriteGuard: refuseTemporary,
       ),
     );
-    handler.registerTool(KgAddTool(kg: kg, contextualWriteGuard: refuseTemporary));
+    handler.registerTool(KgAddTool(kg: kg, authority: authority, contextualWriteGuard: refuseTemporary));
     final temporary = handler.forCaller(
       McpCaller(
         identity: () => const McpCallerIdentity(

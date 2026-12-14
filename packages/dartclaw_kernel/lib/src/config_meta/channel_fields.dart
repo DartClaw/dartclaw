@@ -31,6 +31,10 @@ const _channelAllowlistEntry = ObjectEntry(
       minLength: 1,
       pattern: r'\S',
     ),
+    'domains': EntryFieldMeta(
+      type: ConfigFieldType.stringList,
+      description: 'Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication.',
+    ),
   },
 );
 
@@ -163,7 +167,7 @@ const Map<String, FieldMeta> _channelFields = {
     type: ConfigFieldType.stringList,
     entry: _channelAllowlistEntry,
     mutability: ConfigMutability.restart,
-    description: 'Approved one-to-one Google Chat senders, used while direct access is allowlist-based. Plain user resource names, or maps carrying an id plus optional name, project, model, effort and agent.',
+    description: 'Approved one-to-one Google Chat senders, used while direct access is allowlist-based. Plain user resource names, or maps carrying an id plus optional name, project, model, effort, agent and domains.',
     nullable: true,
   ),
   'channels.google_chat.group_access': FieldMeta(
@@ -180,7 +184,7 @@ const Map<String, FieldMeta> _channelFields = {
     type: ConfigFieldType.stringList,
     entry: _channelAllowlistEntry,
     mutability: ConfigMutability.restart,
-    description: 'Approved Google Chat groups, used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort and agent.',
+    description: 'Approved Google Chat groups, used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort, agent and domains.',
     nullable: true,
   ),
   'channels.google_chat.require_mention': FieldMeta(
@@ -382,7 +386,7 @@ const Map<String, FieldMeta> _channelFields = {
     type: ConfigFieldType.stringList,
     entry: _channelAllowlistEntry,
     mutability: ConfigMutability.restart,
-    description: 'Approved one-to-one WhatsApp senders, used while direct access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort and agent.',
+    description: 'Approved one-to-one WhatsApp senders, used while direct access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort, agent and domains.',
   ),
   'channels.whatsapp.group_allowlist': FieldMeta(
     yamlPath: 'channels.whatsapp.group_allowlist',
@@ -390,7 +394,7 @@ const Map<String, FieldMeta> _channelFields = {
     type: ConfigFieldType.stringList,
     entry: _channelAllowlistEntry,
     mutability: ConfigMutability.restart,
-    description: 'Approved WhatsApp groups, used while group access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort and agent.',
+    description: 'Approved WhatsApp groups, used while group access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort, agent and domains.',
   ),
   'channels.whatsapp.mention_patterns': FieldMeta(
     yamlPath: 'channels.whatsapp.mention_patterns',
@@ -490,7 +494,7 @@ const Map<String, FieldMeta> _channelFields = {
     type: ConfigFieldType.stringList,
     entry: _channelAllowlistEntry,
     mutability: ConfigMutability.restart,
-    description: 'Approved one-to-one Signal senders in E.164 form, used while direct access is allowlist-based. Plain numbers, or maps carrying an id plus optional name, project, model, effort and agent.',
+    description: 'Approved one-to-one Signal senders in E.164 form, used while direct access is allowlist-based. Plain numbers, or maps carrying an id plus optional name, project, model, effort, agent and domains.',
   ),
   'channels.signal.group_allowlist': FieldMeta(
     yamlPath: 'channels.signal.group_allowlist',
@@ -498,7 +502,7 @@ const Map<String, FieldMeta> _channelFields = {
     type: ConfigFieldType.stringList,
     entry: _channelAllowlistEntry,
     mutability: ConfigMutability.restart,
-    description: 'Approved Signal groups by base64 id, used while group access is allowlist-based. Maps carrying an id plus optional name, project, model, effort and agent are also accepted.',
+    description: 'Approved Signal groups by base64 id, used while group access is allowlist-based. Maps carrying an id plus optional name, project, model, effort, agent and domains are also accepted.',
   ),
   'channels.signal.mention_patterns': FieldMeta(
     yamlPath: 'channels.signal.mention_patterns',
@@ -588,7 +592,7 @@ const Map<String, FieldMeta> _channelFields = {
     type: ConfigFieldType.stringList,
     entry: _channelAllowlistEntry,
     mutability: ConfigMutability.restart,
-    description: 'Approved one-to-one Slack senders by user ID (U… or W…), used while direct access is allowlist-based. Plain IDs, or maps carrying an id plus optional name, project, model, effort and agent.',
+    description: 'Approved one-to-one Slack senders by user ID (U… or W…), used while direct access is allowlist-based. Plain IDs, or maps carrying an id plus optional name, project, model, effort, agent and domains.',
     nullable: true,
   ),
   'channels.slack.group_access': FieldMeta(
@@ -605,7 +609,7 @@ const Map<String, FieldMeta> _channelFields = {
     type: ConfigFieldType.stringList,
     entry: _channelAllowlistEntry,
     mutability: ConfigMutability.restart,
-    description: 'Approved Slack channels by channel ID (C… or G…), used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort and agent.',
+    description: 'Approved Slack channels by channel ID (C… or G…), used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort, agent and domains.',
     nullable: true,
   ),
   'channels.slack.require_mention': FieldMeta(
@@ -628,6 +632,39 @@ const Map<String, FieldMeta> _channelFields = {
     type: ConfigFieldType.bool_,
     mutability: ConfigMutability.restart,
     description: 'Stream a reply into its Slack thread or DM as the agent writes it. When false, the reply is posted in chunks once the turn ends. Streaming needs the chat:write scope.',
+  ),
+  'channels.slack.history_feed.enabled': FieldMeta(
+    yamlPath: 'channels.slack.history_feed.enabled',
+    jsonKey: 'channels.slack.historyFeed.enabled',
+    type: ConfigFieldType.bool_,
+    mutability: ConfigMutability.restart,
+    description: 'Import Slack channel history and thread replies into the knowledge inbox. Requires Slack and the inbox to be enabled.',
+  ),
+  'channels.slack.history_feed.interval_minutes': FieldMeta(
+    yamlPath: 'channels.slack.history_feed.interval_minutes',
+    jsonKey: 'channels.slack.historyFeed.intervalMinutes',
+    type: ConfigFieldType.int_,
+    mutability: ConfigMutability.restart,
+    description: 'Minutes between Slack history feed runs. Defaults to 60.',
+    min: 1,
+  ),
+  'channels.slack.history_feed.channels': FieldMeta(
+    yamlPath: 'channels.slack.history_feed.channels',
+    jsonKey: 'channels.slack.historyFeed.channels',
+    type: ConfigFieldType.stringList,
+    entry: ObjectEntry(
+      requiredFields: ['id'],
+      fields: {
+        'id': EntryFieldMeta(type: ConfigFieldType.string, description: 'Public or private Slack channel ID.'),
+        'domains': EntryFieldMeta(
+          type: ConfigFieldType.stringList,
+          description:
+              'Evidence labels. Omit to use the matching group allowlist row. An empty list clears that default.',
+        ),
+      },
+    ),
+    mutability: ConfigMutability.restart,
+    description: 'Channels to import, as IDs or maps with an id and optional domains. The bot must be a member.',
   ),
 
   // --- Google Chat: the shared channel keys it parses and discards ---

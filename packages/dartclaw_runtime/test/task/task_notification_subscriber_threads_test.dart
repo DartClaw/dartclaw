@@ -38,12 +38,8 @@ void main() {
     tempDir.deleteSync(recursive: true);
   });
 
-  ChannelManager managerOf(List<Channel> channels, {bool bridge = false}) {
-    final manager = ChannelManager(
-      queue: RecordingMessageQueue(),
-      config: const ChannelConfig.defaults(),
-      taskBridge: bridge ? ChannelTaskBridge(threadBindings: store, threadBindingEnabled: true) : null,
-    );
+  ChannelManager managerOf(List<Channel> channels) {
+    final manager = ChannelManager(queue: RecordingMessageQueue(), config: const ChannelConfig.defaults());
     for (final channel in channels) {
       manager.registerChannel(channel);
     }
@@ -108,7 +104,7 @@ void main() {
       final binding = store.lookupByTask(task.id).single;
       expect(binding.channelType, 'slack');
       expect(binding.threadId, opened.post!.threadId);
-      expect(binding.sessionKey, SessionKey.dmPerChannelContact(channelType: 'slack', peerId: 'C1'));
+      expect(binding.targetId, task.id);
       final reused = declared.sends.last;
       expect((reused.recipientId, reused.threadKey, reused.threadId), ('C1', null, binding.threadId));
       expect(channel.sentMessages, isEmpty, reason: 'a threaded notification is not also sent plain');
@@ -234,71 +230,58 @@ void main() {
     },
   );
 
-  test(
-    'a Slack task opens a thread in its conversation and a reply in it routes to the task without a mention',
-    () async {
-      final api = FakeSlackWebApi();
-      final queue = RecordingMessageQueue();
-      final manager = ChannelManager(
-        queue: queue,
-        config: const ChannelConfig.defaults(),
-        taskBridge: ChannelTaskBridge(threadBindings: store, threadBindingEnabled: true),
-      );
-      final slackChannel = SlackChannel(
-        config: SlackConfig(
-          enabled: true,
-          dmAccess: DmAccessMode.allowlist,
-          dmAllowlist: [const GroupEntry(id: 'U1')],
-          groupAccess: GroupAccessMode.allowlist,
-          groupAllowlist: [const GroupEntry(id: 'C1')],
-        ),
-        api: api,
-        dmAccess: DmAccessController(mode: DmAccessMode.allowlist, allowlist: {'U1'}),
-        mentionGating: MentionGating(requireMention: true, mentionPatterns: const [], ownJid: ''),
-        channelManager: manager,
-      );
-      manager.registerChannel(slackChannel);
-      subscribeWith(manager);
-      final task = await channelTask(ChannelType.slack, 'C1');
+  test('a Slack task opens a thread in its conversation and a reply is admitted without a mention', () async {
+    final api = FakeSlackWebApi();
+    final queue = RecordingMessageQueue();
+    final manager = ChannelManager(queue: queue, config: const ChannelConfig.defaults());
+    final slackChannel = SlackChannel(
+      config: SlackConfig(
+        enabled: true,
+        dmAccess: DmAccessMode.allowlist,
+        dmAllowlist: [const GroupEntry(id: 'U1')],
+        groupAccess: GroupAccessMode.allowlist,
+        groupAllowlist: [const GroupEntry(id: 'C1')],
+      ),
+      api: api,
+      dmAccess: DmAccessController(mode: DmAccessMode.allowlist, allowlist: {'U1'}),
+      mentionGating: MentionGating(requireMention: true, mentionPatterns: const [], ownJid: ''),
+      channelManager: manager,
+    );
+    manager.registerChannel(slackChannel);
+    subscribeWith(manager);
+    final task = await channelTask(ChannelType.slack, 'C1');
 
-      await fire(task, TaskStatus.queued, TaskStatus.running);
-      await fire(task, TaskStatus.running, TaskStatus.review);
+    await fire(task, TaskStatus.queued, TaskStatus.running);
+    await fire(task, TaskStatus.running, TaskStatus.review);
 
-      expect(api.posts, hasLength(2));
-      final first = api.posts.first;
-      expect((first.channel, first.threadTs), ('C1', null), reason: 'the first notification opens the thread');
-      expect(first.blocks, isNotEmpty);
-      final threadTs = '1700000000.000000';
-      expect(store.lookupByTask(task.id).single.threadId, 'C1:$threadTs');
-      expect(api.posts.last.threadTs, threadTs, reason: 'the review notification lands in the same thread');
+    expect(api.posts, hasLength(2));
+    final first = api.posts.first;
+    expect((first.channel, first.threadTs), ('C1', null), reason: 'the first notification opens the thread');
+    expect(first.blocks, isNotEmpty);
+    final threadTs = '1700000000.000000';
+    expect(store.lookupByTask(task.id).single.threadId, 'C1:$threadTs');
+    expect(api.posts.last.threadTs, threadTs, reason: 'the review notification lands in the same thread');
 
-      await slackChannel.dispatch.dispatch(
-        SlackEnvelope(
-          kind: SlackEnvelopeKind.event,
-          payload: {
-            'event': {
-              'type': 'message',
-              'user': 'U1',
-              'channel': 'C1',
-              'channel_type': 'channel',
-              'ts': '1700000100.000200',
-              'thread_ts': threadTs,
-              'text': 'looks good, accept it',
-            },
+    await slackChannel.dispatch.dispatch(
+      SlackEnvelope(
+        kind: SlackEnvelopeKind.event,
+        payload: {
+          'event': {
+            'type': 'message',
+            'user': 'U1',
+            'channel': 'C1',
+            'channel_type': 'channel',
+            'ts': '1700000100.000200',
+            'thread_ts': threadTs,
+            'text': 'looks good, accept it',
           },
-        ),
-      );
-      // Routing a bound message persists the binding's activity before it enqueues, which is file I/O.
-      for (var i = 0; i < 100 && queue.enqueued.isEmpty; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
-
-      expect(queue.enqueued, hasLength(1), reason: 'a reply with no mention is admitted into the opened thread');
-      expect(
-        queue.enqueued.single.sessionKey,
-        SessionKey.dmPerChannelContact(channelType: 'slack', peerId: 'C1'),
-        reason: 'the reply routes to the session of the task, not to a session of its own thread',
-      );
-    },
-  );
+        },
+      ),
+    );
+    expect(queue.enqueued, hasLength(1), reason: 'a reply with no mention is admitted into the opened thread');
+    expect(
+      queue.enqueued.single.sessionKey,
+      SessionKey.groupShared(channelType: 'slack', groupId: 'C1', threadId: threadTs),
+    );
+  });
 }

@@ -5,7 +5,10 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
-import 'package:dartclaw_runtime/src/memory_handlers.dart' show maxMemoryCaptureTextLength, maxMemoryReadResponseBytes;
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
+import 'package:dartclaw_runtime/src/mcp/mcp_server.dart' show McpCallerContext, mcpStewardPrincipal;
+import 'package:dartclaw_runtime/src/memory_handlers.dart'
+    show MemoryReadContext, maxMemoryCaptureTextLength, maxMemoryReadResponseBytes;
 import 'package:dartclaw_testing/dartclaw_testing.dart'
     show InMemoryTemporalKnowledgeGraphService, openPreparedTaskBackend;
 import 'package:test/test.dart';
@@ -59,6 +62,8 @@ void main() {
   late Directory workspace;
   late SearchBackend search;
   late MemoryHandlers handlers;
+  late MemoryReadContext ownerRead;
+  late KnowledgeReadAuthority authority;
 
   setUp(() async {
     taskBackend = await openPreparedTaskBackend();
@@ -66,15 +71,36 @@ void main() {
     workspace = Directory.systemTemp.createTempSync('memory_handlers_test_');
     corpus = MemoryCorpusService(workspaceDir: workspace.path);
     memoryFile = MemoryFileService(baseDir: workspace.path, corpusService: corpus);
+    final wiki = WikiSearchSource(workspaceDir: workspace.path);
+    authority = KnowledgeReadAuthority(
+      kg: InMemoryTemporalKnowledgeGraphService(),
+      mcpClients: const [],
+      wiki: wiki,
+      inbox: KnowledgeInboxReadService(workspaceDir: workspace.path),
+      allowlistRows: GroupConfigResolver.fromChannelEntries({
+        ChannelType.slack: [
+          GroupEntry(
+            id: 'C0ENG',
+            domains: DomainLabels.parse(['eng'], field: 'domains'),
+          ),
+        ],
+      }),
+    );
+    ownerRead = (
+      userId: 'owner',
+      caller: const McpCallerContext(authorityId: mcpStewardPrincipal, sourceEvent: 'test'),
+      authority: authority,
+    );
     search = ComposedSearchBackend(
       personal: LexicalSearchBackend(index: memory),
-      wiki: WikiSearchSource(workspaceDir: workspace.path),
+      wiki: wiki,
     );
     handlers = createMemoryHandlers(
       memoryIndex: memory,
       memoryFile: memoryFile,
       corpusService: corpus,
       searchBackend: search,
+      nativeSourceResolver: const LiveMemorySourceResolver(),
       now: () => DateTime.utc(2026, 8, 12, 10),
     );
   });
@@ -275,14 +301,11 @@ void main() {
       searchBackend: recording,
     );
 
-    await handlers.search({'query': '  project "Falcon" AND status?  '}, _captureContext);
+    await handlers.search({'query': '  project "Falcon" AND status?  '}, ownerRead);
 
     expect(recording.queries, ['  project "Falcon" AND status?  ']);
     for (final limit in [0, 51, 1.5]) {
-      await expectLater(
-        handlers.search({'query': 'Falcon', 'limit': limit}, _captureContext),
-        throwsA(isA<ArgumentError>()),
-      );
+      await expectLater(handlers.search({'query': 'Falcon', 'limit': limit}, ownerRead), throwsA(isA<ArgumentError>()));
     }
   });
 
@@ -296,7 +319,7 @@ void main() {
       corpusService: corpus,
       searchBackend: recording,
     );
-    const agentContext = MemoryCaptureContext(userId: 'agent:a', sourceLocator: 'session:agent-a');
+    final agentContext = (userId: 'agent:a', caller: ownerRead.caller, authority: authority);
 
     final searched = _json(await handlers.search({'query': 'Agent fact'}, agentContext));
     final read = _json(await handlers.read({'locator': locator}, agentContext));
@@ -328,7 +351,7 @@ void main() {
       searchBackend: backend,
     );
 
-    final response = _json(await handlers.search({'query': 'Falcon'}, _captureContext));
+    final response = _json(await handlers.search({'query': 'Falcon'}, ownerRead));
 
     expect(response['collectionRevision'], 91);
     expect(response['degradedLayers'], ['wiki']);
@@ -349,7 +372,7 @@ void main() {
     await _add(handlers, corpus, 'Falcon status shared text', 'falcon');
     await _add(handlers, corpus, 'Falcon status shared text', 'falcon');
 
-    final response = _json(await handlers.search({'query': 'Falcon status'}, _captureContext));
+    final response = _json(await handlers.search({'query': 'Falcon status'}, ownerRead));
     final results = (response['results'] as List<dynamic>).cast<Map<String, dynamic>>();
     final collectionRevision = response['collectionRevision'] as int;
 
@@ -382,7 +405,7 @@ void main() {
       ),
     ], userId: 'other');
 
-    final response = _json(await handlers.search({'query': 'Falcon AND status?'}, _captureContext));
+    final response = _json(await handlers.search({'query': 'Falcon AND status?'}, ownerRead));
     final results = response['results'] as List<dynamic>;
 
     expect(results, hasLength(1));
@@ -398,13 +421,13 @@ provenance: human-authored
 ---
 Falcon wiki detail
 ''');
-    final searched = _json(await handlers.search({'query': 'Falcon'}, _captureContext));
+    final searched = _json(await handlers.search({'query': 'Falcon'}, ownerRead));
     final wiki = (searched['results'] as List<dynamic>).cast<Map<String, dynamic>>().singleWhere(
       (result) => result['role'] == 'wiki',
     );
 
-    final canonicalRead = _json(await handlers.read({'locator': saved['entryId']}, _captureContext));
-    final wikiRead = _json(await handlers.read({'locator': wiki['locator']}, _captureContext));
+    final canonicalRead = _json(await handlers.read({'locator': saved['entryId']}, ownerRead));
+    final wikiRead = _json(await handlers.read({'locator': wiki['locator']}, ownerRead));
 
     expect(canonicalRead['collectionRevision'], (await corpus.readCorpus()).index.metadata.revision);
     expect(wikiRead['collectionRevision'], canonicalRead['collectionRevision']);
@@ -416,7 +439,6 @@ Falcon wiki detail
   });
 
   test('read reopens native inbox locators through their source owner', () async {
-    final kg = InMemoryTemporalKnowledgeGraphService();
     Directory('${workspace.path}/inbox').createSync();
     File('${workspace.path}/inbox/note.md').writeAsStringSync('Native inbox detail');
     handlers = createMemoryHandlers(
@@ -424,14 +446,10 @@ Falcon wiki detail
       memoryFile: memoryFile,
       corpusService: corpus,
       searchBackend: _AlwaysResolvingBackend(search),
-      nativeSourceResolver: LiveMemorySourceResolver(
-        wiki: WikiSearchSource(workspaceDir: workspace.path),
-        kg: kg,
-        inbox: KnowledgeInboxReadService(workspaceDir: workspace.path),
-      ),
+      nativeSourceResolver: const LiveMemorySourceResolver(),
     );
 
-    final inbox = _json(await handlers.read({'locator': 'inbox/note.md'}, _captureContext));
+    final inbox = _json(await handlers.read({'locator': 'inbox/note.md'}, ownerRead));
 
     expect((inbox['results'] as List).single, {
       'role': 'knowledge-inbox',
@@ -439,20 +457,67 @@ Falcon wiki detail
       'locator': 'inbox/note.md',
       'content': 'Native inbox detail',
     });
-    expect(_json(await handlers.read({'locator': '99999'}, _captureContext))['results'], isEmpty);
-    await expectLater(handlers.read({'locator': '0'}, _captureContext), throwsA(isA<ArgumentError>()));
-    await expectLater(handlers.read({'locator': 'inbox/../note.md'}, _captureContext), throwsA(isA<ArgumentError>()));
+    expect(_json(await handlers.read({'locator': '99999'}, ownerRead))['results'], isEmpty);
+    await expectLater(handlers.read({'locator': '0'}, ownerRead), throwsA(isA<ArgumentError>()));
+    await expectLater(handlers.read({'locator': 'inbox/../note.md'}, ownerRead), throwsA(isA<ArgumentError>()));
+  });
+
+  test('valid evidence locators without a native resolver are missing', () async {
+    final local = createMemoryHandlers(
+      memoryIndex: memory,
+      memoryFile: memoryFile,
+      corpusService: corpus,
+      searchBackend: search,
+    );
+    final missing = await local.read({'locator': 'evidence:git%3Arepo:missing'}, ownerRead);
+    expect(_json(missing)['results'], isEmpty);
+    await expectLater(
+      local.read({'locator': 'evidence:a:b:c'}, ownerRead),
+      throwsA(isA<ArgumentError>().having((error) => error.message, 'message', contains('recognized native locator'))),
+    );
+  });
+
+  test('hidden wiki and inbox reads match the missing-locator response', () async {
+    Directory('${workspace.path}/wiki').createSync();
+    File('${workspace.path}/wiki/sales.md').writeAsStringSync('---\ndomains: [sales]\n---\nSales release');
+    Directory('${workspace.path}/processed').createSync();
+    File('${workspace.path}/processed/notes.md').writeAsStringSync('Processed release');
+    final filteredRead = (
+      userId: 'owner',
+      caller: McpCallerContext(
+        authorityId: 'test:engineering',
+        sourceEvent: 'test',
+        turn: TurnProvenance.channel(
+          channelType: ChannelType.slack,
+          sessionKey: 'test',
+          admittingRow: AllowlistRowRef(ChannelType.slack, AllowlistKind.group, 'C0ENG'),
+        ),
+      ),
+      authority: authority,
+    );
+
+    for (final (locator, missing, content) in [
+      ('wiki/sales.md', 'wiki/missing.md', 'Sales release'),
+      ('processed/notes.md', 'processed/missing.md', 'Processed release'),
+    ]) {
+      final hidden = await handlers.read({'locator': locator}, filteredRead);
+      final absent = await handlers.read({'locator': missing}, filteredRead);
+      expect(jsonEncode(hidden), jsonEncode(absent));
+      expect(_json(hidden)['results'], isEmpty);
+      final opened = _json(await handlers.read({'locator': locator}, ownerRead));
+      expect(((opened['results'] as List).single as Map)['content'], content);
+    }
   });
 
   test('topic reads are bounded and topic-less role selectors are rejected', () async {
     await _add(handlers, corpus, 'First Falcon detail', 'falcon');
     await _add(handlers, corpus, 'Second Falcon detail', 'falcon');
 
-    final response = _json(await handlers.read({'role': 'topic', 'topic': 'falcon', 'limit': 1}, _captureContext));
+    final response = _json(await handlers.read({'role': 'topic', 'topic': 'falcon', 'limit': 1}, ownerRead));
 
     expect(response['results'], hasLength(1));
     await expectLater(
-      handlers.read({'role': 'observation', 'topic': 'falcon'}, _captureContext),
+      handlers.read({'role': 'observation', 'topic': 'falcon'}, ownerRead),
       throwsA(isA<ArgumentError>()),
     );
     final staleLocator = const Uuid().v4();
@@ -464,10 +529,10 @@ Falcon wiki detail
         timestamp: DateTime(2026),
       ),
     ], userId: 'owner');
-    expect(_json(await handlers.read({'locator': staleLocator}, _captureContext))['results'], isEmpty);
-    expect(_json(await handlers.read({'locator': 'wiki/missing.md'}, _captureContext))['results'], isEmpty);
-    await expectLater(handlers.read({'locator': 'not-a-locator'}, _captureContext), throwsA(isA<ArgumentError>()));
-    await expectLater(handlers.read({'locator': '../../secret'}, _captureContext), throwsA(isA<ArgumentError>()));
+    expect(_json(await handlers.read({'locator': staleLocator}, ownerRead))['results'], isEmpty);
+    expect(_json(await handlers.read({'locator': 'wiki/missing.md'}, ownerRead))['results'], isEmpty);
+    await expectLater(handlers.read({'locator': 'not-a-locator'}, ownerRead), throwsA(isA<ArgumentError>()));
+    await expectLater(handlers.read({'locator': '../../secret'}, ownerRead), throwsA(isA<ArgumentError>()));
   });
 
   test('audit records are excluded from search and read surfaces', () async {
@@ -494,15 +559,15 @@ Falcon wiki detail
       ),
     );
 
-    expect((_json(await handlers.search({'query': 'Private audit'}, _captureContext))['results'] as List), isEmpty);
-    await expectLater(handlers.read({'locator': entryId}, _captureContext), throwsA(isA<ArgumentError>()));
-    await expectLater(handlers.read({'locator': 'MEMORY.audit.md'}, _captureContext), throwsA(isA<ArgumentError>()));
+    expect((_json(await handlers.search({'query': 'Private audit'}, ownerRead))['results'] as List), isEmpty);
+    await expectLater(handlers.read({'locator': entryId}, ownerRead), throwsA(isA<ArgumentError>()));
+    await expectLater(handlers.read({'locator': 'MEMORY.audit.md'}, ownerRead), throwsA(isA<ArgumentError>()));
   });
 
   test('read enforces the UTF-8 response ceiling and reports truncation', () async {
     final response = await _add(handlers, corpus, '🦅' * 20000, 'falcon');
 
-    final raw = await handlers.read({'locator': response['entryId']}, _captureContext);
+    final raw = await handlers.read({'locator': response['entryId']}, ownerRead);
     final encoded = utf8.encode(((raw['content'] as List).single as Map<String, dynamic>)['text'] as String);
     final decoded = _json(raw);
 
@@ -520,7 +585,7 @@ Falcon wiki detail
       '\n## Supplement from latest.md (2026-08-01)\n\nNewest supplement paragraph.\n',
     );
 
-    final raw = await handlers.read({'locator': 'wiki/grown.md'}, _captureContext);
+    final raw = await handlers.read({'locator': 'wiki/grown.md'}, ownerRead);
     final decoded = _json(raw);
     final content = ((decoded['results'] as List).single as Map<String, dynamic>)['content'] as String;
 
@@ -539,7 +604,7 @@ Falcon wiki detail
     Directory('${workspace.path}/wiki').createSync();
     File('${workspace.path}/wiki/multibyte.md').writeAsStringSync('# T\n${'€' * 30000}');
 
-    final raw = await handlers.read({'locator': 'wiki/multibyte.md'}, _captureContext);
+    final raw = await handlers.read({'locator': 'wiki/multibyte.md'}, ownerRead);
     final decoded = _json(raw);
 
     expect(
@@ -559,11 +624,11 @@ small body
 ''');
 
     await expectLater(
-      handlers.read({'locator': 'wiki/oversized.md'}, _captureContext),
+      handlers.read({'locator': 'wiki/oversized.md'}, ownerRead),
       throwsA(isA<ArgumentError>().having((error) => '${error.message}', 'message', contains('memory_read'))),
     );
     final protocol = McpProtocolHandler()
-      ..registerTool(MemoryReadTool(handler: (args, _) => handlers.read(args, _captureContext)));
+      ..registerTool(MemoryReadTool(handler: (args, _) => handlers.read(args, ownerRead)));
     final response = await protocol.handleRequest(
       jsonEncode({
         'jsonrpc': '2.0',
@@ -631,6 +696,7 @@ final class _RecordingBackend implements SearchBackend {
     int limit = 10,
     String userId = 'owner',
     Set<SearchResultLayer>? layers,
+    DomainLabels? anyLabelOf,
   }) async {
     queries.add(query);
     searchUserIds.add(userId);
@@ -670,7 +736,8 @@ final class _IndexFailingBackend implements SearchBackend {
     int limit = 10,
     String userId = 'owner',
     Set<SearchResultLayer>? layers,
-  }) => delegate.search(query, limit: limit, userId: userId, layers: layers);
+    DomainLabels? anyLabelOf,
+  }) => delegate.search(query, limit: limit, userId: userId, layers: layers, anyLabelOf: anyLabelOf);
 }
 
 final class _AlwaysResolvingBackend implements SearchBackend {
@@ -691,5 +758,6 @@ final class _AlwaysResolvingBackend implements SearchBackend {
     int limit = 10,
     String userId = 'owner',
     Set<SearchResultLayer>? layers,
-  }) => delegate.search(query, limit: limit, userId: userId, layers: layers);
+    DomainLabels? anyLabelOf,
+  }) => delegate.search(query, limit: limit, userId: userId, layers: layers, anyLabelOf: anyLabelOf);
 }

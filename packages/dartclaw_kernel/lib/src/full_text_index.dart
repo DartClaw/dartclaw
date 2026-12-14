@@ -1,3 +1,5 @@
+import 'domain_labels.dart';
+
 /// One immutable document stored in a [FullTextIndex].
 final class SearchDocument {
   /// Stable document identity within one user scope.
@@ -12,12 +14,16 @@ final class SearchDocument {
   /// Source timestamp used for recency ordering.
   final DateTime timestamp;
 
+  /// Domain labels stored with this document.
+  final DomainLabels labels;
+
   /// Creates a validated search document.
   new({
     required this.id,
     required Iterable<String> chunks,
     Map<String, String> metadata = const {},
     required this.timestamp,
+    this.labels = DomainLabels.empty,
   }) : chunks = List.unmodifiable(chunks),
        metadata = Map.unmodifiable(metadata) {
     if (id.isEmpty) throw ArgumentError.value(id, 'id', 'must not be empty');
@@ -116,21 +122,28 @@ abstract interface class FullTextIndex {
 
 /// Backend-owned scoped query operations over a [FullTextIndex].
 abstract interface class ScopedFullTextIndex implements FullTextIndex {
-  /// Searches matching chunks after applying [scope] and before [limit].
+  /// Applies [scope] and [anyLabelOf] before ranking to [limit].
   Future<List<SearchResult>> searchScoped(
     String naturalLanguageQuery, {
     required String userId,
-    required FullTextSearchScope scope,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
     int limit = 20,
   });
 
-  /// Counts query matches after applying the optional [scope].
-  Future<int> countMatches(String naturalLanguageQuery, {required String userId, FullTextSearchScope? scope});
+  /// Counts query matches after applying [scope] and [anyLabelOf].
+  Future<int> countMatches(
+    String naturalLanguageQuery, {
+    required String userId,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
+  });
 
-  /// Fetches selected documents after applying [scope].
+  /// Fetches selected documents after applying [scope] and [anyLabelOf].
   Future<List<SearchDocument>> fetchScoped(
     Iterable<String> ids, {
     required String userId,
-    required FullTextSearchScope scope,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
   });
 }

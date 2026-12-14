@@ -1,12 +1,19 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
 
+import '../knowledge/knowledge_reader.dart';
+import 'mcp_server.dart' show ContextualMcpTool, McpCallerContext;
 import 'mcp_utils.dart';
 
 /// MCP tool that continues an existing logical-agent session.
-class SessionsSendTool implements McpTool {
+class SessionsSendTool extends ContextualMcpTool {
   final LogicalAgentSessionService _sessions;
+  final KnowledgeReader? Function(TurnProvenance? turn) _restrictedReaderFor;
 
-  new({required LogicalAgentSessionService sessions}) : _sessions = sessions;
+  new({
+    required LogicalAgentSessionService sessions,
+    required KnowledgeReader? Function(TurnProvenance? turn) restrictedReaderFor,
+  }) : _sessions = sessions,
+       _restrictedReaderFor = restrictedReaderFor;
 
   @override
   String get name => 'sessions_send';
@@ -31,7 +38,10 @@ class SessionsSendTool implements McpTool {
   McpToolAccess get access => McpToolAccess.write;
 
   @override
-  Future<ToolResult> call(Map<String, dynamic> args) async {
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
+    if (_restrictedReaderFor(context.turn) case final reader?) {
+      return ToolResult.error('$name is refused for reader ${reader.id}');
+    }
     final result = await _sessions.handleSessionsSend(args);
     final text = extractMcpText(result);
     return result['isError'] == true ? ToolResult.error(text) : ToolResult.text(text);

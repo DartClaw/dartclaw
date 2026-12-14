@@ -259,6 +259,18 @@
   [blocking] Invalid type for slack.group_access: "int" — using default
 === channels.slack.group_allowlist#type-nonlist ===
   (none)
+=== channels.slack.history_feed#scalar ===
+  THREW: channels.slack.history_feed: expected a map.
+=== channels.slack.history_feed.channels#type-nonlist ===
+  (none)
+=== channels.slack.history_feed.enabled#type-nonbool ===
+  THREW: channels.slack.history_feed.enabled: expected a boolean.
+=== channels.slack.history_feed.interval_minutes#below-min ===
+  (none)
+=== channels.slack.history_feed.interval_minutes#type-nonstring ===
+  (none)
+=== channels.slack.history_feed.interval_minutes#type-string ===
+  (none)
 === channels.slack.mention_patterns#type-nonlist ===
   (none)
 === channels.slack.mode#non-member ===
@@ -635,6 +647,8 @@
   [blocking] Invalid knowledge.inbox.delivery_mode: "__dartclaw_not_a_member__" — using default
 === knowledge.inbox.delivery_mode#type-nonstring ===
   [blocking] Invalid type for knowledge.inbox.delivery_mode: "int" — using default
+=== knowledge.inbox.domains#type-nonlist ===
+  THREW: knowledge.inbox.domains must be a list of domain labels, got "1".
 === knowledge.inbox.effort#type-nonstring ===
   [blocking] Invalid type for effort: "int" — using defaults
 === knowledge.inbox.enabled#type-nonbool ===

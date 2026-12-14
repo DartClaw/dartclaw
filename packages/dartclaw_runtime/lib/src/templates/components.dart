@@ -1,3 +1,5 @@
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
+
 import 'helpers.dart';
 import 'loader.dart';
 
@@ -81,6 +83,15 @@ String statusBadgeTemplate({required String variant, required String text, Strin
     templateLoader.source('components'),
     fragment: 'statusBadge',
     context: {'variant': variant, 'text': text, 'dot': dot},
+  );
+}
+
+String domainLabelsHtml(DomainLabels labels) {
+  if (labels.values.isEmpty) return statusBadgeTemplate(variant: 'muted', text: 'Unlabelled');
+  return templateLoader.trellis.renderFragment(
+    templateLoader.source('components'),
+    fragment: 'domainLabels',
+    context: {'labels': labels.values},
   );
 }
 

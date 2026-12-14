@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dartclaw_core/dartclaw_core.dart' show DmAccessMode, GroupEntry;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart' show GoogleChatConfig;
@@ -5,7 +7,6 @@ import 'package:dartclaw_slack/dartclaw_slack.dart';
 
 import 'channel_config_resolver.dart';
 
-final _channelIdPattern = RegExp(r'^[CG][A-Z0-9]+$');
 final _slackTokenPattern = RegExp(r'^xox[a-z]-|^xapp-');
 final _signingSecretPattern = RegExp(r'^[0-9a-fA-F]{32}$');
 
@@ -13,17 +14,39 @@ final _signingSecretPattern = RegExp(r'^[0-9a-fA-F]{32}$');
 ///
 /// A warning would leave a misconfigured Slack half-working, so each problem
 /// is collected into one [FormatException] that names the key and the fix.
-/// No message repeats a value from the file: a credential reference that is
-/// not a reference is a secret, and a secret must never reach a log.
+/// Credential values are never repeated: a literal secret can appear where
+/// a reference is expected.
 ///
 /// Whether a reference names a usable `credentials` entry is judged only when
 /// [storedCredentialsResolved]: a load that skipped the stored-credential file
 /// cannot tell a missing or empty entry from one the store supplies.
 void refuseUnusableSlackConfig(DartclawConfig config, {required bool storedCredentialsResolved}) {
   final slack = resolveChannelConfig<SlackConfig>(config, ChannelType.slack);
+  if (slack.historyFeed.enabled && !slack.enabled) {
+    throw const FormatException('channels.slack.history_feed: requires channels.slack.enabled.');
+  }
   if (!slack.enabled) return;
 
   final problems = <String>[];
+  if (slack.historyFeed.enabled) {
+    const field = 'channels.slack.history_feed';
+    if (!config.knowledge.inbox.enabled) problems.add('$field: requires knowledge.inbox.enabled.');
+    const feedJobId = SlackHistoryFeed.jobId;
+    if (config.scheduling.jobs.any((job) => (job['id'] ?? job['name']) == feedJobId)) {
+      problems.add('$field: built-in job "$feedJobId" conflicts with scheduling.jobs.');
+    }
+    final seen = <String>{};
+    for (final (index, channel) in slack.historyFeed.channels.indexed) {
+      final id = channel.id;
+      if (!slackChannelIdPattern.hasMatch(id)) {
+        // A malformed value may be a credential pasted in place of an ID.
+        final directMessage = RegExp(r'^D[A-Z0-9]+$').hasMatch(id) ? ' ${jsonEncode(id)}' : '';
+        problems.add('$field.channels: entry ${index + 1}$directMessage must be a Slack channel ID (C… or G…).');
+      } else if (!seen.add(id)) {
+        problems.add('$field.channels: duplicate channel ID ${jsonEncode(id)}.');
+      }
+    }
+  }
   final modeProblem = FieldConstraints.evaluate(ConfigMeta.fields['channels.slack.mode']!, slack.mode);
   if (modeProblem != null) {
     problems.add('channels.slack.mode: unsupported value; use socket or events.');
@@ -37,7 +60,7 @@ void refuseUnusableSlackConfig(DartclawConfig config, {required bool storedCrede
   problems
     ..addAll(_badWebhookPath(config, slack.webhookPath))
     ..addAll(
-      _badIds('channels.slack.group_allowlist', slack.groupAllowlist, _channelIdPattern, 'channel ID (C… or G…)'),
+      _badIds('channels.slack.group_allowlist', slack.groupAllowlist, slackChannelIdPattern, 'channel ID (C… or G…)'),
     )
     ..addAll(_badIds('channels.slack.dm_allowlist', slack.dmAllowlist, slackUserIdPattern, 'user ID (U… or W…)'));
 

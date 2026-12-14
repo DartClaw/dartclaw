@@ -15,7 +15,7 @@ const _candidateLimit = 20;
 
 /// Combines owner-scoped lexical and authenticated semantic candidates.
 final class HybridSearch {
-  /// Creates a search instance for one `memory` or `conversation` corpus.
+  /// Creates a search instance for one memory, conversation or evidence corpus.
   new({
     required FullTextIndex lexicalIndex,
     required VectorIndex vectorIndex,
@@ -39,6 +39,7 @@ final class HybridSearch {
     required String userId,
     int limit = 20,
     FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
     SearchDiagnosticsSink? diagnostics,
   }) async {
     _validateUserId(userId);
@@ -50,12 +51,13 @@ final class HybridSearch {
     final candidateLimit = max(_candidateLimit, limit);
 
     final lexical = _deduplicate(
-      await (scope == null
+      await (scope == null && anyLabelOf == null
           ? _lexicalIndex.search(query, userId: userId, limit: candidateLimit)
           : (_lexicalIndex as ScopedFullTextIndex).searchScoped(
               query,
               userId: userId,
               scope: scope,
+              anyLabelOf: anyLabelOf,
               limit: candidateLimit,
             )),
       candidateLimit,
@@ -68,7 +70,7 @@ final class HybridSearch {
       queryVector = await _embeddingProvider.embedQuery(query);
       if (!_validVector(queryVector)) throw const FormatException('invalid query vector');
     } on Object {
-      return _fallback(lexical, userId, limit, scope, diagnostics, reason: 'embeddingFailure');
+      return _fallback(lexical, userId, limit, scope, anyLabelOf, diagnostics, reason: 'embeddingFailure');
     }
 
     List<VectorMatch> matches;
@@ -78,9 +80,10 @@ final class HybridSearch {
         userId: userId,
         modelFingerprint: _embeddingProvider.modelFingerprint,
         limit: candidateLimit,
+        anyLabelOf: anyLabelOf,
       );
     } on Object {
-      return _fallback(lexical, userId, limit, scope, diagnostics, reason: 'vectorSearchFailure');
+      return _fallback(lexical, userId, limit, scope, anyLabelOf, diagnostics, reason: 'vectorSearchFailure');
     }
 
     final eligibleMatches = <VectorMatch>[];
@@ -91,14 +94,19 @@ final class HybridSearch {
       if (match.score >= _vectorCutoff && seenMatches.add(identity)) eligibleMatches.add(match);
     }
 
-    _CorpusSnapshot authenticated;
+    List<_CorpusChunk> authenticated;
     try {
-      authenticated = await _selected(eligibleMatches.map((match) => match.documentId), userId: userId, scope: scope);
+      authenticated = await _selectedChunks(
+        eligibleMatches.map((match) => match.documentId),
+        userId: userId,
+        scope: scope,
+        anyLabelOf: anyLabelOf,
+      );
     } on Object {
-      return _fallback(lexical, userId, limit, scope, diagnostics, reason: 'vectorAuthenticationFailure');
+      return _fallback(lexical, userId, limit, scope, anyLabelOf, diagnostics, reason: 'vectorAuthenticationFailure');
     }
 
-    final currentByIdentity = {for (final chunk in authenticated.chunks) chunk.identity: chunk};
+    final currentByIdentity = {for (final chunk in authenticated) chunk.identity: chunk};
     final vectors = <({_CorpusChunk chunk, int rank})>[];
     var staleCount = 0;
     for (final match in eligibleMatches) {
@@ -129,13 +137,14 @@ final class HybridSearch {
     final ranked = candidates.values.toList(growable: false)..sort(_compareCandidates);
     List<_FusedCandidate> authenticatedRanked;
     try {
-      authenticatedRanked = await _authenticateCandidates(ranked, userId, scope);
+      authenticatedRanked = await _authenticateCandidates(ranked, userId, scope, anyLabelOf);
     } on Object {
       return _fallback(
         lexical,
         userId,
         limit,
         scope,
+        anyLabelOf,
         diagnostics,
         reason: 'vectorAuthenticationFailure',
         degradations: _staleDegradations(staleCount),
@@ -147,7 +156,7 @@ final class HybridSearch {
       diagnostics(
         SearchDiagnostics(
           candidates: selected.map((candidate) => candidate.evidence(_sourceLayer)),
-          unembeddedCount: await _diagnosticMissingCount(userId, scope),
+          unembeddedCount: await _diagnosticMissingCount(userId, scope, anyLabelOf),
           degradations: _staleDegradations(staleCount),
         ),
       );
@@ -166,6 +175,7 @@ final class HybridSearch {
     String userId,
     int limit,
     FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
     SearchDiagnosticsSink? diagnostics, {
     required String reason,
     List<MemorySearchDegradation> degradations = const [],
@@ -177,7 +187,7 @@ final class HybridSearch {
     ];
     List<_FusedCandidate> current;
     try {
-      current = await _authenticateCandidates(candidates, userId, scope);
+      current = await _authenticateCandidates(candidates, userId, scope, anyLabelOf);
     } on Object {
       current = const [];
       if (reason != 'vectorAuthenticationFailure') {
@@ -189,7 +199,7 @@ final class HybridSearch {
       diagnostics(
         SearchDiagnostics(
           candidates: selected.map((candidate) => candidate.evidence(_sourceLayer)),
-          unembeddedCount: await _diagnosticMissingCount(userId, scope),
+          unembeddedCount: await _diagnosticMissingCount(userId, scope, anyLabelOf),
           degradations: fallbackDegradations,
         ),
       );
@@ -201,9 +211,15 @@ final class HybridSearch {
     List<_FusedCandidate> candidates,
     String userId,
     FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
   ) async {
-    final snapshot = await _selected(candidates.map((candidate) => candidate.result.id), userId: userId, scope: scope);
-    final currentByIdentity = {for (final chunk in snapshot.chunks) chunk.identity: chunk};
+    final chunks = await _selectedChunks(
+      candidates.map((candidate) => candidate.result.id),
+      userId: userId,
+      scope: scope,
+      anyLabelOf: anyLabelOf,
+    );
+    final currentByIdentity = {for (final chunk in chunks) chunk.identity: chunk};
     return [
       for (final candidate in candidates)
         if (currentByIdentity[VectorIdentity(documentId: candidate.result.id, chunkIndex: candidate.result.chunkIndex)]
@@ -228,29 +244,36 @@ final class HybridSearch {
     ];
   }
 
-  Future<_CorpusSnapshot> _selected(
+  Future<List<_CorpusChunk>> _selectedChunks(
     Iterable<String> documentIds, {
     required String userId,
     FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
   }) async {
-    if (scope == null) return _inventory.selected(documentIds, userId: userId);
+    if (scope == null && anyLabelOf == null) {
+      final snapshot = await _inventory.selected(documentIds, userId: userId);
+      return snapshot.chunks;
+    }
     final ids = documentIds.toSet().toList(growable: false);
-    if (ids.isEmpty) return const _CorpusSnapshot(chunks: [], isComplete: true, expectedCount: 0);
-    final documents = await (_lexicalIndex as ScopedFullTextIndex).fetchScoped(ids, userId: userId, scope: scope);
-    final byId = {for (final document in documents) document.id: document};
-    return _CorpusSnapshot(
-      chunks: [
-        for (final id in ids)
-          if (byId[id] case final document?) ..._CurrentCorpusInventory._chunks(document),
-      ],
-      isComplete: true,
-      expectedCount: documents.fold(0, (total, document) => total + document.chunks.length),
+    if (ids.isEmpty) return const [];
+    final documents = await (_lexicalIndex as ScopedFullTextIndex).fetchScoped(
+      ids,
+      userId: userId,
+      scope: scope,
+      anyLabelOf: anyLabelOf,
     );
+    final byId = {for (final document in documents) document.id: document};
+    return [
+      for (final id in ids)
+        if (byId[id] case final document?) ..._CurrentCorpusInventory._chunks(document),
+    ];
   }
 
-  Future<int?> _diagnosticMissingCount(String userId, FullTextSearchScope? scope) => scope == null
-      ? _inventory.diagnosticMissingCount(userId: userId, modelFingerprint: _embeddingProvider.modelFingerprint)
-      : Future<int?>.value();
+  Future<int?> _diagnosticMissingCount(String userId, FullTextSearchScope? scope, DomainLabels? anyLabelOf) {
+    // Evidence callers use candidate and degradation diagnostics, without inspecting the whole inventory.
+    if (_sourceLayer == 'evidence' || scope != null || anyLabelOf != null) return Future<int?>.value();
+    return _inventory.diagnosticMissingCount(userId: userId, modelFingerprint: _embeddingProvider.modelFingerprint);
+  }
 }
 
 final class _FusedCandidate {
@@ -305,8 +328,8 @@ int _compareRank(int? left, int? right) {
 bool _validVector(List<double> vector) => vector.isNotEmpty && vector.every((value) => value.isFinite);
 
 String _validateSourceLayer(String sourceLayer) {
-  if (!const {'memory', 'conversation'}.contains(sourceLayer)) {
-    throw ArgumentError.value(sourceLayer, 'sourceLayer', 'must be memory or conversation');
+  if (!const {'memory', 'conversation', 'evidence'}.contains(sourceLayer)) {
+    throw ArgumentError.value(sourceLayer, 'sourceLayer', 'must be memory, conversation or evidence');
   }
   return sourceLayer;
 }

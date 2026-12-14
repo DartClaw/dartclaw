@@ -940,6 +940,33 @@ final value = 1;
       expect(manager.deriveSessionKey(manager.received.single), startsWith('agent:ana:'));
     });
 
+    test('sealed-sender: plain phone row preserves the bound UUID routing', () async {
+      const uuid = '12bfcd5a-3363-45f4-94b6-3fe247f11ab8';
+      const phone = '+46701234567';
+      final manager = _RoutingFakeChannelManager(
+        rows: GroupConfigResolver.fromChannelEntries(
+          const {},
+          dms: const {
+            ChannelType.signal: [GroupEntry(id: phone), GroupEntry(id: uuid, agent: 'ana')],
+          },
+        ),
+      );
+      final ch = _makeChannel(
+        sidecar: pairingSidecar,
+        channelManager: manager,
+        dmAccess: DmAccessController(mode: DmAccessMode.open),
+      );
+
+      await ch.connect();
+      await _emitAndPump(
+        pairingSidecar,
+        _signalEnvelope(source: uuid, sourceNumber: phone, sourceUuid: uuid, message: 'Hello'),
+      );
+
+      expect(manager.received.single.senderJid, uuid);
+      expect(manager.deriveSessionKey(manager.received.single), startsWith('agent:ana:'));
+    });
+
     test('sealed-sender: open access preserves the phone identity when neither form has a row', () async {
       const uuid = '12bfcd5a-3363-45f4-94b6-3fe247f11ab8';
       const phone = '+46701234567';

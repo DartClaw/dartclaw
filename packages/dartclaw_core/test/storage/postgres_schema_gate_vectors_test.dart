@@ -75,13 +75,13 @@ void main() {
       expect(backend.executed.every((sql) => !sql.contains('public.vector') && !sql.contains('_vectors')), isTrue);
     });
 
-    test('validates authoritative state first and bootstraps both tables atomically', () async {
+    test('validates authoritative state first and bootstraps all vector tables atomically', () async {
       final backend = PostgresVectorSchemaTestBackend.current();
       await PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: 'db.example:5432/app');
 
       expect(backend.transactions, 1);
-      expect(backend.relations, containsAll(['memory_vectors', 'conversation_vectors']));
-      expect(backend.executed.where((sql) => sql.startsWith('CREATE TABLE')).length, 2);
+      expect(backend.relations, containsAll(['memory_vectors', 'conversation_vectors', 'evidence_vectors']));
+      expect(backend.executed.where((sql) => sql.startsWith('CREATE TABLE')).length, 3);
       expect(backend.executed.join('\n'), allOf(contains('public.vector'), isNot(contains('bytea'))));
 
       final writes = backend.executed.length;
@@ -95,8 +95,12 @@ void main() {
         orphanedIndex,
         PostgresVectorSchemaTestBackend.current(vectorTables: const {'memory_vectors'}),
         PostgresVectorSchemaTestBackend.current(
-          vectorTables: const {'memory_vectors', 'conversation_vectors'},
-          vectorIndexes: const {'memory_vectors_lookup_idx', 'conversation_vectors_lookup_idx'},
+          vectorTables: const {'memory_vectors', 'conversation_vectors', 'evidence_vectors'},
+          vectorIndexes: const {
+            'memory_vectors_lookup_idx',
+            'conversation_vectors_lookup_idx',
+            'evidence_vectors_lookup_idx',
+          },
           mismatchedVectorColumn: true,
         ),
       ]) {
@@ -104,7 +108,11 @@ void main() {
           PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: 'db.example:5432/app'),
           throwsA(
             isA<SchemaIncompatibleException>()
-                .having((error) => error.action, 'action', contains('memory_vectors and conversation_vectors'))
+                .having(
+                  (error) => error.action,
+                  'action',
+                  contains('memory_vectors, conversation_vectors and evidence_vectors'),
+                )
                 .having((error) => error.action, 'authoritative isolation', isNot(contains('database'))),
           ),
         );
@@ -112,9 +120,9 @@ void main() {
       }
     });
 
-    test('refuses both vector tables when their explicit lookup indexes are absent', () async {
+    test('refuses vector tables when their explicit lookup indexes are absent', () async {
       final backend = PostgresVectorSchemaTestBackend.current(
-        vectorTables: const {'memory_vectors', 'conversation_vectors'},
+        vectorTables: const {'memory_vectors', 'conversation_vectors', 'evidence_vectors'},
       );
 
       await expectLater(
@@ -123,7 +131,11 @@ void main() {
           isA<SchemaIncompatibleException>().having(
             (error) => error.differences,
             'differences',
-            containsAll(['missing index memory_vectors_lookup_idx', 'missing index conversation_vectors_lookup_idx']),
+            unorderedEquals([
+              'missing index memory_vectors_lookup_idx',
+              'missing index conversation_vectors_lookup_idx',
+              'missing index evidence_vectors_lookup_idx',
+            ]),
           ),
         ),
       );
@@ -146,7 +158,10 @@ void main() {
         PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: 'db.example:5432/app'),
         throwsStateError,
       );
-      expect(backend.relations, isNot(anyOf(contains('memory_vectors'), contains('conversation_vectors'))));
+      expect(
+        backend.relations,
+        isNot(anyOf(contains('memory_vectors'), contains('conversation_vectors'), contains('evidence_vectors'))),
+      );
       expect(backend.vectorIndexes, isEmpty);
       expect(backend.authoritativeRows, 7);
     });

@@ -167,6 +167,15 @@ SDK composition without `serve` has none. Each transport (gateway token, named c
 bearer) resolves one `McpCaller` (identity, turn, policy) into a `forCaller` view, and a `ContextualMcpTool` is refused
 when the caller has no identity. See `CHANGELOG.md` § 0.28.0.
 
+## Contextual calls from retained containers
+
+Accepted for 0.30 (TD-157). A container pipe can outlive a harness turn. At contextual tool dispatch, require both
+the pipe identity and host confirmation that its harness has a live turn. Resolve this at each call and refuse before
+invoking any `ContextualMcpTool` if the turn cannot be established. This includes scheduling, delegation and memory
+tools. An active non-channel turn qualifies even when it carries no channel provenance. The existing allowlist and
+reader checks still apply. The deployment-authenticated operator has a separate owner identity and needs no harness
+turn. Ordinary tools retain their existing pipe allowlist.
+
 ## References
 
 - [ADR-001](001-sdk-integration-and-security-architecture.md) — original decision to use `claude` binary directly (why control protocol is separate from MCP)

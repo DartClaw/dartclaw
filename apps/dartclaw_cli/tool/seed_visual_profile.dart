@@ -464,6 +464,58 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
     await insertImprovementProposerRun();
     await insertTurnsAndStatusEvents();
   });
+  await _seedReleaseKnowledge(backend);
+}
+
+Future<void> _seedReleaseKnowledge(DatabaseBackend backend) async {
+  const source = 'wiki/release.md';
+  final createdAt = DateTime.utc(2026, 4, 14);
+  final kg = TemporalKnowledgeGraphService(backend);
+  final existing = (await kg.timeline(entity: 'release')).where((fact) => fact.source == source);
+  final seededFacts = {for (final fact in existing) (fact.predicate, fact.value)};
+  final eng = DomainLabels.parse(['eng'], field: 'domains');
+  for (final (predicate, value, labels) in [
+    ('rollout', 'The release rollout starts on Tuesday.', eng),
+    (
+      'billing',
+      'The release adds a monthly billing option.',
+      DomainLabels.parse(['public', 'sales'], field: 'domains'),
+    ),
+    ('announcement', 'The release announcement needs an editorial review.', DomainLabels.empty),
+  ]) {
+    if (seededFacts.contains((predicate, value))) continue;
+    await kg.addFact(
+      entity: 'release',
+      predicate: predicate,
+      value: value,
+      validFrom: createdAt.toIso8601String(),
+      source: source,
+      domains: labels,
+    );
+  }
+
+  await EvidenceStore(backend).applyDrop(
+    source: 'git:dartclaw',
+    mode: EvidenceDropMode.snapshot,
+    records: [
+      EvidenceRecordInput(
+        externalId: '1',
+        title: 'Release moved',
+        body: 'The release rollout moved to Tuesday to make time for verification.',
+        url: 'https://example.com/c/1',
+        author: 'kim',
+        createdAt: createdAt,
+        domains: eng,
+      ),
+      EvidenceRecordInput(
+        externalId: '2',
+        body: 'The release announcement draft is ready for review.',
+        url: 'https://example.com/c/2',
+        author: 'lee',
+        createdAt: createdAt,
+      ),
+    ],
+  );
 }
 
 WorkflowRun _workflowRun(_WorkflowFixture fixture, WorkflowDefinition definition, DateTime settledAt) {

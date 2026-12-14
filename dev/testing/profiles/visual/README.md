@@ -49,6 +49,9 @@ The launcher copies the committed fixtures to a writable data directory, then se
   GitHub credential, so the inbox shows the "GitHub can't be reached" banner and PR #43's last known state
 - the proposer run's report under `contextJson._improvement` (`dartclaw workflow status <id> --json`): the two open
   proposals raised and one pattern held back at 2 runs
+- Knowledge Hub results for `release` include four wiki pages with valid, absent and invalid `domains`,
+  three labelled and unlabelled timeline facts, and two labelled and unlabelled third-party evidence records
+  from one source. The Evidence layer also shows its search-only empty state without a query.
 - scheduled prompt jobs plus one scheduled task template so `Memory` and the New task action remain visible
 - one config-defined project (`visual-demo`) so `/projects` renders meaningful content
 - WhatsApp, Signal and Google Chat enabled in config so the sidebar, channel settings and pairing pages render in

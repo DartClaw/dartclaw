@@ -80,7 +80,7 @@ void main() {
         },
       ),
       gateway: const GatewayConfig(authMode: 'token', token: _gatewayToken),
-      security: const SecurityConfig(contentGuardFailOpen: true),
+      security: const SecurityConfig(contentGuardEnabled: false),
     );
     eventBus = EventBus();
     configs = [];
@@ -96,7 +96,7 @@ void main() {
     for (final provider in const ['claude', 'codex']) {
       factory.register(provider, (factoryConfig) {
         configs.add(factoryConfig);
-        return FakeAgentHarness(promptStrategy: PromptStrategy.append);
+        return FakeAgentHarness(promptStrategy: PromptStrategy.append, supportsNoWorkTools: provider == 'claude');
       });
     }
     harnessWiring = await wireTestHarness(
@@ -126,14 +126,20 @@ void main() {
     tempDir.deleteSync(recursive: true);
   });
 
-  Future<String> bearerOfWorkerFor({String? agentId}) async {
+  Future<String> bearerOfWorkerFor({
+    String? agentId,
+    String provider = 'claude',
+    ExecutionSurface? surface,
+    List<String>? allowedTools,
+  }) async {
     final lease = await harnessWiring!.executions.acquire(
       ExecutionRequest(
-        surface: agentId == null ? ExecutionSurface.task : ExecutionSurface.logicalAgent,
-        providerId: 'claude',
+        surface: surface ?? (agentId == null ? ExecutionSurface.task : ExecutionSurface.logicalAgent),
+        providerId: provider,
         policy: const ExecutionPolicy.host(),
         sessionId: 'session-${agentId ?? 'task'}',
         logicalAgentId: agentId,
+        allowedTools: allowedTools,
       ),
     );
     addTearDown(() async => lease?.release());
@@ -180,6 +186,30 @@ void main() {
     expect(await listed(configs.first.harnessConfig.mcpGatewayToken!), ['context_research', 'kg_add', 'task_list']);
     expect(await listed(taskWorker), ['context_research', 'kg_add', 'task_list']);
   });
+
+  for (final provider in ['claude', 'codex']) {
+    for (final (surface, agentId, tools) in [
+      (ExecutionSurface.logicalAgent, 'synthesis-worker', [TaskToolFilterGuard.noToolsPolicy]),
+      if (provider == 'claude') (ExecutionSurface.logicalAgent, 'evidence-synthesis-worker', <String>[]),
+      (ExecutionSurface.scheduler, null, [TaskToolFilterGuard.noToolsPolicy]),
+      (ExecutionSurface.logicalAgent, 'mixed-policy-worker', [TaskToolFilterGuard.noToolsPolicy, 'context_research']),
+    ]) {
+      test('$provider ${surface.name} $tools cannot list or call DartClaw tools', () async {
+        final bearer = await bearerOfWorkerFor(
+          agentId: agentId,
+          provider: provider,
+          surface: surface,
+          allowedTools: tools,
+        );
+        expect(await listed(bearer), isEmpty);
+        for (final tool in ['context_research', 'kg_add', 'task_list']) {
+          final response = await rpc(bearer, 'tools/call', {'name': tool, 'arguments': <String, Object?>{}});
+          expect(response['error'], {'code': -32601, 'message': 'Tool not available: $tool'});
+          expect(jsonEncode(response), isNot(contains('ran $tool')));
+        }
+      });
+    }
+  }
 
   test('tools/call is refused for an unlisted tool, by the same decision the harness guard makes', () async {
     final bearer = await bearerOfWorkerFor(agentId: 'closed');

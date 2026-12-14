@@ -991,6 +991,10 @@ calls `workflow_list` and `workflow_run`; required-variable validation and the r
 workflow service used by the API and web forms. See [Web UI and API](web-ui-and-api.md#orchestration-and-content-mcp-tools)
 for the schemas.
 
+A run started by a channel turn inherits its admitting allowlist row. When that row has `domains`, the steps
+read as that reader, cannot use owner memory, and run `context_research` with shared scope. Work that a step starts
+inherits the same row. [Channel readers](context-engine.md#channel-members)
+
 A run started from chat posts its started, awaiting-approval and finished or failed messages back to where it was
 started: into that thread on Google Chat and Slack, or as plain messages to that conversation on WhatsApp and Signal.
 A run started anywhere else (the web form, the API, the CLI, a schedule) posts to the channel named by

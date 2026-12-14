@@ -1,4 +1,5 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
 import 'package:dartclaw_signal/dartclaw_signal.dart';
@@ -9,6 +10,7 @@ import '../api/channel_access_service.dart';
 import '../api/guard_editor_service.dart';
 import '../health/health_service.dart';
 import '../improvement/improvement_inbox.dart';
+import '../knowledge/knowledge_read_authority.dart';
 import '../memory/memory_status_service.dart';
 import '../memory/memory_admin_service.dart';
 import '../memory/memory_prune_service.dart';
@@ -60,6 +62,7 @@ void registerSystemDashboardPages(
   SearchBackend? Function()? searchBackendGetter,
   MemoryCorpusService? Function()? memoryCorpusGetter,
   TemporalKnowledgeGraphService? Function()? kgServiceGetter,
+  KnowledgeReadAuthority? Function()? knowledgeReadAuthorityGetter,
   DartclawConfig? config,
   AuditLogReader? auditReader,
   SettingsSurface? settingsSurface,
@@ -118,11 +121,13 @@ void registerSystemDashboardPages(
         final searchBackend = searchBackendGetter?.call();
         final memoryCorpus = memoryCorpusGetter?.call();
         final kg = kgServiceGetter?.call();
+        final knowledgeReads = knowledgeReadAuthorityGetter?.call();
         if (workspaceDir == null ||
             memoryIndex == null ||
             searchBackend == null ||
             memoryCorpus == null ||
-            kg == null) {
+            kg == null ||
+            knowledgeReads == null) {
           return null;
         }
         return knowledgeHubServiceForWorkspace(
@@ -131,6 +136,7 @@ void registerSystemDashboardPages(
           searchBackend: searchBackend,
           memoryCorpus: memoryCorpus,
           kg: kg,
+          knowledgeReads: knowledgeReads,
         );
       },
     ),

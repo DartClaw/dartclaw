@@ -17,10 +17,10 @@ Future<OutboundMcpPool?> _registerMcpTools(
   WorkflowService workflowService,
   WorkflowRunControl workflowRunControl,
   config_tools.ConfigWriter configWriter, {
+  required HarnessFactory harnessFactory,
+  GroupConfigResolver? allowlistRows,
   OutboundMcpTransportFactory? outboundMcpTransportFactory,
 }) async {
-  server.registerTool(SessionsSpawnTool(sessions: harness.logicalAgentSessions));
-  server.registerTool(SessionsSendTool(sessions: harness.logicalAgentSessions));
   // The chat actions the admin rule gates, in their tool form: the same rule and audit writers as the chat twins.
   final auditLogger = security.auditLogger;
   server.registerTool(TaskCreateTool(tasks: storage.taskService));
@@ -50,10 +50,8 @@ Future<OutboundMcpPool?> _registerMcpTools(
   // improvement_not_enabled at call time.
   final improvement = ImprovementWiring.of(storage);
   server.registerTool(ImprovementSignalsTool(signals: improvement.signals, proposals: improvement.proposals));
-  // Orchestration and content tools. They take no session, channel or caller
-  // argument, which is what makes them answer the same way to a chat turn and a
-  // cron turn — and is why a containerized lane reaches exactly what the host
-  // lane of the same kind reaches, through the shared canonical mapping.
+  // Orchestration and content tools take caller identity from the dispatch,
+  // through the shared canonical mapping on both host and container.
   // The only seam instance that carries the approval mode: model-originated
   // writes arrive here and nowhere else.
   final scheduleMutations = ScheduleMutationService(
@@ -69,7 +67,6 @@ Future<OutboundMcpPool?> _registerMcpTools(
   server.registerTool(WorkflowCancelTool(control: workflowRunControl));
   server.registerTool(WorkflowRequestChangesTool(control: workflowRunControl));
   server.registerTool(WorkflowStatusTool(workflows: workflowService));
-  server.registerTool(ScheduleUpsertTool(mutations: scheduleMutations, schedules: scheduling.scheduleService));
   server.registerTool(ScheduleListTool(mutations: scheduleMutations, schedules: scheduling.scheduleService));
   server.registerTool(
     AttachMediaTool(workspace: WorkspacePathGuard(config.workspaceDir), delivery: scheduling.deliveryService),
@@ -90,12 +87,6 @@ Future<OutboundMcpPool?> _registerMcpTools(
     refuseFirst: refuseTemporaryDurableWrite,
   );
 
-  server.registerTool(
-    WikiWriteTool(
-      wiki: WikiPageStore(workspaceDir: config.workspaceDir),
-      contextualWriteGuard: knowledgeWriteGate.guardFor('wiki_write'),
-    ),
-  );
   for (final tool in harness.semanticMcpTools) {
     server.registerTool(tool);
   }
@@ -108,25 +99,65 @@ Future<OutboundMcpPool?> _registerMcpTools(
   if (onboardingActive) {
     server.registerTool(OnboardingCompleteTool(workspaceDir: config.workspaceDir, onboardingActive: true));
   }
+  final sharedWiki = WikiSearchSource(workspaceDir: config.workspaceDir);
+  final knowledgeReads = KnowledgeReadAuthority(
+    kg: storage.kg,
+    mcpClients: config.gateway.mcpClients,
+    wiki: sharedWiki,
+    inbox: KnowledgeInboxReadService(workspaceDir: config.workspaceDir),
+    evidence: storage.evidence,
+    evidenceSearch: storage.evidenceSearch,
+    allowlistRows: allowlistRows,
+    auditLogger: auditLogger,
+  );
+  harness.knowledgeReadAuthority = knowledgeReads;
+
+  server.registerTool(
+    ScheduleUpsertTool(
+      mutations: scheduleMutations,
+      restrictedReaderFor: knowledgeReads.restrictedReaderFor,
+      schedules: scheduling.scheduleService,
+    ),
+  );
+  server.registerTool(
+    SessionsSpawnTool(sessions: harness.logicalAgentSessions, restrictedReaderFor: knowledgeReads.restrictedReaderFor),
+  );
+  server.registerTool(
+    SessionsSendTool(sessions: harness.logicalAgentSessions, restrictedReaderFor: knowledgeReads.restrictedReaderFor),
+  );
+
+  server.registerTool(
+    WikiWriteTool(
+      authority: knowledgeReads,
+      wiki: WikiPageStore(workspaceDir: config.workspaceDir),
+      contextualWriteGuard: knowledgeWriteGate.guardFor('wiki_write'),
+    ),
+  );
+
   // KG write tools are registered without a principalProvider, so writes run as
   // the steward principal (`system`). The gateway token authenticates the
   // deployment rather than a person, so an owner write has no narrower principal
   // to carry. A named MCP client does carry one, but no write tool is in its
   // profile, so it can never reach these.
   server.registerTool(
-    KgAddTool(kg: storage.kg, auditLogger: auditLogger, contextualWriteGuard: knowledgeWriteGate.guardFor('kg_add')),
+    KgAddTool(
+      kg: storage.kg,
+      authority: knowledgeReads,
+      auditLogger: auditLogger,
+      contextualWriteGuard: knowledgeWriteGate.guardFor('kg_add'),
+    ),
   );
-  server.registerTool(KgQueryTool(kg: storage.kg));
-  server.registerTool(KgTimelineTool(kg: storage.kg));
+  server.registerTool(KgQueryTool(authority: knowledgeReads));
+  server.registerTool(KgTimelineTool(authority: knowledgeReads));
   server.registerTool(
     KgInvalidateTool(
       kg: storage.kg,
+      authority: knowledgeReads,
       auditLogger: auditLogger,
       contextualWriteGuard: knowledgeWriteGate.guardFor('kg_invalidate'),
     ),
   );
-  server.registerTool(KgContradictionsTool(kg: storage.kg));
-  final sharedWiki = WikiSearchSource(workspaceDir: config.workspaceDir);
+  server.registerTool(KgContradictionsTool(authority: knowledgeReads));
   server.registerTool(
     ContextResearchTool(
       scopeResolver: (caller) async {
@@ -139,22 +170,23 @@ Future<OutboundMcpPool?> _registerMcpTools(
         }
         if (clientPrincipal) throw StateError('Named clients cannot acquire private research scope');
         final memory = await harness.memoryContextFor(caller);
+        if (harness.refusesOwnerMemory(caller.turn, memoryPrincipal: memory.principal)) {
+          return const ContextResearchScope.sharedOnly();
+        }
         return ContextResearchScope.private(
           principal: memory.principal,
           memorySearch: storage.searchBackendFor(memory.principal),
           memoryCorpus: memory.corpus,
         );
       },
-      wiki: sharedWiki,
-      kg: storage.kg,
-      sourceResolverFactory: (scope) =>
-          LiveCitationSourceResolver(corpus: scope.memoryCorpus, wiki: sharedWiki, kg: storage.kg),
+      authority: knowledgeReads,
       sourceLinker: sourceLinkerFor(
         baseUrl: config.server.baseUrl,
         signed: config.gateway.authMode != 'none',
         key: harness.resolvedGatewayToken,
       ),
       synthesizer: ContextResearchTool.oneShotSynthesizer(harness.logicalAgentSessions),
+      synthesisToolless: contextResearchSynthesisToolless(config, harnessFactory),
       metricsSink: (metrics) async {
         ctx.eventBus.fire(
           ContextResearchMetricsEvent(

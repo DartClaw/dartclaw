@@ -3,8 +3,8 @@ import 'package:logging/logging.dart';
 
 import 'mcp_server.dart' show McpCallerPolicy;
 
-/// What a host worker leased for a step with a declared `allowedTools` may reach on `/mcp`: the DartClaw tools that
-/// list names, on every provider.
+/// What a host worker with declared `allowedTools` may reach on `/mcp`: the DartClaw tools that list names,
+/// on every provider.
 ///
 /// A tool is admitted when its canonical name, `mcp_call` for a tool with no canonical entry, is in the list: the
 /// decision the worker's `TaskToolFilterGuard` makes for the same call. Codex runs that guard only inside its
@@ -30,7 +30,7 @@ final class StepToolsCallerPolicy implements McpCallerPolicy {
   @override
   void onDenied(String toolName) {
     if (!_listed(toolName)) {
-      _log.warning('A workflow step called DartClaw MCP tool "$toolName" outside its allowed tools');
+      _log.warning('A host worker called DartClaw MCP tool "$toolName" outside its allowed tools');
       return;
     }
     _also?.onDenied(toolName);

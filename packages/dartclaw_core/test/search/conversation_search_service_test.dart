@@ -121,8 +121,12 @@ final class _RankedIndex implements ScopedFullTextIndex {
   final Map<String, List<SearchResult>> results;
 
   @override
-  Future<int> countMatches(String naturalLanguageQuery, {required String userId, FullTextSearchScope? scope}) async =>
-      results[userId]?.length ?? 0;
+  Future<int> countMatches(
+    String naturalLanguageQuery, {
+    required String userId,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
+  }) async => results[userId]?.length ?? 0;
 
   @override
   Future<List<SearchResult>> search(String naturalLanguageQuery, {required String userId, int limit = 20}) async =>

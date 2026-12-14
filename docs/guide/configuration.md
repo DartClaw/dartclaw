@@ -199,6 +199,14 @@ warning; `sqlite` and other values refuse. New search configuration uses `search
 explicit `hybrid`. The exact old `fts5` value is accepted only for this transition and normalized to `lexical`.
 See [Deprecated Configuration Keys](deprecated-config-keys.md) for the complete bounded transition inventory.
 
+### Channel allowlist readers
+
+All four channel integrations accept `domains` on structured `dm_allowlist` and `group_allowlist` entries.
+An omitted key leaves the row unfiltered. An empty list admits public records only. A filtered row requires
+a declared `agent` and `gateway.auth_mode: token`. Duplicate IDs in the same list are refused if either row
+declares domains. The settings page preserves domains when adding or removing IDs. Edit the row in
+`dartclaw.yaml` and restart to change which graph facts it reads.
+
 <!-- The block between the BEGIN/END GENERATED CONFIG REFERENCE markers is written by dev/tools/render_config_reference.dart from ConfigMeta. Edit the field's FieldMeta description and re-run the tool; hand edits inside the block are overwritten. -->
 <!-- BEGIN GENERATED CONFIG REFERENCE -->
 ### Core Config
@@ -315,14 +323,14 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `channels.google_chat.audience.value` | null or string |  | Expected audience matching the declared form. A request that fails it is rejected before parsing. (file-only, not settable via API or CLI) |
 | `channels.google_chat.bot_user` | null or string |  | Chat user resource name of the bot, used to drop its own messages. Null disables self-filtering. (restart required) |
 | `channels.google_chat.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Google Chat conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them. (restart required) |
-| `channels.google_chat.dm_allowlist` | array or null |  | Approved one-to-one Google Chat senders, used while direct access is allowlist-based. Plain user resource names, or maps carrying an id plus optional name, project, model, effort and agent. (restart required) |
+| `channels.google_chat.dm_allowlist` | array or null |  | Approved one-to-one Google Chat senders, used while direct access is allowlist-based. Plain user resource names, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
 | `channels.google_chat.enabled` | boolean |  | Run the Google Chat integration. Off leaves its transport unstarted. (restart required) |
 | `channels.google_chat.feedback.enabled` | boolean |  | Post progress updates while a long turn runs. (restart required) |
 | `channels.google_chat.feedback.min_feedback_delay` | string |  | Duration such as 5s a turn must run before the first progress update appears. (restart required) |
 | `channels.google_chat.feedback.status_interval` | string |  | Duration such as 30s between progress updates once they start. (restart required) |
 | `channels.google_chat.feedback.status_style` | string | one of "creative", "minimal", "silent" | Wording of progress updates: creative, minimal, or silent. (restart required) |
 | `channels.google_chat.group_access` | string | one of "allowlist", "disabled", "open" | Which Google Chat groups may reach the agent: allowlist checks the listed groups, open accepts any, disabled ignores them. (restart required) |
-| `channels.google_chat.group_allowlist` | array or null |  | Approved Google Chat groups, used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort and agent. (restart required) |
+| `channels.google_chat.group_allowlist` | array or null |  | Approved Google Chat groups, used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
 | `channels.google_chat.max_chunk_size` | integer | minimum 1 | Accepted and discarded — outbound Google Chat chunking is pinned at 4000 characters. A non-positive value is still reported at load. (restart required) |
 | `channels.google_chat.mention_patterns` | array |  | Accepted and discarded — Google Chat recognizes a mention from the platform annotation, not from a regex. (restart required) |
 | `channels.google_chat.oauth_credentials` | null or string |  | Path to the OAuth client credentials JSON needed by user-auth features such as Workspace Events subscriptions. (restart required) |
@@ -346,11 +354,11 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `channels.retry_policy.jitter_factor` | number | 0–1 | Fraction of the backoff randomly added to each delivery retry, spreading a burst of failures apart. 0 retries on a fixed schedule; default 0.2. (restart required) |
 | `channels.retry_policy.max_attempts` | integer | minimum 1 | Send attempts for each chunk of a reply before the reply is dead-lettered; a failed turn is never re-run. Google Chat reports no send failure, so its replies are sent once. Default 3. (restart required) |
 | `channels.signal.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Signal conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them. (restart required) |
-| `channels.signal.dm_allowlist` | array |  | Approved one-to-one Signal senders in E.164 form, used while direct access is allowlist-based. Plain numbers, or maps carrying an id plus optional name, project, model, effort and agent. (restart required) |
+| `channels.signal.dm_allowlist` | array |  | Approved one-to-one Signal senders in E.164 form, used while direct access is allowlist-based. Plain numbers, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
 | `channels.signal.enabled` | boolean |  | Run the Signal integration. Off leaves the signal-cli daemon unstarted. (restart required) |
 | `channels.signal.executable` | string |  | Binary name or absolute path of signal-cli. (restart required) |
 | `channels.signal.group_access` | string | one of "allowlist", "disabled", "open" | Which Signal groups may reach the agent: allowlist checks the listed groups, open accepts any, disabled ignores them. (restart required) |
-| `channels.signal.group_allowlist` | array |  | Approved Signal groups by base64 id, used while group access is allowlist-based. Maps carrying an id plus optional name, project, model, effort and agent are also accepted. (restart required) |
+| `channels.signal.group_allowlist` | array |  | Approved Signal groups by base64 id, used while group access is allowlist-based. Maps carrying an id plus optional name, project, model, effort, agent and domains are also accepted. (restart required) |
 | `channels.signal.host` | string |  | Address the signal-cli daemon listens on. Default 127.0.0.1. (restart required) |
 | `channels.signal.max_chunk_size` | integer | minimum 1 | Largest outbound Signal chunk in characters, multipart labels included. A longer reply is split. Default 4000. (restart required) |
 | `channels.signal.mention_patterns` | array |  | Extra regexes counted as naming the bot in a Signal group, on top of the built-in detection. (restart required) |
@@ -361,10 +369,13 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `channels.slack.app_token_credential` | null or string |  | Name of the credentials entry holding the app-level token (xapp-) Socket Mode connects with. Required in socket mode. The token itself is never written here. (restart required) |
 | `channels.slack.bot_token_credential` | null or string |  | Name of the credentials entry holding the bot token (xoxb-). The token itself is never written here. (restart required) |
 | `channels.slack.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Slack conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them. (restart required) |
-| `channels.slack.dm_allowlist` | array or null |  | Approved one-to-one Slack senders by user ID (U… or W…), used while direct access is allowlist-based. Plain IDs, or maps carrying an id plus optional name, project, model, effort and agent. (restart required) |
+| `channels.slack.dm_allowlist` | array or null |  | Approved one-to-one Slack senders by user ID (U… or W…), used while direct access is allowlist-based. Plain IDs, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
 | `channels.slack.enabled` | boolean |  | Run the Slack integration. Off leaves its transport unstarted. (restart required) |
 | `channels.slack.group_access` | string | one of "allowlist", "disabled", "open" | Which Slack channels may reach the agent: allowlist checks the listed channels, open accepts any, disabled ignores them. (restart required) |
-| `channels.slack.group_allowlist` | array or null |  | Approved Slack channels by channel ID (C… or G…), used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort and agent. (restart required) |
+| `channels.slack.group_allowlist` | array or null |  | Approved Slack channels by channel ID (C… or G…), used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
+| `channels.slack.history_feed.channels` | array |  | Channels to import, as IDs or maps with an id and optional domains. The bot must be a member. (restart required) |
+| `channels.slack.history_feed.enabled` | boolean |  | Import Slack channel history and thread replies into the knowledge inbox. Requires Slack and the inbox to be enabled. (restart required) |
+| `channels.slack.history_feed.interval_minutes` | integer | minimum 1 | Minutes between Slack history feed runs. Defaults to 60. (restart required) |
 | `channels.slack.mention_patterns` | array |  | Extra regexes counted as naming the bot in a Slack channel, on top of the bot user mention. (restart required) |
 | `channels.slack.mode` | string | one of "events", "socket" | How Slack delivers events: socket opens an outbound Socket Mode connection with the app-level token, events accepts signed Events API requests at webhook_path. Default socket. (restart required) |
 | `channels.slack.require_mention` | boolean |  | Only open a thread for Slack channel messages that name the bot. Replies inside a thread the bot already joined need no mention. (restart required) |
@@ -372,14 +383,14 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `channels.slack.streaming` | boolean |  | Stream a reply into its Slack thread or DM as the agent writes it. When false, the reply is posted in chunks once the turn ends. Streaming needs the chat:write scope. (restart required) |
 | `channels.slack.webhook_path` | string |  | HTTP path Slack posts Events API requests to in events mode. Default /integrations/slack. (restart required) |
 | `channels.whatsapp.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one WhatsApp conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them. (restart required) |
-| `channels.whatsapp.dm_allowlist` | array |  | Approved one-to-one WhatsApp senders, used while direct access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort and agent. (restart required) |
+| `channels.whatsapp.dm_allowlist` | array |  | Approved one-to-one WhatsApp senders, used while direct access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
 | `channels.whatsapp.enabled` | boolean |  | Run the WhatsApp integration. Off leaves the GOWA sidecar unstarted. (restart required) |
 | `channels.whatsapp.gowa_db_uri` | null or string |  | Connection string giving the GOWA sidecar persistent pairing state. Null keeps its own local store. (restart required) |
 | `channels.whatsapp.gowa_executable` | string |  | Binary name or absolute path of the GOWA sidecar that talks to WhatsApp. (restart required) |
 | `channels.whatsapp.gowa_host` | string |  | Address the GOWA sidecar HTTP API listens on. Default 127.0.0.1. (restart required) |
 | `channels.whatsapp.gowa_port` | integer | 1–65535 | Port the GOWA sidecar HTTP API listens on. Default 3000; an instance already listening there is attached to rather than spawned. (restart required) |
 | `channels.whatsapp.group_access` | string | one of "allowlist", "disabled", "open" | Which WhatsApp groups may reach the agent: allowlist checks the listed groups, open accepts any, disabled ignores them. (restart required) |
-| `channels.whatsapp.group_allowlist` | array |  | Approved WhatsApp groups, used while group access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort and agent. (restart required) |
+| `channels.whatsapp.group_allowlist` | array |  | Approved WhatsApp groups, used while group access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
 | `channels.whatsapp.max_chunk_size` | integer | minimum 1 | Largest outbound WhatsApp chunk in characters, multipart labels included. A longer reply is split. Default 4000. (restart required) |
 | `channels.whatsapp.mention_patterns` | array |  | Extra regexes counted as naming the bot in a WhatsApp group, on top of the built-in detection. (restart required) |
 | `channels.whatsapp.require_mention` | boolean |  | Only act on WhatsApp group messages that name the bot. Off answers every message in the group. (restart required) |
@@ -415,7 +426,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | **dev_mode** |  |  |  |
 | `dev_mode` | boolean |  | Serve assets from the checkout instead of the embedded copies and relax caching. Never leave it on in production. (restart required) |
 | **features** |  |  |  |
-| `features.thread_binding.enabled` | boolean |  | Route messages in a bound thread straight to that task session, enable /bind, and post task notifications as new threads. Applies on every channel that threads (Google Chat, Slack). The one thread per workflow run in the workflow.chat_notifications channel does not depend on it. (restart required) |
+| `features.thread_binding.enabled` | boolean |  | Associate a thread with a task, enable /bind, and post task notifications as new threads. Replies stay in the channel conversation and carry the bound task ID. Applies on every channel that threads (Google Chat, Slack). The one thread per workflow run in the workflow.chat_notifications channel does not depend on it. (restart required) |
 | `features.thread_binding.idle_timeout_minutes` | integer | 1–1440 | Minutes of thread inactivity before the binding is dropped. The sweep runs every five minutes, so removal can lag. (restart required) |
 | **gateway** |  |  |  |
 | `gateway.auth_mode` | string | one of "none", "token" | token demands the bearer credential on every request; none serves the instance unauthenticated. Read-only through the API — change it in YAML. (file-only, not settable via API or CLI) |
@@ -483,6 +494,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `host` | string |  | Interface the HTTP server binds. Default localhost — bind 0.0.0.0 only behind a trusted proxy. (restart required) |
 | **knowledge** |  |  |  |
 | `knowledge.inbox.delivery_mode` | string | one of "announce", "none", "webhook" | Where the run report goes: nowhere, announced in chat, or posted to a webhook. (restart required) |
+| `knowledge.inbox.domains` | array |  | Default domain labels for new wiki pages and knowledge-graph facts created by inbox extraction. (restart required) |
 | `knowledge.inbox.effort` | string |  | Reasoning effort of the extraction turn. Billed per file — lower it for raw material you genuinely want compressed. (restart required) |
 | `knowledge.inbox.enabled` | boolean |  | Watch the filesystem inbox and ingest what is dropped there. Off by default; every file costs one extraction turn. (restart required) |
 | `knowledge.inbox.interval_minutes` | integer | 1–1440 | Minutes between sweeps of the drop directory. Clamped to 1–1440. (restart required) |
@@ -657,7 +669,7 @@ The first rule that matches decides where a run's posts go:
 3. A run started from a chat thread on a channel that threads (Google Chat, Slack) posts into that thread. It never also posts to the configured channel.
 4. Any other run posts to `workflow.chat_notifications`: one new thread per run when that channel threads, plain messages when it does not. With no block configured, such a run posts nothing. A run started from a threaded channel that recorded no thread falls here too.
 
-`chat_notifications` alone gives that one thread per run. `features.thread_binding.enabled` is needed only for task threading (task notifications opening a thread, `/bind`, `task_bind`, routing replies in a bound thread to the task). A run's thread is not a task binding and routes no messages; it ends with the run's last post.
+`chat_notifications` alone gives that one thread per run. `features.thread_binding.enabled` enables task notification threads, `/bind`, and `task_bind`. Replies in a task-bound thread stay in the channel conversation and carry the task ID. A run’s thread ends with the run’s last post.
 
 An invalid block (a missing or unknown channel, a missing recipient, an empty or unknown `events` entry) is ignored whole with a warning that names the key. At startup, a channel that is not enabled, or a recipient that channel does not own, logs a warning and leaves runs started outside chat with nowhere to post. A post that cannot be delivered is logged and dropped, and never blocks or fails the run.
 

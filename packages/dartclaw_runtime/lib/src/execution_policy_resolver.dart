@@ -87,6 +87,12 @@ final class ExecutionPolicyResolver {
     yamlPath: 'agent.execution',
   );
 
+  /// The selected mode for [definition], before validating profiles or runtime availability.
+  ExecutionMode modeForAgent(AgentDefinition definition) => _mode(definition.execution, _config.agent.execution);
+
+  ExecutionMode _mode(ExecutionMode? explicitMode, ExecutionMode? inheritedMode) =>
+      explicitMode ?? inheritedMode ?? (_config.container.enabled ? ExecutionMode.container : ExecutionMode.host);
+
   /// Resolves a logical agent's policy, inheriting the primary agent's mode
   /// when [definition] declares none.
   ///
@@ -263,8 +269,7 @@ final class ExecutionPolicyResolver {
     ExecutionMode? inheritedMode,
     bool profileIsOperatorConfigured = false,
   }) {
-    final mode =
-        explicitMode ?? inheritedMode ?? (_config.container.enabled ? ExecutionMode.container : ExecutionMode.host);
+    final mode = _mode(explicitMode, inheritedMode);
     if (mode == ExecutionMode.host) {
       // A host mode selected for the subject itself drops mode-conditional
       // profile defaults; a defaulted or inherited one cannot silently discard

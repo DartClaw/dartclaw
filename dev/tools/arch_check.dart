@@ -149,6 +149,12 @@ import 'loc_target.dart';
 // rules; runtime the control's third action and check, one route, one tool and the subscriber's third action and
 // edit; slack the modal and the acknowledgement body both transports send. Each has one owner: adapters and tools
 // hold no admin check or owner call of their own.
+// Reviewed necessity, 2026-11-26 (Slack history feed): dartclaw_slack 3077 -> 3451 (measured 3451).
+// History and replies reuse the Web API client. The feed owns cursor ordering,
+// label resolution and bounded append drop publication without a new dependency.
+// Reviewed necessity, 2026-12-09 (0.30 reconciliation): dartclaw_runtime 79050 -> 87070 (measured 87070).
+// The runtime owns the unified run list, metrics and improvement inbox from 0.29 and the knowledge read authority,
+// evidence research and labelled Knowledge Hub from 0.30.
 const _libLocCeilings = <String, int>{
   'dartclaw': 58,
   'dartclaw_acp': 3646,
@@ -158,10 +164,10 @@ const _libLocCeilings = <String, int>{
   'dartclaw_core': 32652,
   'dartclaw_google_chat': 7509,
   'dartclaw_kernel': 21444,
-  'dartclaw_runtime': 79050,
+  'dartclaw_runtime': 87070,
   'dartclaw_search': 1979,
   'dartclaw_signal': 1796,
-  'dartclaw_slack': 3077,
+  'dartclaw_slack': 3451,
   'dartclaw_testing': 5026,
   'dartclaw_whatsapp': 1184,
   'dartclaw_workflow': 26799,

@@ -2,7 +2,7 @@
 
 How a running DartClaw reports on itself: alerts, health, audit log, usage accounting, structured logs, SSE streams, context and compaction tracking, scheduled operations, and the observable side of governance. Enforcement of rate limits, budgets, loop detection and emergency controls is owned by [Security Architecture](security-architecture.md); this document covers only what those controls emit. Event-bus mechanics are in [Session & State Architecture](session-state-architecture.md), task events and turn traces in [Task & Execution Architecture](task-execution-architecture.md), and stores in [Data Model & Persistence](data-model.md).
 
-**Current through**: 0.29.1
+**Current through**: 0.30.0
 
 ---
 
@@ -137,7 +137,7 @@ Guard verdicts and Claude permission denials reach the logger through `GuardAudi
 | `writeEntry` | awaited, failure propagates | producers that must fail closed: outbound MCP and egress, knowledge writes, review and run-approval gates, refusal audits, Slack webhook, database egress |
 | `flush()` | awaits appends queued at call time | shutdown; never throws |
 
-`AuditEntry` carries `timestamp`, `guard`, `hook`, `verdict`, optional `reason`, `rawProviderToolName`, `agentId`, `sessionId`, `channel`, `peerId`, `server`, `tool`, `decision`, `principal`, `credentialRef` (a reference name, never a value), `runId`, `stepId` and `command` (a `shell` call's command, redacted by the deployment `MessageRedactor`, then cut to 2048 characters). Null fields are omitted from the JSON, so older lines parse unchanged. Guard verdicts keep the logical agent, canonical tool and provider-native tool name end to end.
+`AuditEntry` carries `timestamp`, `guard`, `hook`, `verdict`, optional `reason`, `rawProviderToolName`, `agentId`, `sessionId`, `channel`, `peerId`, `server`, `tool`, `decision`, `principal`, `credentialRef` (a reference name, never a value), `runId`, `stepId`, `reader` (the knowledge reader on a read refusal), and `command` (a `shell` call's command, redacted by the deployment `MessageRedactor`, then cut to 2048 characters). Null fields are omitted from the JSON, so older lines parse unchanged. Guard verdicts keep the logical agent, canonical tool and provider-native tool name end to end.
 
 **Run-resolution entries.** `WorkflowRunControl` writes one entry per attempt to resolve a workflow approval: guard `RunApprovalGate`, `runId`/`stepId` set, no nonce. Filter the audit table by that guard to list them. The rule and the entry fields are in [Security Architecture](security-architecture.md) § Run approval gate.
 

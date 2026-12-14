@@ -1,10 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show MemoryJournal, memoryCurationJobId;
-import 'package:dartclaw_runtime/src/mcp/mcp_server.dart' show McpCallerContext, mcpStewardPrincipal;
-import 'package:dartclaw_runtime/src/mcp/memory_tools.dart' show MemoryApplyTool, MemoryObserveTool;
-import 'package:dartclaw_runtime/src/memory_handlers.dart' show MemoryCaptureContext;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart'
+    show KnowledgeInboxReadService, MemoryJournal, memoryCurationJobId;
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
+import 'package:dartclaw_runtime/src/mcp/mcp_server.dart' show ContextualMcpTool, McpCallerContext, mcpStewardPrincipal;
+import 'package:dartclaw_runtime/src/mcp/memory_tools.dart' show MemoryApplyTool, MemoryObserveTool, MemoryReadTool;
 import 'package:dartclaw_runtime/src/runtime/harness_wiring.dart';
 import 'package:dartclaw_runtime/src/runtime/security_wiring.dart';
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
@@ -14,8 +15,6 @@ import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:test/test.dart';
 
 import 'harness_wiring_fixture.dart';
-
-const _captureContext = MemoryCaptureContext(sourceLocator: 'test:native-locators');
 
 Never _unexpectedExit(int code) => throw StateError('Unexpected exit($code)');
 
@@ -66,6 +65,50 @@ void main() {
     await security.dispose();
     await storage.dispose();
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+  });
+
+  test('a row-bearing turn cannot open owner memory before the read authority is bound', () async {
+    final session = await storage.sessions.createSession(type: SessionType.task);
+    final caller = McpCallerContext(
+      authorityId: mcpStewardPrincipal,
+      sourceEvent: 'test:unbound-authority',
+      sessionId: session.id,
+      turn: TurnProvenance.channel(
+        channelType: ChannelType.slack,
+        sessionKey: 'task',
+        admittingRow: AllowlistRowRef.parse('channel:slack:group:C0ENG'),
+        delegated: true,
+      ),
+    );
+    for (final (name, args) in [
+      ('memory_search', {'query': 'owner'}),
+      ('memory_read', {'locator': 'memory/topic/general'}),
+    ]) {
+      final tool = harnessWiring.semanticMcpTools.singleWhere((tool) => tool.name == name) as ContextualMcpTool;
+      await expectLater(
+        tool.callWithContext(args, caller),
+        throwsA(isA<StateError>().having((error) => error.message, 'message', contains('channel:slack:group:C0ENG'))),
+      );
+    }
+    expect(File(security.auditLogger.auditFilePath).existsSync(), isFalse);
+  });
+
+  test('unbound memory reads answer an error before reaching the store', () async {
+    const caller = McpCallerContext(
+      authorityId: mcpStewardPrincipal,
+      sourceEvent: 'test:unbound-authority',
+      deployment: true,
+    );
+    for (final (name, args) in [
+      ('memory_search', {'query': 'owner'}),
+      ('memory_read', {'locator': 'wiki/missing.md'}),
+    ]) {
+      final tool = harnessWiring.semanticMcpTools.singleWhere((tool) => tool.name == name) as ContextualMcpTool;
+      await expectLater(
+        tool.callWithContext(args, caller),
+        throwsA(isA<StateError>().having((error) => error.message, 'message', contains('Knowledge read authority'))),
+      );
+    }
   });
 
   test('memory tools persist host turn, journal, and curation provenance', () async {
@@ -139,14 +182,25 @@ void main() {
     Directory('${config.workspaceDir}/inbox').createSync();
     File('${config.workspaceDir}/inbox/note.md').writeAsStringSync('Native inbox detail');
 
-    final fact = _decode(await harnessWiring.memoryHandlers.read({'locator': '$factId'}, _captureContext));
-    final inbox = _decode(await harnessWiring.memoryHandlers.read({'locator': 'inbox/note.md'}, _captureContext));
+    harnessWiring.knowledgeReadAuthority = KnowledgeReadAuthority(
+      kg: storage.kg,
+      mcpClients: const [],
+      wiki: WikiSearchSource(workspaceDir: config.workspaceDir),
+      inbox: KnowledgeInboxReadService(workspaceDir: config.workspaceDir),
+    );
+    final read = harnessWiring.semanticMcpTools.whereType<MemoryReadTool>().single;
+    const caller = McpCallerContext(
+      authorityId: mcpStewardPrincipal,
+      sourceEvent: 'test:native-locators',
+      deployment: true,
+    );
+    final fact = _decode(await read.callWithContext({'locator': '$factId'}, caller));
+    final inbox = _decode(await read.callWithContext({'locator': 'inbox/note.md'}, caller));
 
     expect(((fact['results'] as List).single as Map)['role'], 'kg');
     expect(((inbox['results'] as List).single as Map)['content'], 'Native inbox detail');
   });
 }
 
-Map<String, dynamic> _decode(Map<String, dynamic> response) =>
-    jsonDecode(((response['content'] as List).single as Map<String, dynamic>)['text'] as String)
-        as Map<String, dynamic>;
+Map<String, dynamic> _decode(ToolResult response) =>
+    jsonDecode((response as ToolResultText).content) as Map<String, dynamic>;

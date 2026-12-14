@@ -3,6 +3,9 @@ import 'dart:typed_data';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
+import '../storage/postgres_domain_labels.dart';
+import 'postgres_fts_index.dart';
+
 /// Selects one fixed vector corpus prepared by the storage schema gate.
 final class VectorTable {
   /// Memory-chunk vector projection.
@@ -11,10 +14,16 @@ final class VectorTable {
   /// Conversation-chunk vector projection.
   static final conversationChunks = VectorTable._('conversation_vectors');
 
-  const new _(this.tableName);
+  /// Evidence-chunk vector projection, with labels stored on its lexical chunks.
+  static final evidenceChunks = VectorTable._('evidence_vectors', PostgresFtsTable.evidenceChunks);
+
+  const new _(this.tableName, [this.labelledBy]);
 
   /// Fixed database table name selected by this descriptor.
   final String tableName;
+
+  /// Labelled lexical table that authenticates candidate visibility.
+  final PostgresFtsTable? labelledBy;
 }
 
 /// PostgreSQL pgvector implementation of [VectorIndex].
@@ -31,7 +40,13 @@ final class PostgresVectorIndex implements VectorIndex {
     required String userId,
     required String modelFingerprint,
     int limit = 20,
+    DomainLabels? anyLabelOf,
   }) async {
+    final labelledBy = _table.labelledBy;
+    if (anyLabelOf != null && labelledBy == null) {
+      throw ArgumentError.value(anyLabelOf, 'anyLabelOf', 'this corpus does not store labels');
+    }
+    final scope = anyLabelOf == null ? '' : _labelClause(labelledBy!);
     final query = _validatedQuery(queryVector, modelFingerprint: modelFingerprint, limit: limit);
     if (_norm(query) == 0) return const [];
     final literal = _vectorLiteral(query);
@@ -44,6 +59,7 @@ final class PostgresVectorIndex implements VectorIndex {
           FROM ${_table.tableName}
           WHERE user_id = ? AND model_fingerprint = ? AND dimension = ?
             AND public.vector_dims(embedding) = ? AND public.vector_norm(embedding) > 0
+            $scope
         )
         SELECT document_id, chunk_index, content_hash,
                1 - (candidates.embedding OPERATOR(public.<=>) query_vector.embedding) AS score
@@ -51,10 +67,29 @@ final class PostgresVectorIndex implements VectorIndex {
         ORDER BY score DESC, document_id, chunk_index
         LIMIT ?
       ''',
-      [literal, userId, modelFingerprint, query.length, query.length, limit],
+      [
+        literal,
+        userId,
+        modelFingerprint,
+        query.length,
+        query.length,
+        if (anyLabelOf != null) PostgresDomainLabels.parameter(anyLabelOf),
+        limit,
+      ],
     );
     return List.unmodifiable(rows.map((row) => _postgresMatch(row, _table)));
   }
+
+  String _labelClause(PostgresFtsTable chunks) =>
+      '''
+    AND EXISTS (
+      SELECT 1 FROM ${chunks.baseTable} AS chunk
+      WHERE chunk.${chunks.userColumn} = ${_table.tableName}.user_id
+        AND chunk.${chunks.idColumn} = ${_table.tableName}.document_id
+        AND chunk.${chunks.chunkIndexColumn} = ${_table.tableName}.chunk_index
+        AND ${PostgresDomainLabels.overlap('chunk.${chunks.labelsColumn}')}
+    )
+  ''';
 
   @override
   Future<List<VectorRecord>> list({required String userId}) async {

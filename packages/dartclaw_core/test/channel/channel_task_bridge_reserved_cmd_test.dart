@@ -25,11 +25,7 @@ void main() {
         },
       );
 
-      final consumed = await bridge.tryHandle(
-        makeMessage(text: '/stop'),
-        channel,
-        sessionKey: 'agent:main:dm:whatsapp:sender',
-      );
+      final consumed = await bridge.tryHandle(makeMessage(text: '/stop'), channel);
 
       expect(consumed, isTrue);
       expect(handledTexts, ['/stop']);
@@ -45,11 +41,7 @@ void main() {
         },
       );
 
-      final consumed = await bridge.tryHandle(
-        makeMessage(text: 'stop!'),
-        channel,
-        sessionKey: 'agent:main:dm:whatsapp:sender',
-      );
+      final consumed = await bridge.tryHandle(makeMessage(text: 'stop!'), channel);
 
       expect(consumed, isTrue);
       expect(called, isTrue);
@@ -60,11 +52,7 @@ void main() {
         reservedCommandHandler: (msg, ch) async => null, // not consumed
       );
 
-      final consumed = await bridge.tryHandle(
-        makeMessage(text: 'hello world'),
-        channel,
-        sessionKey: 'agent:main:dm:whatsapp:sender',
-      );
+      final consumed = await bridge.tryHandle(makeMessage(text: 'hello world'), channel);
 
       // Falls through (no task trigger/review configured = not consumed).
       expect(consumed, isFalse);
@@ -75,11 +63,7 @@ void main() {
         // reservedCommandHandler: null (default)
       );
 
-      final consumed = await bridge.tryHandle(
-        makeMessage(text: '/stop'),
-        channel,
-        sessionKey: 'agent:main:dm:whatsapp:sender',
-      );
+      final consumed = await bridge.tryHandle(makeMessage(text: '/stop'), channel);
 
       // Falls through — no handler means /stop is treated as a normal message.
       expect(consumed, isFalse);
@@ -102,11 +86,7 @@ void main() {
         isReservedCommand: (text) => text.startsWith('/stop'),
       );
 
-      final consumed = await bridge.tryHandle(
-        makeMessage(text: '/stop'),
-        channel,
-        sessionKey: 'agent:main:dm:whatsapp:sender',
-      );
+      final consumed = await bridge.tryHandle(makeMessage(text: '/stop'), channel);
 
       // /stop was handled — NOT blocked by rate limiter.
       expect(consumed, isTrue);
@@ -126,11 +106,7 @@ void main() {
         isReservedCommand: (_) => false,
       );
 
-      final consumed = await bridge.tryHandle(
-        makeMessage(text: 'hello'),
-        channel,
-        sessionKey: 'agent:main:dm:whatsapp:sender',
-      );
+      final consumed = await bridge.tryHandle(makeMessage(text: 'hello'), channel);
 
       // Rate limited — consumed with rejection.
       expect(consumed, isTrue);

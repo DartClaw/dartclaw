@@ -2,7 +2,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'dart:convert';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show CanonicalTool, TurnProvenance;
+import 'package:dartclaw_core/dartclaw_core.dart' show CanonicalTool, HarnessTurnContext, TurnProvenance;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart' show McpCallerContext;
 import 'package:test/test.dart';
@@ -24,6 +24,8 @@ const _toolResponse = {
     {'type': 'text', 'text': 'ok'},
   ],
 };
+
+const _webTurn = HarnessTurnContext(sessionId: 's1', turnId: 'web-turn', source: 'web', agentName: 'main');
 
 void main() {
   late McpProtocolHandler registry;
@@ -151,40 +153,42 @@ void main() {
         ..registerTool(RecordingMcpTool('web_fetch', called));
     });
 
-    TurnProvenance turnFrom(String sender, String thread) => TurnProvenance.channel(
-      channelType: ChannelType.googlechat,
-      recipientId: 'spaces/AAA',
-      threadId: thread,
-      sessionKey: 'shared-session',
-      senderId: sender,
+    HarnessTurnContext turnFrom(String sender, String thread) => HarnessTurnContext(
+      sessionId: 'shared-session',
+      turnId: thread,
+      source: 'channel',
+      agentName: 'ana',
+      provenance: TurnProvenance.channel(
+        channelType: ChannelType.googlechat,
+        recipientId: 'spaces/AAA',
+        threadId: thread,
+        sessionKey: 'shared-session',
+        senderId: sender,
+      ),
     );
 
-    test(
-      'two sequential turns in one session see their own sender, and a call after the turn ends sees none',
-      () async {
-        TurnProvenance? active;
-        final surface = _surface(
-          probeRegistry,
-          {'sessions_send'},
-          caller: principal(sessionId: 'authority-1', logicalAgentId: 'ana'),
-          activeTurn: () => active,
-        );
+    test('a retained pipe refuses contextual calls between turns and relays each live turn', () async {
+      HarnessTurnContext? active = turnFrom('users/alice', 'T1');
+      final surface = _surface(
+        probeRegistry,
+        {'sessions_send'},
+        caller: principal(sessionId: 'authority-1', logicalAgentId: 'ana'),
+        activeTurn: () => active,
+      );
 
-        final seen = <String?>[];
-        for (final turn in [turnFrom('users/alice', 'T1'), turnFrom('users/bob', 'T2'), null]) {
-          active = turn;
-          await _call(surface, 'turn_probe');
-          seen.add(probe.contexts.last.turn?.senderId);
-        }
+      await _call(surface, 'turn_probe');
+      active = null;
+      final idle = await _call(surface, 'turn_probe');
+      expect((idle['result'] as Map<String, Object?>)['isError'], isTrue);
+      expect(probe.contexts, hasLength(1));
 
-        expect(seen, ['users/alice', 'users/bob', null]);
-        expect(probe.contexts.map((context) => context.agentId).toSet(), {'ana'});
-      },
-    );
+      active = turnFrom('users/bob', 'T2');
+      await _call(surface, 'turn_probe');
+      expect(probe.contexts.map((context) => context.turn?.senderId), ['users/alice', 'users/bob']);
+      expect(probe.contexts.map((context) => context.agentId).toSet(), {'ana'});
+    });
 
-    test('the primary authority, which has no session, resolves the primary harness turn at call time', () async {
-      final turn = turnFrom('users/alice', 'T1');
-      TurnProvenance? primaryHarnessTurn;
+    test('the primary authority admits a live non-channel turn with no provenance', () async {
       final surface = _surface(
         probeRegistry,
         {'sessions_send'},
@@ -193,22 +197,18 @@ void main() {
           providerId: 'claude',
           policy: ExecutionPolicy.container('workspace'),
         ),
-        activeTurn: () => primaryHarnessTurn,
+        activeTurn: () => _webTurn,
       );
 
-      await _call(surface, 'turn_probe');
-      primaryHarnessTurn = turn;
-      await _call(surface, 'turn_probe');
+      final response = await _call(surface, 'turn_probe');
 
-      expect(probe.contexts.map((context) => context.turn), [null, turn]);
-      expect(probe.contexts.last.sessionId, isNull);
+      expect((response['result'] as Map<String, Object?>)['isError'], isNull);
+      expect(probe.contexts.single.turn, isNull);
+      expect(probe.contexts.single.sessionId, isNull);
     });
 
-    test('a tool that does not opt in is called as before, whatever turn is running', () async {
-      final surface = _surface(probeRegistry, {
-        'web_search',
-        'web_fetch',
-      }, activeTurn: () => turnFrom('users/alice', 'T1'));
+    test('an allowlisted ordinary tool still runs between turns', () async {
+      final surface = _surface(probeRegistry, {'web_search', 'web_fetch'});
 
       final response = await _call(surface, 'web_fetch');
 
@@ -237,10 +237,12 @@ void main() {
             },
           ),
         );
-      final surface = _surface(registry, {
-        'memory_apply',
-        'memory_observe',
-      }, caller: principal(sessionId: 'session-42', taskId: 'task-42', logicalAgentId: 'memory-agent'));
+      final surface = _surface(
+        registry,
+        {'memory_apply', 'memory_observe'},
+        caller: principal(sessionId: 'session-42', taskId: 'task-42', logicalAgentId: 'memory-agent'),
+        activeTurn: () => _webTurn,
+      );
 
       expect(
         (await _call(
@@ -312,7 +314,7 @@ void main() {
       ];
 
       for (final item in cases) {
-        final surface = _surface(registry, {'memory_observe'}, caller: item.principal);
+        final surface = _surface(registry, {'memory_observe'}, caller: item.principal, activeTurn: () => _webTurn);
         await _call(surface, 'memory_observe', arguments: {'text': 'observed', 'role': 'observation'});
         final context = contexts.last;
         expect(context.authorityId, item.principal.sessionId);
@@ -335,9 +337,12 @@ void main() {
             },
           ),
         );
-      final surface = _surface(registry, {
-        'memory_observe',
-      }, caller: principal(sessionId: 'real-session', taskId: 'real-task', logicalAgentId: 'real-agent'));
+      final surface = _surface(
+        registry,
+        {'memory_observe'},
+        caller: principal(sessionId: 'real-session', taskId: 'real-task', logicalAgentId: 'real-agent'),
+        activeTurn: () => _webTurn,
+      );
 
       final response = await _call(
         surface,
@@ -367,6 +372,7 @@ void main() {
           providerId: 'claude',
           policy: ExecutionPolicy.container('workspace'),
         ),
+        activeTurn: () => _webTurn,
       );
       final response = await _call(surface, 'memory_observe', arguments: {'text': 'no context', 'role': 'observation'});
 
@@ -385,12 +391,18 @@ void main() {
             },
           ),
         );
-      final first = _surface(registry, {
-        'memory_observe',
-      }, caller: principal(sessionId: 'first-session', taskId: 'first-task'));
-      final second = _surface(registry, {
-        'memory_observe',
-      }, caller: principal(sessionId: 'second-session', taskId: 'second-task'));
+      final first = _surface(
+        registry,
+        {'memory_observe'},
+        caller: principal(sessionId: 'first-session', taskId: 'first-task'),
+        activeTurn: () => _webTurn,
+      );
+      final second = _surface(
+        registry,
+        {'memory_observe'},
+        caller: principal(sessionId: 'second-session', taskId: 'second-task'),
+        activeTurn: () => _webTurn,
+      );
 
       expect(
         (await _call(first, 'memory_observe', arguments: {'text': 'fail', 'role': 'observation'}))['result'],
@@ -411,7 +423,7 @@ McpBridgeSurface _surface(
   void Function(String toolName)? onDenied,
   int maxRequestBytes = 1024 * 1024,
   GatewayPrincipal? caller,
-  TurnProvenance? Function()? activeTurn,
+  HarnessTurnContext? Function()? activeTurn,
 }) => McpBridgeSurface(
   handler: () => registry,
   activeTurn: activeTurn,

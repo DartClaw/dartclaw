@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 984" width="1000" height="984" role="img" aria-labelledby="title desc">
   <title id="title">Inbound pipeline</title>
-  <desc id="desc">A platform event is parsed by one of five adapter paths into a ChannelMessage. It passes the pure ChannelInboundGate, the message deduplicator (Google Chat only; Slack Events deduplicates its envelopes before the gate), ChannelManager (owner, session key, thread binding, pause check) and ChannelTaskBridge (reserved command, rate limit, bound thread) before MessageQueue and dispatchChannelTurn start the agent turn. Refused, duplicate and unowned messages are dropped; a paused message is held and replayed straight onto the queue on resume.</desc>
+  <desc id="desc">A platform event passes access, deduplication, pause, command and rate-limit checks before entering the channel message queue. Dispatch attaches any bound task ID to the channel turn. Resume replays held messages directly into the queue.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -118,7 +118,6 @@
     <g class="e  f-mgr t-pause"><path d="M290,480 H236"/><text class="el" x="242" y="473" text-anchor="start">paused</text></g>
     <g class="e  f-bridge t-consumed"><path d="M670,602 H738"/><text class="el" x="678" y="595" text-anchor="start">handled</text></g>
     <g class="e  f-pause t-queue"><path d="M129,532 V708 H288"/><text class="el" x="138" y="604" text-anchor="start">on /resume:</text><text class="el" x="138" y="618">grouped replay,</text><text class="el" x="138" y="632">bridge skipped</text></g>
-    <g class="e  f-bridge t-queue"><path d="M620,646 V670"/><text class="el" x="628" y="663" text-anchor="start">bound: binding.sessionKey</text></g>
   </g>
 
   <a href="../channel-messaging-architecture.md#3-inbound-pipeline"><g class="n tint k-chan" id="wa">
@@ -177,9 +176,8 @@
     <text class="name mono-name" x="328" y="451">ChannelManager.handleInboundMessage</text>
     <text class="sub" x="328" y="469">find the owning channel (ownsJid)</text>
     <text class="sub" x="328" y="485">deriveSessionKey</text>
-    <text class="sub" x="328" y="501">lookupThreadBinding: task bindings only</text>
-    <text class="sub" x="328" y="517">paused and not a reserved command? hold it</text>
-    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">ChannelManager.handleInboundMessage</tspan> · the binding lookup runs before the pause check, so a held message keeps the route it would have had</text><text class="p2" x="36" y="956">Reserved commands skip the pause check. A message no channel owns is dropped with a warning.</text></g>
+    <text class="sub" x="328" y="501">hold ordinary messages while paused</text>
+    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">ChannelManager.handleInboundMessage</tspan> · holds a paused message with its ordinary channel session key</text><text class="p2" x="36" y="956">Reserved commands skip the pause check. A message no channel owns is dropped with a warning.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#4-channel-task-bridge"><g class="n tint k-host" id="bridge">
     <rect class="box" x="290" y="558" width="380" height="88" rx="9"/>
@@ -187,24 +185,23 @@
     <text class="name mono-name" x="328" y="581">ChannelTaskBridge.tryHandle</text>
     <text class="sub" x="328" y="599">0  reserved command</text>
     <text class="sub" x="328" y="615">1  per-sender rate limit, admins exempt</text>
-    <text class="sub" x="328" y="631">2  bound-thread routing</text>
-    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">ChannelTaskBridge.tryHandle</tspan> · channel_task_bridge.dart; stateless coordinator over injected callbacks, so core stays free of runtime types</text><text class="p2" x="36" y="956">Rate limiting precedes bound-thread routing so a limited sender cannot bypass the limit by posting in a bound thread.</text></g>
+    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">ChannelTaskBridge.tryHandle</tspan> · channel_task_bridge.dart handles reserved commands and checks the per-sender limit</text><text class="p2" x="36" y="956">Accepted messages proceed to the same queue, including replies in task threads.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#71-messagequeue"><g class="n tint k-host" id="queue">
     <rect class="box" x="290" y="672" width="380" height="72" rx="9"/>
     <g class="step"><circle cx="310" cy="694" r="10"/><text x="310" y="698">5</text></g>
     <text class="name mono-name" x="328" y="695">MessageQueue</text>
-    <text class="sub" x="328" y="713">debounce 1 s per (session, sender)</text>
+    <text class="sub" x="328" y="713">debounce 1 s per session, sender and thread</text>
     <text class="sub" x="328" y="729">per-session FIFO, global turn cap</text>
-    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">MessageQueue</tspan> · message_queue.dart; debounce 1 s per (sessionKey, senderJid), global cap from concurrency.max_parallel_turns</text><text class="p2" x="36" y="956">A turn is dispatched once and never re-run; only reply delivery retries. Without a bridge (tests) ChannelManager enqueues here directly.</text></g>
+    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">MessageQueue</tspan> · messages from distinct threads stay separate during debounce even when they share a session</text><text class="p2" x="36" y="956">A turn dispatches once. The queue retries reply delivery.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#72-dispatchchannelturn"><g class="n tint k-host" id="disp">
     <rect class="box" x="290" y="770" width="380" height="72" rx="9"/>
     <g class="step"><circle cx="310" cy="792" r="10"/><text x="310" y="796">6</text></g>
     <text class="name mono-name" x="328" y="793">dispatchChannelTurn</text>
     <text class="sub" x="328" y="811">session, attachments, persist the message</text>
-    <text class="sub" x="328" y="827">TurnManager.startTurn, source: channel</text>
-    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">dispatchChannelTurn</tspan> · runtime/channel_wiring.dart; gets or creates the session, stages attachments, persists the message</text><text class="p2" x="36" y="956">A global-cap refusal waits for capacity and retries only the start, because the inbound message is already persisted.</text></g>
+    <text class="sub" x="328" y="827">start turn with admitting row and any task ID</text>
+    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">dispatchChannelTurn</tspan> · gets or creates the channel session, stages attachments and persists the message</text><text class="p2" x="36" y="956">The allowlist row governs the reader and agent. The current thread binding supplies the task ID as context.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#3-inbound-pipeline"><g class="n tint k-neu" id="dropped">
     <rect class="box" x="740" y="248" width="236" height="154" rx="9"/>
@@ -228,7 +225,7 @@
     <text class="sub" x="36" y="469">in-memory, resets on restart</text>
     <text class="sub" x="36" y="485">queues non-reserved traffic</text>
     <text class="sub" x="36" y="501">cap 200; sender told it is held</text>
-    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">PauseController</tspan> · governance/pause_controller.dart; /resume drains the queue and unpauses atomically</text><text class="p2" x="36" y="956">Replay: one collapsed message per (session key, channel, conversation), enqueued on MessageQueue with the session key captured before the pause.</text></g>
+    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">PauseController</tspan> · governance/pause_controller.dart; /resume drains the queue and unpauses atomically</text><text class="p2" x="36" y="956">Replay groups messages by session, channel, conversation and thread, using the session key captured before the pause.</text></g>
   </g></a>
   <g transform="translate(24,862)">
     <g class="tint k-chan"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">platform adapter</text>

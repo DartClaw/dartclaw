@@ -109,7 +109,11 @@ ScheduledJob? _composeShellJob(
     resolved[reference.key] = entry!.secret;
   }
 
-  final outputFile = File(p.join(dataDir, 'feeds', shell.output));
+  final outputRoot = switch (shell.outputTarget) {
+    ShellJobOutputTarget.feeds => dataDir,
+    ShellJobOutputTarget.inbox => DartclawConfig.workspaceDirFor(dataDir),
+  };
+  final outputFile = File(p.join(outputRoot, shell.outputTarget.name, shell.output));
   return ScheduledJob(
     id: job.id,
     scheduleType: job.scheduleType,

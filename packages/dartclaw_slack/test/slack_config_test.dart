@@ -4,6 +4,71 @@ import 'package:dartclaw_slack/dartclaw_slack.dart';
 import 'package:test/test.dart';
 
 void main() {
+  group('history feed', () {
+    test('defaults to disabled with no channels and a sixty-minute interval', () {
+      final feed = SlackConfig.fromYaml(const {}, []).historyFeed;
+      expect(feed.enabled, isFalse);
+      expect(feed.intervalMinutes, 60);
+      expect(feed.channels, isEmpty);
+    });
+
+    test('channel labels override, inherit, or explicitly clear the group row labels', () {
+      final config = SlackConfig.fromYaml({
+        'group_allowlist': [
+          for (final id in ['C0ENG', 'C0OPS', 'C0GEN'])
+            {
+              'id': id,
+              'domains': ['eng'],
+            },
+        ],
+        'history_feed': {
+          'enabled': true,
+          'interval_minutes': 15,
+          'channels': [
+            'C0ENG',
+            {
+              'id': 'C0OPS',
+              'domains': ['OPS'],
+            },
+            {'id': 'C0GEN', 'domains': <String>[]},
+            'C0RND',
+          ],
+        },
+      }, []);
+      expect(config.historyFeed.intervalMinutes, 15);
+      expect(config.historyFeed.channels.map((channel) => channel.id), ['C0ENG', 'C0OPS', 'C0GEN', 'C0RND']);
+      expect(config.feedLabelsFor('C0ENG').values, ['eng']);
+      expect(config.feedLabelsFor('C0OPS').values, ['ops']);
+      expect(config.feedLabelsFor('C0GEN').values, isEmpty);
+      expect(config.feedLabelsFor('C0RND').values, isEmpty);
+    });
+
+    for (final (key, value, detail) in [
+      ('domain', ['eng'], 'domain'),
+      ('domains', 'eng', 'eng'),
+    ]) {
+      test('refuses invalid entry $key naming the feed and channel', () {
+        expect(
+          () => SlackConfig.fromYaml({
+            'history_feed': {
+              'enabled': true,
+              'channels': [
+                {'id': 'C0ENG', key: value},
+              ],
+            },
+          }, []),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('channels.slack.history_feed.channels'), contains('C0ENG'), contains(detail)),
+            ),
+          ),
+        );
+      });
+    }
+  });
+
   test('an empty section is a disabled Slack that admits listed senders and ignores channels', () {
     final warnings = <String>[];
 

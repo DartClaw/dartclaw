@@ -281,6 +281,7 @@
 
 ## Testing
 
+- **A fake harness does not stub the content classifier.** The default runtime classifier can invoke the host `claude` and reject synthetic MCP or research input. In composed runtime tests that do not exercise classification, explicitly disable the content guard on the fixture.
 - **A single-test run of a skip-tagged suite exits 0 having run nothing.** Integration/slow suites (e.g. the Docker parity suite) need `--run-skipped`, or the "pass" proves nothing.
 - **Template comments ship in rendered pages.** `tasks_s11_test`/`task_detail_template_test` assert no `—` over the whole page and `inbox_template_test` bans a state-attribute name in prose, sidebar included – a template comment fails tests far from the edit.
 - **Bound-asserting tests must enumerate the set** – a test named 'only/every/no other' must assert with unorderedEquals/containsAll, never isNot(contains(...)).

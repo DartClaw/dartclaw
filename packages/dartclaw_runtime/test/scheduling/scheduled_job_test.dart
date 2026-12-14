@@ -401,6 +401,50 @@ scheduling:
       );
     });
 
+    test('accepts evidence drop names in the inbox and ordinary paths under feeds', () {
+      for (final (setting, path, target) in [
+        ('inbox:repo-log.evidence.jsonl', 'repo-log.evidence.jsonl', ShellJobOutputTarget.inbox),
+        ('inbox:repo-log.EVIDENCE.JSONL', 'repo-log.EVIDENCE.JSONL', ShellJobOutputTarget.inbox),
+        ('mail.json', 'mail.json', ShellJobOutputTarget.feeds),
+        ('mail/inbox.json', 'mail/inbox.json', ShellJobOutputTarget.feeds),
+      ]) {
+        final definition = ScheduledJob.fromConfig(shellEntry({'output': setting})).shellDefinition!;
+        expect(definition.output, path, reason: setting);
+        expect(definition.outputTarget, target, reason: setting);
+      }
+    });
+
+    test('moving the same output name from feeds to the inbox changes the shell definition', () {
+      const name = 'repo-log.evidence.jsonl';
+      final feed = ScheduledJob.fromConfig(shellEntry({'output': name})).shellDefinition!;
+      final inbox = ScheduledJob.fromConfig(shellEntry({'output': 'inbox:$name'})).shellDefinition!;
+
+      expect(inbox.output, feed.output);
+      expect(inbox, isNot(feed));
+    });
+
+    for (final setting in [
+      'inbox:',
+      'inbox:.evidence.jsonl',
+      'inbox:notes.md',
+      'inbox:x.evidence.jsonl.tmp',
+      'inbox:../x.evidence.jsonl',
+      'inbox:sub/x.evidence.jsonl',
+      r'inbox:sub\x.evidence.jsonl',
+      'inbox:x:stream.evidence.jsonl',
+      'inbox:x\x00.evidence.jsonl',
+      '../workspace/inbox/x.evidence.jsonl',
+    ]) {
+      test('refuses invalid shell output ${setting.replaceAll('\x00', '[NUL]')}', () {
+        expect(
+          () => ScheduledJob.fromConfig(shellEntry({'output': setting})),
+          throwsA(
+            isA<FormatException>().having((e) => e.message, 'message', allOf(contains('output'), contains(setting))),
+          ),
+        );
+      });
+    }
+
     test('two entries declaring the same shell work are equal, and any changed field is not', () {
       final base = ScheduledJob.fromConfig(shellEntry()).shellDefinition!;
 

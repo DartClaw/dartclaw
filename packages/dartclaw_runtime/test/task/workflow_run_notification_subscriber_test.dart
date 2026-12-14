@@ -371,7 +371,7 @@ void main() {
       final threadA = store.lookupByRun('run-a').single;
       final threadB = store.lookupByRun('run-b').single;
       expect(threadA.threadId, isNot(threadB.threadId), reason: 'two runs in one channel keep their own thread');
-      expect((threadA.channelType, threadA.sessionKey), ('slack', null));
+      expect(threadA.channelType, 'slack');
       expect(slackThreads.sends.map((s) => (s.recipientId, s.threadKey)), [
         ('CNOTIFY', 'run-run-a'),
         ('CNOTIFY', 'run-run-b'),

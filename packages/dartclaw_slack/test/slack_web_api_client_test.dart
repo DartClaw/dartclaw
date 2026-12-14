@@ -43,6 +43,113 @@ class _Harness {
 }
 
 void main() {
+  group('history feed paging', () {
+    test('auth.test records the workspace URL', () async {
+      final harness = _Harness((_) async => _json({'ok': true, 'user_id': 'UBOT', 'url': 'https://acme.slack.com/'}));
+
+      expect(harness.client.workspaceUrl, isNull);
+      await harness.client.authTest();
+      expect(harness.client.workspaceUrl, Uri.parse('https://acme.slack.com/'));
+    });
+
+    test('history pages carry bounds and Slack’s next cursor', () async {
+      final harness = _Harness((request) async {
+        final first = !request.bodyFields.containsKey('cursor');
+        return _json({
+          'ok': true,
+          'messages': [
+            {'ts': first ? '1732190400.000002' : '1732190400.000001'},
+          ],
+          'response_metadata': {'next_cursor': first ? 'next-page' : ''},
+        });
+      });
+
+      const oldest = '1732190300.000000';
+      const latest = '1732190500.000000';
+      final first = await harness.client.conversationsHistory(channel: 'C0ENG', oldest: oldest, latest: latest);
+      final second = await harness.client.conversationsHistory(
+        channel: 'C0ENG',
+        oldest: oldest,
+        latest: latest,
+        cursor: first.nextCursor,
+      );
+
+      expect(first.messages, [
+        {'ts': '1732190400.000002'},
+      ]);
+      expect(second.messages, [
+        {'ts': '1732190400.000001'},
+      ]);
+      expect(second.nextCursor, isNull);
+      expect(harness.requests.map((request) => request.url.path), List.filled(2, '/api/conversations.history'));
+      expect(harness.requests.map((request) => request.bodyFields), [
+        {'channel': 'C0ENG', 'oldest': oldest, 'latest': latest, 'inclusive': 'true', 'limit': '200'},
+        {
+          'channel': 'C0ENG',
+          'oldest': oldest,
+          'latest': latest,
+          'inclusive': 'true',
+          'limit': '200',
+          'cursor': 'next-page',
+        },
+      ]);
+    });
+
+    test('replies pages carry the thread timestamp and both bounds', () async {
+      final harness = _Harness((_) async => _json({'ok': true, 'messages': []}));
+
+      await harness.client.conversationsRepliesPage(
+        channel: 'C0ENG',
+        threadTs: '1732190400.000001',
+        oldest: '1732190400.000002',
+        latest: '1732190400.000004',
+        cursor: 'next-page',
+      );
+
+      final request = harness.requests.single;
+      expect(request.url.path, '/api/conversations.replies');
+      expect(request.bodyFields, {
+        'channel': 'C0ENG',
+        'ts': '1732190400.000001',
+        'oldest': '1732190400.000002',
+        'latest': '1732190400.000004',
+        'inclusive': 'true',
+        'limit': '200',
+        'cursor': 'next-page',
+      });
+    });
+
+    test('a history page succeeds after three 429s', () async {
+      var calls = 0;
+      final harness = _Harness(
+        (_) async => ++calls <= 3
+            ? _json({'ok': false}, status: 429, headers: {'retry-after': '7'})
+            : _json({
+                'ok': true,
+                'messages': [
+                  {'ts': '1732190400.000001'},
+                ],
+              }),
+      );
+
+      expect((await harness.client.conversationsHistory(channel: 'C0ENG')).messages, [
+        {'ts': '1732190400.000001'},
+      ]);
+      expect(harness.sleeps, List.filled(3, const Duration(seconds: 7)));
+    });
+
+    test('a replies page stops after its fifth 429', () async {
+      final harness = _Harness((_) async => _json({'ok': false}, status: 429, headers: {'retry-after': '2'}));
+
+      await expectLater(
+        harness.client.conversationsRepliesPage(channel: 'C0ENG', threadTs: '1732190400.000001'),
+        throwsA(isA<SlackApiException>().having((e) => e.errorCode, 'errorCode', 'ratelimited')),
+      );
+      expect(harness.requests, hasLength(5));
+      expect(harness.sleeps, List.filled(4, const Duration(seconds: 2)));
+    });
+  });
+
   group('chat.postMessage', () {
     test('posts the text into the thread with the bot token', () async {
       final harness = _Harness((_) async => _json({'ok': true, 'ts': '1700000000.000200'}));

@@ -1,15 +1,11 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
+import 'allowlist_row_ref.dart';
 import 'group_entry.dart';
 
-/// The one lookup from a conversation to its structured allowlist row, for
+/// The one lookup from a conversation to its loaded allowlist row, for
 /// both allowlists: group rows keyed by `(ChannelType, groupId)` and DM rows
 /// keyed by `(ChannelType, peerId)`.
-///
-/// Only rows that carry at least one optional field (`name`, `project`,
-/// `model`, `effort`, or `agent`) are stored — plain-string-equivalent rows
-/// (all optional fields null) are omitted and every lookup returns null for
-/// them.
 class GroupConfigResolver {
   final Map<(ChannelType, String), GroupEntry> _groups;
   final Map<(ChannelType, String), GroupEntry> _dms;
@@ -17,37 +13,31 @@ class GroupConfigResolver {
   const new _(this._groups, this._dms);
 
   /// Builds a resolver from per-channel group rows and per-channel DM rows.
-  ///
-  /// Rows where all optional fields are null are skipped (they are
-  /// semantically identical to plain-string entries and don't need lookup).
   factory fromChannelEntries(
     Map<ChannelType, List<GroupEntry>> groups, {
     Map<ChannelType, List<GroupEntry>> dms = const {},
   }) => GroupConfigResolver._(_index(groups), _index(dms));
 
-  static Map<(ChannelType, String), GroupEntry> _index(Map<ChannelType, List<GroupEntry>> entries) {
-    final map = <(ChannelType, String), GroupEntry>{};
-    for (final MapEntry(:key, :value) in entries.entries) {
-      for (final entry in value) {
-        if (entry.name != null ||
-            entry.project != null ||
-            entry.model != null ||
-            entry.effort != null ||
-            entry.agent != null) {
-          map[(key, entry.id)] = entry;
-        }
-      }
-    }
-    return map;
-  }
+  static Map<(ChannelType, String), GroupEntry> _index(Map<ChannelType, List<GroupEntry>> entries) => {
+    for (final MapEntry(:key, :value) in entries.entries)
+      for (final entry in value) (key, entry.id): entry,
+  };
 
-  /// Returns the group row for [channelType] + [groupId], or null if the
-  /// entry is a plain string (no overrides) or not found.
+  /// Returns the group row or null if no loaded row matches.
   GroupEntry? resolve(ChannelType channelType, String groupId) => _groups[(channelType, groupId)];
 
-  /// Returns the DM row for [channelType] + [peerId], or null if the entry is
-  /// a plain string (no overrides) or not found.
+  /// Returns the DM row or null if no loaded row matches.
   GroupEntry? resolveDm(ChannelType channelType, String peerId) => _dms[(channelType, peerId)];
+
+  /// Whether any loaded row has a domain restriction, including an empty set.
+  bool get hasRowsWithDomains =>
+      _groups.values.any((row) => row.domains != null) || _dms.values.any((row) => row.domains != null);
+
+  /// Resolves the trusted reference against the loaded rows.
+  GroupEntry? rowFor(AllowlistRowRef ref) => switch (ref.kind) {
+    AllowlistKind.dm => resolveDm(ref.channelType, ref.rowId),
+    AllowlistKind.group => resolve(ref.channelType, ref.rowId),
+  };
 
   /// Returns the row owning a conversation: the group row when [groupId] is
   /// given, else the DM row for [peerId].

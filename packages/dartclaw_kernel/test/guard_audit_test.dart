@@ -758,6 +758,24 @@ void main() {
       expect(json.containsKey('runId'), isFalse);
       expect(json.containsKey('stepId'), isFalse);
       expect(json.containsKey('command'), isFalse);
+      expect(json.containsKey('reader'), isFalse);
+    });
+
+    test('knowledge reader round-trips beside the principal', () {
+      final entry = AuditEntry(
+        timestamp: DateTime.utc(2026, 1, 1),
+        guard: 'KnowledgeReadAuthority',
+        hook: 'knowledge_read',
+        verdict: 'block',
+        decision: 'deny',
+        principal: 'mcp-client:ghost',
+        reader: 'mcp-client:ghost',
+      );
+      final json = entry.toJson();
+      expect(json['reader'], 'mcp-client:ghost');
+      final restored = AuditEntry.fromJson(json);
+      expect(restored.reader, 'mcp-client:ghost');
+      expect(restored.principal, 'mcp-client:ghost');
     });
 
     test('run and step identity round-trips', () {

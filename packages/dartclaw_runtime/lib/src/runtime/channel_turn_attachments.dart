@@ -62,6 +62,7 @@ Future<List<Map<String, dynamic>>> channelTurnEntries(
   List<Message> history, {
   required String activeId,
   required List<Map<String, dynamic>> staged,
+  String? boundTaskId,
 }) async {
   final directory = p.join(messages.baseDir, sessionId, 'attachments');
   final entries = <Map<String, dynamic>>[];
@@ -75,6 +76,9 @@ Future<List<Map<String, dynamic>>> channelTurnEntries(
         images = await turnImages(directory, staged);
       }
       content = withRichInputContext(content, metadata);
+    }
+    if (message.id == activeId && boundTaskId != null) {
+      content = '$content\n\n[DartClaw channel context: this thread is bound to task ${jsonEncode(boundTaskId)}.]';
     }
     entries.add({'role': message.role, 'content': content, if (images.isNotEmpty) 'images': images});
   }

@@ -211,8 +211,25 @@ void main() {
         TurnProvenance.channel(channelType: ChannelType.googlechat, sessionKey: 'k', recipientId: 'spaces/A'),
       );
 
-      expect(task.origin.senderId, isNull);
+      final origin = task.origin;
+      expect(origin.senderId, isNull);
+      expect(origin.toJson(), isNot(contains('admittingRow')));
     });
+
+    for (final delegated in [false, true]) {
+      test('copies the admitting row from a ${delegated ? 'delegated' : 'live'} channel turn', () async {
+        final task = await createDuring(
+          TurnProvenance.channel(
+            channelType: ChannelType.slack,
+            recipientId: 'C0ENG',
+            sessionKey: 'agent:main:group:slack:C0ENG',
+            admittingRow: AllowlistRowRef.parse('channel:slack:group:C0ENG'),
+            delegated: delegated,
+          ),
+        );
+        expect(task.configJson['origin'], containsPair('admittingRow', 'channel:slack:group:C0ENG'));
+      });
+    }
 
     test('a web turn records web with its session key only, and a caller with no turn records mcp', () async {
       expect(
@@ -537,7 +554,7 @@ void main() {
       await repo.insert(_task(id: 'done-1', status: TaskStatus.accepted));
     });
 
-    test('a live task and a free thread bind with the session key the HTTP route would produce', () async {
+    test('a live task and a free thread bind by task ID', () async {
       final payload = resultPayload(
         toolResult(
           await callTool(
@@ -549,10 +566,10 @@ void main() {
       );
 
       expect(payload['created'], isTrue);
-      expect(payload['session_key'], SessionKey.taskSession(taskId: 'live-1'));
+      expect(payload['task_id'], 'live-1');
+      expect(payload.containsKey('session_key'), isFalse);
       final stored = bindings.lookupByThread('googlechat', 'spaces/AAA/threads/BBB')!;
       expect(stored.targetId, 'live-1');
-      expect(stored.sessionKey, SessionKey.taskSession(taskId: 'live-1'));
     });
 
     test('a terminal task and a thread bound elsewhere are each refused by reason', () async {
@@ -747,7 +764,6 @@ void main() {
           channelType: 'googlechat',
           threadId: 'guarded-thread',
           taskId: 'guarded-1',
-          sessionKey: SessionKey.taskSession(taskId: 'guarded-1'),
           createdAt: DateTime.utc(2026, 1, 1),
           lastActivity: DateTime.utc(2026, 1, 1),
         ),
@@ -916,7 +932,6 @@ void main() {
             channelType: 'googlechat',
             threadId: 'spaces/AAA/threads/T0',
             taskId: 'bind-1',
-            sessionKey: SessionKey.taskSession(taskId: 'bind-1'),
             createdAt: DateTime.utc(2026, 1, 1),
             lastActivity: DateTime.utc(2026, 1, 1),
           ),

@@ -15,14 +15,16 @@ final class InMemoryFullTextIndex implements ScopedFullTextIndex {
   Future<List<SearchResult>> searchScoped(
     String naturalLanguageQuery, {
     required String userId,
-    required FullTextSearchScope scope,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
     int limit = 20,
-  }) => _search(naturalLanguageQuery, userId: userId, scope: scope, limit: limit);
+  }) => _search(naturalLanguageQuery, userId: userId, scope: scope, anyLabelOf: anyLabelOf, limit: limit);
 
   Future<List<SearchResult>> _search(
     String naturalLanguageQuery, {
     required String userId,
     FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
     required int limit,
   }) async {
     await beforeSearch?.call();
@@ -35,7 +37,7 @@ final class InMemoryFullTextIndex implements ScopedFullTextIndex {
     if (terms.isEmpty) return const [];
     final results = <SearchResult>[];
     for (final document in _documents[userId]?.values ?? const <SearchDocument>[]) {
-      if (scope != null && !_allows(document.metadata, scope)) continue;
+      if (!_allows(document, scope, anyLabelOf)) continue;
       for (var index = 0; index < document.chunks.length; index++) {
         final chunk = document.chunks[index];
         final matches = terms.where(chunk.toLowerCase().contains).length;
@@ -91,10 +93,11 @@ final class InMemoryFullTextIndex implements ScopedFullTextIndex {
   Future<List<SearchDocument>> fetchScoped(
     Iterable<String> ids, {
     required String userId,
-    required FullTextSearchScope scope,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
   }) async => [
     for (final id in ids)
-      if (_documents[userId]?[id] case final document? when _allows(document.metadata, scope)) document,
+      if (_documents[userId]?[id] case final document? when _allows(document, scope, anyLabelOf)) document,
   ];
 
   @override
@@ -104,8 +107,18 @@ final class InMemoryFullTextIndex implements ScopedFullTextIndex {
           .fold<int>(0, (total, document) => total + document.chunks.length);
 
   @override
-  Future<int> countMatches(String naturalLanguageQuery, {required String userId, FullTextSearchScope? scope}) async =>
-      (await _search(naturalLanguageQuery, userId: userId, scope: scope, limit: 1 << 30)).length;
+  Future<int> countMatches(
+    String naturalLanguageQuery, {
+    required String userId,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
+  }) async => (await _search(
+    naturalLanguageQuery,
+    userId: userId,
+    scope: scope,
+    anyLabelOf: anyLabelOf,
+    limit: 1 << 30,
+  )).length;
 
   @override
   Future<void> upsert(
@@ -137,9 +150,9 @@ final class InMemoryFullTextIndex implements ScopedFullTextIndex {
   @override
   Future<void> verifyIntegrity() async {}
 
-  static bool _allows(Map<String, String> metadata, FullTextSearchScope scope) {
-    if (scope.acceptedValues.isEmpty) return true;
-    final value = metadata[scope.metadataKey];
-    return value != null && scope.acceptedValues.contains(value);
+  static bool _allows(SearchDocument document, FullTextSearchScope? scope, DomainLabels? anyLabelOf) {
+    if (anyLabelOf != null && !document.labels.values.any(anyLabelOf.values.contains)) return false;
+    if (scope == null || scope.acceptedValues.isEmpty) return true;
+    return scope.acceptedValues.contains(document.metadata[scope.metadataKey]);
   }
 }

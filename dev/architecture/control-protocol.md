@@ -2,7 +2,7 @@
 
 How DartClaw drives provider binaries and runs a turn: the `AgentHarness` abstraction, the three subprocess protocols behind it (Claude Code JSONL, Codex app-server JSON-RPC, ACP stdio JSON-RPC), the execution coordinator and turn runner that wrap a harness, MCP tool exposure, and harness crash recovery. Package topology and service wiring live in [System Architecture](system-architecture.md). Guard semantics, credential mediation and container isolation live in [Security Architecture](security-architecture.md). Sessions, locks and the event bus live in [Session & State Architecture](session-state-architecture.md). Task and workflow orchestration on top of turns live in [Task Execution](task-execution-architecture.md) and [Workflow Architecture](workflow-architecture.md).
 
-**Current through**: 0.29.0
+**Current through**: 0.30.0
 
 ---
 
@@ -451,11 +451,19 @@ DartClaw exposes tools to harnesses through the internal MCP server, `McpProtoco
 | Bearer | Reaches | Principal |
 |---|---|---|
 | Gateway token | The full tool set. A `ContextualMcpTool` runs as the steward with no session, which resolves owner memory and owner `context_research` scope | The deployment (`system`) |
-| Host-minted harness bearer (`HarnessMcpBearers`, one per host harness, valid while the harness lives) | The full tool set, with the harness's active turn attached as `TurnProvenance` for tools that read it; a logical agent's worker reaches only the tools `ToolPolicyCascade.isAllowed` admits for that agent, in `tools/list` and `tools/call` alike. A worker leased with a declared `allowedTools` reaches only the DartClaw tools whose canonical name (`mcp_call` for an unmapped tool) is in the list (`StepToolsCallerPolicy`), on every provider; a step worker serving a logical agent must pass both. A call runs as whom the harness is serving, read from its active turn context at call time: that turn's session plus the agent the worker was leased for (`McpCallerIdentity`, so a `ContextualMcpTool` such as `context_research` resolves that agent's memory scope, never the owner's). Outside a turn there is no identity and every contextual tool is refused. The identity reaches the tool context and the audit entry, not the dispatch guard chain, because the harness's own `ToolPolicyGuard` already decided the call | `system` for the owner's harness and for a worker with no logical agent, `agent:<id>` for a logical agent's worker |
+| Host-minted harness bearer (`HarnessMcpBearers`, one per host harness, valid while the harness lives) | The registered tools permitted by both the worker's execution grant and the logical agent's tool policy, when present. Both apply to `tools/list` and `tools/call` | `system` for the owner's harness and for a worker with no logical agent, `agent:<id>` for a logical agent's worker |
 | Configured named client (`gateway.mcp_clients`, requires `auth_mode: token`) | Only `context_research`, `kg_query`, `kg_timeline` (`contextEngineProfileTools`), shared knowledge scope only; refusals are audited | `mcp-client:<name>` |
 | None | Only on an authentication-disabled loopback deployment, which also requires an exact loopback `Host` and, when sent, a loopback `Origin` | Deployment |
 
-Container harnesses reach the server only through their own authority's host bridge (`ContainerManager.mcpBridgeUrl`), identified by the pipe rather than a bearer, and a null bridge URL means no MCP server is configured at all. The authority's principal is the caller identity (an empty authority id has none, so contextual tools are refused), its allowlist narrows both listing and calls, and only this caller's session and agent reach the dispatch guard chain. The request body is capped at 1 MiB (413).
+`StepToolsCallerPolicy` admits a host worker’s declared `allowedTools` by canonical tool name, using `mcp_call` for
+unmapped tools. When the worker also serves a logical agent, each tool must pass `ToolPolicyCascade.isAllowed` for
+that agent. An empty execution grant or a no-tools policy exposes zero tools. A contextual call uses the harness’s
+active `TurnProvenance` and its `McpCallerIdentity`, built from the turn’s session and the logical agent on the lease.
+Outside a live turn, contextual calls are refused. The harness’s `ToolPolicyGuard` uses the provider’s tool names.
+At MCP dispatch the base guard chain runs without a session or logical agent ID. The tool and audit entry receive
+the caller’s identity.
+
+Container harnesses reach the server only through their own authority's host bridge (`ContainerManager.mcpBridgeUrl`), identified by the pipe rather than a bearer, and a null bridge URL means no MCP server is configured at all. The pipe identifies the principal for policy and audit. A contextual tool call also needs a live turn on that authority’s harness, even when the pipe stays open between turns. Active non-channel turns qualify. The authority’s allowlist narrows both listing and calls, and only this caller’s session and agent reach the dispatch guard chain. The request body is capped at 1 MiB (413).
 
 Each transport resolves one `McpCaller` (identity, active turn, policy) and serves it a `McpProtocolHandler.forCaller` view, so every lane shares one dispatch rule. Memory tools and `context_research` resolve the memory a caller reaches through one rule (`HarnessWiring.memoryContextFor`): an ordinary caller must match its session's pinned workspace; a turn the scheduler fired (`TurnProvenance.cron`, host-set) uses the session the host pinned for the job, and its `jobId` marks journal and curation entries; the steward with no session is the owner.
 
@@ -476,7 +484,7 @@ Each transport resolves one `McpCaller` (identity, active turn, policy) and serv
 | Onboarding | `onboarding_complete` | Only while `ONBOARDING.md` exists at startup |
 | Outbound MCP | One adapter per surfaced tool of each enabled `mcp_servers` entry | Startup; name collisions are fatal |
 
-`sessions_spawn`/`sessions_send` run the child on a provider worker lease with fail-fast admission and `outputSchemaWhenSupported`. Cancelling the caller's turn does not cancel the child: the dispatch awaits the child's outcome with no link to the parent turn. Outbound MCP (DartClaw as client of external MCP servers) and its egress guard are in [Security Architecture](security-architecture.md) and [ADR-039](../adrs/039-outbound-mcp-trust-boundary-and-transport.md).
+`sessions_spawn`, `sessions_send` and `schedule_upsert` refuse a turn whose admitting row has `domains` or is no longer loaded. On an allowed session call, the tools run the child on a provider worker lease with fail-fast admission and `outputSchemaWhenSupported`. Cancelling the caller's turn does not cancel the child because the dispatch awaits its outcome without a link to the parent turn. Outbound MCP and its egress guard are in [Security Architecture](security-architecture.md) and [ADR-039](../adrs/039-outbound-mcp-trust-boundary-and-transport.md).
 
 ---
 

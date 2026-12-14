@@ -25,6 +25,20 @@ void searchBackendContractTests({
       expect(results.first.text, contains('Dart'));
     });
 
+    test('shared label predicate leaves personal results unchanged', () async {
+      await indexContent('Dart personal release note', 'doc1.md');
+      await backend.indexAfterWrite();
+
+      final unfiltered = await backend.search('Dart');
+      final filtered = await backend.search(
+        'Dart',
+        anyLabelOf: DomainLabels.parse(['eng', 'public'], field: 'domains'),
+      );
+
+      expect(unfiltered.map((result) => result.source), ['doc1.md']);
+      expect(filtered.map((result) => result.toRetrievalJson()), unfiltered.map((result) => result.toRetrievalJson()));
+    });
+
     test('search returns empty for no match', () async {
       await indexContent('Dart programming language', 'doc1.md');
       await backend.indexAfterWrite();

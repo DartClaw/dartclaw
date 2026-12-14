@@ -8,7 +8,7 @@ import '../storage/atomic_write.dart';
 
 /// What a [ThreadBinding] ties its thread to.
 enum ThreadBindingKind {
-  /// A DartClaw task: inbound messages in the thread route to its session.
+  /// A DartClaw task that inbound replies in the thread can discuss.
   task,
 
   /// A workflow run: the thread is where the run posts, and routes nothing.
@@ -17,9 +17,7 @@ enum ThreadBindingKind {
 
 /// An immutable record binding a channel thread to a DartClaw task or workflow run.
 ///
-/// The binding maps a `(channelType, threadId)` pair to a target. A task binding
-/// also carries the session key [ChannelTaskBridge] routes the thread's messages
-/// to, instead of the default session derivation; a run binding carries none.
+/// The binding maps a `(channelType, threadId)` pair to a target.
 class ThreadBinding {
   /// The channel type name (e.g., `'googlechat'`).
   final String channelType;
@@ -34,9 +32,6 @@ class ThreadBinding {
   /// The task ID or run ID this thread is bound to.
   final String targetId;
 
-  /// The session key for the task's agent session; `null` for a run binding.
-  final String? sessionKey;
-
   /// When the binding was created.
   final DateTime createdAt;
 
@@ -49,17 +44,15 @@ class ThreadBinding {
     required this.threadId,
     required this.kind,
     required this.targetId,
-    required this.sessionKey,
     required this.createdAt,
     required this.lastActivity,
   });
 
-  /// Creates a binding that routes the thread to the session of [taskId].
+  /// Creates a binding that associates the thread with [taskId].
   const new task({
     required String channelType,
     required String threadId,
     required String taskId,
-    required String sessionKey,
     required DateTime createdAt,
     required DateTime lastActivity,
   }) : this._(
@@ -67,7 +60,6 @@ class ThreadBinding {
          threadId: threadId,
          kind: ThreadBindingKind.task,
          targetId: taskId,
-         sessionKey: sessionKey,
          createdAt: createdAt,
          lastActivity: lastActivity,
        );
@@ -84,7 +76,6 @@ class ThreadBinding {
          threadId: threadId,
          kind: ThreadBindingKind.run,
          targetId: runId,
-         sessionKey: null,
          createdAt: createdAt,
          lastActivity: lastActivity,
        );
@@ -99,7 +90,6 @@ class ThreadBinding {
       threadId: threadId,
       kind: kind,
       targetId: targetId,
-      sessionKey: sessionKey,
       createdAt: createdAt,
       lastActivity: lastActivity ?? this.lastActivity,
     );
@@ -117,12 +107,12 @@ class ThreadBinding {
       ThreadBindingKind.task => 'taskId',
       ThreadBindingKind.run => 'runId',
     }: targetId,
-    'sessionKey': ?sessionKey,
     'createdAt': createdAt.toIso8601String(),
     'lastActivity': lastActivity.toIso8601String(),
   };
 
-  /// Deserializes from a JSON map. A row without a `kind` reads as a task binding.
+  /// Deserializes from a JSON map. Legacy task rows may omit `kind` and carry
+  /// an unused `sessionKey`.
   factory fromJson(Map<String, dynamic> json) {
     final channelType = json['channelType'] as String;
     final threadId = json['threadId'] as String;
@@ -133,7 +123,6 @@ class ThreadBinding {
         channelType: channelType,
         threadId: threadId,
         taskId: json['taskId'] as String,
-        sessionKey: json['sessionKey'] as String,
         createdAt: createdAt,
         lastActivity: lastActivity,
       ),
@@ -222,13 +211,16 @@ class ThreadBindingStore {
         .toList(growable: false);
   }
 
-  /// Updates [lastActivity] for the given thread. No-op if not found.
-  Future<void> updateLastActivity(String channelType, String threadId, DateTime timestamp) async {
-    final k = ThreadBinding.key(channelType, threadId);
-    final existing = _bindings[k];
-    if (existing == null) return;
-    _bindings[k] = existing.copyWith(lastActivity: timestamp);
+  /// Records a reply to a task binding and returns its task ID after persisting activity.
+  ///
+  /// Returns null for a missing binding or a workflow run binding.
+  Future<String?> recordTaskReply(String channelType, String threadId, DateTime timestamp) async {
+    final key = ThreadBinding.key(channelType, threadId);
+    final binding = _bindings[key];
+    if (binding == null || binding.kind != ThreadBindingKind.task) return null;
+    _bindings[key] = binding.copyWith(lastActivity: timestamp);
     await _persist();
+    return binding.targetId;
   }
 
   /// Removes the binding for [channelType] + [threadId]. Persists immediately.

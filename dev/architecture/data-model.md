@@ -8,7 +8,7 @@ The behavior of the domains that use these stores belongs to their own documents
 [Security Architecture](security-architecture.md); package topology and composition are in
 [System Architecture](system-architecture.md).
 
-**Current through**: 0.29.0
+**Current through**: 0.30.0
 
 ---
 
@@ -22,9 +22,10 @@ documents), [ADR-060](../adrs/060-postgresql-only-storage.md) (PostgreSQL for se
 |-------|-------|-----------|---------|
 | Session files (`sessions/`) | Session metadata, conversation state, message transcripts, attachments | Canonical | Unrecoverable without a file backup |
 | Memory workspaces (`workspace/`, `agents/<id>/workspace/`) | Canonical memory corpus, wiki, behavior files | Canonical | Restore from workspace Git or a file backup |
-| PostgreSQL authoritative tables | Tasks, goals, executions, workflow runs, traces, task events, knowledge facts, review feedback, prompt-job runs, improvement proposals | Authoritative | Restore from `pg_dump` |
+| PostgreSQL authoritative tables | Tasks, goals, executions, workflow runs, traces, task events, knowledge facts, evidence records, review feedback, prompt-job runs, improvement proposals | Authoritative | Restore from `pg_dump` |
 | PostgreSQL `memory_chunks`, `conversation_chunks` | Lexical search projections | Derived | `dartclaw rebuild-index` |
 | PostgreSQL `memory_vectors`, `conversation_vectors` | Optional pgvector projections | Derived | `dartclaw rebuild-index` (hybrid mode) |
+| PostgreSQL `evidence_chunks`, `evidence_vectors` | Shared lexical and optional pgvector projections | Derived | Restore chunks from backup or re-ingest changed records. Hybrid startup reconciles vectors from chunks. |
 | `standalone/execution.json` | Task, goal, execution, workflow-run, trace and event records of standalone runs | Authoritative for standalone | Unrecoverable without a file backup |
 | Other files (`projects.json`, `kv.json`, `usage.jsonl`, `audit-*.ndjson`, `thread-bindings.json`, credentials) | See [§2](#2-data-directory-layout) | Per file | Per file; see [Backup & Recovery](#9-backup--recovery) |
 | `turn_state.json`, `webhook_deliveries/` | Active-turn recovery, webhook dedup | Instance-local, transient | Starts empty |
@@ -142,19 +143,18 @@ repository is built:
   runtime reads must match; extra objects and columns are tolerated, which is why the `tasks.type` column survives unused.
 - **Anything else** (wrong epoch, missing or partial objects) refuses with `SchemaIncompatibleException` and
   back-up-then-recreate guidance. There is no migration runner.
-- **One admitted transition**, from the released 0.28.x shape: an epoch-1 store whose differences from the manifest are
-  exactly the 0.29 additions (`missing table review_feedback` and its four index lines, `missing table prompt_job_runs`
-  and its three, `missing table improvement_proposals` and its three, `missing table improvement_held_patterns` and
-  `missing table improvement_signal_reads` with one each) gets those objects created, then one `push_back` feedback row per `task_events` `pushBack` event (resolver kind `unknown`), inside a transaction that
-  re-validates the whole schema before commit (a failure rolls back to the exact 0.28.x shape). Only `prepare` (reached
-  by `dartclaw serve`) applies it; `validateCurrent`, used by read-only callers, refuses that shape and names `serve` as
-  the remedy. A 0.27 store refuses and starts once on 0.28.x first. See
-  [ADR-045](../adrs/045-pluggable-database-backend.md) (0.29 amendment).
-- **Vector projection**: `memory_vectors` and `conversation_vectors` are validated and created separately, only in hybrid
+- **One admitted transition**: the released 0.29 PostgreSQL shape has the epoch-1 marker and lacks only
+  `kg_facts.domains`, `evidence_records` and `evidence_chunks` with its GIN index. `prepare` (reached by
+  `dartclaw serve`) adds them in one transaction and validates the resulting schema before commit. A failed
+  transition rolls back to the exact 0.29 shape. `validateCurrent` refuses that shape and names `serve` as the
+  remedy. A database last opened with 0.28.1 must open once with a 0.29.x build before upgrading. See
+  [ADR-045](../adrs/045-pluggable-database-backend.md#030-amendment-preserve-unlabelled-graph-facts).
+- **Vector projection**: `memory_vectors`, `conversation_vectors` and `evidence_vectors` are prepared separately, only in hybrid
   mode and only after the authoritative schema validates. `preflightVectorExtension` first proves an
   administrator-installed pgvector in `public` (cast, `vector_dims`, `vector_norm` and the `<=>` operator work for the
-  runtime role). Lexical-only startup never touches the extension. A partial or mismatched vector projection refuses with
-  derived-only recovery guidance ("reset and rebuild only the vector tables").
+  runtime role). The admitted predecessor with the two original vector tables gains `evidence_vectors` and its lookup
+  index in a transaction. Other partial or mismatched vector shapes refuse with derived-only recovery guidance
+  ("reset and rebuild only the vector tables").
 - `validatePostgresFtsLanguage` rejects a `database.fts_language` (default `english`) that is not a `pg_ts_config` name.
 
 ### 3.3 Serving interlock
@@ -176,24 +176,26 @@ All timestamps are ISO 8601 `TEXT`; JSON columns are `TEXT`. Source: `schema_ide
 
 | Table | Row | Notes |
 |-------|-----|-------|
-| `tasks` | Task | `status`; `version` (see below); `config_json` (model override, budget, `origin` run origin set at creation, push-back state); `worktree_json`; `created_by`; `max_retries`/`retry_count`. `agent_execution_id` FK to `agent_executions` (`ON DELETE RESTRICT`). Soft refs: `goal_id`, `project_id`, `workflow_run_id`, `step_index`. `type` is an inert placeholder (`'task'`); a retained `research`/`coding` value makes the task read as a refusal marker. Indexes: `status`, `type`, `(status, type)`, `workflow_run_id` |
+| `tasks` | Task | `status`; `version` (see below); `config_json` (model override, budget, `origin` `RunOrigin` set at creation with optional `admittingRow`, push-back state); `worktree_json`; `created_by`; `max_retries`/`retry_count`. `agent_execution_id` FK to `agent_executions` (`ON DELETE RESTRICT`). Soft refs: `goal_id`, `project_id`, `workflow_run_id`, `step_index`. `type` is an inert placeholder (`'task'`); a retained `research`/`coding` value makes the task read as a refusal marker. Indexes: `status`, `type`, `(status, type)`, `workflow_run_id` |
 | `agent_executions` | AgentExecution, the runtime primitive under both tasks and workflow steps | `provider`, `model`, `workspace_dir`, `container_json`, `budget_tokens`, `harness_meta_json`, `started_at`, `completed_at`. `session_id` is a soft ref to a session directory. Indexes: `session_id`, `provider` |
 | `workflow_step_executions` | Workflow-only metadata of a step task | PK `task_id` (FK `ON DELETE CASCADE`), `agent_execution_id` (FK), `workflow_run_id` (soft), `step_index`, `step_id`, `step_type`, `git_json`, `provider_session_id`, `structured_schema_json`, `structured_output_json`, `follow_up_prompts_json`, `map_iteration_index/total`, `step_token_breakdown_json`. Indexes: `(workflow_run_id, step_index)`, `agent_execution_id` |
 | `task_artifacts` | Artifact record | FK `task_id` `ON DELETE CASCADE`; `kind` is `diff`, `document`, `data`, `branch` or `pr`; `path` is the absolute file path under `tasks/<taskId>/artifacts/`, or the URL/branch name for `pr`/`branch` kinds. Index: `task_id` |
 | `goals` | Goal | `parent_goal_id` (soft; `GoalService` allows two levels), `mission`, `max_tokens`. Index: `parent_goal_id` |
 | `task_events` | Append-only task timeline | `task_id` (soft), `kind` (enum name; the legacy `error` still reads as `taskError`), `details` (JSON, shape per kind). Awaited insert: `TaskEventRecorder` emits `TaskEventCreatedEvent` only after the insert succeeds, and a failed insert propagates. Indexes: `task_id`, `(task_id, kind)`, `timestamp` |
 | `turns` | TurnTrace, one row per task turn | `session_id`, `task_id`, `runner_id`, `model`, `provider`, token counters (input, output, cache read, cache write), `is_error`, `error_type`, `tool_calls` (JSON envelope `{records, count, failedCount, truncated}`). No FKs. Indexes: `session_id`, `task_id`, `started_at`, `model`, `provider` |
-| `workflow_runs` | WorkflowRun | `definition_name`, `status`, `definition_json` (snapshot taken at start), `variables_json`, `context_json`, `execution_cursor_json`, `workflow_worktree_json` (`{"items": [...]}`), `origin_json`, `total_tokens`, `current_step_index`, `error_message`. Indexes: `status`, `definition_name` |
+| `workflow_runs` | WorkflowRun | `definition_name`, `status`, `definition_json` (snapshot taken at start), `variables_json`, `context_json`, `execution_cursor_json`, `workflow_worktree_json` (`{"items": [...]}`), `origin_json` with optional `admittingRow`, `total_tokens`, `current_step_index`, `error_message`. Indexes: `status`, `definition_name` |
 | `workflow_run_migrations` | Required by the identity; no runtime reader | `name`, `applied_at` |
 | `review_feedback` | ReviewFeedback, one append-only row per task review or gate resolution | `task_id`, `run_id` (a gate's run, or the run a reviewed task belongs to), `project_id`, `step_id`, `revision`, `resolution` (`accept`, `reject`, `push_back`, `approved`, `rejected`, `changes_requested`), `text` (`''` when no comment), `resolver_kind` (`admin`, `channel`, `agent`, `mcp`, `system`, `unknown`), `resolver_id`, `resolver_name`, `surface`, `created_at` (UTC, fixed six-digit fraction so text order is time order). No FKs: rows outlive deleted tasks and runs, and nothing updates or deletes them. Written only by `ReviewFeedbackRepository.append` inside the transaction of the status change it records. Indexes: `task_id`, `run_id`, `project_id`, `created_at` |
 | `prompt_job_runs` | PromptJobRun, one record per fire of a scheduled prompt job that had a prompt to run, retries included | `job_id`, `started_at`, `ended_at` (null while running and for a fire cut off by a server stop), `status` (`running`, `completed`, `failed`), `session_id` (soft; the last attempt's cron session), `error` (the last attempt's), token counters (input, output, cache read, cache write; the sum of every attempt's turn outcome). Times UTC with a fixed six-digit fraction. No FKs. Written only by `PromptJobRunRepository`: `ScheduleService` inserts `running` and finishes it once; `dartclaw serve` marks records still `running` at start `failed`. Callback, shell and task jobs, and skipped fires, write none; `usage.jsonl` keeps its per-turn `cron:<id>` entries beside it. Indexes: `job_id`, `status`, `started_at` |
 | `improvement_proposals` | ImprovementProposal, one proposal the improvement intake raised from at least 3 distinct cited runs | `project_id`, `run_id` (the proposer run), `pattern` (normalized: trimmed, lowercased, whitespace collapsed), `problem`, `fix`, `target_kind` (`project_file`, `andthen_skill`) and `target` (a project-relative path or a skill name), `cited_runs_json` (`[{id, kind (task or workflow), signal_at}]`), `evidence_count`, `state` (`open`, `approved`, `rejected`), `kind` (`pull_request`, `issue_draft`, `patch_draft`; null until published), `url`, `draft_body`, `remote_status` (GitHub's last answer), `state_refreshed_at`, `created_at`, `resolved_at`. The state source is derived from the kind (`github` for a pull request, `operator` for a draft). No FKs: citations outlive deleted tasks and runs. Created only by `ImprovementIntake` (and the `visual` seed); publication and resolution go through `ImprovementProposalRepository`, each applying once. Indexes: `(project_id, state)`, `run_id`, `(project_id, pattern, target_kind, target)` |
 | `improvement_held_patterns` | HeldBackPattern, a pattern cited by fewer than 3 counted runs, per project | `id` (a v5 UUID of project, normalized pattern and target), `project_id`, `pattern`, `target_kind`, `target`, `problem` (latest wording), `cited_runs_json`, `last_rejected_at` (set when the pattern's proposal is rejected; only runs whose newest supplied signal is later count), `updated_at`. Deleted when the pattern is raised. No FKs. Unique index: `(project_id, pattern, target_kind, target)` |
 | `improvement_signal_reads` | SignalSupply, what one improvement run was supplied by `improvement_signals` | `run_id` (PK, the improvement run), `project_id`, `read_until`, `supplied_json` (`{runs: [...], aliases: {child task id: run id}}`), `read_at`, `completed_at` (set by the run's intake). A project's watermark is the latest `read_until` among its completed reads, so a failed run moves nothing. No FKs. Index: `(project_id, completed_at)` |
-| `kg_facts` | Temporal knowledge-graph fact | `entity`, `predicate`, `value`, `valid_from`/`valid_to`, `source`, `owner`, `invalidated_at`, `invalidation_reason`. A fact is invalidated, not deleted. Index: `(entity, predicate, valid_from, valid_to)` |
+| `kg_facts` | Temporal knowledge-graph fact | `entity`, `predicate`, `value`, `valid_from`/`valid_to`, `source`, `owner`, `invalidated_at`, `invalidation_reason`, `domains TEXT[] NOT NULL DEFAULT '{}'`. A fact is invalidated, not deleted. Index: `(entity, predicate, valid_from, valid_to)` |
+| `evidence_records` | Attributed third-party record | PK `(source, external_id)`. Stores the original body, optional title, URL, author, UTC creation time, domains and JSON metadata. A SHA-256 content hash detects changes. `tombstoned_at` retains the identity of records a snapshot removed. |
 | `memory_chunks` | Derived memory search row | `user_id` (principal), `locator`/`entry_id`/`entry_revision`, `role`, `provenance`, `source`, `category`, `chunk_index`, `text`, `content_tsv tsvector NOT NULL` with a GIN index |
 | `conversation_chunks` | Derived conversation search row | `message_id`, `user_id`, `session_id`, `role`, `chunk_index`, `text`, `created_at`, `content_tsv` with a GIN index |
-| `memory_vectors`, `conversation_vectors` | Optional derived vectors | PK `(user_id, document_id, chunk_index)`; `content_hash`, `model_fingerprint`, `dimension`, `embedding public.vector`. Index: `(user_id, model_fingerprint, dimension)` |
+| `evidence_chunks` | Derived live evidence search row | `locator`, `chunk_index`, `text`, `url`, `author`, `created_at`, `domains TEXT[]`, `content_tsv` with a GIN index. |
+| `memory_vectors`, `conversation_vectors`, `evidence_vectors` | Optional derived vectors | PK `(user_id, document_id, chunk_index)`; `content_hash`, `model_fingerprint`, `dimension`, `embedding public.vector`. Index: `(user_id, model_fingerprint, dimension)` |
 | `dartclaw_schema` | Epoch marker | Single row `id = 1`, `epoch = 1` |
 
 **Tool-record `sourceLocators`.** A successful `memory_search` record in `tool_calls` carries the returned locators in
@@ -210,8 +212,8 @@ Neither table uses row locks.
 has an execution cursor or a full `data` snapshot, so an older sidecar cannot undo a committed approval, and falls back to
 the sidecar for lightweight legacy snapshots. `origin_json` is written once by `insert`; `update` never touches it, and SQL
 `NULL` reads as surface `unknown`. A non-null value that does not decode throws rather than inventing provenance. It is
-the `RunOrigin` JSON a task's `config_json.origin` holds too, plus an optional `starter` key (who started the run) written
-only when set. A task row with no `origin` key, or one that does not decode, reads as `unknown`; a 0.28.1 task origin (no
+the `RunOrigin` JSON a task's `config_json.origin` holds too, including `admittingRow` when available. A workflow origin
+can also record `starter` (who started the run). A task row with no `origin` key, or one that does not decode, reads as `unknown`; a 0.28.1 task origin (no
 `surface` key) is read in place as its channel.
 
 **SQLite upgrade.** There is no importer: a 0.26.x SQLite installation moves to PostgreSQL as a fresh start that keeps
@@ -312,10 +314,14 @@ on both sides and equal.
   roles, so a role-scoped write leaves unselected members byte-identical. `SelfImprovementService` keeps the newest 50.
   A pre-canonical `errors.md` is converted by startup preflight; unrecognized remainder is kept under `memory/legacy/`.
 - **Wiki.** `workspace/wiki/` is read in place by `WikiSearchSource`; it has no PostgreSQL projection.
+  It applies the authority-derived label predicate during the scan, before ranking and the result cap.
   Frontmatter `provenance` drives search trust: `human-authored` and `hybrid` rank trusted, and `llm-authored` ranks
   trusted only while `sources` is non-empty. Any other stored value is preserved untouched by the writer, ranks untrusted,
   and is reported by wiki lint. A `human-authored` or `hybrid` page that gains synthesized content becomes `hybrid`; a page
   with no frontmatter becomes `hybrid`, and a page with frontmatter but no `provenance` stays unlabeled.
+  The page store also owns the `domains` key. Explicit label lists are trimmed, lowercased, and deduplicated.
+  Writers that omit labels preserve the stored value, including an invalid hand edit that reads as unlabelled.
+  Inbox extraction sets its default only on new pages and applies it to every new fact from extraction.
 
 ### Derived search indexes
 
@@ -323,15 +329,17 @@ on both sides and equal.
 |--------|-----------------|------------|-------------|
 | Memory | Validated canonical corpus; only `topic`, `archive`, `observation` and `learning` entries (`errors.md`, `MEMORY.md`, `MEMORY.audit.md` are never indexed) | `MemoryIndexProjection` to `memory_chunks`, per principal | Entry locator |
 | Conversation | `messages.ndjson` of durable, chat-facing sessions (`user`, `main`, `channel`, `archive`), `user`/`assistant` messages the `ConversationState` shows | `ConversationIndexProjection` to `conversation_chunks`, one chunk per message, under the session's pinned workspace principal or `owner` | Message UUID |
+| Evidence | Live records in `evidence_records` | `EvidenceProjection` to `evidence_chunks`; title and body split into chunks with attribution and labels | `EvidenceLocator` |
 | Knowledge graph | `kg_facts` (authoritative, not derived) | None; `PostgresFactSearch` builds a query-time vector with `database.fts_language` | n/a |
 
 [![Derived search projections](diagrams/data-search-projections.svg)](diagrams/data-search-projections.svg)
 
-Principals are separate corpora in every table: the owner (`user_id` `owner`) and each named agent with personal memory
-(`agent:<id>`).
+Memory and conversation rows are scoped by principal, `owner` or `agent:<id>`. Evidence uses a single shared corpus
+whose lexical and vector rows have `user_id` `shared`.
 
-`database.fts_language` drives memory, conversation and fact search. After changing it, restart and run
-`dartclaw rebuild-index`; stored projections keep the previous language until then.
+`database.fts_language` drives memory, conversation, evidence and fact search. After changing it, restart and run
+`dartclaw rebuild-index` for memory and conversation. Evidence chunks retain the previous index language until an
+ingest reprojects those records.
 
 - **Live maintenance.** Memory writes re-project through a post-commit hook registered on the corpus; the hook records
   health and, if projection fails, marks the index degraded while canonical memory stays available. Conversation rows are
@@ -339,6 +347,11 @@ Principals are separate corpora in every table: the owner (`user_id` `owner`) an
   serialized chain: it indexes appended messages, deletes rows on clear or session deletion, and adds or removes a session's
   rows when its type crosses the chat-facing boundary. Archival keeps the rows. Failures are logged and later rebuilds
   reconcile missed work; they never fail message persistence.
+- **Evidence maintenance.** `EvidenceStore` updates or retires chunks in the same transaction as the authoritative
+  records. `VectorSynchronizer` reconciles affected evidence locators after commit and re-syncs the corpus at hybrid
+  startup. Both retrieval queries filter eligible labels before ranking and limiting candidates. The vector query
+  joins by corpus, locator and chunk index to test the live chunk's labels. A relabel changes admission without
+  re-embedding the chunk.
 - **Health evidence.** `IndexHealthStore` writes `.dartclaw-memory-index.json` beside each corpus (`healthy`, `degraded`,
   `rebuilding`, `unknown`, with the canonical and index revision and fingerprint). An interrupted `rebuilding` reads as
   `degraded`. `CanonicalIndexReconciler` revalidates a current index at startup and rebuilds a stale one.
@@ -362,7 +375,7 @@ Principals are separate corpora in every table: the owner (`user_id` `owner`) an
 | `turn_state.json` (`TurnStateStore`) | `{sessionId: {turnId, startedAt}}` | Each mutation reads and replaces the whole document synchronously (`secureWriteFileSync`), so an unawaited `set` is durable on return. Open deletes temp siblings and quarantines malformed content as `turn_state.json.corrupt-<timestamp>` |
 | `webhook_deliveries/<sha256(id)>` (`WebhookDeliveryStore`) | `{state, inserted_at, updated_at}` | Exclusive create reserves `pending`; commit rewrites to `processed`; release deletes a pending claim. A pending claim older than 15 minutes, and any bodyless or malformed marker, is reclaimable. Processed markers are purged after 7 days (first reservation, then at most hourly) |
 | `thread-bindings.json` (`ThreadBindingStore`) | JSON array of bindings keyed in memory by `<channelType>::<threadId>`; task or run `kind`, a row without `kind` reads as a task | In-memory map, atomic file writes, lookups synchronous. A missing or invalid file starts empty. Lifecycle and routing: [Channel Messaging](channel-messaging-architecture.md) §5.3 |
-| `kv.json` (`KvService`) | Entries `{value, updatedAt}`; keys `usage_daily:YYYY-MM-DD` (token totals and `budget_warning_posted_at`), `session_cost:<sessionId>`, `prune_history`, `workflow.outcome.fallback` | Cached map, serialized by a bounded write queue, atomic file replace |
+| `kv.json` (`KvService`) | Entries `{value, updatedAt}`. Keys include `usage_daily:YYYY-MM-DD` (token totals and `budget_warning_posted_at`), `session_cost:<sessionId>`, `prune_history`, `workflow.outcome.fallback` and `slack_history_cursor:<channelId>` (the Slack timestamp saved after publishing an evidence drop) | Cached map, serialized by a bounded write queue, atomic file replace |
 | `usage.jsonl` | `UsageEvent` lines | Append, then rotate to `usage.jsonl.1` above 10 MiB (one backup, overwritten) |
 | `audit-YYYY-MM-DD.ndjson` | Guard audit entries | Appends serialized on one future chain; a failed append is logged and never delays the guard verdict |
 | `projects.json` | Object keyed by project id, runtime-created projects only; `Project` JSON (`dartclaw_kernel/lib/src/project_runtime.dart`) | `atomicWriteJson` of the full registry. Config-defined projects come from `projects:` in the config, and the implicit `_local` project is the runtime working directory; neither is persisted. Project semantics: [Task Execution](task-execution-architecture.md) §9 |
@@ -443,7 +456,7 @@ existing target keeps its POSIX mode; `restrictPermissions` forces `0600`. `Conf
 
 **Fire-and-forget.** These must not block or fail their caller: guard audit appends, usage metering (each step of
 `UsageTracker.record` is isolated), and `turns` inserts (`unawaited` from `TaskExecutor`). `task_events` inserts are
-awaited, and so is the thread-binding `lastActivity` write: `ThreadBindingRouter` persists it before enqueueing.
+awaited. Channel dispatch also awaits the thread binding's `lastActivity` write when supplying task context.
 
 ---
 
@@ -487,12 +500,12 @@ Commands: [PostgreSQL guide](../../docs/guide/postgresql.md#back-up-and-restore)
 |----------|----------|
 | Derived memory or conversation index stale or missing | `dartclaw rebuild-index`. An incompatible schema is refused before the rebuild |
 | Database lost or damaged | `pg_restore` from a verified dump or the provider workflow |
-| Schema compatibility refusal | Back up the named database, then recreate it for this release or restore a compatible backup. The one admitted transition, from the released 0.28.x shape, is applied by `dartclaw serve` |
+| Schema compatibility refusal | Back up the named database, then recreate it for this release or restore a compatible backup. `dartclaw serve` applies the admitted transition from the released 0.29 shape. A store last opened by 0.28.1 must open once with a 0.29.x build first |
 | Interlock lost | Storage calls refuse during recovery; they resume after the lock is reacquired and the version and schema are revalidated. Terminal failure needs the reported condition fixed and a restart |
 | `turn_state.json` corrupted or deleted | Invalid content is quarantined at open and recovery starts empty; in-flight sessions may miss a recovery notice |
 | Session directory deleted | Metadata and messages are lost; tasks whose execution points at it dangle |
 | `dartclaw.yaml` corrupted | Restore from `dartclaw.yaml.bak` |
-| `kv.json` lost | Daily usage aggregates and per-session cost totals are lost; `usage.jsonl` keeps the raw events, with no re-aggregation tool |
+| `kv.json` lost | Daily usage aggregates and per-session cost totals are lost. `usage.jsonl` keeps the raw events, with no re-aggregation tool. The Slack history feed rereads its 14-day window and upserts on channel and message identity. |
 | Canonical memory member deleted | Corpus validation reports it; restore the member from workspace Git or a backup before rebuilding. `MEMORY.md` alone is only the bounded index |
 | `execution.json` malformed | The standalone store refuses to load and is not reset; restore from backup |
 

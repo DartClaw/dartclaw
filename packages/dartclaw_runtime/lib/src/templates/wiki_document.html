@@ -6,6 +6,7 @@
     <div class="page-inner">
       <tl:block tl:if="${metaHtml}" tl:utext="${metaHtml}"></tl:block>
       <article class="card">
+        <tl:block tl:utext="${labelsHtml}"></tl:block>
         <div class="msg-content" data-markdown="" tl:text="${markdown}">document content</div>
       </article>
     </div>

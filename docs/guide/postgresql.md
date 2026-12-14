@@ -238,6 +238,10 @@ application namespace is empty. It never creates a server, database, role, or ex
 schema, and never needs the administrator credential; only `init`'s provisioning step uses one. A compatible current schema is left unchanged; a partial,
 foreign, or incompatible schema refuses.
 
+For an existing 0.29 installation, take a backup and start 0.30 with `dartclaw serve`. The server preserves
+existing records, leaves old graph facts unlabelled, and creates empty evidence tables in one transaction.
+Databases last opened by 0.28.1 or 0.28.2 must open once with a 0.29.x build before upgrading.
+
 Help, version, init, configuration validation, and other database-independent commands remain available when
 PostgreSQL is absent. Database-backed commands fail closed without a SQLite fallback. Stop the server before running
 one-shot database clients such as `dartclaw rebuild-index` or `dartclaw sessions cleanup`.

@@ -7,10 +7,27 @@ extension _HarnessWiringMemory on HarnessWiring {
     McpCallerContext caller,
   ) async {
     await _refuseTemporaryMemoryWrite(toolName, caller.sessionId);
-    final memory = await memoryContextFor(caller, access: _memoryAccessFor(toolName));
+    final access = _memoryAccessFor(toolName);
+    final memory = await memoryContextFor(caller, access: access);
+    final authority = _knowledgeReadAuthority;
+    final refusedReader = authority == null
+        ? refusesOwnerMemory(caller.turn, memoryPrincipal: memory.principal)
+              ? caller.turn?.admittingRow?.id
+              : null
+        : (await authority.refuseOwnerMemory(caller, memoryPrincipal: memory.principal, tool: toolName))?.id;
+    if (refusedReader != null) throw StateError('Owner memory is refused for reader $refusedReader');
     final handlers =
         _workspaceMemoryHandlers[memory.principal] ??
         (throw StateError('Memory workspace is unavailable: ${memory.principal}'));
+    if (access == MemoryAccess.read) {
+      if (authority == null) throw StateError('Knowledge read authority is unavailable');
+      final context = (userId: memory.principal, caller: caller, authority: authority);
+      return switch (toolName) {
+        'memory_search' => handlers.search(arguments, context),
+        'memory_read' => handlers.read(arguments, context),
+        _ => throw StateError('Unsupported memory tool: $toolName'),
+      };
+    }
     final jobId = caller.turn?.jobId;
     // Only the job built for this very workspace marks its entries, never another id that shares the prefix.
     final originKind = switch (jobId) {
@@ -32,21 +49,12 @@ extension _HarnessWiringMemory on HarnessWiring {
       sessionRef: caller.sessionId,
       sourceEvent: caller.sourceEvent,
     );
-    return _dispatchMemoryTool(toolName, arguments, handlers, context);
+    return switch (toolName) {
+      'memory_apply' => handlers.apply(arguments, context),
+      'memory_observe' => handlers.observe(arguments, context),
+      _ => throw StateError('Unsupported memory tool: $toolName'),
+    };
   }
-
-  Future<Map<String, dynamic>> _dispatchMemoryTool(
-    String toolName,
-    Map<String, dynamic> arguments,
-    MemoryHandlers handlers,
-    MemoryCaptureContext context,
-  ) => switch (toolName) {
-    'memory_apply' => handlers.apply(arguments, context),
-    'memory_observe' => handlers.observe(arguments, context),
-    'memory_search' => handlers.search(arguments, context),
-    'memory_read' => handlers.read(arguments, context),
-    _ => throw StateError('Unsupported memory tool: $toolName'),
-  };
 
   MemoryAccess _memoryAccessFor(String toolName) =>
       toolName == 'memory_apply' || toolName == 'memory_observe' ? MemoryAccess.write : MemoryAccess.read;
@@ -80,6 +88,9 @@ extension _HarnessWiringMemory on HarnessWiring {
   Future<void> _capturePreCompactObservation(String sessionId, String trigger, HarnessTurnContext? turnContext) async {
     final session = await _storage.sessions.getSession(sessionId);
     if (session == null) return;
+    if (refusesOwnerMemory(turnContext?.provenance, memoryPrincipal: session.workspace?.storagePrincipal ?? 'owner')) {
+      return;
+    }
     final agentName = turnContext?.agentName;
     final memory = await _storage.memoryContextForCaller(
       sessionId: sessionId,

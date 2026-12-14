@@ -1,3 +1,5 @@
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
+
 import 'components.dart';
 import 'layout.dart';
 import 'loader.dart';
@@ -22,6 +24,7 @@ final class KgTimelineFactView {
   final String stateClass;
   final bool isConflict;
   final String attributionHtml;
+  final DomainLabels labels;
 
   const new({
     required this.id,
@@ -32,6 +35,7 @@ final class KgTimelineFactView {
     required this.stateClass,
     required this.isConflict,
     required this.attributionHtml,
+    this.labels = DomainLabels.empty,
   });
 }
 
@@ -76,6 +80,7 @@ String kgTimelineTemplate({
                     'stateClass': fact.stateClass,
                     'isConflict': fact.isConflict,
                     'attributionHtml': fact.attributionHtml,
+                    'labelsHtml': domainLabelsHtml(fact.labels),
                   },
                 )
                 .toList(),

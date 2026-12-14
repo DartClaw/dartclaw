@@ -1,5 +1,6 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
 
+import '../knowledge/knowledge_reader.dart';
 import '../scheduling/schedule_mutation.dart';
 import '../scheduling/schedule_service.dart';
 import '../scheduling/scheduled_task_runner.dart';
@@ -9,19 +10,24 @@ import 'tool_schema.dart';
 /// MCP tool that creates or updates a scheduled job through the shared
 /// scheduling-mutation seam.
 ///
-/// Performs no validation of its own beyond its declared input contract: the
-/// schedule rule, the merge-or-create and the config write are the seam's,
+/// Restricted channel readers cannot create work that would run as the owner.
+/// The schedule rule, the merge-or-create and the config write are the seam's,
 /// exactly as for the web API. The seam loads what it wrote before returning,
 /// so the result reports whether the running scheduler holds the job rather
 /// than promising a restart — or, under operator approval, that the write is
 /// parked. The requester a parked change records is host-owned: the dispatch's
 /// caller identity where it has one, else this tool's name, never an argument.
 class ScheduleUpsertTool extends ContextualMcpTool {
-  new({required ScheduleMutationService mutations, ScheduleService? schedules})
-    : _mutations = mutations,
-      _schedules = schedules;
+  new({
+    required ScheduleMutationService mutations,
+    required KnowledgeReader? Function(TurnProvenance? turn) restrictedReaderFor,
+    ScheduleService? schedules,
+  }) : _mutations = mutations,
+       _restrictedReaderFor = restrictedReaderFor,
+       _schedules = schedules;
 
   final ScheduleMutationService _mutations;
+  final KnowledgeReader? Function(TurnProvenance? turn) _restrictedReaderFor;
   final ScheduleService? _schedules;
 
   @override
@@ -68,8 +74,12 @@ class ScheduleUpsertTool extends ContextualMcpTool {
   McpToolAccess get access => McpToolAccess.write;
 
   @override
-  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) =>
-      _upsert(args, requester: context.authorityId);
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
+    if (_restrictedReaderFor(context.turn) case final reader?) {
+      return ToolResult.error('$name is refused for reader ${reader.id}');
+    }
+    return _upsert(args, requester: context.authorityId);
+  }
 
   Future<ToolResult> _upsert(Map<String, dynamic> args, {required String requester}) async {
     final invalid = validateToolArguments(inputSchema, args);

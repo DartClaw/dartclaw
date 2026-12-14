@@ -293,7 +293,8 @@ const Map<String, FieldMeta> _governanceFields = {
     type: ConfigFieldType.bool_,
     mutability: ConfigMutability.restart,
     description:
-        'Route messages in a bound thread straight to that task session, enable /bind, and post task notifications as new threads. '
+        'Associate a thread with a task, enable /bind, and post task notifications as new threads. '
+        'Replies stay in the channel conversation and carry the bound task ID. '
         'Applies on every channel that threads (Google Chat, Slack). '
         'The one thread per workflow run in the workflow.chat_notifications channel does not depend on it.',
   ),

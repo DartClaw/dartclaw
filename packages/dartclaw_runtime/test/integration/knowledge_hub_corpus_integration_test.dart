@@ -178,6 +178,7 @@ void main() {
           KnowledgeHubLayer.kg => '/knowledge/timeline#fact-',
           KnowledgeHubLayer.memory => '/memory?source=',
           KnowledgeHubLayer.inbox => '/knowledge?layer=inbox&source=',
+          KnowledgeHubLayer.evidence => fail('the fixture has no evidence records'),
           KnowledgeHubLayer.all => fail('items are never tagged with the aggregate layer'),
         };
         expect(item.sourceHref, startsWith(expectedPrefix), reason: '${item.layer.wireName}: ${item.sourceHref}');

@@ -162,6 +162,19 @@ void main() {
       }
     });
 
+    test('retains supplementary characters when the 500-unit boundary crosses a surrogate pair', () {
+      final prefix = 'a' * 499;
+      final source = '$prefix😀release';
+      final chunks = MemoryFileService.splitParagraphs(source);
+
+      expect(chunks, [prefix, '😀release']);
+      expect(chunks.map((chunk) => utf8.decode(utf8.encode(chunk))).join(), source);
+    });
+
+    test('keeps a supplementary character whole with a one-unit chunk limit', () {
+      expect(MemoryFileService.splitParagraphs('a😀b', maxChars: 1), ['a', '😀', 'b']);
+    });
+
     test('handles text with no natural break points', () {
       final text = 'x' * 1200;
       final chunks = MemoryFileService.splitParagraphs(text);

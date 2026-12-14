@@ -129,6 +129,9 @@ Setting the references of both transports loads with one warning naming the one 
 | `channels.slack.require_mention` | `boolean` | `true` | Only a message naming the bot opens a thread in a channel |
 | `channels.slack.mention_patterns` | `list` | `empty` | Extra regexes counted as naming the bot, on top of the bot user mention |
 | `channels.slack.streaming` | `boolean` | `true` | Stream a reply into its thread or DM as the agent writes it; `false` posts it in chunks once the turn ends. Needs the `chat:write` scope |
+| `channels.slack.history_feed.enabled` | `boolean` | `false` | Import Slack history into the knowledge inbox |
+| `channels.slack.history_feed.interval_minutes` | `integer` | `60` | Minutes between feed runs |
+| `channels.slack.history_feed.channels` | `list` | `[]` | Channel IDs or entries with `id` and optional `domains` |
 
 The generated reference in [Configuration](configuration.md) carries the same keys with their descriptions. All of them need a restart.
 
@@ -154,6 +157,31 @@ Invite the bot to a channel first (`/invite @dartclaw`); a public channel needs 
 
 Each Slack thread is one session. In a channel, a message that names the bot (`@dartclaw …`) opens a thread and the reply is posted into it. Replies inside a thread the bot already took part in need no further mention; the bot checks Slack once per thread after a restart. With `require_mention: false` every message in an admitted channel opens a thread. In a DM no mention is needed, and a top-level message starts its own thread, so reply inside the thread to continue a conversation. Replies are Slack mrkdwn, chunked at 4,000 characters, and a failed chunk is logged and dropped. Because every DM message is its own thread, a scheduled job's `delivery: announce`, which goes to a conversation and skips thread sessions, does not reach Slack DMs.
 
+## History Feed
+
+The history feed imports human messages and thread replies as attributed evidence. Enable Slack and the knowledge inbox, and invite the bot to each channel you list. The bot needs `channels:history` for public channels, `groups:history` for private channels and `users:read` for names. These scopes ship in the app manifests. A channel the bot cannot read is skipped with Slack’s error code, such as `not_in_channel`. DMs and group DMs are outside the feed’s scope.
+
+```yaml
+channels:
+  slack:
+    enabled: true
+    history_feed:
+      enabled: true
+      interval_minutes: 60
+      channels:
+        - C0ENG
+        - {id: C0OPS, domains: [ops]}
+knowledge:
+  inbox:
+    enabled: true
+```
+
+Omit `domains` to inherit the matching `group_allowlist` row’s labels. Set `domains: []` to leave records unlabelled even if the row has labels. Startup and `dartclaw doctor` warn in `channels.exposure` when a feed channel’s evidence will be invisible to filtered readers. Restart after changing the feed configuration. With the saved cursor intact, label changes apply to newly imported messages. If the cursor is lost or restored to an earlier value, replayed messages use the current labels, which can change who sees their evidence.
+
+The first run imports messages from the last 14 days. Later runs import after a cursor stored per channel in `kv.json`. Replies are collected from threads whose parents fall within 14 days before that cursor. Messages and replies posted during a run remain eligible for the next run. The feed skips bot and app messages and keeps the original Slack text. Edits and deletions older than the cursor are not picked up.
+
+Each channel gets an append drop in the [knowledge inbox](recipes/04-knowledge-inbox.md#evidence-drops). The feed saves its cursor after the drop is published. Replaying a drop after a restart preserves one record per Slack message. The inbox imports the records with their message URL, author and timestamp, without starting a model turn.
+
 ## Streaming and Status
 
 With `channels.slack.streaming` on (the default), a reply in a thread or DM is written into Slack as the agent produces it and ends as one message holding exactly the turn's reply. Text written before a tool call streams too. Text goes out only through the last complete word and after secrets are masked, in appends of at most 12,000 characters, a second apart. Slack edits a message only up to 4,000 characters and stops a stream at 12,000 in total, so a longer reply that differs from what streamed is split: its first chunk is written over the stream message and the rest are posted as further messages in the thread. When the stream cannot start or fails midway, DartClaw edits the message into the complete reply or posts it, so the reply arrives once and whole. With `streaming: false` the reply is posted in chunks when the turn ends. A slash command carries no thread, so nothing streams there.
@@ -177,7 +205,7 @@ workflow:
     recipient: C0123ABCDEF       # Slack channel ID
 ```
 
-Run threads need only this block. `features.thread_binding.enabled` gates task threading alone: task notifications opening a thread, `task_bind` and routing replies in a bound thread to its task. An approval post links the run page, `<base_url>/workflows/<runId>`, when the top-level `base_url` is set. Posts to one channel go out at least a second apart.
+Run threads need only this block. `features.thread_binding.enabled` lets task notifications open a thread and enables `task_bind`. Replies in a bound thread keep the Slack conversation session and give the channel agent the task ID. An approval post links the run page, `<base_url>/workflows/<runId>`, when the top-level `base_url` is set. Posts to one channel go out at least a second apart.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
@@ -219,6 +247,29 @@ A gate that names a `revise` step allows up to `maxRevisions` rounds (default 3)
 ## Knowledge Answers
 
 A channel bound to an agent that holds `context_research` (the `eng-bot` entry above) answers from the shared wiki and knowledge graph with citations, and every member of that channel reads the shared surface through it. With the top-level `base_url` set to an address the members can reach from where they read Slack, each cited source carries a link that opens it read-only. A Slack turn writes the shared wiki or graph only for a sender in `governance.admin_senders`, so an empty list lets every channel member write. [Channel members](context-engine.md#channel-members) owns the rest: who should get the tool, link lifetime and privacy, refusals and audit.
+
+### Reader domains
+
+Put `domains` on a DM or group row to limit shared knowledge reads to records with any listed label or the
+`public` label. Omit the key for the full shared corpus or use `domains: []` for public records only. This group row uses the
+`eng-helper` agent, which must be declared in `agent.agents`.
+
+```yaml
+channels:
+  slack:
+    group_allowlist:
+      - id: "C0123ABCDEF"
+        agent: eng-helper
+        domains: [eng]
+```
+
+Startup refuses malformed labels, a row with domains but no bound agent, and a filtered row without
+`gateway.auth_mode: token`. Within one list, a duplicate ID is refused if either row has domains.
+Restart to apply a change to the row's domains. A source link minted for the row shows
+"This source is no longer available" once the record is relabelled out of view or a restart removes the row. See
+[channel readers](context-engine.md#channel-members).
+Bind one agent per domain set so its private memory stays within that set. See
+[channel exposure warnings](security.md#channel-exposure-warnings).
 
 ## Slash Commands
 

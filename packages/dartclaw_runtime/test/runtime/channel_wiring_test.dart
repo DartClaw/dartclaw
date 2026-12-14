@@ -1,6 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_runtime/src/behavior/behavior_file_service.dart';
@@ -8,10 +9,13 @@ import 'package:dartclaw_runtime/src/concurrency/session_lock_manager.dart';
 import 'package:dartclaw_runtime/src/config/config_load.dart';
 import 'package:dartclaw_runtime/src/execution_policy_resolver.dart';
 import 'package:dartclaw_runtime/src/governance/pause_controller.dart';
+import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
+import 'package:dartclaw_runtime/src/mcp/task_tools.dart';
 import 'package:dartclaw_runtime/src/runtime/channel_agent_binding.dart';
 import 'package:dartclaw_runtime/src/runtime/channel_wiring.dart';
 import 'package:dartclaw_runtime/src/runtime/feedback_observer_factory.dart';
 import 'package:dartclaw_runtime/src/runtime/reserved_command_handler.dart';
+import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
 import 'package:dartclaw_runtime/src/turn_manager.dart' show TurnManager;
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
@@ -24,6 +28,7 @@ import 'package:http/testing.dart';
 import 'package:test/test.dart';
 import 'package:path/path.dart' as p;
 
+import '../mcp/mcp_test_support.dart';
 import '../turn_manager_test_support.dart';
 import 'channel_wiring_test_support.dart';
 
@@ -675,6 +680,7 @@ agent:
 
   group('trusted turn context', () {
     late ChannelWiring channels;
+    late StorageWiring storage;
     late RecordingChannelTurnManager turns;
 
     setUp(() async {
@@ -685,13 +691,23 @@ agent:
 data_dir: ${tempDir.path}
 container:
   enabled: true
+features:
+  thread_binding:
+    enabled: true
 channels:
   debounce_window_ms: 0
   signal:
     enabled: true
     dm_allowlist:
+      - "+46700000002"
       - id: "+46700000001"
         agent: ana
+  slack:
+    group_access: open
+    group_allowlist:
+      - id: C0ENG
+        agent: ana
+        domains: [eng]
 agent:
   agents:
     ana:
@@ -712,6 +728,7 @@ agent:
         config,
         runtimeCwd: tempDir.path,
         eventBus: eventBus,
+        taskRepository: InMemoryTaskRepository(),
         turnManagerGetter: () => turns,
         buildAgentBinder: () {
           final ownerWorkspace = Directory(p.join(tempDir.path, 'workspace'))..createSync();
@@ -728,6 +745,7 @@ agent:
         },
       );
       channels = wired.channels;
+      storage = wired.storage;
       addTearDown(channels.channelManager!.queue.dispose);
     });
 
@@ -790,8 +808,263 @@ agent:
           threadId: null,
           sessionKey: sessionKey,
           senderId: '+46700000001',
+          admittingRow: const AllowlistRowRef(ChannelType.signal, AllowlistKind.dm, '+46700000001'),
         ),
       );
+    });
+
+    test('a plain loaded DM receives a reference without binding an agent', () async {
+      final manager = channels.channelManager!;
+      manager.handleInboundMessage(
+        ChannelMessage(channelType: ChannelType.signal, senderJid: '+46700000002', text: 'hi'),
+      );
+      await untilDispatched();
+      expect(turns.reserved, isEmpty);
+      expect(turns.started.single.provenance?.admittingRow?.id, 'channel:signal:dm:+46700000002');
+    });
+
+    test('an open group with no matching loaded row receives no reference', () async {
+      final manager = channels.channelManager!;
+      manager.registerChannel(FakeChannel(type: ChannelType.slack, ownsAllJids: true));
+      manager.handleInboundMessage(
+        ChannelMessage(channelType: ChannelType.slack, senderJid: 'U0ANA', groupJid: 'C0OPEN', text: 'hi'),
+      );
+      await untilDispatched();
+      expect(turns.reserved, isEmpty);
+      expect(turns.started.single.provenance?.admittingRow, isNull);
+    });
+
+    const thread = '1732190400.000100';
+    const boundTaskId = 'bound-task';
+    const reader = AllowlistRowRef(ChannelType.slack, AllowlistKind.group, 'C0ENG');
+    final boundReply = ChannelMessage(
+      channelType: ChannelType.slack,
+      senderJid: 'U0ANA',
+      groupJid: 'C0ENG',
+      text: 'Please include the latest release note.',
+      metadata: const {'spaceName': 'C0ENG', threadIdMetadataKey: thread},
+    );
+
+    FakeSlackWebApi registerSlack(ChannelManager manager) {
+      final api = FakeSlackWebApi();
+      manager.registerChannel(
+        SlackChannel(
+          config: const SlackConfig(enabled: true),
+          api: api,
+          dmAccess: DmAccessController(mode: DmAccessMode.open),
+          mentionGating: MentionGating(requireMention: false, mentionPatterns: const [], ownJid: ''),
+          channelManager: manager,
+        ),
+      );
+      return api;
+    }
+
+    Future<void> reloadLegacyBinding(String taskSessionId) async {
+      final now = DateTime.utc(2025).toIso8601String();
+      await File(p.join(tempDir.path, 'thread-bindings.json')).writeAsString(
+        jsonEncode([
+          {
+            'channelType': 'slack',
+            'threadId': 'C0ENG:$thread',
+            'taskId': boundTaskId,
+            'sessionKey': taskSessionId,
+            'createdAt': now,
+            'lastActivity': now,
+          },
+        ]),
+      );
+      await channels.taskThreadBindingStore!.load();
+    }
+
+    Future<void> untilReplies(FakeSlackWebApi api, int count) async {
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (api.posts.length < count) {
+        if (DateTime.now().isAfter(deadline)) fail('Expected $count replies, got ${api.posts.length}');
+        await pumpEventQueue();
+      }
+    }
+
+    for (final (caseName, inReview, legacyBinding) in [
+      ('a reloaded binding to a task in review', true, true),
+      ('an explicit binding to a task in review', true, false),
+      ('an explicit binding to a queued task', false, false),
+    ]) {
+      test('$caseName keeps Slack thread history and reader', () async {
+        final manager = channels.channelManager!;
+        final channelKey = manager.deriveSessionKey(boundReply);
+        final taskSession = inReview
+            ? await storage.sessions.getOrCreateByKey(
+                SessionKey.taskSession(taskId: boundTaskId),
+                type: SessionType.task,
+              )
+            : null;
+        await storage.taskService.create(
+          id: boundTaskId,
+          title: 'Release notes',
+          description: 'Check the release notes.',
+          sessionId: taskSession?.id,
+          autoStart: true,
+          origin: RunOrigin(
+            surface: 'slack',
+            channelType: 'slack',
+            sessionKey: channelKey,
+            recipientId: 'C0ENG',
+            admittingRow: reader,
+          ),
+        );
+        if (taskSession != null) {
+          await storage.taskService.transition(boundTaskId, TaskStatus.running);
+          await storage.taskService.transition(boundTaskId, TaskStatus.review);
+          await storage.messages.insertMessage(
+            sessionId: taskSession.id,
+            role: 'assistant',
+            content: 'Private task output',
+          );
+        }
+        final api = registerSlack(manager);
+        if (legacyBinding) {
+          await reloadLegacyBinding(taskSession!.id);
+        } else {
+          final handler = McpProtocolHandler()
+            ..registerTool(
+              TaskBindTool(
+                tasks: storage.taskService,
+                bindings: channels.taskThreadBindingStore,
+                channels: manager,
+                isAdmin: (_) => true,
+              ),
+            );
+          final bound = toolResult(
+            await callTool(
+              handler,
+              'task_bind',
+              arguments: {'task_id': boundTaskId, 'channel_type': 'slack', 'thread_id': 'C0ENG:$thread'},
+            ),
+          );
+          expect(resultPayload(bound)['created'], isTrue);
+        }
+        final channelSession = await getOrCreateChannelSession(
+          storage.sessions,
+          channelKey,
+          channels.bindingFor(manager.resolveRow(boundReply)),
+        );
+        await storage.messages.insertMessage(
+          sessionId: channelSession.id,
+          role: 'assistant',
+          content: 'Earlier channel discussion',
+        );
+        final before = channels.taskThreadBindingStore!.lookupByThread('slack', 'C0ENG:$thread')!.lastActivity;
+
+        manager.handleInboundMessage(boundReply);
+        await untilReplies(api, 1);
+
+        expect(api.posts.single.text, 'reply');
+        expect(api.posts.single.threadTs, thread);
+        final turn = turns.reserved.single;
+        expect(turn.sessionId, channelSession.id);
+        expect(turn.agentName, 'ana');
+        expect(turn.promptScope, PromptScope.restricted);
+        final session = await storage.sessions.getSession(turn.sessionId);
+        expect(
+          (session?.provider, session?.executionMode, session?.securityProfile),
+          ('codex', ExecutionMode.container, 'restricted'),
+        );
+        expect(turn.provenance?.admittingRow, reader);
+        expect(turn.provenance?.sessionKey, channelKey);
+        expect(turns.turnEntries.single.map((entry) => entry['content']), [
+          'Earlier channel discussion',
+          allOf(contains(boundReply.text), contains(boundTaskId), isNot(contains('Private task output'))),
+        ]);
+        expect((await storage.messages.getMessages(channelSession.id)).last.content, boundReply.text);
+        final task = await storage.taskService.get(boundTaskId);
+        expect(task?.sessionId, taskSession?.id);
+        expect(task?.status, inReview ? TaskStatus.review : TaskStatus.queued);
+        if (taskSession != null) {
+          expect((await storage.messages.getMessages(taskSession.id)).single.content, 'Private task output');
+        }
+        final binding = channels.taskThreadBindingStore!.lookupByThread('slack', 'C0ENG:$thread');
+        expect(binding?.lastActivity.isBefore(before), isFalse);
+
+        if (legacyBinding) {
+          await channels.taskThreadBindingStore!.delete('slack', 'C0ENG:$thread');
+          manager.handleInboundMessage(
+            ChannelMessage(
+              channelType: ChannelType.slack,
+              senderJid: 'U0ANA',
+              groupJid: 'C0ENG',
+              text: 'One more thing',
+              metadata: const {'spaceName': 'C0ENG', threadIdMetadataKey: thread},
+            ),
+          );
+          await untilReplies(api, 2);
+          expect(turns.turnEntries.last.map((entry) => entry['content']), [
+            'Earlier channel discussion',
+            boundReply.text,
+            'One more thing',
+          ]);
+        }
+      });
+    }
+
+    test('resuming a Google Chat space uses the current binding of each queued thread', () async {
+      final manager = channels.channelManager!;
+      manager.registerChannel(
+        GoogleChatChannel(config: const GoogleChatConfig(enabled: true), restClient: FakeGoogleChatRestClient()),
+      );
+      final store = channels.taskThreadBindingStore!;
+      Future<void> bind(String thread, String task) => store.create(
+        ThreadBinding.task(
+          channelType: 'googlechat',
+          threadId: 'spaces/team/threads/$thread',
+          taskId: task,
+          createdAt: DateTime.utc(2025),
+          lastActivity: DateTime.utc(2025),
+        ),
+      );
+      ChannelMessage input(String text, [String? thread]) => ChannelMessage(
+        channelType: ChannelType.googlechat,
+        senderJid: 'users/alice',
+        groupJid: 'spaces/team',
+        text: text,
+        metadata: {'spaceName': 'spaces/team', if (thread != null) 'threadName': 'spaces/team/threads/$thread'},
+      );
+      await bind('one', 'original-task');
+      await bind('two', 'second-task');
+      final pause = channels.pauseController!..pause('admin');
+      manager.handleInboundMessage(input('Message in one', 'one'));
+      manager.handleInboundMessage(input('Message in two', 'two'));
+      expect(pause.queueDepth, 2);
+      expect(turns.started, isEmpty);
+      await bind('one', 'replacement-task');
+
+      manager.handleInboundMessage(input('/resume'));
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (turns.turnEntries.length < 2) {
+        if (DateTime.now().isAfter(deadline)) {
+          fail('Expected two resumed thread turns, got ${turns.turnEntries.length}');
+        }
+        await pumpEventQueue();
+      }
+
+      expect(pause.isPaused, isFalse);
+      expect(turns.started.map((turn) => turn.sessionId).toSet(), hasLength(1));
+      final activeContextByThread = {
+        for (final (index, turn) in turns.started.indexed)
+          turn.provenance?.threadId: turns.turnEntries[index].last['content'] as String,
+      };
+      expect(activeContextByThread, {
+        'spaces/team/threads/one': allOf(
+          contains('Message in one'),
+          contains('replacement-task'),
+          isNot(contains('original-task')),
+          isNot(contains('Message in two')),
+        ),
+        'spaces/team/threads/two': allOf(
+          contains('Message in two'),
+          contains('second-task'),
+          isNot(contains('Message in one')),
+        ),
+      });
     });
   });
 

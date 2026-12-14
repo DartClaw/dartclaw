@@ -15,14 +15,19 @@ import 'wiki_page_store.dart';
 /// Every category here is a structural claim the pass can check for itself: a
 /// link that does not resolve, a page nothing reaches, frontmatter that does not
 /// parse or does not agree with the page below it, and open knowledge-graph
-/// contradictions. A page this pass cannot parse is reported, never rewritten –
-/// the write path refuses the same shapes, so a lint finding and an ingestion
-/// refusal always name the same pages.
-Future<WikiLintReport> lintWikiPages(WikiPageStore store, {TemporalKnowledgeGraphService? kg}) async {
+/// contradictions. Lint reports unparseable pages, and the write path refuses
+/// to rewrite them. [reportUnlabelled] tracks pages with no valid labels for
+/// deployments that have a filtered reader.
+Future<WikiLintReport> lintWikiPages(
+  WikiPageStore store, {
+  TemporalKnowledgeGraphService? kg,
+  bool reportUnlabelled = false,
+}) async {
   store.bootstrap();
   final missingLinks = <String>[];
   final orphanPages = <String>[];
   final provenanceInconsistencies = <String>[];
+  final unlabelledPages = reportUnlabelled ? <String>[] : null;
   var processedFiles = 0;
   var processedBytes = 0;
   var degraded = false;
@@ -94,6 +99,7 @@ Future<WikiLintReport> lintWikiPages(WikiPageStore store, {TemporalKnowledgeGrap
       continue;
     }
     scannedPages.add(name);
+    if (unlabelledPages != null && WikiSearchSource.pageDomains(text).values.isEmpty) unlabelledPages.add(name);
     final split = WikiPageStore.splitFrontmatter(text);
     for (final match in _linkPattern.allMatches(text)) {
       // The link as written, so the report names what the page actually says;
@@ -139,6 +145,7 @@ Future<WikiLintReport> lintWikiPages(WikiPageStore store, {TemporalKnowledgeGrap
     missingLinks: missingLinks,
     orphanPages: orphanPages,
     provenanceInconsistencies: provenanceInconsistencies,
+    unlabelledPages: unlabelledPages,
     degraded: degraded,
     processedFiles: processedFiles,
     processedBytes: processedBytes,
@@ -195,6 +202,10 @@ class WikiLintReport {
   final List<String> missingLinks;
   final List<String> orphanPages;
   final List<String> provenanceInconsistencies;
+
+  /// The pages with no valid labels, or null when the category was omitted.
+  final List<String>? unlabelledPages;
+
   final bool degraded;
   final int processedFiles;
   final int processedBytes;
@@ -205,6 +216,7 @@ class WikiLintReport {
     required this.missingLinks,
     required this.orphanPages,
     required this.provenanceInconsistencies,
+    this.unlabelledPages,
     this.degraded = false,
     this.processedFiles = 0,
     this.processedBytes = 0,
@@ -216,7 +228,8 @@ class WikiLintReport {
       contradictions.isNotEmpty ||
       missingLinks.isNotEmpty ||
       orphanPages.isNotEmpty ||
-      provenanceInconsistencies.isNotEmpty;
+      provenanceInconsistencies.isNotEmpty ||
+      (unlabelledPages?.isNotEmpty ?? false);
 
   String summary() {
     final parts = [
@@ -224,6 +237,7 @@ class WikiLintReport {
       _summaryPart('missing-link', missingLinks),
       _summaryPart('orphan', orphanPages),
       _summaryPart('provenance-inconsistency', provenanceInconsistencies),
+      if (unlabelledPages case final pages?) _summaryPart('unlabelled', pages),
       if (degraded)
         'coverage=degraded files=$processedFiles bytes=$processedBytes '
             'details=${jsonEncode(degradations.map((item) => item.toJson()).toList())}',

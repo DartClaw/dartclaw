@@ -6,7 +6,7 @@ integrate them. This document owns context **ids**, used by architecture/domain 
 [System Architecture](system-architecture.md); this map says where each context lives, not how packages depend on each
 other.
 
-**Current through**: 0.29.0
+**Current through**: 0.30.0
 
 > **Contexts are linguistic boundaries, not packages.** DartClaw has 14 packages, one app and 15 contexts, mapped
 > many-to-many. `dartclaw_runtime` alone hosts eight contexts, while `dartclaw_core` hosts runtime fragments and the

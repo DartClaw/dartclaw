@@ -5,7 +5,7 @@ topology, the deployment model and the service wiring that assembles it. It stay
 invariants and failure modes live in the document named for it in the [Subsystem Index](#subsystem-index), and this
 document owns only package topology, tier order, the composition root, service wiring and the deployment model.
 
-**Current through**: 0.29.0
+**Current through**: 0.30.0
 
 ---
 
@@ -110,7 +110,7 @@ Bounded contexts and the relationships between them: [Context Map](context-map.m
 | Flow | Path |
 |------|------|
 | **Web chat turn** | `POST /api/sessions/<id>/send` admits the message through `ConversationService.submit` (revision-checked; a busy session queues it and returns 202). The returned fragment opens `hx-sse` on `GET /api/sessions/<id>/stream?turn=<turnId>`. `TurnManager` reserves the turn and `TurnRunner` runs it under governance and the guard chain on a lease from `ExecutionCoordinator` |
-| **Channel message** | `ChannelManager.handleInboundMessage` resolves the owning channel, the session key and any thread binding, parks the message in `PauseController` while paused (reserved commands excepted), then asks `ChannelTaskBridge.tryHandle` to consume it (reserved commands, per-sender rate limit, bound-thread routing). Unconsumed messages go to `MessageQueue` (per-session FIFO, 1000 ms debounce) and then to a turn |
+| **Channel message** | `ChannelManager.handleInboundMessage` resolves the channel and session key, and parks the message in `PauseController` while paused (reserved commands excepted). `ChannelTaskBridge.tryHandle` handles commands and per-sender limits. Other messages enter `MessageQueue` (per-session FIFO, 1000 ms debounce). Dispatch starts a turn in the channel session and supplies any bound task ID as context |
 | **Task** | Created from the API, UI, a channel or an MCP tool, `TaskService` stores it `queued`. `TaskExecutor` polls, requests a worker lease for the task's provider and security profile, runs the turn in a registered worktree if one was declared, then moves it to `review`. `TaskReviewService` merges or cleans up. Status changes are `TaskStatusChangedEvent`s that the notification subscribers turn into channel posts |
 | **Workflow step** | `WorkflowExecutor` runs an agent step as a workflow-owned task whose whole prompt chain uses one leased worker. Bash and approval steps are host-owned inside the engine. Connected runs and the standalone CLI share the engine |
 | **Config reload** | `SIGUSR1` or a debounced file watch calls `ReloadTriggerService`, which reloads the YAML and hands it to `ConfigNotifier.reload`. The resulting `ConfigDelta` reaches only the `Reconfigurable` services watching the changed sections |
@@ -152,7 +152,7 @@ Startup order matters. Local orphan-turn state is scanned before PostgreSQL open
 before the schema gate, and serving runners acknowledge orphan records only after storage wiring returns. Headless and
 one-shot clients skip the interlock and the scan. The interlock is a PostgreSQL session advisory lock on a dedicated
 connection, so a second serving instance on the same database is refused. The schema gate creates an empty schema, accepts
-the exact current one, applies the one admitted transition from the released 0.28.x shape, and refuses every other shape
+the exact current one, applies the one admitted transition from the released 0.29 shape, and refuses every other shape
 without mutating it. Entities, write safety, retention and recovery are in [Data Model](data-model.md).
 
 [![Serving startup order](diagrams/system-storage-startup.svg)](diagrams/system-storage-startup.svg)
@@ -257,18 +257,26 @@ audits, calls the tool with a 120 s timeout, and trims a successful text result 
 
 Callers: the shared gateway token (the steward principal), a host-minted per-harness bearer, and named MCP
 clients, whose profile is exactly `context_research`, `kg_query` and `kg_timeline` (`context_engine_profile.dart`).
-`ContextualMcpTool` receives a trusted `McpCallerContext` (authority, session, task, agent, knowledge scope, turn), and
-is refused when the transport names no caller (a host harness between turns, a container authority with an empty id).
+`ContextualMcpTool` receives a trusted `McpCallerContext` (authority, session, task, agent, knowledge scope, turn) and
+requires a caller identity. On host and container harnesses it also requires a live turn, including for
+non-channel calls. Deployment-authenticated operators and configured named clients have their own caller identities.
+
+`KnowledgeReadAuthority` resolves the shared-knowledge reader as the owner, a named MCP client from the loaded
+configuration, or the loaded channel allowlist row identified by the turn’s `admittingRow`. A resolved reader without
+`domains` has no label filter. A reader with `domains` can read records whose labels overlap that set or include
+`public`. An empty set admits only `public` records. The host applies the filter at retrieval. Graph queries pass the
+normalized label set to PostgreSQL to apply before returning rows. Unresolved readers receive an empty result, and
+the read authority records the reader and principal in a deny audit entry.
 
 **Turn provenance.** `McpCallerContext.turn` is a `TurnProvenance` (`dartclaw_core/lib/src/turn/turn_provenance.dart`):
-the surface (a channel type, `web` or `cron`), recipient, thread, session key and sender of the turn the calling harness
-is running, plus a `delegated` flag for autonomous task or workflow-step turns that carry a requester's identity. The
-host builds it where a turn starts, carries it through `TurnManager` into the harness turn context, and resolves it per
-call: a container authority reads its own harness's active turn, and every host harness presents a bearer minted by
-`HarnessMcpBearers` that is valid until the harness is disposed and maps to that harness's turn. The gateway token and
-named clients carry no turn. Only a `ContextualMcpTool` receives it, no tool argument can set it, and a turn without a
-sender is a non-channel turn that each reading tool gates by its own rule. Consumers are the shared-write and run-approval
-gates in [Security Architecture](security-architecture.md).
+the surface (a channel type, `web` or `cron`), recipient, thread, session key, sender and admitting allowlist row of the
+turn the calling harness is running, plus a `delegated` flag for autonomous task or workflow-step turns that carry a
+requester's identity. The host builds it where a turn starts, carries it through `TurnManager` into the harness turn
+context, and resolves it per call. A container authority reads its own harness's active turn. Each host harness presents
+a bearer minted by `HarnessMcpBearers` that maps to its turn and stays valid until disposal. The gateway token and named
+clients carry no turn. The host supplies provenance to `ContextualMcpTool` alongside the tool arguments. A channel type
+identifies a channel turn even when its sender is absent, as in push-back. The shared-write and run-approval gates
+consume this context. [Security Architecture](security-architecture.md)
 
 **Outbound MCP.** `OutboundMcpPool` consumes configured external MCP servers over stdio or HTTP, pools connections with
 a 5-minute idle teardown (a pooled connection is reused only after a successful ping, else respawned), and surfaces only tools listed in `mcp_servers.<name>.surface_tools`. Every call passes the
@@ -301,14 +309,15 @@ an await. A provider or vector failure leaves the lexical projection current and
 Search adds no agent session, credential or model judgment ([ADR-050](../adrs/050-native-hybrid-search.md)).
 
 **`context_research`** is the Context Engine's one-call retrieval tool ([ADR-042](../adrs/042-context-research-synthesis-and-citation-model.md)).
-It fans out over three sources: the caller's private personal-memory search (only where the caller's tool policy grants
-it), temporal-KG facts and timelines for entities derived from the query, and wiki documents on the shared published
-surface. The source authority is `McpCallerContext`: owner and default calls use principal `owner`, a named agent uses
-only its pinned `agent:<id>` principal, and a named MCP client is shared-only. Results are de-duplicated with source
-metadata and synthesized through the injected background-turn seam into a `CitationPacket` (statements, source
-references, degraded layers, `noSourcesFound`). The call's status is `ok`, `no_sources_found` (retrieval matched
-nothing) or `no_relevant_sources` (synthesis cited no candidate). Synthesis is schema-bound and a reply that breaks the
-schema fails the call. Nothing is cached: every call reruns retrieval and synthesis.
+It combines the caller's permitted private memory with shared wiki pages, temporal-KG facts and attributed evidence.
+`KnowledgeReadAuthority` resolves the reader, filters shared records at retrieval, and checks citations against the same
+caller. Delegated work from a filtered row reads that row's shared records without private memory. An unresolved reader
+receives no shared records and one refusal audit entry. The Knowledge Hub resolves citations as owner.
+The tool deduplicates results, then synthesizes a `CitationPacket` through a worker that can reach no DartClaw MCP tool.
+The default harness's capability controls whether evidence is included. Evidence uses an independent retrieval budget,
+requires native work-tool denial, and is cited with its original URL and author. When an admitted hit is excluded by the
+capability gate the packet records `withheldLayers`. A reply outside the synthesis schema fails the call. The tool reruns
+retrieval and synthesis for each request.
 
 ---
 

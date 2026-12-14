@@ -553,6 +553,54 @@ void main() {
     });
   });
 
+  test('seeds release knowledge with labels and keeps the same records across launches', () async {
+    await withPostgresBackend((backend, namespace) async {
+      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
+      final kg = TemporalKnowledgeGraphService(backend);
+      final store = EvidenceStore(backend);
+      final evidenceLocators = [
+        EvidenceLocator('git:dartclaw', '1').toString(),
+        EvidenceLocator('git:dartclaw', '2').toString(),
+      ];
+
+      await seedVisualProfile(backend: backend, dataDir: dataDir, now: now);
+      final initialFacts = await kg.timeline(entity: 'release');
+      final initialEvidence = [for (final locator in evidenceLocators) await store.recordByLocator(locator)];
+      await seedVisualProfile(backend: backend, dataDir: dataDir, now: now.add(const Duration(days: 1)));
+
+      final facts = await kg.timeline(entity: 'release');
+      expect(facts.map((fact) => fact.id), orderedEquals(initialFacts.map((fact) => fact.id)));
+      expect(
+        facts.map((fact) => fact.domains.values),
+        unorderedEquals([
+          ['eng'],
+          ['public', 'sales'],
+          <String>[],
+        ]),
+      );
+      final liveRecords = await backend.query('SELECT external_id FROM evidence_records WHERE tombstoned_at IS NULL');
+      expect(liveRecords.map((record) => record['external_id']), unorderedEquals(['1', '2']));
+      final evidence = [for (final locator in evidenceLocators) (await store.recordByLocator(locator))!];
+      expect(evidence.map((record) => record.createdAt), initialEvidence.map((record) => record?.createdAt));
+      expect(evidence.map((record) => record.domains.values).toList(), [
+        ['eng'],
+        <String>[],
+      ]);
+      expect(evidence.map((record) => record.body), everyElement(contains('release')));
+
+      for (final (name, labels) in [
+        ('release', ['domains: [eng, ops]']),
+        ('pricing', ['domains: [public]']),
+        ('notes', <String>[]),
+        ('draft', ['domains: Eng']),
+      ]) {
+        final wiki = File(p.join(dataDir, 'workspace', 'wiki', '$name.md')).readAsStringSync();
+        expect(wiki.split('\n').where((line) => line.startsWith('domains:')), labels);
+        expect(wiki, contains('release'));
+      }
+    });
+  });
+
   test('reusing PostgreSQL with a fresh profile directory keeps artifact files reachable', () async {
     final firstDataDir = await Directory.systemTemp.createTemp('dartclaw-visual-seed-');
     addTearDown(() async {
@@ -608,25 +656,24 @@ void main() {
     });
   });
 
-  test('a database seeded and shaped by 0.28.1 gains the push-back round, prompt-job runs, gate rounds, turns, status '
-      'events and proposals once', () async {
+  test('upgrade preserves old profile rows and seeds missing Factory Loop fixtures once', () async {
     await withPostgresBackend((backend, namespace) async {
       await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
       await seedVisualProfile(backend: backend, dataDir: dataDir, now: now);
       final seededEvents = await backend.query('SELECT id, task_id FROM task_events');
-      // Back to what 0.28.1 left: its fixtures, no push-back round or gate-rounds run, no turns or task events, no
-      // review_feedback or prompt_job_runs table, no improvement tables.
+      // Re-create a 0.29 schema whose visual profile was last seeded on 0.28.1.
       await backend.execute('DELETE FROM workflow_runs WHERE id = ?', [_gateRunId]);
       await backend.execute('DELETE FROM workflow_runs WHERE id = ?', [visualImprovementProposerRunId]);
       await backend.execute('DELETE FROM task_events');
       await backend.execute('DELETE FROM turns');
       await backend.execute('DELETE FROM tasks WHERE id = ?', [_pushBackTaskId]);
       await backend.execute('DELETE FROM agent_executions WHERE id = ?', [_pushBackTaskId]);
-      await backend.execute('DROP TABLE review_feedback');
-      await backend.execute('DROP TABLE prompt_job_runs');
-      for (final table in ['improvement_proposals', 'improvement_held_patterns', 'improvement_signal_reads']) {
-        await backend.execute('DROP TABLE $table');
-      }
+      await backend.execute('''
+        TRUNCATE review_feedback, prompt_job_runs, improvement_proposals, improvement_held_patterns,
+          improvement_signal_reads
+      ''');
+      await backend.execute('DROP TABLE evidence_chunks, evidence_records');
+      await backend.execute('ALTER TABLE kg_facts DROP COLUMN domains');
       final released = await DatabaseTaskRepository(backend).list();
       expect(released, hasLength(8));
 
@@ -641,6 +688,11 @@ void main() {
         final tasks = await DatabaseTaskRepository(backend).list();
         expect(tasks.where((task) => task.id == _pushBackTaskId), hasLength(1), reason: 'seeding $seeding');
         expect(tasks, hasLength(9), reason: 'seeding $seeding');
+        expect(
+          tasks.where((task) => task.id != _pushBackTaskId).map((task) => task.toJson()),
+          unorderedEquals(released.map((task) => task.toJson())),
+          reason: 'seeding $seeding',
+        );
         expect(await TaskEventService(backend).listForTask(_pushBackTaskId), hasLength(6), reason: 'seeding $seeding');
         final rows = await ReviewFeedbackRepository(backend).list(const ReviewFeedbackFilter());
         expect(

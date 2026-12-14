@@ -1,4 +1,5 @@
 import 'package:collection/collection.dart';
+import 'package:dartclaw_core/dartclaw_core.dart' show EvidenceDrop;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:path/path.dart' as p;
 
@@ -10,6 +11,9 @@ enum ScheduleType { cron, interval, once }
 
 /// The execution mode for a scheduled job.
 enum ScheduledJobType { prompt, task, shell }
+
+/// The directory a shell job publishes its stdout to.
+enum ShellJobOutputTarget { feeds, inbox }
 
 /// Default wall-clock ceiling for one `type: shell` firing.
 const Duration defaultShellJobTimeout = Duration(seconds: 300);
@@ -23,7 +27,7 @@ const _shellForbiddenKeys = ['delivery', 'prompt', 'task', 'model', 'effort', 'w
 
 /// The synthetic root a shell entry's `output` is checked for containment
 /// against, so the rule is decided once here and the composer only joins.
-const _feedsRoot = 'feeds';
+final _feedsRoot = ShellJobOutputTarget.feeds.name;
 
 /// What a `type: shell` entry declares: the command to run, the credentials to
 /// present it, where its stdout lands, and how long it may take.
@@ -39,8 +43,11 @@ class ShellJobDefinition {
   /// Environment variable name → `credentials.<name>` entry name.
   final Map<String, String> env;
 
-  /// Where stdout lands, relative to `<data_dir>/feeds/`.
+  /// Where stdout lands, relative to [outputTarget].
   final String output;
+
+  /// The feeds directory or the workspace knowledge inbox.
+  final ShellJobOutputTarget outputTarget;
 
   /// Wall-clock ceiling for one firing.
   final Duration timeout;
@@ -52,6 +59,7 @@ class ShellJobDefinition {
     required this.command,
     required this.env,
     required this.output,
+    this.outputTarget = ShellJobOutputTarget.feeds,
     required this.timeout,
     required this.enabled,
   });
@@ -66,11 +74,13 @@ class ShellJobDefinition {
           _commandEquality.equals(command, other.command) &&
           _envEquality.equals(env, other.env) &&
           output == other.output &&
+          outputTarget == other.outputTarget &&
           timeout == other.timeout &&
           enabled == other.enabled;
 
   @override
-  int get hashCode => Object.hash(_commandEquality.hash(command), _envEquality.hash(env), output, timeout, enabled);
+  int get hashCode =>
+      Object.hash(_commandEquality.hash(command), _envEquality.hash(env), output, outputTarget, timeout, enabled);
 }
 
 /// Callback for built-in jobs that execute directly without an agent turn.
@@ -356,10 +366,18 @@ class ScheduledJob {
     if (output is! String || output.trim().isEmpty) {
       throw FormatException('Job "$id" (type: shell) missing "output"');
     }
-    if (p.posix.isAbsolute(output) || p.windows.isAbsolute(output)) {
+    const inboxPrefix = 'inbox:';
+    final outputTarget = output.startsWith(inboxPrefix) ? ShellJobOutputTarget.inbox : ShellJobOutputTarget.feeds;
+    final outputPath = outputTarget == ShellJobOutputTarget.inbox ? output.substring(inboxPrefix.length) : output;
+    if (outputTarget == ShellJobOutputTarget.inbox) {
+      if (outputPath.length <= EvidenceDrop.suffix.length ||
+          !outputPath.toLowerCase().endsWith(EvidenceDrop.suffix) ||
+          outputPath.contains(RegExp(r'[/\\:\x00]'))) {
+        throw FormatException('Job "$id" invalid "output": "$output" must name one ${EvidenceDrop.suffix} file');
+      }
+    } else if (p.posix.isAbsolute(output) || p.windows.isAbsolute(output)) {
       throw FormatException('Job "$id" invalid "output": "$output" must be relative to $_feedsRoot/');
-    }
-    if (!p.posix.isWithin(_feedsRoot, p.posix.normalize(p.posix.join(_feedsRoot, output))) ||
+    } else if (!p.posix.isWithin(_feedsRoot, p.posix.normalize(p.posix.join(_feedsRoot, output))) ||
         !p.windows.isWithin(_feedsRoot, p.windows.normalize(p.windows.join(_feedsRoot, output)))) {
       throw FormatException('Job "$id" invalid "output": "$output" resolves outside $_feedsRoot/');
     }
@@ -372,7 +390,8 @@ class ScheduledJob {
     return ShellJobDefinition(
       command: List<String>.unmodifiable(command),
       env: Map<String, String>.unmodifiable(env),
-      output: output,
+      output: outputPath,
+      outputTarget: outputTarget,
       timeout: timeoutSeconds == null ? defaultShellJobTimeout : Duration(seconds: timeoutSeconds as int),
       enabled: config['enabled'] as bool? ?? true,
     );

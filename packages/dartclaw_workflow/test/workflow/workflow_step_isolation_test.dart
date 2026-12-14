@@ -922,7 +922,7 @@ void main() {
     _expectGatingCountNotGreaterThanTotal(result, 'plan-review.findings_count', 'plan-review.gating_findings_count');
   }, timeout: _defaultLiveTestTimeout);
 
-  test('re-review returns zero findings after a trivially clean remediation pass', () async {
+  test('re-review returns the plan-review outputs after remediation', () async {
     if (!claudeReady) {
       markTestSkipped('claude binary not available – run with Claude Code CLI installed');
       return;
@@ -1002,13 +1002,13 @@ void main() {
     // not the LLM's verdict on a synthetic fixture.
     final findingsCount = _expectReviewReportPathOrCleanCounts(
       result,
-      'review_report_path',
-      'findings_count',
+      'plan-review.review_report_path',
+      'plan-review.findings_count',
       rootDir: fixtureDir,
       runtimeArtifactsDir: runtimeArtifactsDir,
     );
     expect(findingsCount, inInclusiveRange(0, 1), reason: 'Artifact: ${result.artifactPath}');
-    final reportPath = result.outputs['review_report_path'] as String;
+    final reportPath = result.outputs['plan-review.review_report_path'] as String;
     expect(
       p.basename(reportPath),
       isNot(startsWith('clean-review-')),
@@ -1016,7 +1016,7 @@ void main() {
           'Expected the provider to write a real report through $stepArtifactsDirEnvVar. Artifact: ${result.artifactPath}',
     );
     expect(
-      _requireFindingsCount(result, 'gating_findings_count'),
+      _requireFindingsCount(result, 'plan-review.gating_findings_count'),
       lessThanOrEqualTo(findingsCount),
       reason: 'Artifact: ${result.artifactPath}',
     );

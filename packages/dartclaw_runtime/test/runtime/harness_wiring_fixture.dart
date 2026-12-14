@@ -14,7 +14,12 @@ import 'package:path/path.dart' as p;
 import 'fake_container_authority.dart';
 
 import 'package:dartclaw_testing/dartclaw_testing.dart'
-    show FakeAgentHarness, InMemoryTemporalKnowledgeGraphService, openPreparedTaskBackend, seedCanonicalMemory;
+    show
+        FakeAgentHarness,
+        InMemoryAgentExecutionRepository,
+        InMemoryTemporalKnowledgeGraphService,
+        openPreparedTaskBackend,
+        seedCanonicalMemory;
 
 const _workspacePromptFiles = {
   'SOUL.md': 'Soul prompt',
@@ -40,12 +45,15 @@ Future<StorageWiring> wireTestStorage({
   required DartclawConfig config,
   required EventBus eventBus,
   required Never Function(int) exitFn,
+  TaskRepository? taskRepository,
 }) async {
   final storage = StorageWiring(
     config: config,
     eventBus: eventBus,
     taskBackendFactory: (_) async => openPreparedTaskBackend(),
     taskBackendIsPrepared: true,
+    taskRepositoryFactory: taskRepository == null ? null : (_) => taskRepository,
+    agentExecutionRepositoryFactory: taskRepository == null ? null : (_) => InMemoryAgentExecutionRepository(),
     knowledgeGraphFactory: (_) => InMemoryTemporalKnowledgeGraphService(),
     exitFn: exitFn,
   );
@@ -126,7 +134,7 @@ Future<HarnessWiring> wireTestHarness({
 
 /// A harness that keeps the turn context the runner hands it, as the real harnesses do.
 final class TurnContextHarness extends FakeAgentHarness implements HarnessTurnContextSink {
-  new() : super(promptStrategy: PromptStrategy.append);
+  new({super.supportsNoWorkTools}) : super(promptStrategy: PromptStrategy.append);
 
   @override
   HarnessTurnContext? activeTurnContext;

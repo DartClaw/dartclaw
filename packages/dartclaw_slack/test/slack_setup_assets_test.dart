@@ -125,6 +125,7 @@ Map<String, dynamic> _withoutTransport(Map<String, dynamic> manifest) {
 String _typeWord(ConfigFieldType type) => switch (type) {
   ConfigFieldType.string => 'string',
   ConfigFieldType.bool_ => 'boolean',
+  ConfigFieldType.int_ => 'integer',
   ConfigFieldType.enum_ => 'enum',
   ConfigFieldType.stringList => 'list',
   _ => throw StateError('No guide type word for $type'),
@@ -144,6 +145,9 @@ String _defaultFor(String key, SlackConfig config) => switch (key) {
   'require_mention' => '${config.requireMention}',
   'mention_patterns' => config.mentionPatterns.isEmpty ? 'empty' : throw StateError('non-empty default'),
   'streaming' => '${config.streaming}',
+  'history_feed.enabled' => '${config.historyFeed.enabled}',
+  'history_feed.interval_minutes' => '${config.historyFeed.intervalMinutes}',
+  'history_feed.channels' => config.historyFeed.channels.isEmpty ? '[]' : throw StateError('non-empty default'),
   _ => throw StateError('No default declared for channels.slack.$key; add it here and to the guide'),
 };
 

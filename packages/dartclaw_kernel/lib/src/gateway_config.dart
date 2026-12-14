@@ -1,5 +1,7 @@
 import 'package:collection/collection.dart';
 
+import 'domain_labels.dart';
+
 const _mcpClientsEquality = ListEquality<McpClientConfig>();
 
 /// Configuration for the live-reload trigger.
@@ -47,16 +49,23 @@ class McpClientConfig {
   /// Resolved bearer credential. Never serialized, rendered or logged.
   final String token;
 
+  /// An omitted scope sees all shared facts. An empty scope sees only public facts.
+  final DomainLabels? domains;
+
   /// Creates an [McpClientConfig] value.
-  const new({required this.name, required this.tokenReference, required this.token});
+  const new({required this.name, required this.tokenReference, required this.token, this.domains});
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is McpClientConfig && name == other.name && tokenReference == other.tokenReference && token == other.token;
+      other is McpClientConfig &&
+          name == other.name &&
+          tokenReference == other.tokenReference &&
+          token == other.token &&
+          domains == other.domains;
 
   @override
-  int get hashCode => Object.hash(name, tokenReference, token);
+  int get hashCode => Object.hash(name, tokenReference, token, domains);
 }
 
 /// Configuration for the gateway subsystem.

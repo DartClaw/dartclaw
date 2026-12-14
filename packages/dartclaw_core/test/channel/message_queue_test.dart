@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeThreadedNotifications;
 import 'package:fake_async/fake_async.dart';
 import 'package:logging/logging.dart';
 import 'package:test/test.dart';
@@ -82,6 +83,9 @@ class _FakeGoogleChatChannel extends Channel {
 
   @override
   final ChannelType type = ChannelType.googlechat;
+
+  @override
+  final ThreadedNotifications threadedNotifications = FakeThreadedNotifications(threadMetadataKey: 'threadName');
 
   @override
   Future<void> connect() async {}
@@ -285,6 +289,30 @@ void main() {
       expect(dispatched, hasLength(2));
       expect(dispatched[0].$2, 'first');
       expect(dispatched[1].$2, 'second');
+    });
+
+    test('debounce keeps Google Chat threads separate when they share one session', () {
+      fakeAsync((clock) {
+        final queue = makeQueue(debounce: const Duration(milliseconds: 30));
+        addTearDown(queue.dispose);
+        final channel = _FakeGoogleChatChannel(quoteReplyMode: _FakeQuoteReplyMode.native);
+        for (final (thread, text) in [('one', 'alpha'), ('two', 'beta'), ('one', 'gamma')]) {
+          queue.enqueue(
+            ChannelMessage(
+              channelType: ChannelType.googlechat,
+              senderJid: 'users/alice',
+              groupJid: 'spaces/team',
+              text: text,
+              metadata: {'threadName': 'spaces/team/threads/$thread'},
+            ),
+            channel,
+            'shared-space',
+          );
+        }
+
+        clock.elapse(const Duration(milliseconds: 31));
+        expect(dispatched, unorderedEquals([('shared-space', 'alpha\ngamma'), ('shared-space', 'beta')]));
+      });
     });
 
     test('FIFO: same-session messages processed in order', () async {

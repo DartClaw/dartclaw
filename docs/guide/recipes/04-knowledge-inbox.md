@@ -28,6 +28,7 @@ knowledge:
     processed_retention_days: 30   # days to keep files in processed/ before deletion
     delivery_mode: announce    # none | announce | webhook
     effort: medium             # reasoning effort for the extraction turn
+    domains: [eng]             # optional labels for new wiki pages and facts
 
   wiki_lint:                   # optional: audit wiki health on a schedule
     enabled: false
@@ -35,7 +36,9 @@ knowledge:
     delivery_mode: announce
 ```
 
-All `knowledge.inbox` fields are optional – the values above are the defaults. You only need `enabled: true` to start.
+You only need `enabled: true` to start. The example `knowledge.inbox.domains` labels newly created wiki pages and
+all new facts from extraction. Omit it to leave them unlabelled. The inbox keeps a page's stored labels when it
+updates the page. Evidence drops use their own record labels.
 
 ## Inbox Drop Folder
 
@@ -54,13 +57,14 @@ Drop files here and the scanner picks them up on the next interval tick. Subdire
 | `.md` | Markdown |
 | `.txt` | Plain text |
 | `.json` | JSON object or array |
-| `.ndjson` | Newline-delimited JSON |
+| `.ndjson` | Newline-delimited JSON for extraction |
+| `*.evidence.jsonl` | Attributed evidence records |
 
-Files with any other extension (including `.pdf`) are moved to `skipped/` with an explanation.
+The inbox leaves `*.tmp` files in place so a writer can finish before renaming them. Other unsupported files, including `.pdf` and ordinary `.jsonl`, move to `skipped/` with an explanation.
 
 ### Size limit
 
-Files larger than `max_bytes` (default 1 MiB) are skipped. The limit applies to the raw file size before processing.
+Extraction files larger than `max_bytes` (default 1 MiB) are skipped. Evidence drops have a separate 16 MiB raw-file limit. An oversized evidence drop moves to quarantine with both sizes in its reason.
 
 ### Stability window
 
@@ -132,6 +136,9 @@ Slugs are chosen by the extraction turn, so a follow-up batch on a known topic u
 | `unchanged` | nothing but the `sources` union – no content and no authorship field moves | `(unchanged, no new content)` |
 | `new` | the new synthesis is appended under a `## Supplement from <source> (<date>)` heading, as before | `(supplement)` |
 
+All three outcomes keep the stored `domains` value, including an invalid hand edit. Any new facts from the source
+get the configured default.
+
 The model declares *how* to merge; DartClaw decides whether the declaration is admissible and performs the write. A declaration it cannot read – no `merge` value, one it does not recognise, one naming a different page, or an `integrated` with no body – quarantines the source with that reason and leaves the stored page untouched. So does an `integrated` body under **80%** of the stored body's size that declares nothing removed: the page is the only copy of every prior batch, so a merge that silently drops most of it is refused. That floor is fixed in the code, not a config key.
 
 Nothing durable is written until the merge is settled, so a refused collision leaves no memory observation and no KG fact either. Every other rule is unchanged by which declaration arrives: the frontmatter `sources` list is the union of the stored and new sources, so the provenance chain stays complete. A page whose stored `provenance` differs from the writer's -- a hand-authored page an inbox batch merged into -- becomes `hybrid` rather than being relabelled as machine-authored, which keeps it ranked and labelled as trusted in search. A stored `provenance` value outside that vocabulary – anything this pipeline did not author and does not recognise – is written back untouched rather than promoted, and the wiki lint job reports it so you can classify it yourself. `confidence` becomes the weaker of the stored and incoming values, because a page mixing a curated section with a machine merge is only as strong as its weakest part; a stored value outside `high` / `medium` / `low` is written back untouched – the same rule as provenance – and the wiki lint job reports it as invalid. Frontmatter keys the pipeline does not own (`contradicts`, `related`, and anything you added by hand) are carried through unchanged.
@@ -144,6 +151,108 @@ A stored page the pipeline cannot parse – an unterminated frontmatter block, a
 
 If an extracted fact conflicts with an existing KG entry (same entity + predicate, overlapping time interval, different value), the conflicting fact is excluded and reported in the run summary. It is never silently discarded.
 
+## Evidence Drops
+
+Place `<name>.evidence.jsonl` in `workspace/inbox/` to store attributed records from a source such as a repository log. Evidence ingestion writes records directly to PostgreSQL. It starts no model turn and writes no wiki page, knowledge-graph fact, or memory finding. Raw drops are excluded from the Knowledge Hub inbox list and inbox source reads.
+
+The first line gives one `source` and a `mode` of `snapshot` or `append`. Each line after it gives a record with `external_id`, `body`, `url`, `author`, and `created_at`. Use an absolute HTTP or HTTPS URL and an ISO-8601 time with its offset. A record may also include `title`, a `domains` list, a `metadata` object, and `source` if it matches the header. The record keeps its own labels, or is unlabelled when they are absent. The file allows one final newline. Blank lines, unknown keys, and duplicate IDs are errors.
+
+```jsonl
+{"source":"git:dartclaw","mode":"snapshot"}
+{"external_id":"8f2c","title":"Add inbox examples","body":"Document the evidence drop format.","url":"https://example.test/dartclaw/commit/8f2c","author":"Kim Example","created_at":"2026-11-01T10:00:00Z","domains":["eng"]}
+```
+
+A snapshot adds new records, updates changed ones, and tombstones current records absent from the file. An append adds and updates records while leaving absent records alone. Either mode restores a tombstoned record when it reappears. A snapshot with no records requires `"wipe":true` in its header. Use it only to tombstone the whole source.
+
+The inbox claims each stable evidence drop by moving it under `inbox/.evidence-processing/`. A producer can then publish a new drop at the original path without replacing the file in progress. The inbox checks evidence drops before extraction files and applies them in modification-time order, breaking ties by file name. It moves a successfully applied drop to `processed/` and reports its counts in one line:
+
+```text
+evidence: repo-log.evidence.jsonl source=git:dartclaw mode=snapshot inserted=1 updated=0 unchanged=0 restored=0 tombstoned=0
+```
+
+A malformed drop changes no records and moves to `quarantine/` with an error naming the first offending line. A PostgreSQL write failure keeps the drop and later drops for that source in the inbox for the next run. The next run also picks up claims left by a restart. The run reports which drop failed and which ones are waiting.
+
+## Evidence Feeds
+
+The built-in [Slack history feed](../slack.md#history-feed) publishes append drops of channel messages and thread replies. Configure its channels and labels under `channels.slack.history_feed`.
+
+A scheduled shell job can publish an evidence drop with `output: inbox:<name>.evidence.jsonl`. Use snapshots for this fixed filename. Each successful run atomically replaces a drop still waiting at that path.
+
+### Worked example: commit history as evidence
+
+Install `git` and `python3` 3.8 or later on the host. Save the script below as `commit-evidence.py`. Use `command -v python3` to find the interpreter's absolute path.
+
+```python
+import json
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+if len(sys.argv) < 3:
+    sys.exit("usage: commit-evidence.py <repository> <commit-url-base> [<label> ...]")
+
+repository, base, *labels = sys.argv[1:]
+base = base.rstrip("/")
+try:
+    url = urlsplit(base)
+    valid_base = url.scheme in ("http", "https") and url.hostname and not (url.query or url.fragment)
+except ValueError:
+    valid_base = False
+if not valid_base:
+    print("commit-url-base must be an HTTP or HTTPS repository URL without a query or fragment", file=sys.stderr)
+    sys.exit(2)
+
+repo = Path(repository).resolve()
+log = subprocess.check_output([
+    "git", "-C", str(repo), "log", "-z", "-n", "1000",
+    "--encoding=UTF-8", "--no-show-signature", "--format=%H%x00%an%x00%aI%x00%B",
+])
+fields = log.decode("utf-8", errors="replace").split("\0")[:-1]
+if not fields or len(fields) % 4:
+    sys.exit("git log returned no complete commits")
+
+lines = [json.dumps({"source": "git:" + repo.name, "mode": "snapshot"})]
+for index in range(0, len(fields), 4):
+    sha, author, created_at, message = fields[index:index + 4]
+    message = message.rstrip("\n")
+    record = {
+        "external_id": sha,
+        "title": message.partition("\n")[0],
+        "body": message or "(no commit message)",
+        "url": f"{base}/commit/{sha}",
+        "author": author,
+        "created_at": created_at,
+    }
+    if labels:
+        record["domains"] = labels
+    lines.append(json.dumps(record))
+
+sys.stdout.write("\n".join(lines) + "\n")
+```
+
+Add this entry to `dartclaw.yaml`, substituting the three local paths, repository URL, and domain labels. Restart DartClaw to load the job.
+
+```yaml
+knowledge:
+  inbox:
+    enabled: true
+scheduling:
+  jobs:
+    - id: repo-log-evidence
+      type: shell
+      schedule: "0 * * * *"
+      command:
+        - /usr/local/bin/python3
+        - /opt/dartclaw/commit-evidence.py
+        - /opt/repos/dartclaw
+        - https://github.com/DartClaw/dartclaw
+        - eng
+      output: inbox:repo-log.evidence.jsonl
+```
+
+The snapshot covers the latest 1,000 commits. When a commit leaves that window, the next snapshot tombstones its record. Keep each fed repository in a directory with a distinct name, since the directory name determines the evidence source. Stdout remains subject to the shell job's 16 MiB limit.
+
 ## Wiki Lint
 
 When `knowledge.wiki_lint.enabled: true`, a separate scheduled job audits the wiki on the configured interval. Every category is a structural claim the pass can check for itself:
@@ -151,6 +260,7 @@ When `knowledge.wiki_lint.enabled: true`, a separate scheduled job audits the wi
 - **Missing links** – internal `.md` links that point to non-existent pages, and links whose target lies outside `wiki/` (reported as `(outside wiki)` – page bodies are model-authored, so an out-of-tree link is never followed). A `#section` anchor after the path is understood and does not hide the link
 - **Orphan pages** – pages no other page links to, so nothing in the wiki reaches them (excluding `README.md`; a page's link to itself does not count). Expect these while a wiki is young: an inbox-written page is only reachable once you link it from somewhere
 - **Provenance inconsistencies** – pages missing required frontmatter fields, with an invalid confidence or `last_updated` value, with a `provenance` outside the vocabulary search ranks, with frontmatter this pipeline cannot parse, or carrying a `## Supplement from <source>` heading naming a source the page never recorded
+- **Unlabelled pages** are listed and counted when they have no valid labels, including invalid hand edits. The category appears only while any MCP client entry or allowlist row has `domains`, including `[]`. [Reader visibility](../context-engine.md#what-each-caller-sees)
 - **KG contradictions** – open conflicts between the knowledge graph entries
 
 The lint result is delivered via `knowledge.wiki_lint.delivery_mode`.

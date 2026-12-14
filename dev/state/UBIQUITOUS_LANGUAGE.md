@@ -134,8 +134,8 @@ Owned by [channel-messaging-architecture.md](../architecture/channel-messaging-a
 |------|-----------|-------------------|
 | Channel | Integration point for an external messaging platform: `Channel`, implemented by `WhatsAppChannel`, `SignalChannel`, `GoogleChatChannel` and `SlackChannel` | integration, connector, gateway |
 | Channel Message | Normalized inbound DTO every platform adapter produces before routing, distinct from the persisted `Message` record | inbound message, channel event |
-| Sender Attribution | Identity tracking: `Task.createdBy`, the chat sender `RunOrigin.senderId` | creator tracking |
-| Thread Binding | A `ThreadBinding` mapping `(channelType, threadId)` to a task (with its `sessionKey`) or a workflow run, held only by a Threaded Channel | thread mapping, routing entry |
+| Sender Attribution | Identity tracking: `Task.createdBy` and a chat origin's `RunOrigin.senderId` | creator tracking |
+| Thread Binding | A `ThreadBinding` mapping `(channelType, threadId)` to a task or workflow run. Task bindings give channel replies the task ID as context. Run bindings hold a thread for notifications. | thread mapping, routing entry |
 | Threaded Channel | A channel whose `threadedNotifications` getter returns `ThreadedNotifications` (Google Chat, Slack), its one declaration that it can thread, edit posts and render native cards or blocks | threading flag, thread support |
 | Run Thread | The chat thread carrying one Workflow Run's lifecycle posts, held as a `ThreadBinding` of kind `run` | run channel, run conversation |
 | Message Deduplicator | Prevents duplicate processing when a message arrives via multiple paths (webhook + Pub/Sub) | dedup engine, duplicate filter |
@@ -195,7 +195,7 @@ Owned by [workflow-architecture.md](../architecture/workflow-architecture.md) (A
 | Loop Escalation | The `onMaxIterations: escalate` policy on a foreach-nested remediation loop that records an exhausted item needsInput/blocked and pauses the run for review; distinct from Serialize-remaining | escalate policy, needs-review exhaustion |
 | Teardown Interruption | A workflow task ending `TaskStatus.cancelled` while its run is still `running`, resolved as the resumable engine-side step outcome `cancelled` rather than a run failure | cancelled-as-interrupted, teardown cancellation |
 | Workflow Run Artifact | Persistent, post-hoc queryable record of a workflow run event (outcome, inputs/outputs, metadata), such as a per-step output or a Resolution Attempt record | run artifact, structured artifact |
-| Run Origin | Where a Task or Workflow Run was started (`RunOrigin`), set by the host once: a `surface` (incl. `mcp`, `unknown`), chat channel fields, and a run's starter | run source, trigger, creator, task origin |
+| Run Origin | Where a Task or Workflow Run started (`RunOrigin`), set by the host once. It records a surface, chat channel fields and the admitting row when available, and a workflow run’s starter. | run source, trigger, creator, task origin |
 | Approval Interaction | The durable single-use `WorkflowApprovalInteraction` binding one chat post, step and nonce so that post can resolve one pending approval | approval button, approval token, approval callback |
 | Improvement Proposal | One `improvement_proposals` record the host's intake raises once a pattern has 3 distinct cited runs: problem, fix, target, cited runs, state and published kind | improvement suggestion, recommendation, proposed fix |
 
@@ -210,13 +210,17 @@ Owned by [data-model.md](../architecture/data-model.md), [system-architecture.md
 | Selected Private Corpus | The single owner-authorized personal-memory corpus an opaque selector picks for administration, whose principal its reads, health, search and revision-checked writes use | active workspace, shared memory |
 | Retained Agent Corpus | Canonical memory left under a removed named agent's validated managed home, which the owner may inspect and correct and the removed agent has no tool access to | orphan workspace, adopted memory |
 | Curated Removal | Revision-checked removal of one canonical curated entry that leaves its source observations, transcripts, audit records and backups intact | source purge, hard delete |
-| Shared Knowledge Surface | Explicitly published wiki pages and temporal KG facts readable by owner, named agents with `context_research`, and named MCP clients; excludes personal memory and knowledge-inbox files | all knowledge, global memory |
+| Shared Knowledge Surface | Published wiki pages, temporal KG facts and attributed evidence readable under the caller's shared reader. Research includes evidence when the default harness supports toolless turns. Raw inbox files and personal memory are outside the shared surface. | all knowledge, global memory |
 | Canonical Memory Entry | Stable UUID-addressed record with revision, role, provenance, and validated Markdown representation | memory chunk, indexed text |
 | Memory Role | Closed `MemoryRole` discriminant for canonical memory documents and knowledge layers: `index`, `topic`, `archive`, `observation`, `learning`, `error`, `audit`, `wiki`, `kg` | memory type, category |
 | Memory Provenance | The `MemorySourceRef` tuple (origin kind, source locator, source event, caller, session ref) every canonical record carries, compared by `isExactReplayOf` for dedup and deletion | source ref, origin |
 | Memory Observation | Captured raw observation with a trust label and truncation flag, linked forward to the entries it produced and never prompt-authoritative by location | raw memory, note |
 | Memory Locator | Stable canonical entry UUID, or a native source locator for wiki, KG, knowledge-inbox, or an eligible search result; accepted by `memory_read` and reopened through the source owner | generic source, row ID |
-| Temporal Knowledge Graph | Time-scoped fact store (`entity, predicate, value, valid_from, valid_to, source, owner, invalidated_at`) with canonicalized entities and contradiction detection | knowledge base, triple store |
+| Reader | Authenticated identity under which the knowledge read authority decides access to shared records. The reader may be the owner, a named MCP client, or the allowlist row that admitted a channel turn. | caller, principal |
+| Domain Label | Normalized label on a shared record. A scoped reader sees records with a matching label or the reserved `public` label. | tag, category |
+| Evidence Record | Third-party text with its original author, URL and time, keyed by source and external ID. A snapshot can tombstone it without deleting its identity. | extracted finding |
+| Evidence Feed | A scheduled producer that publishes evidence drops into the knowledge inbox. | connector, evidence source |
+| Temporal Knowledge Graph | Time-scoped fact store (`entity, predicate, value, valid_from, valid_to, source, owner, invalidated_at, domains`) with canonicalized entities and contradiction detection | knowledge base, triple store |
 | Knowledge Inbox | Drop-folder ingestion path whose files move through the fixed states `inbox`, `processed`, `quarantine`, `skipped` | upload folder, import queue |
 | Knowledge Hub | Operator-facing browse/search surface over the knowledge layers (`all`, `wiki`, `kg`, `memory`, `inbox`) | knowledge UI, memory browser |
 | Search Index | Rebuildable lexical and vector projections of canonical memory and chat-facing conversation messages in separate corpora, excluding memory audit entries and non-chat messages | source of truth, search database |
@@ -227,7 +231,7 @@ Owned by [data-model.md](../architecture/data-model.md), [system-architecture.md
 | Hybrid Search | `dartclaw_search` composition of one Full-Text Index and one Vector Index by weighted RRF, still serving lexical results when vectors degrade (ADR-050) | semantic search, reranker |
 | QMD | Retired external hybrid-search daemon removed in 0.27, whose old config subtree is parser-only transition input that never activates a runtime path | current hybrid backend, embeddings service |
 | citation packet | Compact synthesized response where each claim carries source references resolvable to wiki, temporal KG, memory, or external MCP source material | answer blob, summary packet |
-| `context_research` | MCP synthesis tool that retrieves caller-private personal memory when available plus the shared wiki and KG, then returns a citation packet; named clients receive shared sources only | context engine tool, research outpost, search summary |
+| `context_research` | MCP synthesis tool that combines the caller’s permitted personal memory with wiki, graph and eligible evidence visible to its reader, then returns a citation packet | context engine tool, research outpost, search summary |
 | wiki provenance | Frontmatter field recording who authored a wiki page's content (`human-authored`, `hybrid`, `llm-authored`), which sets the page's search trust | authorship, page origin |
 | `hybrid` | The wiki provenance a page takes on when a `human-authored` or `hybrid` page gains machine-synthesized content, so it is neither relabelled as machine-authored nor claimed as sole machine authorship | mixed, merged provenance |
 | supplement section | A `## Supplement from <source> (<date>)` block appended to an existing wiki page, only when the merge turn declares the new material unrelated to the stored page | append block, merge section |

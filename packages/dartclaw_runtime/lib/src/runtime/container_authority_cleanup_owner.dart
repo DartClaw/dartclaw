@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show ContainerExecutor, TurnProvenance;
+import 'package:dartclaw_core/dartclaw_core.dart' show ContainerExecutor, HarnessTurnContext;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show ContainerAuthorityLease;
 import 'package:logging/logging.dart';
 
@@ -99,7 +99,7 @@ final class _OwnedContainerAuthorityLease implements ContainerAuthorityLease {
   ContainerExecutor get container => _delegate.container;
 
   @override
-  void bindActiveTurn(TurnProvenance? Function() activeTurn) => _delegate.bindActiveTurn(activeTurn);
+  void bindActiveTurn(HarnessTurnContext? Function() activeTurn) => _delegate.bindActiveTurn(activeTurn);
 
   @override
   Future<void> release() async {

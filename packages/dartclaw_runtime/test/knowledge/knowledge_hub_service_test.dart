@@ -2,12 +2,14 @@ import 'dart:io';
 
 import 'package:dartclaw_runtime/src/knowledge/knowledge_hub_service.dart';
 import 'package:dartclaw_runtime/src/knowledge/knowledge_inbox_read_service.dart';
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart'
     show InMemoryTemporalKnowledgeGraphService, openPreparedTaskBackend;
 import 'package:test/test.dart';
 
+import '../helpers/knowledge_label_fixture.dart';
 import '../helpers/search_index_test_support.dart';
 
 void main() {
@@ -40,14 +42,113 @@ void main() {
     }
   });
 
+  test('Hub searches evidence and reopens only live records through the owner authority', () async {
+    final fixture = await seedKnowledgeEvidence();
+    final wiki = WikiSearchSource(workspaceDir: tempDir.path);
+    final backend = ComposedSearchBackend(
+      personal: LexicalSearchBackend(index: memory),
+      wiki: wiki,
+      evidence: (query, {required limit, anyLabelOf, diagnostics}) async => fixture.hits,
+    );
+    final hub = KnowledgeHubService(
+      wiki: wiki,
+      kg: kg,
+      memoryIndex: memory,
+      searchBackend: backend,
+      inbox: KnowledgeInboxReadService(workspaceDir: tempDir.path),
+      knowledgeReads: KnowledgeReadAuthority(kg: kg, mcpClients: const [], evidence: EvidenceStore(fixture.store)),
+    );
+
+    for (final layer in [KnowledgeHubLayer.all, KnowledgeHubLayer.evidence]) {
+      final result = await hub.search(KnowledgeHubQuery(query: 'release', layer: layer));
+      final items = result.items.where((item) => item.layer == KnowledgeHubLayer.evidence);
+      expect(result.layerCounts[KnowledgeHubLayer.evidence], 2);
+      expect(items.map((item) => item.title), ['Release moved', 'git:dartclaw']);
+      expect(items.map((item) => item.sourceHref), ['https://example.com/c/1', 'https://example.com/c/2']);
+      expect(items.map((item) => item.labels?.values), [
+        ['eng'],
+        [],
+      ]);
+      expect(items.map((item) => item.sourceRef.author), ['kim', 'lee']);
+      expect(items.map((item) => item.sourceRef.provenance), ['third-party', 'third-party']);
+      expect(items.map((item) => item.sourceRef.labels?.values), [
+        ['eng'],
+        [],
+      ]);
+    }
+    final wikiOnly = await hub.search(const KnowledgeHubQuery(query: 'release', layer: KnowledgeHubLayer.wiki));
+    expect(wikiOnly.layerCounts[KnowledgeHubLayer.evidence], 0);
+    final noQuery = await hub.search(const KnowledgeHubQuery(layer: KnowledgeHubLayer.evidence));
+    expect(noQuery.items, isEmpty);
+  });
+
   test('S01 returns matches across wiki, KG, memory, and inbox', () async {
     final result = await _service(tempDir, kg, memory).search(const KnowledgeHubQuery(query: 'merge'));
 
-    expect(result.items.map((item) => item.layer), containsAll(KnowledgeHubLayer.values.skip(1)));
+    expect(
+      result.items.map((item) => item.layer),
+      containsAll([KnowledgeHubLayer.wiki, KnowledgeHubLayer.kg, KnowledgeHubLayer.memory, KnowledgeHubLayer.inbox]),
+    );
     expect(result.layerCounts[KnowledgeHubLayer.wiki], 1);
     expect(result.layerCounts[KnowledgeHubLayer.kg], 1);
     expect(result.layerCounts[KnowledgeHubLayer.memory], 1);
     expect(result.layerCounts[KnowledgeHubLayer.inbox], 1);
+  });
+
+  test('Hub labels wiki and graph items while memory and inbox carry no labels', () async {
+    await seedKnowledgeLabels(tempDir, kg);
+    _writeFile(tempDir, 'inbox/release-note.md', 'The release arrived.');
+    await _seed(memory, text: 'The release memory.', id: '00000000-0000-4000-8000-000000000002');
+    final service = _service(tempDir, kg, memory);
+    final found = await service.search(const KnowledgeHubQuery(query: 'release'));
+    final wiki = await service.search(const KnowledgeHubQuery(layer: KnowledgeHubLayer.wiki));
+    const expectedWiki = {
+      'release': ['eng', 'ops'],
+      'pricing': ['public'],
+      'notes': <String>[],
+      'draft': <String>[],
+    };
+
+    for (final result in [found, wiki]) {
+      expect({
+        for (final item in result.items)
+          if (item.layer == KnowledgeHubLayer.wiki && expectedWiki.containsKey(item.title))
+            item.title: item.labels?.values,
+      }, expectedWiki);
+    }
+    expect(
+      {
+        for (final item in found.items)
+          if (item.layer == KnowledgeHubLayer.kg) item.snippet: item.labels?.values,
+      },
+      {
+        'audience: engineering': ['eng'],
+        'audience: sales': ['public', 'sales'],
+        'audience: unlabelled': [],
+      },
+    );
+    expect(found.items.where((item) => item.layer == KnowledgeHubLayer.memory).single.labels, isNull);
+    expect(found.items.where((item) => item.layer == KnowledgeHubLayer.inbox).single.labels, isNull);
+  });
+
+  test('a wiki page that grows after the scan keeps its result without reading over the label budget', () async {
+    final page = File('${tempDir.path}/wiki/onboarding.md');
+    final wiki = _GrowingWiki(workspaceDir: tempDir.path, page: page);
+    final hub = KnowledgeHubService(
+      wiki: wiki,
+      kg: kg,
+      memoryIndex: memory,
+      searchBackend: ComposedSearchBackend(
+        personal: LexicalSearchBackend(index: memory),
+        wiki: wiki,
+      ),
+      inbox: KnowledgeInboxReadService(workspaceDir: tempDir.path),
+    );
+
+    final result = await hub.search(const KnowledgeHubQuery(query: 'merge', layer: KnowledgeHubLayer.wiki));
+
+    expect(result.items.single.snippet, contains('Merge queue onboarding'));
+    expect(result.items.single.labels?.values, isEmpty);
   });
 
   test('S02 scopes results by layer and S07 no-match returns empty results', () async {
@@ -222,5 +323,22 @@ final class _RecordingKg extends TemporalKnowledgeGraphService {
     lastSearch = search;
     lastLimit = limit;
     return const [];
+  }
+}
+
+final class _GrowingWiki extends WikiSearchSource {
+  final File page;
+
+  new({required super.workspaceDir, required this.page});
+
+  @override
+  Future<WikiSearchScan> searchScan(
+    String query, {
+    int excerptRunes = WikiSearchSource.searchSnippetRunes,
+    DomainLabels? anyLabelOf,
+  }) async {
+    final scan = await super.searchScan(query, excerptRunes: excerptRunes, anyLabelOf: anyLabelOf);
+    page.writeAsStringSync('---\ndomains: [eng]\n---\n${'x' * MemoryResourceLimits.sourceBytes}');
+    return scan;
   }
 }

@@ -31,6 +31,24 @@ void main() {
   late DeliveryService delivery;
   late RecordingGuardAuditLogger audit;
 
+  ChannelManager channelManager({GroupConfigResolver? rows}) => ChannelManager(
+    queue: MessageQueue(
+      dispatcher: (
+        sessionKey,
+        message, {
+        required channelType,
+        senderJid,
+        senderDisplayName,
+        groupJid,
+        recipientId,
+        threadId,
+        attachments = const [],
+      }) async => 'ok',
+    ),
+    config: const ChannelConfig.defaults(),
+    groupConfigResolver: rows,
+  )..registerChannel(whatsapp);
+
   setUp(() {
     tempRoot = Directory.systemTemp.createTempSync('attach_media_tool_');
     workspace = Directory(p.join(tempRoot.path, 'workspace'))..createSync();
@@ -49,22 +67,7 @@ void main() {
     sessions = InMemorySessionService();
     sseBroadcast = SseBroadcast();
     whatsapp = FakeChannel(type: ChannelType.whatsapp, ownedJids: {peerId, secondPeerId});
-    channels = ChannelManager(
-      queue: MessageQueue(
-        dispatcher: (
-          sessionKey,
-          message, {
-          required channelType,
-          senderJid,
-          senderDisplayName,
-          groupJid,
-          recipientId,
-          threadId,
-          attachments = const [],
-        }) async => 'ok',
-      ),
-      config: const ChannelConfig.defaults(),
-    )..registerChannel(whatsapp);
+    channels = channelManager();
     delivery = DeliveryService(channelManager: channels, sseBroadcast: sseBroadcast, sessions: sessions);
     audit = RecordingGuardAuditLogger();
   });
@@ -149,6 +152,46 @@ void main() {
         expect(resultPayload(result)['attempted'], 1);
       },
     );
+
+    for (final hasPlainPeer in [true, false]) {
+      test('attach_media skips every filtered DM (plain peer: $hasPlainPeer)', () async {
+        const plain = '+46700000001';
+        const filtered = '+46700000002';
+        const publicOnly = '+46700000003';
+        await channels.dispose();
+        whatsapp = FakeChannel(type: ChannelType.whatsapp, ownedJids: {plain, filtered, publicOnly});
+        channels = channelManager(
+          rows: GroupConfigResolver.fromChannelEntries(
+            {},
+            dms: {
+              ChannelType.whatsapp: [
+                const GroupEntry(id: plain),
+                GroupEntry(
+                  id: filtered,
+                  agent: 'eng-helper',
+                  domains: DomainLabels.parse(['eng'], field: 'domains'),
+                ),
+                const GroupEntry(id: publicOnly, agent: 'eng-helper', domains: DomainLabels.empty),
+              ],
+            },
+          ),
+        );
+        delivery = DeliveryService(channelManager: channels, sseBroadcast: sseBroadcast, sessions: sessions);
+        for (final peer in [if (hasPlainPeer) plain, filtered, publicOnly]) {
+          await activateDmSession(peer);
+        }
+        final result = toolResult(
+          await callTool(passingHandler(), 'attach_media', arguments: {'path': 'reports/q3.pdf'}),
+        );
+        expect(whatsapp.sentMessages.map((sent) => sent.$1), [if (hasPlainPeer) plain]);
+        if (hasPlainPeer) {
+          expect(resultPayload(result)['delivered_to'], ['whatsapp:$plain']);
+        } else {
+          expect(result['isError'], isTrue);
+          expect(resultPayload(result)['reason'], 'no_recipient');
+        }
+      });
+    }
 
     test('a call with no active DM session is a tool error, not a silent success', () async {
       final result = toolResult(

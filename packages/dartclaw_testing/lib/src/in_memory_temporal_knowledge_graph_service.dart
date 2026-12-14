@@ -17,6 +17,7 @@ final class InMemoryTemporalKnowledgeGraphService extends TemporalKnowledgeGraph
     String? validTo,
     required String source,
     String? owner,
+    DomainLabels domains = DomainLabels.empty,
   }) async {
     final from = _parse(validFrom, 'valid_from');
     final to = validTo == null || validTo.trim().isEmpty ? null : _parse(validTo, 'valid_to');
@@ -31,6 +32,7 @@ final class InMemoryTemporalKnowledgeGraphService extends TemporalKnowledgeGraph
       validTo: to?.toUtc().toIso8601String(),
       source: _required(source, 'source'),
       owner: owner == null || owner.trim().isEmpty ? null : owner.trim(),
+      domains: domains,
     );
     return id;
   }
@@ -41,12 +43,13 @@ final class InMemoryTemporalKnowledgeGraphService extends TemporalKnowledgeGraph
     String? predicate,
     String? asOf,
     bool includeInvalidated = false,
+    DomainLabels? anyLabelOf,
   }) async {
     final instant = asOf == null || asOf.trim().isEmpty ? null : _parse(asOf, 'as_of');
     final normalizedEntity = normalizeKnowledgeEntity(entity);
     final normalizedPredicate = predicate?.trim();
     final facts = _facts.values.where((fact) {
-      if (fact.entity != normalizedEntity) return false;
+      if (fact.entity != normalizedEntity || !_overlaps(fact, anyLabelOf)) return false;
       if (normalizedPredicate != null && normalizedPredicate.isNotEmpty && fact.predicate != normalizedPredicate) {
         return false;
       }
@@ -89,13 +92,14 @@ final class InMemoryTemporalKnowledgeGraphService extends TemporalKnowledgeGraph
   DateTime parseAsOf(String asOf) => _parse(asOf, 'as_of');
 
   @override
-  Future<List<KnowledgeFact>> timeline({required String entity, String? predicate}) async {
+  Future<List<KnowledgeFact>> timeline({required String entity, String? predicate, DomainLabels? anyLabelOf}) async {
     final normalizedEntity = normalizeKnowledgeEntity(entity);
     final normalizedPredicate = predicate?.trim();
     final facts = _facts.values
         .where(
           (fact) =>
               fact.entity == normalizedEntity &&
+              _overlaps(fact, anyLabelOf) &&
               (normalizedPredicate == null || normalizedPredicate.isEmpty || fact.predicate == normalizedPredicate),
         )
         .toList();
@@ -127,6 +131,7 @@ final class InMemoryTemporalKnowledgeGraphService extends TemporalKnowledgeGraph
       owner: existing.owner,
       invalidatedAt: iso,
       invalidationReason: _required(reason, 'reason'),
+      domains: existing.domains,
     );
     return true;
   }
@@ -135,16 +140,23 @@ final class InMemoryTemporalKnowledgeGraphService extends TemporalKnowledgeGraph
   Future<String?> ownerForFact(int id) async => _facts[id]?.owner;
 
   @override
-  Future<KnowledgeFact?> factById(int id) async => _facts[id];
+  Future<KnowledgeFact?> factById(int id, {DomainLabels? anyLabelOf}) async {
+    final fact = _facts[id];
+    return fact != null && _overlaps(fact, anyLabelOf) ? fact : null;
+  }
 
   @override
-  Future<bool> factExists(int id) async => _facts.containsKey(id);
+  Future<bool> factExists(int id, {DomainLabels? anyLabelOf}) async {
+    final fact = _facts[id];
+    return fact != null && _overlaps(fact, anyLabelOf);
+  }
 
   @override
   Future<List<KnowledgeContradiction>> contradictions({
     required String entity,
     required String predicate,
     required String value,
+    DomainLabels? anyLabelOf,
   }) async {
     final normalizedEntity = normalizeKnowledgeEntity(entity);
     final normalizedPredicate = _required(predicate, 'predicate');
@@ -154,6 +166,7 @@ final class InMemoryTemporalKnowledgeGraphService extends TemporalKnowledgeGraph
             .where(
               (fact) =>
                   fact.entity == normalizedEntity &&
+                  _overlaps(fact, anyLabelOf) &&
                   fact.predicate == normalizedPredicate &&
                   fact.value != normalizedValue &&
                   fact.invalidatedAt == null &&
@@ -187,6 +200,9 @@ final class InMemoryTemporalKnowledgeGraphService extends TemporalKnowledgeGraph
     }
     return contradictions;
   }
+
+  static bool _overlaps(KnowledgeFact fact, DomainLabels? anyLabelOf) =>
+      anyLabelOf == null || fact.domains.values.any(anyLabelOf.values.contains);
 
   static DateTime _parse(String value, String field) =>
       tryParseIsoInstant(value) ?? (throw ArgumentError('$field must be an ISO-8601 date or timestamp'));

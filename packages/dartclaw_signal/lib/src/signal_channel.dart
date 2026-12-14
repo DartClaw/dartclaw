@@ -132,7 +132,7 @@ class SignalChannel extends Channel {
       if (message.groupJid == null &&
           altId != null &&
           altId != message.senderJid &&
-          _channelManager?.resolveRow(message) == null) {
+          _channelManager?.resolveRow(message)?.hasSettings != true) {
         final alternateMessage = ChannelMessage(
           id: message.id,
           channelType: message.channelType,
@@ -142,7 +142,7 @@ class SignalChannel extends Channel {
           mentionedJids: message.mentionedJids,
           metadata: message.metadata,
         );
-        final alternateHasRow = _channelManager?.resolveRow(alternateMessage) != null;
+        final alternateHasRow = _channelManager?.resolveRow(alternateMessage)?.hasSettings == true;
         final alternateIsAllowed = dmAccess.mode != DmAccessMode.open && dmAccess.isAllowed(altId);
         if (alternateHasRow || alternateIsAllowed) {
           if (alternateIsAllowed) dmAccess.addToAllowlist(message.senderJid);

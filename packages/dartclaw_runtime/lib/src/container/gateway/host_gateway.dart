@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:dartclaw_bridge/dartclaw_bridge.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show TurnProvenance;
+import 'package:dartclaw_core/dartclaw_core.dart' show HarnessTurnContext;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show RegistryRecord;
 import 'package:logging/logging.dart';
 
@@ -55,7 +55,7 @@ final class GatewayAuthority {
 
   /// The turn the harness bound to this authority is executing, or null between turns. Bound after the harness
   /// exists, because the authority is acquired first.
-  TurnProvenance? Function()? activeTurn;
+  HarnessTurnContext? Function()? activeTurn;
 
   bool get isRevoked => _revoked;
 

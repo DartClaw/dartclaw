@@ -1,5 +1,7 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
 
+import '../knowledge/knowledge_read_authority.dart';
 import '../knowledge/wiki_page_store.dart';
 import 'mcp_server.dart';
 import 'tool_schema.dart';
@@ -11,20 +13,22 @@ const wikiWritePrincipal = 'agent-tool';
 ///
 /// Slug containment, frontmatter emission, the provenance and confidence
 /// vocabularies, the sources union, the atomic write and the shrink floor are
-/// all [WikiPageStore.writePage]'s and are inherited unchanged. This tool adds
-/// exactly one rule of its own: it refuses a slug that is not already canonical
-/// rather than letting the store's sanitizer silently rewrite a model-supplied
-/// value into a different page.
+/// all [WikiPageStore.writePage]'s and are inherited unchanged. This tool
+/// rejects restricted channel readers before any page access and requires a
+/// canonical slug before passing a write to the store.
 class WikiWriteTool extends ContextualMcpTool {
   new({
     required WikiPageStore wiki,
+    required KnowledgeReadAuthority authority,
     DateTime Function()? now,
     Future<ToolResult?> Function(McpCallerContext context)? contextualWriteGuard,
   }) : _wiki = wiki,
+       _authority = authority,
        _now = now ?? DateTime.now,
        _contextualWriteGuard = contextualWriteGuard;
 
   final WikiPageStore _wiki;
+  final KnowledgeReadAuthority _authority;
   final DateTime Function() _now;
   final Future<ToolResult?> Function(McpCallerContext context)? _contextualWriteGuard;
 
@@ -48,6 +52,12 @@ class WikiWriteTool extends ContextualMcpTool {
         'description': 'What this page is derived from; unioned with the sources already recorded.',
       },
       'confidence': {'type': 'string', 'enum': WikiPageStore.confidenceLevels},
+      'domains': {
+        'type': 'array',
+        'items': {'type': 'string'},
+        'description':
+            'Replacement domain labels. Omit to preserve the stored value or pass an empty list to clear it.',
+      },
     },
     const ['slug', 'title', 'body', 'sources'],
   );
@@ -59,24 +69,33 @@ class WikiWriteTool extends ContextualMcpTool {
   Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
     final refusal = await _contextualWriteGuard?.call(context);
     if (refusal != null) return refusal;
-    return _write(args);
-  }
+    final reader = _authority.restrictedReaderFor(context.turn);
+    if (reader != null) {
+      return toolError('reader_refused', 'wiki_write is unavailable for restricted reader ${reader.id}');
+    }
 
-  Future<ToolResult> _write(Map<String, dynamic> args) async {
-    final invalid = validateToolArguments(inputSchema, args);
+    final DomainLabels? domains;
+    try {
+      domains = args.containsKey('domains') ? DomainLabels.parse(args['domains'], field: 'domains') : null;
+    } on FormatException catch (error) {
+      return ToolResult.error(error.message);
+    }
+    final pageArgs = domains == null ? args : (Map.of(args)..remove('domains'));
+    final invalid = validateToolArguments(inputSchema, pageArgs);
     if (invalid != null) return invalid;
 
     final slug = (args['slug'] as String).trim();
+    final canonicalSlug = WikiPageStore.pageSlug(slug);
     // The store reduces any input to `[a-z0-9-]`, so a traversal slug would be
     // written as a different page rather than refused. Repairing a model-supplied
     // value is what the contract forbids, so a slug that is not already its own
     // canonical form fails the call.
-    if (slug != WikiPageStore.pageSlug(slug)) {
+    if (slug != canonicalSlug) {
       return toolError(
         'slug_refused',
         'slug must already be lowercase words joined by hyphens and contained in the wiki directory; '
             '"$slug" is not',
-        {'slug': slug, 'canonical': WikiPageStore.pageSlug(slug)},
+        {'slug': slug, 'canonical': canonicalSlug},
       );
     }
 
@@ -91,6 +110,7 @@ class WikiWriteTool extends ContextualMcpTool {
         lastUpdatedBy: wikiWritePrincipal,
         now: _now(),
         confidence: args['confidence'] as String? ?? 'medium',
+        domains: domains,
         // Settled here rather than inferred by the store: a stored page's body is
         // replaced by what this call authors. No removal is declared, so the
         // store's byte floor refuses a materially shorter body.

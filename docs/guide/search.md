@@ -58,24 +58,41 @@ Content is truncated to 50KB before classification.
 ## Memory Search
 
 Memory search combines the rebuildable full-text projection of canonical topic, archive, observation, and learning roles with a separately merged
-file lookup over synthesized `wiki/` pages. For when those stores actually get written – and why a fresh instance returns
+file lookup over synthesized `wiki/` pages and the evidence corpus. For when those stores actually get written – and why a fresh instance returns
 no results – see [How the Knowledge Layer Fills](workspace.md#how-the-knowledge-layer-fills).
+
+The wiki scan admits only pages that match the reader's `domains` before it ranks results and applies the limit.
+Invalid hand-edited labels read as unlabelled. See [What each caller sees](context-engine.md#what-each-caller-sees)
+for the reader rules and which callers reach the wiki layer.
 
 One wiki request reads at most 1,000 regular files and 64 MiB of admitted body bytes. Each source is accepted through
 64 MiB. Search ranks every admitted candidate before returning the best 50; an exhausted scan or bad wiki file is
 reported as wiki-layer degradation without discarding healthy memory results.
 Search responses include structured `degradations` with the reason, affected locator when known, observed and limit
-values, and omitted count.
+values, and omitted count. A filtered reader's wiki degradation omits the locator when the page's labels cannot be read.
+
+### Evidence
+
+[Evidence drops](recipes/04-knowledge-inbox.md#evidence-drops) populate a shared search corpus. `memory_search`
+returns matching passages as role `evidence` and provenance `third-party`, with the original `url`, `author` and an
+`evidence:` locator. `memory_read` opens that locator to return the full title and body with the same attribution.
+Search includes the wiki and evidence as separate results when both match. Evidence results can contain claims that
+disagree with the wiki.
+
+Lexical evidence search ranks text in PostgreSQL. In hybrid mode it also ranks semantic matches. When a reader uses
+domain filtering, both PostgreSQL queries apply it before ranking and limiting candidates. A snapshot removal
+retires the record from search and makes its locator answer as missing. See
+[Memory tools](context-engine.md#memory-tools) for the callers that reach evidence.
 
 ### Lexical Search (Default)
 
-Built-in PostgreSQL full-text search ranks the memory and conversation projections without an embedding model or
+Built-in PostgreSQL full-text search ranks the memory, conversation and evidence projections without an embedding model or
 pgvector. Indexing follows canonical memory changes and eligible session messages; `dartclaw rebuild-index`
 reconstructs both projections from those sources.
 
 ### Built-in Hybrid Search (Opt-in)
 
-Built-in hybrid search combines the current full-text results with semantic matches for both memory and conversation
+Built-in hybrid search combines current full-text results with semantic matches for memory, conversation and evidence
 search. Enable it with the managed local provider:
 
 ```yaml
@@ -138,7 +155,7 @@ log or serialize the resolved credential value. A credential requires HTTPS exce
 
 #### Inspection and Recovery
 
-Inspect each corpus independently through the running server:
+Inspect memory and conversation independently through the running server.
 
 ```bash
 dartclaw search inspect --corpus memory --query "release policy" --limit 20
@@ -155,13 +172,14 @@ unknown count is never reported as zero.
 still to reconcile; `null` means the count is unavailable or hybrid search is inactive.
 
 Stop DartClaw and run `dartclaw rebuild-index` after enabling hybrid search, changing the HTTP provider identity,
-repairing the local model, or recovering from vector degradation. The command rebuilds both lexical corpora, then
-reconciles their vectors. Its human output reports both unembedded counts. JSON output uses
+repairing the local model, or recovering from vector degradation. The command rebuilds lexical memory and
+conversation indexes, then reconciles their vectors. Its human output reports both unembedded counts. JSON output uses
 `memoryUnembeddedCount`, `conversationUnembeddedCount`, and `vectorDegradedCorpora` when recovery is incomplete.
 
 `memory_vectors` and `conversation_vectors` hold the two corpus-specific PostgreSQL vector projections. Hybrid search
 requires administrator-provisioned pgvector; see [PostgreSQL](postgresql.md#provision-as-an-administrator). These
-tables are derived and can be rebuilt from canonical memory and session NDJSON.
+tables can be rebuilt from canonical memory and session NDJSON. Hybrid startup reconciles evidence vectors from the
+chunks written by evidence ingestion.
 
 PostgreSQL full-text search applies the configured Snowball stemming. Semantic matches come from embeddings and can
 match related wording that shares no lexical token.
@@ -170,9 +188,10 @@ Hybrid search combines the lexical and semantic rankings while preserving each c
 ### PostgreSQL Language-Aware Search
 
 One deployment-level `database.fts_language` setting drives memory,
-conversation, and knowledge-graph fact search. Changing it requires a restart followed by `dartclaw rebuild-index`
+conversation, evidence and knowledge-graph fact search. Changing it requires a restart followed by `dartclaw rebuild-index`
 for the stored memory and conversation search projections. Knowledge-graph facts use the new language on their next
-query after restart. The wiki stays file-backed and is searched live, and tasks are never indexed.
+query after restart. Stored evidence text keeps its previous index language until an ingest reprojects it.
+An unchanged replay keeps the existing chunks. The wiki is searched live from files.
 
 PostgreSQL uses Snowball stemming for regular inflections. For example, Swedish `springa` can match `springer`, but
 the irregular English `sprang` does not match `springa`. Mixed-language content can be mis-stemmed because every

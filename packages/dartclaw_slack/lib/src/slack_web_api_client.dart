@@ -57,10 +57,13 @@ class SlackApiException implements Exception {
 /// Slack granted it (empty when Slack sent none).
 typedef SlackAuthInfo = ({String userId, String? botId, List<String> scopes});
 
+/// A page of messages and the next request cursor, if more pages are available.
+typedef SlackMessagePage = ({List<Map<String, dynamic>> messages, String? nextCursor});
+
 /// Thin client for the Slack Web API methods the channel uses.
 ///
-/// Posts to one channel are at least one second apart, and a rate-limited call
-/// (HTTP 429) is retried once after its `Retry-After`.
+/// Posts to one channel are at least one second apart. Rate-limited calls
+/// retry once after `Retry-After`, and history-feed pages get four retries.
 class SlackWebApiClient {
   static final _log = Logger('SlackWebApiClient');
 
@@ -73,9 +76,13 @@ class SlackWebApiClient {
   final Map<String, _ChannelPostQueue> _postQueues = {};
   final Map<String, String> _displayNames = {};
   String? _teamId;
+  Uri? _workspaceUrl;
 
   /// The workspace ID the last successful [authTest] reported, or `null` before one.
   String? get teamId => _teamId;
+
+  /// The HTTP(S) workspace URL the last successful [authTest] reported, if valid.
+  Uri? get workspaceUrl => _workspaceUrl;
 
   /// Creates a client for [botToken]; [appToken] is needed only by [openSocketUrl].
   new({
@@ -112,6 +119,9 @@ class SlackWebApiClient {
       final String id when id.isNotEmpty => id,
       _ => null,
     };
+    final url = body['url'];
+    final uri = url is String ? Uri.tryParse(url) : null;
+    _workspaceUrl = uri != null && (uri.scheme == 'https' || uri.scheme == 'http') && uri.host.isNotEmpty ? uri : null;
     return (userId: userId, botId: body['bot_id'] as String?, scopes: scopes);
   }
 
@@ -381,6 +391,62 @@ class SlackWebApiClient {
       token: _botToken,
       form: {'channel': channel, 'ts': threadTs, 'limit': '200'},
     );
+    return _messages(body);
+  }
+
+  /// Fetches one channel history page. Pass its cursor to fetch the next page.
+  Future<SlackMessagePage> conversationsHistory({
+    required String channel,
+    String? oldest,
+    String? latest,
+    String? cursor,
+  }) => _conversationPage('conversations.history', channel, oldest, latest, cursor);
+
+  /// Fetches one thread page, including a message exactly at [latest].
+  Future<SlackMessagePage> conversationsRepliesPage({
+    required String channel,
+    required String threadTs,
+    String? oldest,
+    String? latest,
+    String? cursor,
+  }) => _conversationPage('conversations.replies', channel, oldest, latest, cursor, threadTs: threadTs);
+
+  Future<SlackMessagePage> _conversationPage(
+    String method,
+    String channel,
+    String? oldest,
+    String? latest,
+    String? cursor, {
+    String? threadTs,
+  }) async {
+    final (:body, headers: _) = await _exchange(
+      method,
+      token: _botToken,
+      maxAttempts: 5,
+      form: {
+        'channel': channel,
+        'ts': ?threadTs,
+        'oldest': ?oldest,
+        'latest': ?latest,
+        if (latest != null) 'inclusive': 'true',
+        'limit': '200',
+        'cursor': ?cursor,
+      },
+    );
+    final messages = body['messages'];
+    if (messages is! List || messages.any((message) => message is! Map<String, dynamic>)) {
+      throw SlackApiException('Slack API $method returned invalid messages');
+    }
+    final metadata = body['response_metadata'];
+    final next = metadata is Map ? metadata['next_cursor'] : null;
+    final nextCursor = next is String && next.isNotEmpty ? next : null;
+    if (body['has_more'] == true && nextCursor == null) {
+      throw const SlackApiException('Incomplete Slack response has no paging cursor', errorCode: 'incomplete_page');
+    }
+    return (messages: _messages(body), nextCursor: nextCursor);
+  }
+
+  static List<Map<String, dynamic>> _messages(Map<String, dynamic> body) {
     final messages = body['messages'];
     if (messages is! List) return const [];
     return [
@@ -427,6 +493,7 @@ class SlackWebApiClient {
     String method, {
     required String token,
     Map<String, String> form = const {},
+    int maxAttempts = 2,
   }) async {
     for (var attempt = 1; ; attempt++) {
       final http.Response response;
@@ -443,7 +510,7 @@ class SlackWebApiClient {
 
       if (response.statusCode == 429) {
         final retryAfter = _retryAfter(response.headers['retry-after']);
-        if (attempt >= 2) {
+        if (attempt >= maxAttempts) {
           throw SlackApiException('Slack API $method rate limited', errorCode: 'ratelimited', statusCode: 429);
         }
         _log.fine('Slack API $method rate limited; retrying in ${retryAfter.inSeconds}s');

@@ -35,30 +35,22 @@ class Task {
   /// Arbitrary task configuration persisted as immutable JSON data.
   final Map<String, dynamic> configJson;
 
-  /// Where this task was started: the one reader of `configJson['origin']`, which the task service writes at
-  /// creation.
-  ///
-  /// An absent or unreadable value reads as [RunOrigin.unknown]. A map with no `surface` is a 0.28.1 chat origin,
-  /// read in place as that channel's surface with its recipient, session key and sender.
+  /// Where this task was started. An absent or unreadable value reads as [RunOrigin.unknown].
   RunOrigin get origin {
-    final raw = configJson['origin'];
-    if (raw is! Map) return RunOrigin.unknown;
-    if (!raw.containsKey('surface')) {
-      final channelType = raw['channelType'];
-      if (channelType is! String) return RunOrigin.unknown;
-      return RunOrigin(
-        surface: channelType,
-        channelType: channelType,
-        recipientId: _optionalString(raw['recipientId']),
-        sessionKey: _optionalString(raw['sessionKey']),
-        senderId: _optionalString(raw['senderId']),
-      );
-    }
     try {
-      return RunOrigin.fromJson(raw);
+      return decodeOrigin();
     } on FormatException {
       return RunOrigin.unknown;
     }
+  }
+
+  /// Reads the stored origin for delegated execution. A malformed record throws [FormatException].
+  RunOrigin decodeOrigin() {
+    final raw = configJson['origin'];
+    if (raw == null && configJson.containsKey('origin')) {
+      throw const FormatException('Task origin must be a JSON object');
+    }
+    return RunOrigin.fromJson(raw, allowLegacyTaskOrigin: true);
   }
 
   /// Optional worktree metadata persisted for a task with a declared worktree.

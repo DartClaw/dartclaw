@@ -246,6 +246,50 @@ gateway:
       expect(client.token, 'ide-secret');
     });
 
+    test('omitted, empty, and populated client domains remain distinct', () {
+      GatewayConfig load(String domains) => loadYaml(yaml('$ideClient$domains'), env: env).gateway;
+
+      final open = load('');
+      final publicOnly = load('      domains: []\n');
+      final eng = load('      domains: [Eng]\n');
+
+      expect(open.mcpClients.single.domains, isNull);
+      expect(publicOnly.mcpClients.single.domains!.values, isEmpty);
+      expect(eng.mcpClients.single.domains!.values, ['eng']);
+      expect(eng, isNot(open));
+      expect(eng, isNot(publicOnly));
+      expect(publicOnly, isNot(open));
+      expect(eng, load('      domains: [eng, ENG]\n'));
+    });
+
+    for (final (value, detail) in [('[Sales!]', 'Sales!'), ('eng', 'eng'), ('', 'null')]) {
+      test('refuses client domains: $value', () {
+        expect(
+          () => loadYaml(yaml('$ideClient      domains: $value\n'), env: env),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains('ide'), contains('domains'), contains(detail)),
+            ),
+          ),
+        );
+      });
+    }
+
+    test('filtered client on an instance without authentication requires auth_mode: token', () {
+      expect(
+        () => loadYaml(yaml('$ideClient      domains: [eng]\n', authMode: 'none'), env: env),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('gateway.mcp_clients'), contains('auth_mode: token')),
+          ),
+        ),
+      );
+    });
+
     test('a literal token is refused, because a literal cannot be rotated out of the config file', () {
       expect(
         () => loadYaml(yaml('    - name: ide\n      token: ide-secret\n'), env: env),

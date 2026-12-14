@@ -18,6 +18,8 @@ import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
+import '../helpers/knowledge_label_fixture.dart';
+
 // Resolved via package URI in setUpAll, so the suite does not depend on
 // whether it runs from the package or the repo root.
 late String _staticDirPath;
@@ -546,6 +548,46 @@ steps:
     expect(File(p.join(config.workspaceDir, 'wiki', 'release-notes.md')).existsSync(), isTrue);
     expect(File(p.join(config.workspaceDir, 'processed', 'release-notes.md')).existsSync(), isTrue);
   }, tags: ['slow']);
+
+  group('scheduled wiki lint labels', () {
+    final eng = DomainLabels.parse(['eng'], field: 'domains');
+    for (final (name, labels, filtered) in [
+      ('eng-ide', eng, true),
+      ('none', DomainLabels.empty, true),
+      ('ide', null, false),
+      (null, null, false),
+    ]) {
+      test('reports only with a filtered reader (${name ?? 'no client'})', () async {
+        final config = _schedulingConfig(tempDir).copyWith(
+          gateway: GatewayConfig(
+            token: 'test-token',
+            mcpClients: [
+              if (name != null)
+                McpClientConfig(
+                  name: name,
+                  tokenReference: r'${FIXTURE_TOKEN}',
+                  token: 'fixture-token',
+                  domains: labels,
+                ),
+            ],
+          ),
+          knowledge: const KnowledgeConfig(
+            wikiLint: KnowledgeWikiLintConfig(enabled: true, intervalMinutes: 60, deliveryMode: 'none'),
+          ),
+          security: const SecurityConfig(contentGuardEnabled: false),
+        );
+        seedWikiLintLabels(Directory(config.workspaceDir));
+        final runtime = await buildRuntime(config);
+        addTearDown(() => _disposeRuntime(runtime, logService));
+
+        final wiki = WikiPageStore(workspaceDir: config.workspaceDir);
+        final ordinary = (await lintWikiPages(wiki)).summary();
+        final job = runtime.scheduleService!.jobsForTesting.singleWhere((job) => job.id == 'knowledge-wiki-lint');
+        final report = await job.onExecute!();
+        expect(report, filtered ? '$ordinary unlabelled=4 [broken.md; draft.md; empty.md; notes.md]' : ordinary);
+      }, tags: ['slow']);
+    }
+  });
 
   test('service wiring registers the runnable memory journal system job', () async {
     final config = DartclawConfig(

@@ -113,6 +113,29 @@ channels:
 A row naming an agent that `agent.agents` does not declare refuses the config load. What a bound conversation inherits
 and costs is in [Agents § Binding a channel conversation to an agent](agents.md#binding-a-channel-conversation-to-an-agent).
 
+### Reader domains
+
+Put `domains` on a DM or group row to limit shared knowledge reads to records with any listed label or the
+`public` label. Omit the key for the full shared corpus or use `domains: []` for public records only. This group row uses the
+`eng-helper` agent, which must be declared in `agent.agents`.
+
+```yaml
+channels:
+  whatsapp:
+    group_allowlist:
+      - id: "120363001234567890@g.us"
+        agent: eng-helper
+        domains: [eng]
+```
+
+Startup refuses malformed labels, a row with domains but no bound agent, and a filtered row without
+`gateway.auth_mode: token`. Within one list, a duplicate ID is refused if either row has domains.
+Restart to apply a change to the row's domains. A source link minted for the row shows
+"This source is no longer available" once the record is relabelled out of view or a restart removes the row. See
+[channel readers](context-engine.md#channel-members).
+Bind one agent per domain set so its private memory stays within that set. See
+[channel exposure warnings](security.md#channel-exposure-warnings).
+
 ### 4. Group Policies
 
 In groups, the agent only responds when mentioned (default `mention` mode). Configure mention patterns in `dartclaw.yaml`. The agent also responds to replies to its own messages.

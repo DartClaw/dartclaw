@@ -4,6 +4,59 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 /// A Slack user ID (`U…` or `W…`), the form `dm_allowlist` entries take.
 final slackUserIdPattern = RegExp(r'^[UW][A-Z0-9]+$');
 
+/// Public and private Slack channel IDs, excluding direct messages.
+final slackChannelIdPattern = RegExp(r'^[CG][A-Z0-9]+$');
+
+/// One configured Slack history channel and its optional label override.
+final class SlackHistoryFeedChannel(final String id, {final DomainLabels? domains}) {
+  static SlackHistoryFeedChannel _parse(Object? entry) {
+    const field = 'channels.slack.history_feed.channels';
+    if (entry is String) return SlackHistoryFeedChannel(entry);
+    if (entry is! Map<Object?, Object?> || entry['id'] is! String) {
+      throw FormatException('$field: expected a channel ID or a map with a string id.');
+    }
+    final id = entry['id'] as String;
+    for (final key in entry.keys) {
+      if (key != 'id' && key != 'domains') {
+        throw FormatException('$field: entry "$id" has an unknown key "$key".');
+      }
+    }
+    return SlackHistoryFeedChannel(
+      id,
+      domains: entry.containsKey('domains')
+          ? DomainLabels.parse(entry['domains'], field: '$field entry "$id" domains')
+          : null,
+    );
+  }
+}
+
+/// Restart-tier configuration for the scheduled Slack history feed.
+final class const SlackHistoryFeedConfig({
+  final bool enabled = false,
+  final int intervalMinutes = 60,
+  final List<SlackHistoryFeedChannel> channels = const [],
+}) {
+  static SlackHistoryFeedConfig _parse(Object? value) {
+    const field = 'channels.slack.history_feed';
+    if (value == null) return const SlackHistoryFeedConfig();
+    if (value is! Map<Object?, Object?>) throw const FormatException('$field: expected a map.');
+    final enabled = value['enabled'] ?? false;
+    if (enabled is! bool) throw const FormatException('$field.enabled: expected a boolean.');
+    if (!enabled) return const SlackHistoryFeedConfig();
+    final interval = value['interval_minutes'] ?? 60;
+    if (interval is! int || interval < 1) {
+      throw const FormatException('$field.interval_minutes: expected a positive integer.');
+    }
+    final channels = value['channels'] ?? const [];
+    if (channels is! List) throw const FormatException('$field.channels: expected a list.');
+    return SlackHistoryFeedConfig(
+      enabled: true,
+      intervalMinutes: interval,
+      channels: List.unmodifiable(channels.map(SlackHistoryFeedChannel._parse)),
+    );
+  }
+}
+
 /// Configuration for the Slack channel.
 class SlackConfig {
   /// Whether the Slack integration is enabled.
@@ -45,6 +98,9 @@ class SlackConfig {
   /// Whether a reply streams into its thread as the agent writes it.
   final bool streaming;
 
+  /// Import history from selected Slack channels on a schedule.
+  final SlackHistoryFeedConfig historyFeed;
+
   /// Creates immutable Slack channel configuration.
   const new({
     this.enabled = false,
@@ -60,6 +116,7 @@ class SlackConfig {
     this.requireMention = true,
     this.mentionPatterns = const [],
     this.streaming = true,
+    this.historyFeed = const SlackHistoryFeedConfig(),
   });
 
   /// Creates a disabled Slack configuration.
@@ -70,6 +127,12 @@ class SlackConfig {
 
   /// The sender IDs from [dmAllowlist] as a plain string list.
   List<String> get dmIds => GroupEntry.groupIds(dmAllowlist);
+
+  /// Labels written for [channelId], using the group allowlist only as a default.
+  DomainLabels feedLabelsFor(String channelId) =>
+      historyFeed.channels.where((channel) => channel.id == channelId).firstOrNull?.domains ??
+      groupAllowlist.where((row) => row.id == channelId).lastOrNull?.domains ??
+      DomainLabels.empty;
 
   /// Parses Slack configuration from YAML, appending warnings to [warns].
   factory fromYaml(Map<String, dynamic> yaml, List<String> warns) {
@@ -107,6 +170,7 @@ class SlackConfig {
       requireMention: common.requireMention,
       mentionPatterns: common.mentionPatterns,
       streaming: readBool('streaming', yaml, warns, defaultValue: true, warnKey: 'slack.streaming')!,
+      historyFeed: SlackHistoryFeedConfig._parse(yaml['history_feed']),
     );
   }
 }

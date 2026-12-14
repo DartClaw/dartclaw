@@ -140,6 +140,7 @@ Future<List<KgTimelineCategoryView>> _buildTimelineGroups({
       factViews.add(
         KgTimelineFactView(
           id: fact.id,
+          labels: fact.domains,
           statement: '${fact.predicate}: ${fact.value}',
           validFrom: fact.validFrom,
           validTo: fact.validTo ?? 'ongoing',

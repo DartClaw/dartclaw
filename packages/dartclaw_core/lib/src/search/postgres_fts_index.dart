@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
+import '../storage/postgres_domain_labels.dart';
+
 /// Refuses a PostgreSQL text-search configuration the server does not provide.
 Future<void> validatePostgresFtsLanguage(DatabaseBackend backend, String language) async {
   final available = await backend.query(
@@ -59,6 +61,22 @@ final class PostgresFtsTable {
     requiredMetadata: const {'session_id', 'role'},
   );
 
+  /// The labelled evidence projection prepared by the storage schema gate.
+  static final evidenceChunks = PostgresFtsTable(
+    baseTable: 'evidence_chunks',
+    rowIdColumn: 'id',
+    idColumn: 'locator',
+    textColumn: 'text',
+    chunkIndexColumn: 'chunk_index',
+    timestampColumn: 'created_at',
+    userColumn: 'user_id',
+    contentTsvColumn: 'content_tsv',
+    contentTsvIndex: 'evidence_chunks_content_tsv_idx',
+    labelsColumn: 'domains',
+    metadataColumns: const {'url': 'url', 'author': 'author'},
+    requiredMetadata: const {'url', 'author'},
+  );
+
   /// Creates a validated table descriptor.
   new({
     required this.baseTable,
@@ -71,6 +89,7 @@ final class PostgresFtsTable {
     required this.userColumn,
     required this.contentTsvColumn,
     required this.contentTsvIndex,
+    this.labelsColumn,
     required Map<String, String> metadataColumns,
     Set<String> requiredMetadata = const {},
     Set<String> integerMetadata = const {},
@@ -88,6 +107,7 @@ final class PostgresFtsTable {
       userColumn,
       contentTsvColumn,
       contentTsvIndex,
+      ?labelsColumn,
       ...this.metadataColumns.keys,
       ...this.metadataColumns.values,
     ]) {
@@ -133,6 +153,9 @@ final class PostgresFtsTable {
 
   /// GIN index that covers [contentTsvColumn].
   final String contentTsvIndex;
+
+  /// Stored label set, or null when this corpus has no labelled documents.
+  final String? labelsColumn;
 
   /// Opaque metadata keys mapped to stored columns in insertion order.
   final Map<String, String> metadataColumns;
@@ -180,17 +203,19 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
   Future<List<SearchResult>> searchScoped(
     String naturalLanguageQuery, {
     required String userId,
-    required FullTextSearchScope scope,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
     int limit = 20,
-  }) => _search(naturalLanguageQuery, userId: userId, limit: limit, scope: scope);
+  }) => _search(naturalLanguageQuery, userId: userId, limit: limit, scope: scope, anyLabelOf: anyLabelOf);
 
   Future<List<SearchResult>> _search(
     String naturalLanguageQuery, {
     required String userId,
     required int limit,
     FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
   }) async {
-    final scoped = _scopeClause(scope);
+    final scoped = _scopeClause(scope, anyLabelOf);
     if (scoped == null) return const [];
     final rows = await _backend.query(
       '''
@@ -247,24 +272,26 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
   Future<List<SearchDocument>> fetchScoped(
     Iterable<String> ids, {
     required String userId,
-    required FullTextSearchScope scope,
-  }) => _fetch(ids, userId: userId, scope: scope);
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
+  }) => _fetch(ids, userId: userId, scope: scope, anyLabelOf: anyLabelOf);
 
   Future<List<SearchDocument>> _fetch(
     Iterable<String> ids, {
     required String userId,
     FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
   }) async {
     final requested = ids.toSet().toList(growable: false);
-    if (requested.isEmpty) return const [];
-    final scoped = _scopeClause(scope);
-    if (scoped == null) return const [];
+    final scoped = _scopeClause(scope, anyLabelOf);
+    if (scoped == null || requested.isEmpty) return const [];
+    final labels = _table.labelsColumn;
     final placeholders = List.filled(requested.length, '?').join(',');
     final rows = await _backend.query(
       '''
       SELECT $_idExpression AS document_id, ${_table.textColumn} AS chunk,
              ${_table.timestampColumn} AS document_timestamp,
-             ${_metadataSelection()}
+             ${_metadataSelection()}${labels == null ? '' : ', ${PostgresDomainLabels.projection(labels)} AS domain_labels'}
       FROM ${_table.baseTable}
       WHERE ${_table.userColumn} = ? ${scoped.clause} AND $_idExpression IN ($placeholders)
       ORDER BY $_idExpression, ${_table.chunkIndexColumn}
@@ -276,7 +303,11 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
       final id = row['document_id'] as String;
       final stored = documents.putIfAbsent(
         id,
-        () => _StoredDocument(timestamp: DateTime.parse(row['document_timestamp'] as String), metadata: _metadata(row)),
+        () => _StoredDocument(
+          timestamp: DateTime.parse(row['document_timestamp'] as String),
+          metadata: _metadata(row),
+          labels: labels == null ? DomainLabels.empty : PostgresDomainLabels.decode(row['domain_labels'] as String),
+        ),
       );
       stored.chunks.add(row['chunk'] as String);
     }
@@ -287,6 +318,7 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
           chunks: entry.value.chunks,
           metadata: entry.value.metadata,
           timestamp: entry.value.timestamp,
+          labels: entry.value.labels,
         ),
     ];
   }
@@ -313,8 +345,13 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
   }
 
   @override
-  Future<int> countMatches(String naturalLanguageQuery, {required String userId, FullTextSearchScope? scope}) async {
-    final scoped = _scopeClause(scope);
+  Future<int> countMatches(
+    String naturalLanguageQuery, {
+    required String userId,
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf,
+  }) async {
+    final scoped = _scopeClause(scope, anyLabelOf);
     if (scoped == null) return 0;
     final rows = await _backend.query(
       '''
@@ -401,6 +438,9 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
   void _validateDocument(SearchDocument document) {
     if (document.id.isEmpty) throw ArgumentError.value(document.id, 'document.id', 'must not be empty');
     if (document.chunks.isEmpty) throw ArgumentError.value(document.chunks, 'document.chunks', 'must not be empty');
+    if (_table.labelsColumn == null && document.labels.values.isNotEmpty) {
+      throw ArgumentError.value(document.labels, 'document.labels', 'this table does not store labels');
+    }
     final unsupported = document.metadata.keys.where((key) => !_table.metadataColumns.containsKey(key)).toList();
     if (unsupported.isNotEmpty) {
       throw ArgumentError.value(unsupported, 'document.metadata', 'contains keys unsupported by this table');
@@ -428,6 +468,7 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
   }
 
   Future<void> _insert(DatabaseBackend backend, Iterable<SearchDocument> documents, String userId) async {
+    final labels = _table.labelsColumn;
     final columns = [
       _table.textColumn,
       _table.chunkIndexColumn,
@@ -435,10 +476,12 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
       _table.timestampColumn,
       _table.userColumn,
       ..._table.metadataColumns.values,
+      ?labels,
       _table.contentTsvColumn,
     ];
     final valuePlaceholders = [
-      for (var index = 0; index < columns.length - 1; index++) '?',
+      for (var index = 0; index < columns.length - (labels == null ? 1 : 2); index++) '?',
+      if (labels != null) PostgresDomainLabels.placeholder,
       'to_tsvector(?::regconfig, ?)',
     ];
     final statement = await backend.prepare(
@@ -454,6 +497,7 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
             document.timestamp.toIso8601String(),
             userId,
             for (final key in _table.metadataColumns.keys) _encodedMetadataValue(document.metadata[key], key),
+            if (labels != null) PostgresDomainLabels.parameter(document.labels),
             _language,
             chunk,
           ]);
@@ -485,22 +529,33 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
 
   Object? _encodedMetadataValue(String? value, String key) => value == null ? null : _encodeMetadata(key, value);
 
-  ({String clause, List<Object?> parameters})? _scopeClause(FullTextSearchScope? scope) {
-    if (scope == null) return (clause: '', parameters: const []);
-    final column = _table.metadataColumns[scope.metadataKey];
-    if (column == null || scope.acceptedValues.isEmpty) return null;
-    final values = scope.acceptedValues.toList(growable: false)..sort();
-    return (
-      clause: 'AND CAST($column AS TEXT) IN (SELECT jsonb_array_elements_text(?::jsonb))',
-      parameters: [jsonEncode(values)],
-    );
+  ({String clause, List<Object?> parameters})? _scopeClause(FullTextSearchScope? scope, DomainLabels? anyLabelOf) {
+    final labels = _table.labelsColumn;
+    if (anyLabelOf != null && labels == null) {
+      throw ArgumentError.value(anyLabelOf, 'anyLabelOf', 'this table does not store labels');
+    }
+    final clauses = <String>[];
+    final parameters = <Object?>[];
+    if (scope != null) {
+      final column = _table.metadataColumns[scope.metadataKey];
+      if (column == null || scope.acceptedValues.isEmpty) return null;
+      final values = scope.acceptedValues.toList(growable: false)..sort();
+      clauses.add('AND CAST($column AS TEXT) IN (SELECT jsonb_array_elements_text(?::jsonb))');
+      parameters.add(jsonEncode(values));
+    }
+    if (anyLabelOf != null) {
+      clauses.add('AND ${PostgresDomainLabels.overlap(labels!)}');
+      parameters.add(PostgresDomainLabels.parameter(anyLabelOf));
+    }
+    return (clause: clauses.join(' '), parameters: parameters);
   }
 }
 
 final class _StoredDocument {
-  new({required this.timestamp, required this.metadata});
+  new({required this.timestamp, required this.metadata, required this.labels});
 
   final DateTime timestamp;
   final Map<String, String> metadata;
+  final DomainLabels labels;
   final List<String> chunks = [];
 }

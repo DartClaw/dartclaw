@@ -26,6 +26,76 @@ Last reviewed: 2026-11-20
 ## Medium
 <!-- Severity: maintainability, clarity, or non-critical correctness. Schedule deliberately. -->
 
+### TD-158 – Historical named channel origins cannot continue push-back feedback
+
+**Impact**: An older task can transition to running without sending feedback. A new unpinned session mapping can impede subsequent dispatch.
+**Found**: 2026-12-05, 0.30 plan follow-up review, finding 4
+**Affects**: `PushBackFeedbackDelivery`, `SessionService` and historical task origins
+
+**Context**: An origin written before the admitting row was stored cannot supply the workspace pin for a named channel session. Current row selection cannot be reconstructed from the recipient.
+
+**Needs decision**: Decide whether a historical origin can continue through an existing validated named session or must be refused. Preserve session mappings on refusal and retain the rule against reconstructing the row.
+
+**Trigger**: When historical tasks need to deliver feedback on named channels.
+
+Last reviewed: 2026-12-05
+
+### TD-159 – Evidence chunks can crowd other records out of a result page
+
+**Impact**: Matching evidence records and their authors can disappear from a full page.
+**Found**: 2026-12-05, 0.30 plan review Finding 7
+**Affects**: `ComposedSearchBackend`, `PostgresFtsIndex`, `HybridSearch` and the evidence search contract
+
+**Context**: Lexical and hybrid retrieval cap chunks before the composed result deduplicates locators. A long record can use several slots.
+
+**Needs decision**: Choose how one record consumes the lexical and hybrid ranking budgets. Recommend ranking each admitted record by its best chunk before taking the record limit.
+
+**Trigger**: When verifying full evidence search pages against mixed record lengths.
+
+Last reviewed: 2026-12-05
+
+### TD-154 – Evidence identity has no admitted storage size
+
+**Impact**: A permanent write refusal can block later drops from the same source.
+**Found**: 2026-12-05, 0.30 plan review Finding 8
+**Affects**: `EvidenceDrop`, `EvidenceLocator`, `EvidenceStore` and the evidence primary keys
+
+**Context**: The JSONL parser accepts identities whose combined indexed representation can exceed PostgreSQL's B-tree entry limit. The inbox retains apply failures for retry, including this permanent refusal.
+
+**Needs decision**: Choose a documented combined identity bound that also fits the vector key, or a bounded storage identity that preserves the public locator. Prove a terminal failure quarantines the drop and lets later drops proceed.
+
+**Trigger**: Before accepting feeds with unbounded source-supplied identities.
+
+Last reviewed: 2026-12-05
+
+### TD-155 – Cursor recovery can reassign earlier Slack evidence labels
+
+**Impact**: Restoring a cursor after a label change can change the audience for earlier records.
+**Found**: 2026-12-05, 0.30 plan review Finding 10
+**Affects**: `SlackHistoryFeed`, `EvidenceStore` and Slack feed label configuration
+
+**Context**: Replay uses current labels and the evidence append contract replaces changed labels. The Slack guide describes this combined recovery and reconfiguration behavior.
+
+**Needs decision**: Set a Slack replay policy that preserves already-ingested labels while ordinary append drops retain their update contract.
+
+**Trigger**: When qualifying cursor recovery across a feed-label change.
+
+Last reviewed: 2026-12-05
+
+### TD-156 – Retained evidence can be withheld without a startup warning
+
+**Impact**: An operator can lose evidence in research results after disabling the inbox and miss the diagnostic.
+**Found**: 2026-12-05, 0.30 plan review Finding 11
+**Affects**: `evidenceWithheldNotice`, S11 scenario 8 and PRD FR7
+
+**Context**: The diagnostic checks whether inbox ingestion is enabled. Disabling ingestion leaves evidence available to search, so unsupported synthesis can still withhold it.
+
+**Needs decision**: Reconcile the PRD's provider-based diagnostic with S11's inbox-disabled silence. Recommend reporting the provider capability directly without adding a database check to doctor.
+
+**Trigger**: When reconciling the 0.30 research-provider diagnostics.
+
+Last reviewed: 2026-12-05
+
 ### TD-153 – Codex classifier retries can exceed the content check deadline
 
 **Impact**: availability – a timed-out classifier blocks even benign content under the default fail-closed policy.

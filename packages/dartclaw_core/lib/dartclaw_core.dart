@@ -108,6 +108,11 @@ export 'src/search/wiki_search_source.dart' show WikiSearchSource, WikiSearchSca
 export 'src/search/composed_search_backend.dart' show ComposedSearchBackend, SearchIndexHealthProbe;
 
 // Knowledge persistence
+export 'src/knowledge/evidence_drop.dart' show EvidenceDrop;
+export 'src/knowledge/evidence_locator.dart' show EvidenceLocator;
+export 'src/knowledge/evidence_record.dart' show EvidenceRecord, EvidenceRecordInput;
+export 'src/knowledge/evidence_store.dart' show EvidenceDropMode, EvidenceDropResult, EvidenceStore;
+export 'src/search/evidence_projection.dart' show EvidenceProjection, EvidenceSearch;
 export 'src/knowledge/known_systems.dart' show normalizeKnowledgeEntity;
 export 'src/knowledge/knowledge_fact_search.dart' show KnowledgeFactSearch, SubstringFactSearch, PostgresFactSearch;
 export 'src/knowledge/temporal_knowledge_graph_service.dart'
@@ -334,6 +339,7 @@ export 'src/container/container_executor.dart'
         containerGeneratedStatePath,
         containerImageUidGid;
 export 'src/scoping/common_channel_fields.dart' show CommonChannelFields;
+export 'src/scoping/allowlist_row_ref.dart' show AllowlistKind, AllowlistRowRef;
 export 'src/scoping/group_config_resolver.dart' show GroupConfigResolver;
 export 'src/scoping/group_entry.dart' show GroupEntry;
 export 'src/scoping/live_scope_config.dart' show LiveScopeConfig;

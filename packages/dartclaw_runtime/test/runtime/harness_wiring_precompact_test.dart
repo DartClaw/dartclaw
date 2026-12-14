@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/runtime/harness_wiring.dart';
 import 'package:dartclaw_runtime/src/runtime/security_wiring.dart';
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
@@ -60,7 +61,7 @@ void main() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 
-  test('Claude PreCompact persists a bounded canonical observation before acknowledgement', () async {
+  Future<void> compact({String? row, bool bindAuthority = true}) async {
     storage = await wireTestStorage(config: config, eventBus: eventBus, exitFn: _unexpectedExit);
     security = await wireTestSecurity(
       config: config,
@@ -110,6 +111,36 @@ void main() {
     );
 
     final session = await storage!.sessions.getOrCreateMainSession();
+    if (row != null) {
+      if (bindAuthority) {
+        harnessWiring!.knowledgeReadAuthority = KnowledgeReadAuthority(
+          kg: storage!.kg,
+          mcpClients: const [],
+          allowlistRows: GroupConfigResolver.fromChannelEntries({
+            ChannelType.slack: [
+              GroupEntry(
+                id: 'C0ENG',
+                domains: DomainLabels.parse(['eng'], field: 'domains'),
+              ),
+            ],
+          }),
+        );
+      }
+      (harnessWiring!.primaryHarness as HarnessTurnContextSink).setTurnContext(
+        HarnessTurnContext(
+          sessionId: session.id,
+          turnId: 'delegated-compaction',
+          source: 'channel',
+          agentName: 'main',
+          provenance: TurnProvenance.channel(
+            channelType: ChannelType.slack,
+            sessionKey: 'channel-task',
+            admittingRow: AllowlistRowRef.parse(row),
+            delegated: true,
+          ),
+        ),
+      );
+    }
     final persistedContext = 'Keep this decision before compaction. ${'x' * (40 * 1024)}';
     await storage!.messages.insertMessage(sessionId: session.id, role: 'assistant', content: 'Earlier context');
     await storage!.messages.insertMessage(sessionId: session.id, role: 'user', content: persistedContext);
@@ -141,6 +172,13 @@ void main() {
     expect(acknowledged, isTrue);
 
     final corpus = await storage!.memoryCorpus.readCorpus();
+    process.emitStdout(jsonEncode({'type': 'result', 'result': 'done', 'is_error': false}));
+    await turn;
+
+    if (row != null) {
+      expect(corpus.observations.expand((document) => document.observations), isEmpty);
+      return;
+    }
     final observation = corpus.observations.expand((document) => document.observations).single;
     expect(
       observation.content,
@@ -151,8 +189,19 @@ void main() {
     expect(observation.provenance.sourceEvent, startsWith('pre-compact:'));
     expect(observation.provenance.sessionRef, session.id);
     expect(observation.provenance.caller, 'claude:PreCompact');
+  }
 
-    process.emitStdout(jsonEncode({'type': 'result', 'result': 'done', 'is_error': false}));
-    await turn;
+  test('Claude PreCompact persists a bounded canonical observation before acknowledgement', compact);
+
+  test('Claude PreCompact does not write owner memory for a filtered row', () async {
+    await compact(row: 'channel:slack:group:C0ENG');
+  });
+
+  test('Claude PreCompact does not write owner memory for an unloaded row', () async {
+    await compact(row: 'channel:slack:group:C0GONE');
+  });
+
+  test('Claude PreCompact does not write owner memory before the read authority is bound', () async {
+    await compact(row: 'channel:slack:group:C0ENG', bindAuthority: false);
   });
 }

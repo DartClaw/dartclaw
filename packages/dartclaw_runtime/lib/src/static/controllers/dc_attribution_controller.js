@@ -3,11 +3,12 @@
 const CLOSE_DELAY_MS = 150;
 
 export default class DcAttributionController extends Stimulus.Controller {
-  static targets = ['popover'];
+  static targets = ['marker', 'popover'];
 
   connect() {
     this.handleDocumentClick = this.handleDocumentClick.bind(this);
     this.handleDocumentKeydown = this.handleDocumentKeydown.bind(this);
+    this.fitViewport = this.fitViewport.bind(this);
     this.closeTimer = null;
     // A click-opened popover stays until dismissed; only hover auto-closes.
     this.pinned = false;
@@ -17,8 +18,7 @@ export default class DcAttributionController extends Stimulus.Controller {
     // Every listener and timer this controller owns must come down here, or a
     // removed controller keeps reacting after an HTMX swap.
     this.cancelClose();
-    document.removeEventListener('click', this.handleDocumentClick, true);
-    document.removeEventListener('keydown', this.handleDocumentKeydown);
+    this.removeOpenListeners();
   }
 
   /// A pointer is always hovering the marker when its click lands, so the
@@ -44,6 +44,8 @@ export default class DcAttributionController extends Stimulus.Controller {
     this.cancelClose();
     if (pinned) this.pinned = true;
     this.popoverTarget.hidden = false;
+    this.fitViewport();
+    window.addEventListener('resize', this.fitViewport);
     document.addEventListener('click', this.handleDocumentClick, true);
     document.addEventListener('keydown', this.handleDocumentKeydown);
   }
@@ -53,6 +55,18 @@ export default class DcAttributionController extends Stimulus.Controller {
     this.cancelClose();
     this.pinned = false;
     this.popoverTarget.hidden = true;
+    this.removeOpenListeners();
+  }
+
+  fitViewport() {
+    const popover = this.popoverTarget;
+    popover.style.left = '';
+    const overflow = popover.getBoundingClientRect().right - document.documentElement.clientWidth;
+    if (overflow > 0) popover.style.left = `-${overflow}px`;
+  }
+
+  removeOpenListeners() {
+    window.removeEventListener('resize', this.fitViewport);
     document.removeEventListener('click', this.handleDocumentClick, true);
     document.removeEventListener('keydown', this.handleDocumentKeydown);
   }
@@ -82,7 +96,9 @@ export default class DcAttributionController extends Stimulus.Controller {
 
   handleDocumentKeydown(event) {
     if (event.key !== 'Escape') return;
+    const returnFocus = this.popoverTarget.contains(document.activeElement);
     this.hide();
+    if (returnFocus) this.markerTarget.focus();
   }
 
   get isOpen() {

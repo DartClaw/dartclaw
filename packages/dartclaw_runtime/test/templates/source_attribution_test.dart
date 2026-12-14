@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/templates/source_attribution.dart';
 import 'package:test/test.dart';
@@ -78,6 +79,53 @@ void main() {
       expect(withoutBadge, contains('class="citation-marker"'));
     });
 
+    test('shows evidence attribution, labels and external links in every placement', () async {
+      const url = 'https://example.com/c/1';
+      const resolver = _MapResolver({
+        CitationLayer.evidence: {'release'},
+      });
+      for (final labels in [
+        DomainLabels.parse(['ops', 'eng'], field: 'domains'),
+        DomainLabels.empty,
+      ]) {
+        final ref = SourceRef(
+          layer: CitationLayer.evidence,
+          locator: 'release',
+          label: 'git:dartclaw',
+          role: 'evidence',
+          author: 'kim <author>',
+          provenance: 'third-party',
+          url: url,
+          labels: labels,
+        );
+        final placements = [
+          await sourceAttributionFragment(sourceRef: ref, marker: 1, resolver: resolver),
+          await sourceAttributionFragment(sourceRef: ref, marker: 1, resolver: resolver, showLayerBadge: false),
+          await citationStatementHtml(
+            statement: CitationStatement(text: 'Release moved.', sourceRefs: [ref]),
+            resolver: resolver,
+          ),
+        ];
+        expect(placements.map((html) => 'layer-badge--evidence'.allMatches(html).length), [2, 1, 2]);
+        for (final html in placements) {
+          expect(html, contains('>Evidence</span>'));
+          expect(html, contains('>third-party</span>'));
+          expect(html, contains('>kim &lt;author&gt;</span>'));
+          expect('href="$url" rel="noopener noreferrer"'.allMatches(html), hasLength(2));
+          expect(html, isNot(contains('href="/knowledge/')));
+          expect(html, isNot(contains('href="/memory')));
+          expect('class="chip"'.allMatches(html), hasLength(labels.values.length));
+          if (labels.values.isEmpty) {
+            expect(html, contains('>Unlabelled</span>'));
+          } else {
+            expect(html, contains('>eng</span>'));
+            expect(html, contains('>ops</span>'));
+            expect(html, isNot(contains('>Unlabelled</span>')));
+          }
+        }
+      }
+    });
+
     test('flags unresolvable and missing citations without valid links', () async {
       final fabricatedHtml = await citationStatementHtml(
         statement: const CitationStatement(
@@ -140,6 +188,7 @@ void main() {
       final controller = File('$staticDir/controllers/dc_attribution_controller.js').readAsStringSync();
 
       expect(css, contains('.layer-badge'));
+      expect(css, contains('.layer-badge--evidence'));
       expect(css, contains('.citation-marker'));
       expect(css, contains('min-width: 32px;'));
       expect(css, contains('min-height: 32px;'));
@@ -170,5 +219,5 @@ final class _MapResolver implements CitationSourceResolver {
   const new(this.locators);
 
   @override
-  Future<bool> resolves(SourceRef ref) async => locators[ref.layer]?.contains(ref.locator) ?? false;
+  Future<SourceRef?> resolve(SourceRef ref) async => locators[ref.layer]?.contains(ref.locator) == true ? ref : null;
 }

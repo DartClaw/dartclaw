@@ -11,7 +11,6 @@ void main() {
       channelType: 'googlechat',
       threadId: 'spaces/AAAA/threads/BBBB',
       taskId: 'task-123',
-      sessionKey: 'agent:main:dm:googlechat:spaces%2FAAAA',
       createdAt: DateTime.utc(2026, 3, 21, 10, 0, 0),
       lastActivity: DateTime.utc(2026, 3, 21, 11, 0, 0),
     );
@@ -28,7 +27,7 @@ void main() {
       expect(json['channelType'], equals('googlechat'));
       expect(json['threadId'], equals('spaces/AAAA/threads/BBBB'));
       expect(json['taskId'], equals('task-123'));
-      expect(json['sessionKey'], equals('agent:main:dm:googlechat:spaces%2FAAAA'));
+      expect(json.containsKey('sessionKey'), isFalse);
       expect(json['createdAt'], equals('2026-03-21T10:00:00.000Z'));
       expect(json['lastActivity'], equals('2026-03-21T11:00:00.000Z'));
     });
@@ -39,7 +38,6 @@ void main() {
       expect(restored.channelType, equals(binding.channelType));
       expect(restored.threadId, equals(binding.threadId));
       expect(restored.targetId, equals(binding.targetId));
-      expect(restored.sessionKey, equals(binding.sessionKey));
       expect(restored.createdAt, equals(binding.createdAt));
       expect(restored.lastActivity, equals(binding.lastActivity));
     });
@@ -51,7 +49,6 @@ void main() {
       expect(updated.channelType, equals(binding.channelType));
       expect(updated.threadId, equals(binding.threadId));
       expect(updated.targetId, equals(binding.targetId));
-      expect(updated.sessionKey, equals(binding.sessionKey));
       expect(updated.createdAt, equals(binding.createdAt));
     });
 
@@ -70,14 +67,12 @@ void main() {
       String channelType = 'googlechat',
       String threadId = 'spaces/X/threads/Y',
       String taskId = 'task-abc',
-      String sessionKey = 'sk:1',
     }) {
       final now = DateTime.now();
       return ThreadBinding.task(
         channelType: channelType,
         threadId: threadId,
         taskId: taskId,
-        sessionKey: sessionKey,
         createdAt: now,
         lastActivity: now,
       );
@@ -143,18 +138,17 @@ void main() {
       expect(store.lookupByThread('googlechat', 'spaces/X/threads/Y'), isNull);
     });
 
-    test('updateLastActivity() updates timestamp', () async {
+    test('recordTaskReply() returns the task ID and refreshes the binding', () async {
       final b = makeBinding();
       await store.create(b);
       final newTime = DateTime.utc(2030, 1, 1);
-      await store.updateLastActivity('googlechat', 'spaces/X/threads/Y', newTime);
+      expect(await store.recordTaskReply('googlechat', 'spaces/X/threads/Y', newTime), b.targetId);
       final found = store.lookupByThread('googlechat', 'spaces/X/threads/Y');
       expect(found!.lastActivity, equals(newTime));
     });
 
-    test('updateLastActivity() for unknown binding is a no-op', () async {
-      // Should not throw.
-      await expectLater(store.updateLastActivity('googlechat', 'no-such-thread', DateTime.now()), completes);
+    test('recordTaskReply() for an unbound thread has no task ID', () async {
+      expect(await store.recordTaskReply('googlechat', 'no-such-thread', DateTime.now()), isNull);
     });
 
     test('reconcile() removes bindings for tasks not in active set', () async {
@@ -209,14 +203,12 @@ void main() {
       String channelType = 'googlechat',
       String threadId = 'spaces/X/threads/Y',
       String taskId = 'task-abc',
-      String sessionKey = 'sk:1',
     }) {
       final now = DateTime.utc(2026, 3, 21);
       return ThreadBinding.task(
         channelType: channelType,
         threadId: threadId,
         taskId: taskId,
-        sessionKey: sessionKey,
         createdAt: now,
         lastActivity: now,
       );
@@ -271,7 +263,7 @@ void main() {
 
         expect(store.lookupByThread('googlechat', 'spaces/X/threads/Y')?.targetId, 'task-gchat');
         final run = store.lookupByThread('slack', 'C1:1700000000.000000');
-        expect((run?.kind, run?.targetId, run?.sessionKey), (ThreadBindingKind.run, 'run-slack', null));
+        expect((run?.kind, run?.targetId), (ThreadBindingKind.run, 'run-slack'));
         final legacy = store.lookupByThread('whatsapp', 'group-a@g.us');
         expect((legacy?.kind, legacy?.targetId), (ThreadBindingKind.task, 'task-legacy'));
         expect(store.lookupByTask('task-legacy'), hasLength(1));
@@ -394,7 +386,6 @@ void main() {
       channelType: 'slack',
       threadId: thread,
       taskId: id,
-      sessionKey: 'sk:$id',
       createdAt: now,
       lastActivity: lastActivity ?? now,
     );

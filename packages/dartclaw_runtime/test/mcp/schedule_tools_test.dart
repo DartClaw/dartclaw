@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/config/scheduling_jobs_applier.dart';
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
 import 'package:dartclaw_runtime/src/scheduling/schedule_mutation.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
@@ -13,6 +14,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../guard_audit_test_support.dart';
+import 'mcp_test_support.dart' show harnessRunning;
 
 Future<Map<String, dynamic>> _call(
   McpProtocolHandler handler,
@@ -50,6 +52,23 @@ void main() {
   late SchedulingJobsApplier applier;
   late RecordingGuardAuditLogger audit;
   late DateTime clock;
+  final readers = KnowledgeReadAuthority(
+    kg: InMemoryTemporalKnowledgeGraphService(),
+    mcpClients: const [],
+    allowlistRows: GroupConfigResolver.fromChannelEntries({
+      ChannelType.slack: [
+        GroupEntry(
+          id: 'C0ENG',
+          agent: 'reporter',
+          domains: DomainLabels.parse(['eng'], field: 'domains'),
+        ),
+        const GroupEntry(id: 'C0PLAIN'),
+      ],
+    }),
+  );
+
+  ScheduleUpsertTool upsertTool({required ScheduleMutationService mutations, ScheduleService? schedules}) =>
+      ScheduleUpsertTool(mutations: mutations, restrictedReaderFor: readers.restrictedReaderFor, schedules: schedules);
 
   /// Writes `scheduling.jobs` as the given prompt-job rows.
   void writeJobsToYaml(List<({String name, String schedule})> jobs) {
@@ -118,13 +137,10 @@ scheduling:
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 
-  /// Registers the two real tools on the real dispatch seam.
-  ///
-  /// Guard evaluation and audit come from [McpProtocolHandler]; nothing in the
-  /// tools participates, which is what the negative controls prove.
+  /// Dispatch guards and their audit entries come from [McpProtocolHandler].
   McpProtocolHandler handlerWith({GuardChain? chain, GuardAuditLogger? sink, ScheduleService? schedules}) =>
       McpProtocolHandler(guardChain: chain, auditLogger: sink)
-        ..registerTool(ScheduleUpsertTool(mutations: mutations, schedules: schedules ?? service))
+        ..registerTool(upsertTool(mutations: mutations, schedules: schedules ?? service))
         ..registerTool(ScheduleListTool(mutations: mutations, schedules: schedules));
 
   McpProtocolHandler passingHandler({ScheduleService? schedules}) => handlerWith(
@@ -136,6 +152,116 @@ scheduling:
   String configText() => File(configPath).readAsStringSync();
 
   List<(String, String)> auditRows() => [for (final entry in audit.entries) (entry.tool ?? '', entry.decision ?? '')];
+
+  test('schedule_upsert refuses filtered and unloaded channel readers before writing a job', () async {
+    final configWrites = _RecordingConfigWriter(configPath: configPath);
+    addTearDown(configWrites.dispose);
+    final handler = McpProtocolHandler()
+      ..registerTool(
+        upsertTool(
+          mutations: ScheduleMutationService(writer: configWrites, now: () => clock),
+        ),
+      );
+    const arguments = {'id': 'weekly', 'schedule': '0 9 * * 1', 'type': 'prompt', 'prompt': 'Display a test marker'};
+
+    McpProtocolHandler asReader(String rowId) => handler.forCaller(
+      harnessRunning(
+        () => TurnProvenance.channel(
+          channelType: ChannelType.slack,
+          sessionKey: SessionKey.groupShared(channelType: 'slack', groupId: rowId),
+          admittingRow: AllowlistRowRef(ChannelType.slack, AllowlistKind.group, rowId),
+        ),
+      ),
+    );
+
+    for (final rowId in ['C0ENG', 'C0UNLOADED']) {
+      final result = _result(await _call(asReader(rowId), 'schedule_upsert', arguments));
+      expect(result['isError'], isTrue);
+      expect(_text(result), 'schedule_upsert is refused for reader channel:slack:group:$rowId');
+      expect(configWrites.updates, isEmpty);
+    }
+
+    final allowed = _result(await _call(asReader('C0PLAIN'), 'schedule_upsert', arguments));
+    expect(allowed['isError'], isNull);
+    expect(_payload(allowed), {'id': 'weekly', 'created': true, 'schedule': '0 9 * * 1', 'loaded': false});
+    expect(configWrites.updates.single['scheduling.jobs'], [arguments]);
+  });
+
+  test('container schedule upsert requires a live turn and preserves the operator path', () async {
+    final configWrites = _RecordingConfigWriter(configPath: configPath);
+    addTearDown(configWrites.dispose);
+    final handler =
+        McpProtocolHandler(toolCanonicals: {'schedule_upsert': CanonicalTool.scheduleUpsert}, auditLogger: audit)
+          ..registerTool(
+            upsertTool(
+              mutations: ScheduleMutationService(writer: configWrites, now: () => clock),
+            ),
+          );
+    const principal = GatewayPrincipal(
+      sessionId: 'container-authority',
+      providerId: 'claude',
+      policy: ExecutionPolicy.container('workspace'),
+    );
+    HarnessTurnContext? turn = HarnessTurnContext(
+      sessionId: 'channel-session',
+      turnId: 'channel-turn',
+      source: 'channel',
+      agentName: 'reporter',
+      provenance: TurnProvenance.channel(
+        channelType: ChannelType.slack,
+        sessionKey: SessionKey.groupShared(channelType: 'slack', groupId: 'C0ENG'),
+        admittingRow: const AllowlistRowRef(ChannelType.slack, AllowlistKind.group, 'C0ENG'),
+      ),
+    );
+    final bridge = McpBridgeSurface(
+      handler: () => handler,
+      principal: principal,
+      allowedCanonicalTools: {'schedule_upsert'},
+      activeTurn: () => turn,
+    );
+    const arguments = {'id': 'weekly', 'schedule': '0 9 * * 1', 'type': 'prompt', 'prompt': 'Display a test marker'};
+    Future<Map<String, dynamic>> containerCall() async {
+      final response = await bridge.handle(
+        GatewayRequest(
+          principal: principal,
+          method: 'POST',
+          path: '/mcp',
+          headers: const {},
+          body: Stream.value(
+            utf8.encode(
+              jsonEncode({
+                'jsonrpc': '2.0',
+                'id': 1,
+                'method': 'tools/call',
+                'params': {'name': 'schedule_upsert', 'arguments': arguments},
+              }),
+            ),
+          ),
+        ),
+      );
+      final decoded = await utf8.decoder.bind(response.body).join();
+      return _result(jsonDecode(decoded) as Map<String, dynamic>);
+    }
+
+    final restricted = await containerCall();
+    expect(_text(restricted), 'schedule_upsert is refused for reader channel:slack:group:C0ENG');
+    expect(configWrites.updates, isEmpty);
+
+    turn = null;
+    final idle = await containerCall();
+    expect(idle['isError'], isTrue);
+    expect(_text(idle), contains('live harness turn'));
+    expect(configWrites.updates, isEmpty);
+    expect((audit.entries.last.principal, audit.entries.last.decision), ('container-authority', 'deny'));
+
+    turn = const HarnessTurnContext(sessionId: 's1', turnId: 'web-turn', source: 'web', agentName: 'main');
+    expect(_payload(await containerCall())['id'], 'weekly');
+    expect(configWrites.updates.single['scheduling.jobs'], [arguments]);
+
+    final operator = _result(await _call(handler, 'schedule_upsert', {...arguments, 'id': 'operator-job'}));
+    expect(_payload(operator)['id'], 'operator-job');
+    expect(configWrites.updates, hasLength(2));
+  });
 
   group('S01, S05 schedule_upsert writes through the shared seam and the job is running when it answers', () {
     test('a valid upsert writes the job, loads it, and claims no restart', () async {
@@ -649,7 +775,7 @@ scheduling:
 
     test('both declare closed schemas naming no host-owned decision', () {
       final tools = <McpTool>[
-        ScheduleUpsertTool(mutations: mutations),
+        upsertTool(mutations: mutations),
         ScheduleListTool(mutations: mutations, schedules: null),
       ];
       const hostOwned = {'security_profile', 'container_profile', 'mount', 'mounts', 'provider', 'principal'};
@@ -783,7 +909,7 @@ scheduling:
       final handler = McpProtocolHandler(
         guardChain: GuardChain(guards: [FakeGuard.pass()]),
         auditLogger: audit,
-      )..registerTool(ScheduleUpsertTool(mutations: parkingSeam(operatorConfig), schedules: service));
+      )..registerTool(upsertTool(mutations: parkingSeam(operatorConfig), schedules: service));
 
       final payload = _payload(_result(await _call(handler, 'schedule_upsert', upsertArguments)));
 
@@ -803,7 +929,7 @@ scheduling:
       final handler = McpProtocolHandler(
         guardChain: GuardChain(guards: [FakeGuard.pass()]),
         auditLogger: audit,
-      )..registerTool(ScheduleUpsertTool(mutations: parkingSeam(const DartclawConfig.defaults()), schedules: service));
+      )..registerTool(upsertTool(mutations: parkingSeam(const DartclawConfig.defaults()), schedules: service));
 
       final payload = _payload(_result(await _call(handler, 'schedule_upsert', upsertArguments)));
 
@@ -813,7 +939,7 @@ scheduling:
     });
 
     test('a dispatch parks the caller authority as requester, the steward as system', () async {
-      final tool = ScheduleUpsertTool(mutations: parkingSeam(operatorConfig), schedules: service);
+      final tool = upsertTool(mutations: parkingSeam(operatorConfig), schedules: service);
       final scoped = McpProtocolHandler(
         guardChain: GuardChain(guards: [FakeGuard.pass()]),
         auditLogger: audit,
@@ -838,7 +964,7 @@ scheduling:
       final handler = McpProtocolHandler(
         guardChain: GuardChain(guards: [FakeGuard.pass()]),
         auditLogger: audit,
-      )..registerTool(ScheduleUpsertTool(mutations: parkingSeam(operatorConfig), schedules: service));
+      )..registerTool(upsertTool(mutations: parkingSeam(operatorConfig), schedules: service));
 
       for (final forged in const ['approval', 'pending', 'requester']) {
         final response = await _call(handler, 'schedule_upsert', {...upsertArguments, forged: 'none'});
@@ -868,7 +994,7 @@ scheduling:
       final handler = McpProtocolHandler(
         guardChain: GuardChain(guards: [FakeGuard.pass()]),
         auditLogger: audit,
-      )..registerTool(ScheduleUpsertTool(mutations: parkingSeam(operatorConfig), schedules: service));
+      )..registerTool(upsertTool(mutations: parkingSeam(operatorConfig), schedules: service));
 
       final result = _result(
         await _call(handler, 'schedule_upsert', {
@@ -907,7 +1033,7 @@ scheduling:
       final handler = McpProtocolHandler(
         guardChain: GuardChain(guards: [FakeGuard.pass()]),
         auditLogger: audit,
-      )..registerTool(ScheduleUpsertTool(mutations: parkingSeam(operatorConfig), schedules: service));
+      )..registerTool(upsertTool(mutations: parkingSeam(operatorConfig), schedules: service));
 
       final result = _result(await _call(handler, 'schedule_upsert', upsertArguments));
 
@@ -932,7 +1058,7 @@ scheduling:
       final handler = McpProtocolHandler(
         guardChain: GuardChain(guards: [FakeGuard.pass()]),
         auditLogger: audit,
-      )..registerTool(ScheduleUpsertTool(mutations: toolSeam, schedules: service));
+      )..registerTool(upsertTool(mutations: toolSeam, schedules: service));
 
       final parked = _payload(_result(await _call(handler, 'schedule_upsert', upsertArguments)));
       final committed = await apiSeam.createJob({
@@ -957,4 +1083,16 @@ class _AllowAllPolicy implements McpCallerPolicy {
 
   @override
   void onDenied(String toolName) {}
+}
+
+class _RecordingConfigWriter extends ConfigWriter {
+  new({required super.configPath});
+
+  final updates = <Map<String, dynamic>>[];
+
+  @override
+  Future<List<Map<String, dynamic>>> readSchedulingJobs() async => [];
+
+  @override
+  Future<void> updateFields(Map<String, dynamic> fields) async => updates.add(fields);
 }

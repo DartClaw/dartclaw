@@ -1,5 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show ChannelType;
 
+import '../scoping/allowlist_row_ref.dart';
+
 /// Surface names a task or run can be started from besides a chat channel.
 const _nonChannelSurfaces = {'cron', 'github', 'cli', 'api', 'mcp', 'unknown'};
 
@@ -33,6 +35,9 @@ class RunOrigin {
   /// `createdBy`, and for a run started before starters were recorded.
   final String? starter;
 
+  /// The host-captured allowlist row for work delegated by a channel turn.
+  final AllowlistRowRef? admittingRow;
+
   /// Creates an origin for [surface]. Only [fromJson] checks that it is a listed surface name.
   const new({
     required this.surface,
@@ -42,15 +47,14 @@ class RunOrigin {
     this.sessionKey,
     this.senderId,
     this.starter,
+    this.admittingRow,
   });
 
   /// The origin of work whose start was not recorded.
   static const unknown = RunOrigin(surface: 'unknown');
 
-  /// The channel fields of a chat start, or null when this origin is not one.
-  ///
-  /// The one definition of a chat origin: channel type, recipient and session key all set. Every reader that
-  /// delivers to, notifies, or acts as the requester checks this, so a web-chat session key never reaches a channel.
+  /// The channel reply destination when channel type, recipient and session key are all set.
+  /// Delegated work can inherit [admittingRow] even when the reply destination is incomplete.
   ({String channelType, String recipientId, String sessionKey})? get chat =>
       switch ((channelType, recipientId, sessionKey)) {
         (final String channelType, final String recipientId, final String sessionKey) => (
@@ -61,7 +65,7 @@ class RunOrigin {
         _ => null,
       };
 
-  /// Serializes this origin to a JSON-ready map; [starter] is written only when set.
+  /// Omits [starter] and [admittingRow] from the serialized origin when absent.
   Map<String, dynamic> toJson() => {
     'surface': surface,
     'channelType': channelType,
@@ -70,27 +74,41 @@ class RunOrigin {
     'sessionKey': sessionKey,
     'senderId': senderId,
     'starter': ?starter,
+    'admittingRow': ?admittingRow?.id,
   };
 
   /// Reconstructs an origin from [json].
   ///
   /// A null [json] reads as [unknown]. A non-null value that is not a map of the known shape, or names an unlisted
   /// surface, throws a [FormatException] rather than inventing provenance.
-  factory fromJson(Object? json) {
+  /// [allowLegacyTaskOrigin] accepts the old task shape with a channel type, recipient and session key but no surface.
+  factory fromJson(Object? json, {bool allowLegacyTaskOrigin = false}) {
     if (json == null) return unknown;
     if (json is! Map) throw FormatException('Run origin must be a JSON object, got ${json.runtimeType}');
-    final surface = json['surface'];
-    if (surface is! String || !(_nonChannelSurfaces.contains(surface) || _channelSurfaces.contains(surface))) {
+    final legacy = allowLegacyTaskOrigin && !json.containsKey('surface');
+    final surface = json[legacy ? 'channelType' : 'surface'];
+    if (surface is! String ||
+        (!legacy && !_nonChannelSurfaces.contains(surface) && !_channelSurfaces.contains(surface))) {
       throw FormatException('Unknown run origin surface: $surface');
+    }
+    final recipientId = _optionalString(json, 'recipientId');
+    final sessionKey = _optionalString(json, 'sessionKey');
+    if (legacy && (recipientId == null || sessionKey == null)) {
+      throw const FormatException('Legacy task origin requires a recipient and session key');
     }
     return RunOrigin(
       surface: surface,
       channelType: _optionalString(json, 'channelType'),
-      recipientId: _optionalString(json, 'recipientId'),
+      recipientId: recipientId,
       threadId: _optionalString(json, 'threadId'),
-      sessionKey: _optionalString(json, 'sessionKey'),
+      sessionKey: sessionKey,
       senderId: _optionalString(json, 'senderId'),
       starter: _optionalString(json, 'starter'),
+      admittingRow: switch (json) {
+        {'admittingRow': final String id} => _parseAdmittingRow(id),
+        {'admittingRow': final value} => throw FormatException('Run origin "admittingRow" must be a string', value),
+        _ => null,
+      },
     );
   }
 
@@ -103,13 +121,23 @@ class RunOrigin {
       other.threadId == threadId &&
       other.sessionKey == sessionKey &&
       other.senderId == senderId &&
-      other.starter == starter;
+      other.starter == starter &&
+      other.admittingRow == admittingRow;
 
   @override
-  int get hashCode => Object.hash(surface, channelType, recipientId, threadId, sessionKey, senderId, starter);
+  int get hashCode =>
+      Object.hash(surface, channelType, recipientId, threadId, sessionKey, senderId, starter, admittingRow);
 
   @override
   String toString() => 'RunOrigin(${toJson()})';
+}
+
+AllowlistRowRef _parseAdmittingRow(String id) {
+  try {
+    return AllowlistRowRef.parse(id);
+  } on FormatException {
+    throw FormatException('Invalid run origin "admittingRow"', id);
+  }
 }
 
 String? _optionalString(Map<dynamic, dynamic> json, String key) {

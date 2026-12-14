@@ -1,4 +1,7 @@
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
+
 import '../knowledge/wiki_source_read.dart';
+import 'components.dart';
 import 'layout.dart';
 import 'loader.dart';
 import 'sidebar.dart';
@@ -13,6 +16,7 @@ import 'topbar.dart';
 /// metadata line the standalone source page carries too.
 String wikiDocumentTemplate({
   required WikiSourcePage page,
+  required DomainLabels labels,
   required SidebarData sidebarData,
   required List<NavItem> navItems,
   String restartBannerHtml = '',
@@ -29,6 +33,7 @@ String wikiDocumentTemplate({
     'sidebar': sidebar,
     'topbar': topbar,
     'metaHtml': sourceMetadataHtml(page.metadata),
+    'labelsHtml': domainLabelsHtml(labels),
     'markdown': page.markdown,
   };
 

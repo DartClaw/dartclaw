@@ -290,7 +290,7 @@ class ReviewListTool implements McpTool {
   }
 }
 
-/// MCP tool that binds an explicit channel thread to a task's session.
+/// MCP tool that binds an explicit channel thread to a task.
 ///
 /// The twin of the admin-only `/bind` command: a chat turn binds only as an admin sender, and a refusal is audited
 /// as the command's is. A delegated turn never binds; web and turn-less callers are not gated.
@@ -318,8 +318,8 @@ class TaskBindTool extends ContextualMcpTool {
 
   @override
   String get description =>
-      'Route a named channel thread to a task\'s session. The thread must be named explicitly — a tool call carries '
-      'no channel context, so this tool cannot bind "the current thread".';
+      'Associate a named channel thread with a task. Replies stay in the channel conversation and include the task '
+      'ID as context. Name the thread explicitly.';
 
   /// The registered channel types that declare a thread capability, read at each use: a channel registers
   /// after the tool does, and one that declares none has no thread identity to bind.
@@ -398,34 +398,20 @@ class TaskBindTool extends ContextualMcpTool {
       });
     }
     if (existing != null) {
-      return toolJson({
-        'task_id': taskId,
-        'channel_type': channelType,
-        'thread_id': threadId,
-        'session_key': existing.sessionKey,
-        'created': false,
-      });
+      return toolJson({'task_id': taskId, 'channel_type': channelType, 'thread_id': threadId, 'created': false});
     }
 
     final now = DateTime.now();
-    final sessionKey = task.sessionId ?? SessionKey.taskSession(taskId: taskId);
     await bindings.create(
       ThreadBinding.task(
         channelType: channelType,
         threadId: threadId,
         taskId: taskId,
-        sessionKey: sessionKey,
         createdAt: now,
         lastActivity: now,
       ),
     );
-    return toolJson({
-      'task_id': taskId,
-      'channel_type': channelType,
-      'thread_id': threadId,
-      'session_key': sessionKey,
-      'created': true,
-    });
+    return toolJson({'task_id': taskId, 'channel_type': channelType, 'thread_id': threadId, 'created': true});
   }
 }
 

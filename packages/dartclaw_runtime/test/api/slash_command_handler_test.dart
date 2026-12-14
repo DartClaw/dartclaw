@@ -108,6 +108,36 @@ void main() {
     expect(response.toString(), allOf(contains('securityProfile'), contains('research')));
   });
 
+  for (final (spaceName, spaceType, expected) in [
+    ('spaces/ENG', 'SPACE', 'channel:googlechat:group:spaces/ENG'),
+    ('spaces/DM', 'DM', 'channel:googlechat:dm:users/7'),
+    ('spaces/DM', 'DIRECT_MESSAGE', 'channel:googlechat:dm:users/7'),
+    ('spaces/OPEN', 'SPACE', null),
+  ]) {
+    test('/new in $spaceName ($spaceType) records the admitting reader', () async {
+      handler = SlashCommandHandler(
+        taskService: tasks,
+        channelManager: channelManager,
+        admittingRowFor: (group, peer) => switch ((group, peer)) {
+          ('spaces/ENG', _) => AllowlistRowRef.parse('channel:googlechat:group:spaces/ENG'),
+          (null, 'users/7') => AllowlistRowRef.parse('channel:googlechat:dm:users/7'),
+          _ => null,
+        },
+      );
+      await handler.handle(
+        const SlashCommand(name: 'new', arguments: 'check the release notes'),
+        spaceName: spaceName,
+        senderJid: 'users/7',
+        spaceType: spaceType,
+      );
+
+      final created = (await tasks.list()).single;
+      final origin = created.origin;
+      expect(origin.admittingRow?.id, expected);
+      if (expected == null) expect(origin.toJson(), isNot(contains('admittingRow')));
+    });
+  }
+
   test('/new refuses the retired coding type with worktree-declaration remediation', () async {
     final response = await handler.handle(
       const SlashCommand(name: 'new', arguments: 'coding: fix the login page'),

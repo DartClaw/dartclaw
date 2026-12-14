@@ -252,7 +252,7 @@ and Signal send none, so `/bind` in a WhatsApp or Signal group answers `Cannot b
 into is refused with a message naming the run.
 
 A binding ends when its task reaches a terminal state or after `features.thread_binding.idle_timeout_minutes` (default
-60) without a routed message. Thread replies route to a bound task session before ordinary session routing. See
+60) without a reply. Replies give the channel agent the task ID and use the channel conversation. See
 [Tasks](../tasks.md#agent-tool-surface) for the command, tool, and API forms.
 
 ## Governance Tuning Guide

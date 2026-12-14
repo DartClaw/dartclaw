@@ -14,9 +14,8 @@ import 'threaded_notifications.dart';
 
 /// Manages channel registration, lifecycle, and inbound message routing.
 ///
-/// Reserved commands, per-sender rate limiting, bound-thread routing and task
-/// triggers are delegated to [ChannelTaskBridge]. When no bridge is wired, all
-/// messages fall through directly to the session queue.
+/// [ChannelTaskBridge] handles reserved commands and per-sender rate limits
+/// before messages reach the session queue.
 class ChannelManager {
   static final _log = Logger('ChannelManager');
 
@@ -88,45 +87,31 @@ class ChannelManager {
       return;
     }
 
+    final sessionKey = deriveSessionKey(message);
     final taskBridge = _taskBridge;
+    if (taskBridge?.isReservedCommand(message.text) != true && _enqueueDuringPause(message, channel, sessionKey)) {
+      return;
+    }
+
     if (taskBridge != null) {
-      final sessionKey = deriveSessionKey(message);
-      final boundThreadBinding = taskBridge.lookupThreadBinding(message, channel);
-      final routedSessionKey = boundThreadBinding?.sessionKey ?? sessionKey;
-
-      // Reserved commands must still run while paused; all other inbound
-      // traffic is queued with its resolved route context preserved.
-      if (!taskBridge.isReservedCommand(message.text) && _enqueueDuringPause(message, channel, routedSessionKey)) {
-        return;
-      }
-
       unawaited(
-        taskBridge
-            .tryHandle(
-              message,
-              channel,
-              sessionKey: sessionKey,
-              enqueue: queue.enqueue,
-              boundThreadBinding: boundThreadBinding,
-            )
-            .then((handled) {
-              if (handled) return;
-              queue.enqueue(message, channel, routedSessionKey);
-            }),
+        taskBridge.tryHandle(message, channel).then((handled) {
+          if (!handled) queue.enqueue(message, channel, sessionKey);
+        }),
       );
       return;
     }
 
-    final sessionKey = deriveSessionKey(message);
-    if (_enqueueDuringPause(message, channel, sessionKey)) return;
     queue.enqueue(message, channel, sessionKey);
   }
 
-  /// The structured allowlist row owning [message]'s conversation – the group
-  /// row for a group message, else the sender's DM row – or null for a plain
-  /// entry or an unwired resolver.
+  /// The loaded group row for a group message, or the sender's loaded DM
+  /// row. Null if no row matches or no resolver is wired.
   GroupEntry? resolveRow(ChannelMessage message) =>
       _rows?.resolveRow(message.channelType, groupId: message.groupJid, peerId: message.senderJid);
+
+  /// Returns the loaded DM row for a delivery target, if one matches.
+  GroupEntry? resolveDmRow(ChannelType channelType, String peerId) => _rows?.resolveDm(channelType, peerId);
 
   /// Derive a deterministic session key from a channel message.
   ///

@@ -547,7 +547,10 @@ List<McpClientConfig> _parseMcpClients(
       throw FormatException('gateway.mcp_clients: clients "$owner" and "$name" share one token.');
     }
     byToken[resolved] = name;
-    clients.add(McpClientConfig(name: name, tokenReference: reference, token: resolved));
+    final domains = fields.containsKey('domains')
+        ? DomainLabels.parse(fields['domains'], field: 'gateway.mcp_clients: client "$name" domains')
+        : null;
+    clients.add(McpClientConfig(name: name, tokenReference: reference, token: resolved, domains: domains));
   }
   return List.unmodifiable(clients);
 }
@@ -1077,6 +1080,9 @@ KnowledgeConfig _parseKnowledge(Map<String, dynamic> yaml, KnowledgeConfig defau
       ).toInt(),
       deliveryMode: _knowledgeDeliveryMode(inboxMap['delivery_mode'], inbox.deliveryMode, 'knowledge.inbox', warns),
       effort: _knowledgeEffort(readString('effort', inboxMap, warns), inbox.effort),
+      domains: inboxMap.containsKey('domains')
+          ? DomainLabels.parse(inboxMap['domains'], field: 'knowledge.inbox.domains')
+          : inbox.domains,
     );
   }
 

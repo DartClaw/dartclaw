@@ -4,7 +4,7 @@ How DartClaw creates, schedules, executes, reviews, and observes tasks: the task
 
 Execution allocation (`ExecutionCoordinator`) and the turn lifecycle (`TurnManager`/`TurnRunner`) belong to [Control Protocol](control-protocol.md); this document covers only how tasks use them. Workflow-owned tasks are summarized where they share the task path; the workflow engine is in [Workflow Architecture](workflow-architecture.md). For *using* tasks (creating them, review flow, budgets, scheduling examples) read [`docs/guide/tasks.md`](../../docs/guide/tasks.md).
 
-**Current through**: 0.29.0
+**Current through**: 0.30.0
 
 ---
 
@@ -283,7 +283,10 @@ Which path runs is decided by `taskTargetsExternalProject(task)`: `taskProjectId
 1. Reject an empty comment.
 2. Transition `review → running` with `pushBackComment` set in `configJson`. `pushBackCount` is incremented only on `review → queued`, so push-back leaves it unchanged.
 3. Record a `pushBack` event (the feedback row already committed with step 2).
-4. Best-effort `PushBackFeedbackDelivery`: when the task's origin is a chat origin (`Task.origin.chat`), the feedback is started as a human-input turn on the origin channel's session with that channel's provenance and no sender (wired in `service_wiring.dart`); failures are logged only. Any other task (web, API, CLI, MCP, cron, unknown) gets no delivery.
+4. `PushBackFeedbackDelivery` tries to start a human-input turn on the chat origin's session, carrying its channel
+   provenance without a sender. It resolves any stored `admittingRow` to restore the named agent's workspace,
+   provider and policy pins and passes the row on to the turn. A stale named binding refuses before session creation.
+   Historical origins without a row cannot restore a named binding. Delivery failures are logged.
 
 The worktree is kept. `TaskExecutor` dispatches `queued` tasks only and nothing in it picks up a task that is already `running`, so a pushed-back task is not re-run by the executor on its own, and nothing returns it to `review` after the delivered turn. `pushBackComment` is consumed by the prompt composer only when the task is next dispatched. Keeping 0.12's `review → running` (D19) with a completion path, or reverting to `review → queued`, is TD-149.
 

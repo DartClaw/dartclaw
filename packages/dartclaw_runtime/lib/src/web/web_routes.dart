@@ -16,6 +16,7 @@ import '../auth/session_token.dart';
 import '../auth/source_link_token.dart';
 import '../auth/token_service.dart';
 import '../health/health_service.dart';
+import '../knowledge/knowledge_read_authority.dart';
 import '../knowledge/wiki_source_read.dart';
 import '../project/project_mutation_service.dart';
 import '../templates/chat.dart';
@@ -87,6 +88,7 @@ Router webRoutes(
   MemoryPruneService? memoryPruneService,
   FullTextIndex? memoryIndex,
   TemporalKnowledgeGraphService? kgService,
+  KnowledgeReadAuthority? Function()? knowledgeReadAuthorityGetter,
   String? dataDir,
   String? contentGuardProvider,
   String? contentGuardModel,
@@ -620,6 +622,7 @@ Router webRoutes(
 
     final page = wikiDocumentTemplate(
       page: presentWikiPage(markdown, decoded),
+      labels: WikiSearchSource.pageDomains(markdown),
       sidebarData: await pageContext.sidebar.build(),
       navItems: registry.navItems(activePage: 'Knowledge'),
       restartBannerHtml: restartBannerHtml(dataDir),
@@ -628,15 +631,10 @@ Router webRoutes(
     return Response.ok(page, headers: htmlHeaders);
   });
 
-  // GET [sourceLinkPath]?t=<token> — one cited wiki page or graph fact, read-only.
-  // Auth-exempt: the signed token is the credential and is verified before any
-  // file or database read. Every refusal is the wiki view's one 404, except that
-  // a missing or invalid token is a failed authentication: it fires the failed-auth
-  // event and counts against the shared limiter, which answers 429 once exceeded.
+  // The link token is the credential. Visibility refusals do not spend the failed-auth budget.
   router.get(sourceLinkPath, (Request request) async {
-    final workspaceDir = config?.workspaceDir;
     final unsigned = config?.gateway.authMode == 'none';
-    if (workspaceDir == null || (!unsigned && gatewayToken == null)) return _wikiNotFound();
+    if (config == null || (!unsigned && gatewayToken == null)) return _sourceUnavailable();
     final token = request.url.queryParameters['t'];
     final target = token == null ? null : validateSourceLinkToken(token, key: unsigned ? null : gatewayToken);
     if (target == null) {
@@ -648,36 +646,28 @@ Router webRoutes(
             eventBus: eventBus,
             trustedProxies: trustedProxies,
           ) ??
-          _wikiNotFound();
+          _sourceUnavailable();
     }
 
-    switch (target.layer) {
-      case 'wiki':
-        final markdown = readContainedWikiPage(workspaceDir, target.locator);
-        if (markdown == null) return _wikiNotFound();
-        return Response.ok(
-          wikiSourceViewTemplate(page: presentWikiPage(markdown, target.locator), appName: appName),
-          headers: htmlHeaders,
-        );
-      case 'kg':
-        final id = int.tryParse(target.locator);
-        final fact = id == null ? null : await kgService?.factById(id);
-        if (fact == null) return _wikiNotFound();
-        return Response.ok(
-          factSourceViewTemplate(
-            entity: fact.entity,
-            predicate: fact.predicate,
-            value: fact.value,
-            validFrom: fact.validFrom,
-            validTo: fact.validTo,
-            invalidatedAt: fact.invalidatedAt,
-            appName: appName,
-          ),
-          headers: htmlHeaders,
-        );
-      default:
-        return _wikiNotFound();
-    }
+    return switch (await knowledgeReadAuthorityGetter?.call()?.openSourceLink(target)) {
+      WikiSourceLinkRecord(:final locator, :final markdown) => Response.ok(
+        wikiSourceViewTemplate(page: presentWikiPage(markdown, locator), appName: appName),
+        headers: htmlHeaders,
+      ),
+      FactSourceLinkRecord(:final fact) => Response.ok(
+        factSourceViewTemplate(
+          entity: fact.entity,
+          predicate: fact.predicate,
+          value: fact.value,
+          validFrom: fact.validFrom,
+          validTo: fact.validTo,
+          invalidatedAt: fact.invalidatedAt,
+          appName: appName,
+        ),
+        headers: htmlHeaders,
+      ),
+      null => _sourceUnavailable(),
+    };
   });
 
   for (final page in registry.pages) {
@@ -729,7 +719,14 @@ Response _htmlNotFound(String message) =>
 /// Every guard shares it so status, content type and body stay byte-identical
 /// across missing workspace, bad locator, traversal, symlink escape and I/O
 /// failure — no branch is distinguishable from the response.
-Response _wikiNotFound() => _htmlNotFound('Wiki source not found');
+Response _wikiNotFound() =>
+    _htmlNotFound('Wiki source not found').change(context: const {handledNotFoundContextKey: true});
+
+Response _sourceUnavailable() => Response.notFound(
+  errorPageTemplate(404, 'Source Unavailable', 'This source is no longer available.'),
+  headers: htmlHeaders,
+  context: const {handledNotFoundContextKey: true},
+);
 
 Response _htmlError(String message) =>
     Response.internalServerError(body: errorPageTemplate(500, 'Internal Server Error', message), headers: htmlHeaders);

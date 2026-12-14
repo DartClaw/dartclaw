@@ -28,7 +28,7 @@ An experimental, security-conscious AI agent runtime built with Dart. This guide
 |-------|---------------|
 | [Agents](agents.md) | Providers (Claude, Codex, ACP), logical-agent sessions, worker capacity, choosing the right model |
 | [Scheduling](scheduling.md) | Heartbeat, cron jobs, delivery modes, and per-fire run records for prompt jobs |
-| [Search & Memory](search.md) | Search agent, principal-scoped memory and conversation search, hybrid search, explicit memory curation |
+| [Search & Memory](search.md) | Search agent, principal-scoped memory and conversation search, reader domains for shared records, hybrid search, evidence |
 | [Tasks](tasks.md) | Task lifecycle, worktrees, execution-surface review holds, the review feedback record, and run metrics |
 | [Governance](governance.md) | Admin senders, rate limits, daily token budgets, loop detection, and the `/stop` / `/pause` / `/resume` emergency controls |
 | [Workflows](workflows.md) | Custom and built-in workflows, progressive refinement, trigger surfaces, promotion and publish approval holds, and the improvement workflow and its proposals |
@@ -36,7 +36,7 @@ An experimental, security-conscious AI agent runtime built with Dart. This guide
 | [AndThen Skills](andthen-skills.md) | Canonical `andthen:<name>` workflow references, provider aliases, and DartClaw-native skill provisioning |
 | [Projects & Git](projects-and-git.md) | Project directory, git worktrees, branch management, merge strategies |
 | [Web UI & API](web-ui-and-api.md) | Work navigation, the runs list and its Metrics tab, the improvement inbox, conversation inbox, commands, temporary chats, effective context, REST API, SSE streaming |
-| [Context Engine Mode](context-engine.md) | Sharing the knowledge surface read-only over `/mcp` with named client tokens |
+| [Context Engine Mode](context-engine.md) | Read-only `/mcp` access, reader domains and attributed evidence |
 
 ## Channels
 
@@ -57,7 +57,7 @@ Ready-to-use workflow recipes with copy-pasteable configs:
 | [Morning Briefing](recipes/01-morning-briefing.md) | Daily news/weather delivery |
 | [Daily Memory Journal](recipes/02-daily-memory-journal.md) | End-of-day observation capture |
 | [Scheduled Task Queue](recipes/03-scheduled-task-queue.md) | Multi-job automation pipeline |
-| [Knowledge Inbox](recipes/04-knowledge-inbox.md) | Automated web monitoring |
+| [Knowledge Inbox](recipes/04-knowledge-inbox.md) | Inbox ingestion, reader domains and attributed evidence drops |
 | [Contact/CRM Tracker](recipes/05-contact-crm-tracker.md) | WhatsApp/Signal contact management |
 | [Research Assistant](recipes/06-research-assistant.md) | Interactive research with persistent memory |
 | [Nightly Reflection](recipes/07-nightly-reflection.md) | Self-improvement via error/learning analysis |
@@ -70,7 +70,7 @@ See also: [Common Patterns](recipes/_common-patterns.md) | [Troubleshooting](rec
 |-------|---------------|
 | [Customization](customization.md) | L1-L5 customization ladder: behavior files to source code |
 | [Deployment](deployment.md) | LaunchDaemon, systemd, egress firewall |
-| [PostgreSQL](postgresql.md) | Required native setup, least-privilege provisioning, backups, restore, and v0.26.1 cutover |
+| [PostgreSQL](postgresql.md) | Native setup, least-privilege provisioning, backups, restore, and schema upgrades |
 | [Deprecated Configuration Keys](deprecated-config-keys.md) | Exact 0.27-only parser tolerances and replacements |
 
 ## SDK Guide

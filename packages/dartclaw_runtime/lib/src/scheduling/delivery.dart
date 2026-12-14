@@ -213,7 +213,8 @@ class DeliveryService {
 
     return [
       for (final entry in sessionIdsByPeer.entries)
-        (channelType: entry.key.$1, peerId: entry.key.$2, sessionIds: entry.value),
+        if (_channelManager.resolveDmRow(entry.key.$1, entry.key.$2)?.domains == null)
+          (channelType: entry.key.$1, peerId: entry.key.$2, sessionIds: entry.value),
     ];
   }
 

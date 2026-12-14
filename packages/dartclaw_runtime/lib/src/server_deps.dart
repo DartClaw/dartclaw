@@ -233,6 +233,7 @@ class ServerWebDeps {
   final WorkflowRunControl? workflowRunControl;
   final WorkflowDefinitionSource? workflowDefinitionSource;
   final TemporalKnowledgeGraphService? kgService;
+  final KnowledgeReadAuthority? Function()? knowledgeReadAuthorityGetter;
 
   /// The provider the content classifier runs on; null while the guard is disabled.
   final String? contentGuardProvider;
@@ -251,6 +252,7 @@ class ServerWebDeps {
     this.workflowRunControl,
     this.workflowDefinitionSource,
     this.kgService,
+    this.knowledgeReadAuthorityGetter,
     this.contentGuardProvider,
     this.contentGuardModel,
     this.contentGuardFailOpen = false,
@@ -318,6 +320,7 @@ void registerServerSystemPages(
     schedulingJobsApplier: server._observability.schedulingJobsApplier,
     pendingScheduleChanges: server._observability.pendingScheduleChanges,
     kgServiceGetter: () => server._web.kgService,
+    knowledgeReadAuthorityGetter: server._web.knowledgeReadAuthorityGetter,
     config: config,
     auditReader: server._core.dataDir != null ? AuditLogReader(dataDir: server._core.dataDir!) : null,
     settingsSurface: buildSettingsSurface(

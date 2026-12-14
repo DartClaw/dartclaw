@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:dartclaw_acp/dartclaw_acp.dart';
+import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory;
 import 'package:dartclaw_runtime/src/runtime/provider_resolution.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:test/test.dart';
@@ -6,6 +9,107 @@ import 'package:test/test.dart';
 const _storedSetupToken = 'sk-ant-oat01-STORED-SENTINEL';
 
 void main() {
+  test('research synthesis follows the default harness capability, including registrar-owned harnesses', () async {
+    final factory = HarnessFactory();
+    for (final approval in ['on-request', 'never']) {
+      final codex = DartclawConfig(
+        agent: const AgentConfig(provider: 'codex'),
+        providers: ProvidersConfig(
+          entries: {
+            'codex': ProviderEntry(executable: 'codex', options: {'approval': approval}),
+          },
+        ),
+      );
+      expect(contextResearchSynthesisToolless(codex, factory), isFalse);
+    }
+    expect(
+      contextResearchSynthesisToolless(const DartclawConfig(agent: AgentConfig(provider: 'claude')), factory),
+      isTrue,
+    );
+    final claude = DartclawConfig(
+      agent: const AgentConfig(
+        provider: 'claude',
+        definitions: [AgentDefinition(id: 'custom', description: 'Custom agent', prompt: 'Help.', provider: 'codex')],
+      ),
+    );
+    expect(contextResearchSynthesisToolless(claude, factory), isTrue);
+
+    final acp = DartclawConfig(
+      agent: const AgentConfig(provider: 'goose'),
+      harness: HarnessConfig(
+        sections: {
+          'acp': {
+            'agents': {
+              'goose': {'binary': Platform.resolvedExecutable, 'topology': 'direct'},
+            },
+          },
+        },
+      ),
+    );
+    await const AcpHarnessRegistrar().activate(acp, factory);
+    expect(factory.supports('goose'), isTrue);
+    expect(contextResearchSynthesisToolless(acp, factory), isFalse);
+  });
+
+  test('evidence notice is stable and depends on provider capability and the inbox, independent of channels', () {
+    const codex = DartclawConfig(
+      agent: AgentConfig(provider: 'codex'),
+      knowledge: KnowledgeConfig(
+        inbox: KnowledgeInboxConfig(
+          enabled: true,
+          intervalMinutes: 5,
+          maxBytes: 1024 * 1024,
+          retryAttempts: 2,
+          processedRetentionDays: 30,
+          deliveryMode: 'announce',
+          effort: 'medium',
+        ),
+      ),
+    );
+    const withSlack = ChannelConfig(
+      channelConfigs: {
+        'slack': {
+          'enabled': true,
+          'group_allowlist': [
+            {
+              'id': 'C0ENG',
+              'agent': 'eng-helper',
+              'domains': ['eng'],
+            },
+          ],
+        },
+      },
+    );
+    final factory = HarnessFactory();
+    final notice = evidenceWithheldNotice(codex, factory);
+    expect(
+      notice,
+      allOf(
+        contains('agent.provider: codex'),
+        contains('context_research withholds evidence from synthesis'),
+        contains('cannot run a toolless turn'),
+        contains('MCP clients and channel-bound agents, including filtered channel readers'),
+        contains('Set the default provider to a harness that supports toolless turns'),
+      ),
+    );
+    expect(evidenceWithheldNotice(codex, factory), notice);
+    expect(evidenceWithheldNotice(codex.copyWith(channels: withSlack), factory), notice);
+    expect(
+      evidenceWithheldNotice(
+        codex.copyWith(
+          channels: withSlack,
+          agent: const AgentConfig(provider: 'claude'),
+        ),
+        factory,
+      ),
+      isNull,
+    );
+    expect(
+      evidenceWithheldNotice(codex.copyWith(channels: withSlack, knowledge: const KnowledgeConfig.defaults()), factory),
+      isNull,
+    );
+  });
+
   CredentialRegistry registry({
     Map<String, String> env = const {},
     Map<String, CredentialEntry> subscriptions = const {},

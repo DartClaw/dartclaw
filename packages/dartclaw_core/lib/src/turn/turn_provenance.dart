@@ -1,5 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show ChannelType;
 
+import '../scoping/allowlist_row_ref.dart';
+
 /// Where an agent turn came from, built by the host and never supplied by a model.
 ///
 /// [surface] is a [ChannelType] name for a chat or web-chat turn, or `cron` for a scheduled prompt, which names the
@@ -14,6 +16,7 @@ final class TurnProvenance {
     this.recipientId,
     this.threadId,
     this.senderId,
+    this.admittingRow,
     this.delegated = false,
   }) : surface = channelType.name,
        channelType = channelType.name,
@@ -26,6 +29,7 @@ final class TurnProvenance {
       recipientId = null,
       threadId = null,
       senderId = null,
+      admittingRow = null,
       delegated = false,
       jobId = null;
 
@@ -37,6 +41,7 @@ final class TurnProvenance {
       threadId = null,
       sessionKey = null,
       senderId = null,
+      admittingRow = null,
       delegated = false;
 
   /// A [ChannelType] name, or `cron`.
@@ -57,6 +62,9 @@ final class TurnProvenance {
   /// Sender of the inbound chat message.
   final String? senderId;
 
+  /// Loaded allowlist row that admitted the turn, if one matched.
+  final AllowlistRowRef? admittingRow;
+
   /// Whether a task or workflow step runs this turn on behalf of the requester [senderId] names, rather than
   /// the requester writing it live. Set only where the host builds a delegated turn's provenance.
   final bool delegated;
@@ -73,14 +81,17 @@ final class TurnProvenance {
       other.threadId == threadId &&
       other.sessionKey == sessionKey &&
       other.senderId == senderId &&
+      other.admittingRow == admittingRow &&
       other.delegated == delegated &&
       other.jobId == jobId;
 
   @override
-  int get hashCode => Object.hash(surface, channelType, recipientId, threadId, sessionKey, senderId, delegated, jobId);
+  int get hashCode =>
+      Object.hash(surface, channelType, recipientId, threadId, sessionKey, senderId, admittingRow, delegated, jobId);
 
   @override
   String toString() =>
       'TurnProvenance($surface, recipient: $recipientId, thread: $threadId, session: $sessionKey, sender: $senderId'
+      '${admittingRow == null ? '' : ', admitting row: $admittingRow'}'
       '${delegated ? ', delegated' : ''}${jobId == null ? '' : ', job: $jobId'})';
 }

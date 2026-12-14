@@ -2,7 +2,7 @@
 
 How DartClaw contains an agent that can run shell commands: container isolation, the guard chain, credential mediation, access control, audit, content classification, and runtime governance (rate limits, token budgets, loop detection, emergency controls). It is the authority for those concerns. Harness protocols and turn lifecycle live in [control-protocol.md](control-protocol.md), package wiring in [system-architecture.md](system-architecture.md), stores in [data-model.md](data-model.md), and log/metric mechanics in [observability-operations-architecture.md](observability-operations-architecture.md).
 
-**Current through**: 0.29.1
+**Current through**: 0.30.0
 
 ---
 
@@ -135,7 +135,7 @@ Provider adapters map native tool names to `CanonicalTool` before guard evaluati
 | `mcp_call` | `mcp_*` | `mcp_tool_call` |
 | own-MCP tools (`memory_*`, `task_*`, `workflow_*`, `wiki_write`, ...) | `mcp__dartclaw__<tool>` | `mcp_tool_call` with server `dartclaw` |
 
-Third-party MCP tools and own tools missing from the registered inventory stay `mcp_call`. An unmapped native tool becomes `claude:<name>` or `codex:<item>` with a warning, and policy treats it as an exact literal. Denying `mcp_call` also denies own-MCP calls; allowing it does not grant them. Claude's `ToolSearch` discovery helper passes a closed allowlist (after deny checks), but discovered tools still need their own entry; the toolless sentinel dominates a mixed list.
+Third-party MCP tools and own tools missing from the registered inventory stay `mcp_call`. An unmapped native tool becomes `claude:<name>` or `codex:<item>` with a warning, and policy treats it as an exact literal. Denying `mcp_call` also denies own-MCP calls; allowing it does not grant them. Claude's `ToolSearch` discovery helper passes a closed allowlist (after deny checks), but discovered tools still need their own entry; the toolless sentinel dominates a mixed list. A host worker under that sentinel can list and call no DartClaw MCP tool, and its container equivalent receives an empty MCP grant.
 
 ACP reverse calls map in the handler: `fs/read_text_file` to `file_read`, `fs/write_text_file` to `file_write`, bound to the active session and turn workspace. Calls outside an active turn fail closed. ACP terminal reverse calls are neither advertised nor executed.
 
@@ -330,7 +330,7 @@ A named agent's managed workspace is `data_dir/agents/<id>/workspace`; the host 
 
 A process-retained temporary conversation gets a dedicated temporary authority only when the capability inventory matches the mediated container provider and workspace policy. Its session, messages, attachments, usage context, generated provider home, browser draft, and replay state stay out of durable stores; projection observers exclude it from lexical and vector indexes; contextual memory, wiki, and KG write tools refuse it; daily-log capture and knowledge-inbox intake omit it; audit and process logs keep only opaque metadata. Ending marks the session ending, confirms turn and root-process termination, destroys the container, clears process state, then revokes the link; failed confirmation leaves an auditable retryable state. Provider-side processing and authorized external tool effects are outside this guarantee.
 
-Research source scope is authenticated independently of placement: owner calls (the owner's turns and the shared gateway token) get owner personal memory, named agents only their pinned personal-memory principal (when `context_research` is policy-allowed), named MCP clients shared-only; all see the published wiki and temporal KG, never the knowledge inbox or other principals.
+Research scope is authenticated independently of placement. Owners reach their personal memory, named agents reach their pinned personal memory when their policy grants `context_research`, and named MCP clients reach shared sources only. `KnowledgeReadAuthority` filters wiki, graph and evidence before synthesis and checks citations against the caller's reader. A filtered row's delegated work uses its shared scope without private memory. An unresolved reader receives no shared records and one refusal audit entry. The Knowledge Hub resolves citations as owner. Evidence reaches a synthesis turn only on a harness that can enforce native and MCP work-tool denial. All readers, including filtered rows, lose evidence from synthesis on other providers. An admitted hit withheld by the gate adds `withheldLayers`. Evidence citations use the live record's external URL and author with third-party provenance.
 
 ### Health and Reclamation
 
@@ -484,9 +484,24 @@ Client tokens are `${VAR}` references only; the config load refuses literals, du
 
 ### Source Links
 
-`GET /knowledge/source?t=<token>` is an exact auth-exempt path. The token `{layer, locator, issued}` is HMAC-signed with the gateway token under a fixed `source-link` domain prefix, so rotation revokes every link, a link never verifies as a session cookie (or the reverse), and it expires at the cookie age limit. The route verifies before any file or database read, serves only `wiki` pages (through the same contained read as the authenticated view) and graph facts (entity, predicate, value, validity window; never the private `source`), and answers every refusal with the wiki view's single 404. A missing or invalid token is a failed auth (`FailedAuthEvent` source `source_link`, counted on the shared limiter, 429 past budget); a valid link never counts or resets. The page renders standalone (no command palette, Stimulus, HTMX, or SSE), so a reader with no session triggers no authenticated call. Under `auth_mode: none` the token is unsigned. Links are minted only when `base_url` is set, only for references the citation resolver confirmed, never from model output.
+`GET /knowledge/source?t=<token>` is an exact auth-exempt path. HMAC signs `{layer, locator, reader, iat}` under the
+gateway token with the `source-link` domain prefix. This separates link and session credentials. Rotation revokes all
+links, and a link expires at the 30-day cookie age limit. With `auth_mode: none` the token is unsigned and filtered
+readers are refused at config load.
 
-**Source**: `packages/dartclaw_runtime/lib/src/auth/source_link_token.dart`, `hmac_signature.dart`
+After validating the token, the route calls `KnowledgeReadAuthority.openSourceLink`. It resolves the signed reader
+against the loaded client list or admitting row index and rechecks current record labels. The wiki path checks the
+exact text sent to the renderer, using the contained read shared with the authenticated view. The graph path displays
+explicit fact fields and omits the private `source`. An `owner` link opens unfiltered. A reader-less legacy link is
+public-only once any loaded reader has domains. Otherwise it opens unfiltered. Valid tokens audit one `source_link`
+decision with the signed reader, when present.
+
+The route has one refusal body with "This source is no longer available." Only a missing, expired or invalid token fires
+`FailedAuthEvent` and spends the shared limiter budget. Valid tokens never count or reset the window. A successful
+response renders standalone without authenticated UI calls. The research tool mints links for verified wiki and graph
+citations when `base_url` is set, using the reader that supplied those candidates. Evidence uses its external URL.
+
+**Source**: `packages/dartclaw_runtime/lib/src/auth/source_link_token.dart`, `knowledge/knowledge_read_authority.dart`
 
 ### Privileged Chat Actions
 
@@ -576,7 +591,7 @@ A worktree sets the task's working directory. With isolation enabled, the contai
 
 Every guard decision that matters ends up as an `AuditEntry` in date-partitioned NDJSON (`audit-YYYY-MM-DD.ndjson` in the data dir; retention `guard_audit.max_retention_days`, default 30, 0 keeps all). Log mechanics and the audit UI: [observability-operations-architecture.md](observability-operations-architecture.md).
 
-**Entry fields**: `timestamp`, `guard`, `hook`, `verdict`, `reason`, `rawProviderToolName`, `agentId`, `sessionId`, `channel`, `peerId`, `server`, `tool`, `decision`, `principal`, `credentialRef`, `runId`, `stepId`, `command`; null fields are omitted and older lines still parse. Guard events keep both the canonical `tool` and the raw provider name. `command` is the shell command of a refused or warned `shell` call, passed through the deployment `MessageRedactor` and then cut to 2048 characters; the audit table does not show it.
+**Entry fields**: `timestamp`, `guard`, `hook`, `verdict`, `reason`, `rawProviderToolName`, `agentId`, `sessionId`, `channel`, `peerId`, `server`, `tool`, `decision`, `principal`, `credentialRef`, `runId`, `stepId`, `command`, `reader`; null fields are omitted and older lines still parse. Guard events keep both the canonical `tool` and the raw provider name. `command` is the shell command of a refused or warned `shell` call, passed through the deployment `MessageRedactor` and then cut to 2048 characters; the audit table does not show it. Knowledge read refusals identify the reader in `reader`.
 
 **Two write paths with different guarantees**:
 
@@ -627,13 +642,13 @@ All governance except the channel-level limits runs in `TurnRunner.admitTurn`, c
 
 Steps 3 and 4 record state, so they run after the lock: an attempt the global cap rejects must not have counted. For polled fail-fast requests (tasks, workflow steps) the worker permit is taken before admission for the same reason, since the poller retries every cycle. Provider `pool_size` is the later hard execution bound, not a substitute for governance. A `BudgetExhaustedException` or `LoopDetectedException` at task admission fails the task non-retryably (`budgetExceeded`, `loopDetected`); a channel turn gets a polite budget-exhausted reply and no retry.
 
-Inbound channel order, before any turn exists: thread-binding lookup → pause intercept (reserved commands excepted) → reserved commands → per-sender rate limit → bound-thread routing → `MessageQueue` (debounce, `max_queue_depth`, `max_queued`, `queue_strategy`) → admission above.
+Inbound channel order, before any turn exists: pause intercept (reserved commands excepted) → reserved commands → per-sender rate limit → `MessageQueue` (debounce, `max_queue_depth`, `max_queued`, `queue_strategy`) → channel dispatch (task context lookup) → admission above.
 
 ### Rate Limiting
 
 `SlidingWindowRateLimiter` is an in-memory, per-key window with lazy eviction on access (no timer). `check()` verifies and records atomically, and a failing check records nothing, so deferral retry loops do not inflate the counter. `limit <= 0` means unlimited.
 
-- **Per sender** (`governance.rate_limits.per_sender.messages` per `window`, default 0 and 5 min): enforced in `ChannelTaskBridge.tryHandle` after the thread-binding lookup, so a message in a bound thread is limited like any other. Admins and reserved commands are exempt; review requests are ordinary model turns and are not. Excess messages get the rejection reply and are consumed. `max_queued` and `max_pause_queued` (default 0, off) cap one sender's queued entries per session queue and in the pause queue.
+- **Per sender** (`governance.rate_limits.per_sender.messages` per `window`, default 0 and 5 min): enforced in `ChannelTaskBridge.tryHandle` for every inbound thread. Admins and reserved commands are exempt. Review requests use ordinary model turns and count toward the limit. Excess messages get the rejection reply and are consumed. `max_queued` and `max_pause_queued` (default 0, off) cap one sender's queued entries per session queue and in the pause queue.
 - **Global** (`governance.rate_limits.global.turns` per `window`, default 0 and 60 min): `awaitRateLimitWindow` defers, polling once a second, rather than rejecting, so messages are eventually processed. It broadcasts SSE `rate_limit_warning` at 80% usage and re-arms below 60%.
 
 `window` accepts a duration string (`5m`, `1h`) or a bare number of minutes.
@@ -696,7 +711,15 @@ A non-admin reserved command is refused with "Only admin senders can use this co
 
 ### Thread Binding and Attribution
 
-Thread binding routes a task thread past normal session keying, so the per-sender rate limit is checked before bound routing and `/bind` and `/unbind` are admin-only. Run bindings (created only for `workflow.chat_notifications`) route nothing, because `ThreadBindingRouter` answers task bindings only; the explicit binding writers refuse a thread held by a run binding. Every task carries a host-set run origin (`Task.origin`) and `Task.createdBy`, and a channel-created task's origin names its channel, recipient and sender, so who requested work stays auditable independent of the executing session. A client cannot set or forge an origin: `TaskService.create` drops an `origin` key from `configJson`, and the only request field, `surface`, accepts `cli` alone. Binding lifecycle and persistence: [channel-messaging-architecture.md](channel-messaging-architecture.md); task provenance: [task-execution-architecture.md](task-execution-architecture.md).
+After the per-sender rate limit, a thread binding supplies the associated task ID to the ordinary channel turn.
+The incoming channel session supplies the history, reader and execution policy. The binding grants no access to the
+task transcript. Admin checks gate `/bind` and `/unbind`. Run bindings hold threads for `workflow.chat_notifications`,
+and explicit task-binding writers refuse a thread held by a run.
+
+The host sets `Task.origin` and `Task.createdBy`. A channel origin records its channel, recipient, sender and
+admitting row when available. `TaskService.create` drops a client-supplied `origin` in `configJson`; the request's
+`surface` field accepts only `cli`. See [binding lifecycle](channel-messaging-architecture.md#53-reply-context-and-lifecycle)
+and [task provenance](task-execution-architecture.md).
 
 ### Governance Configuration
 

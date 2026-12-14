@@ -8,6 +8,7 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show WorkspaceService;
 import 'package:dartclaw_runtime/src/mcp/citation_packet.dart' show CitationLayer;
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/mcp/context_research_tool.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
@@ -148,6 +149,7 @@ void main() {
         final candidates = <String, List<ContextResearchCandidate>>{};
         var activeCaller = '';
         final research = ContextResearchTool(
+          synthesisToolless: true,
           scopeResolver: (caller) async {
             final principal = caller.agentId == 'main' ? 'owner' : 'agent:${caller.agentId}';
             final context = switch (caller.agentId) {
@@ -161,8 +163,11 @@ void main() {
               memoryCorpus: context.corpus,
             );
           },
-          wiki: WikiSearchSource(workspaceDir: config.workspaceDir),
-          kg: wiring.kg,
+          authority: KnowledgeReadAuthority(
+            kg: wiring.kg,
+            mcpClients: const [],
+            wiki: WikiSearchSource(workspaceDir: config.workspaceDir),
+          ),
           synthesizer: (request) async {
             candidates[activeCaller] = request.candidates;
             final ref = request.candidates.first.sourceRef;

@@ -56,6 +56,9 @@ class AuditEntry {
   /// Principal responsible for the audited action, if available.
   final String? principal;
 
+  /// Knowledge reader identity, when the event concerns a shared read.
+  final String? reader;
+
   /// Credential reference name, never the resolved credential value.
   final String? credentialRef;
 
@@ -85,6 +88,7 @@ class AuditEntry {
     this.tool,
     this.decision,
     this.principal,
+    this.reader,
     this.credentialRef,
     this.runId,
     this.stepId,
@@ -108,6 +112,7 @@ class AuditEntry {
       tool: json['tool'] as String?,
       decision: json['decision'] as String?,
       principal: json['principal'] as String?,
+      reader: json['reader'] as String?,
       credentialRef: json['credentialRef'] as String?,
       runId: json['runId'] as String?,
       stepId: json['stepId'] as String?,
@@ -131,6 +136,7 @@ class AuditEntry {
     if (tool != null) 'tool': tool,
     if (decision != null) 'decision': decision,
     if (principal != null) 'principal': principal,
+    if (reader != null) 'reader': reader,
     if (credentialRef != null) 'credentialRef': credentialRef,
     if (runId != null) 'runId': runId,
     if (stepId != null) 'stepId': stepId,

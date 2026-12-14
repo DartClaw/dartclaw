@@ -6,6 +6,7 @@ import 'package:shelf/shelf.dart';
 
 import '../../knowledge/knowledge_hub_service.dart';
 import '../../knowledge/knowledge_inbox_read_service.dart';
+import '../../knowledge/knowledge_read_authority.dart';
 import '../../mcp/citation_packet.dart';
 import '../../mcp/live_citation_source_resolver.dart';
 import '../../templates/knowledge_hub.dart';
@@ -56,7 +57,8 @@ class KnowledgeHubPage extends DashboardPage {
     final itemViews = <KnowledgeHubItemView>[];
     for (var i = 0; i < result.items.length; i++) {
       final item = result.items[i];
-      final sourceResolved = await resolver.resolves(item.sourceRef);
+      final evidence = item.layer == KnowledgeHubLayer.evidence;
+      final sourceRef = evidence ? item.sourceRef : await resolver.resolve(item.sourceRef);
       itemViews.add(
         KnowledgeHubItemView(
           layerClass: 'layer-badge--${item.layer.wireName}',
@@ -65,14 +67,17 @@ class KnowledgeHubPage extends DashboardPage {
           snippet: item.snippet,
           sourceHref: item.sourceHref,
           sourceLabel: item.sourceLabel,
-          sourceResolved: sourceResolved,
+          sourceResolved: sourceRef != null,
+          labels: item.labels,
+          evidenceAttribution: evidence ? evidenceAttributionHtml(item.sourceRef) : null,
+          sourceRel: evidence ? 'noopener noreferrer' : null,
           attributionHtml: await sourceAttributionFragment(
-            sourceRef: item.sourceRef,
+            sourceRef: sourceRef,
             marker: i + 1,
             resolver: resolver,
             excerpt: item.snippet,
             showLayerBadge: false,
-            resolved: sourceResolved,
+            resolved: sourceRef != null,
           ),
         ),
       );
@@ -95,6 +100,7 @@ KnowledgeHubService knowledgeHubServiceForWorkspace({
   required FullTextIndex memoryIndex,
   SearchBackend? searchBackend,
   MemoryCorpusService? memoryCorpus,
+  KnowledgeReadAuthority? knowledgeReads,
   required TemporalKnowledgeGraphService kg,
 }) {
   final wiki = WikiSearchSource(workspaceDir: workspaceDir);
@@ -111,7 +117,15 @@ KnowledgeHubService knowledgeHubServiceForWorkspace({
     memoryIndex: memoryIndex,
     searchBackend: effectiveSearch,
     inbox: inbox,
-    sourceResolver: memoryCorpus == null ? null : LiveCitationSourceResolver(corpus: memoryCorpus, wiki: wiki, kg: kg),
+    knowledgeReads: knowledgeReads,
+    sourceResolver: knowledgeReads == null
+        ? null
+        : LiveCitationSourceResolver(
+            corpus: memoryCorpus,
+            authority: knowledgeReads,
+            caller: KnowledgeHubService.owner,
+            path: 'knowledge_hub',
+          ),
   );
 }
 

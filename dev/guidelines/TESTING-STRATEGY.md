@@ -73,8 +73,8 @@ Static checks             format, analyzer, architecture, fitness
 
 **Targets**: Parsers, validators, models, config readers, pattern matchers, guard evaluators, guard chains, state machines, output normalization, path containment, redaction, budget math, schema presets, and other dense pure logic.
 
-**Sociable tests are welcome here.** When a behavior involves multiple classes working together (e.g., `GuardChain` +
-`Guard` implementations, `ChannelTaskBridge` + `ThreadBindingRouter`), test them together through the entry-point's
+**Sociable tests are welcome here.** When a behavior involves multiple classes working together (e.g., `GuardChain` and
+its `Guard` implementations), test them together through the entry-point's
 public API. Only introduce test doubles when a collaborator crosses an external boundary or is genuinely impractical to
 construct.
 

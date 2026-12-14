@@ -26,6 +26,76 @@ void main() {
   });
 
   group('PostgresFtsIndex', () {
+    test('evidence labels constrain a full page, count and locator fetch before ranking', () async {
+      await withPostgresBackend((backend, _) async {
+        await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+        final index = PostgresFtsIndex(backend, table: PostgresFtsTable.evidenceChunks, language: 'english');
+        SearchDocument document(String id, List<String> domains, {String text = 'release', int year = 2026}) =>
+            SearchDocument(
+              id: id,
+              chunks: [text],
+              timestamp: DateTime.utc(year),
+              metadata: const {'url': 'https://example.com/release', 'author': 'Kim'},
+              labels: DomainLabels.parse(domains, field: 'domains'),
+            );
+        final documents = [
+          for (var i = 1; i <= 30; i++) document('sales-$i', ['sales'], text: 'release release release', year: 2027),
+          document('eng-1', ['eng', 'null']),
+          document('eng-2', ['eng']),
+          document('eng-3', ['eng']),
+          document('eng-4', ['eng']),
+          document('mixed', ['eng', 'sales']),
+          document('public', ['public']),
+          document('unlabelled', []),
+        ];
+        await index.upsert(documents, userId: 'shared');
+
+        final allowed = DomainLabels.parse(['eng', 'public'], field: 'domains');
+        final filtered = await index.searchScoped('release', userId: 'shared', limit: 5, anyLabelOf: allowed);
+        expect(filtered.map((row) => row.id), ['public', 'mixed', 'eng-4', 'eng-3', 'eng-2']);
+        expect(await index.countMatches('release', userId: 'shared', anyLabelOf: allowed), 6);
+        expect(
+          (await index.fetchScoped(
+            documents.map((doc) => doc.id),
+            userId: 'shared',
+            anyLabelOf: allowed,
+          )).map((doc) => doc.id),
+          ['eng-1', 'eng-2', 'eng-3', 'eng-4', 'mixed', 'public'],
+        );
+        final literalNull = DomainLabels.parse(['null'], field: 'domains');
+        final fetched = await index.fetchScoped(['eng-1', 'eng-2'], userId: 'shared', anyLabelOf: literalNull);
+        expect(fetched.single.labels.values, ['eng', 'null']);
+        final publicOnly = DomainLabels.parse(['public'], field: 'domains');
+        expect((await index.searchScoped('release', userId: 'shared', anyLabelOf: publicOnly)).map((row) => row.id), [
+          'public',
+        ]);
+        expect((await index.search('release', userId: 'shared', limit: 5)).map((row) => row.id), [
+          'sales-30',
+          'sales-29',
+          'sales-28',
+          'sales-27',
+          'sales-26',
+        ]);
+
+        final memory = PostgresFtsIndex(backend, table: PostgresFtsTable.memoryChunks, language: 'english');
+        await expectLater(memory.searchScoped('release', userId: 'shared', anyLabelOf: allowed), throwsArgumentError);
+        await expectLater(memory.countMatches('release', userId: 'shared', anyLabelOf: allowed), throwsArgumentError);
+        await expectLater(memory.fetchScoped([], userId: 'shared', anyLabelOf: allowed), throwsArgumentError);
+        await expectLater(
+          memory.upsert([
+            SearchDocument(
+              id: 'labelled',
+              chunks: ['word'],
+              timestamp: DateTime.utc(2026),
+              labels: allowed,
+              metadata: const {'source': 'labelled', 'role': 'topic', 'provenance': 'fixture'},
+            ),
+          ], userId: 'shared'),
+          throwsArgumentError,
+        );
+      });
+    });
+
     test('isolates users and preserves metadata, ordering, and ranking', () async {
       await withPostgresBackend((backend, _) async {
         final index = await _prepareIndex(backend);

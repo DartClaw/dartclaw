@@ -328,14 +328,7 @@ void main() {
         ThreadBinding.run(channelType: 'slack', threadId: 'C1:$id', runId: id, createdAt: now, lastActivity: now),
       );
       Future<void> bindTask(String id) => store.create(
-        ThreadBinding.task(
-          channelType: 'slack',
-          threadId: 'C1:$id',
-          taskId: id,
-          sessionKey: 'sk:$id',
-          createdAt: now,
-          lastActivity: now,
-        ),
+        ThreadBinding.task(channelType: 'slack', threadId: 'C1:$id', taskId: id, createdAt: now, lastActivity: now),
       );
       await Future.wait([
         bindRun('run-active'),

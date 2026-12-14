@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/api/sse_broadcast.dart';
 import 'package:dartclaw_runtime/src/knowledge/wiki_page_store.dart';
 import 'package:dartclaw_runtime/src/mcp/attach_media_tool.dart';
@@ -25,7 +26,7 @@ import 'package:dartclaw_runtime/src/task/task_review_service.dart';
 import 'package:dartclaw_runtime/src/task/task_service.dart';
 import 'package:dartclaw_runtime/src/workspace/workspace_path_guard.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart'
-    show InMemorySessionService, InMemoryTaskRepository, InMemoryTemporalKnowledgeGraphService, openPreparedTaskBackend;
+    show InMemorySessionService, InMemoryTaskRepository, InMemoryTemporalKnowledgeGraphService;
 import 'package:dartclaw_workflow/testing.dart';
 import 'package:test/test.dart';
 
@@ -47,6 +48,7 @@ class _StubSearchBackend implements SearchBackend {
     int limit = 10,
     String userId = 'owner',
     Set<SearchResultLayer>? layers,
+    DomainLabels? anyLabelOf,
   }) async => const MemorySearchOutcome(results: []);
 
   @override
@@ -60,15 +62,8 @@ LogicalAgentSessionService _stubSessions() => LogicalAgentSessionService(
 
 void main() {
   group('MCP tool schema compliance — additionalProperties: false', () {
-    late DatabaseBackend kgBackend;
-    late TemporalKnowledgeGraphService kg;
-
-    setUpAll(() async {
-      kgBackend = await openPreparedTaskBackend();
-      kg = InMemoryTemporalKnowledgeGraphService();
-    });
-
-    tearDownAll(() => kgBackend.close());
+    final kg = InMemoryTemporalKnowledgeGraphService();
+    final authority = KnowledgeReadAuthority(kg: kg, mcpClients: const []);
 
     /// Verifies that an object-type tool inputSchema has additionalProperties: false.
     void expectCompliant(McpTool tool) {
@@ -83,10 +78,10 @@ void main() {
     }
 
     ContextResearchTool contextResearchTool() => ContextResearchTool(
+      synthesisToolless: true,
       scopeResolver: (_) async =>
           ContextResearchScope.private(principal: 'owner', memorySearch: _StubSearchBackend(), memoryCorpus: null),
-      wiki: WikiSearchSource(workspaceDir: '.'),
-      kg: kg,
+      authority: authority,
       synthesizer: (_) async => '{}',
     );
 
@@ -108,7 +103,7 @@ void main() {
           ),
         ),
         WorkflowListTool(definitions: definitions),
-        ScheduleUpsertTool(mutations: mutations),
+        ScheduleUpsertTool(mutations: mutations, restrictedReaderFor: authority.restrictedReaderFor),
         ScheduleListTool(mutations: mutations, schedules: null),
         AttachMediaTool(
           workspace: WorkspacePathGuard(tempDir.path),
@@ -133,7 +128,10 @@ void main() {
             sessions: sessions,
           ),
         ),
-        WikiWriteTool(wiki: WikiPageStore(workspaceDir: tempDir.path)),
+        WikiWriteTool(
+          wiki: WikiPageStore(workspaceDir: tempDir.path),
+          authority: KnowledgeReadAuthority(kg: InMemoryTemporalKnowledgeGraphService(), mcpClients: const []),
+        ),
       ];
     }
 
@@ -161,16 +159,26 @@ void main() {
 
     test('TavilySearchTool', () => expectCompliant(TavilySearchTool(provider: _StubSearchProvider())));
 
-    test('SessionsSendTool', () => expectCompliant(SessionsSendTool(sessions: _stubSessions())));
+    test(
+      'SessionsSendTool',
+      () => expectCompliant(
+        SessionsSendTool(sessions: _stubSessions(), restrictedReaderFor: authority.restrictedReaderFor),
+      ),
+    );
 
-    test('SessionsSpawnTool', () => expectCompliant(SessionsSpawnTool(sessions: _stubSessions())));
+    test(
+      'SessionsSpawnTool',
+      () => expectCompliant(
+        SessionsSpawnTool(sessions: _stubSessions(), restrictedReaderFor: authority.restrictedReaderFor),
+      ),
+    );
 
     test('KG tools', () {
-      expectCompliant(KgAddTool(kg: kg));
-      expectCompliant(KgQueryTool(kg: kg));
-      expectCompliant(KgTimelineTool(kg: kg));
-      expectCompliant(KgInvalidateTool(kg: kg));
-      expectCompliant(KgContradictionsTool(kg: kg));
+      expectCompliant(KgAddTool(kg: kg, authority: authority));
+      expectCompliant(KgQueryTool(authority: authority));
+      expectCompliant(KgTimelineTool(authority: authority));
+      expectCompliant(KgInvalidateTool(kg: kg, authority: authority));
+      expectCompliant(KgContradictionsTool(authority: authority));
     });
 
     test('ContextResearchTool', () {
@@ -198,13 +206,13 @@ void main() {
         WebFetchTool(),
         BraveSearchTool(provider: _StubSearchProvider()),
         TavilySearchTool(provider: _StubSearchProvider()),
-        SessionsSpawnTool(sessions: _stubSessions()),
-        SessionsSendTool(sessions: _stubSessions()),
-        KgAddTool(kg: kg),
-        KgQueryTool(kg: kg),
-        KgTimelineTool(kg: kg),
-        KgInvalidateTool(kg: kg),
-        KgContradictionsTool(kg: kg),
+        SessionsSpawnTool(sessions: _stubSessions(), restrictedReaderFor: authority.restrictedReaderFor),
+        SessionsSendTool(sessions: _stubSessions(), restrictedReaderFor: authority.restrictedReaderFor),
+        KgAddTool(kg: kg, authority: authority),
+        KgQueryTool(authority: authority),
+        KgTimelineTool(authority: authority),
+        KgInvalidateTool(kg: kg, authority: authority),
+        KgContradictionsTool(authority: authority),
         contextResearchTool(),
         ...taskTools(),
         ...orchestrationTools(),

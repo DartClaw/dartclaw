@@ -1,10 +1,10 @@
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart'
     show MemoryFileService, MemoryResourceLimits, MemoryRole, splitFrontmatter;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:path/path.dart' as p;
+import 'package:yaml/yaml.dart';
 
 import 'search_file_io.dart';
 
@@ -45,13 +45,20 @@ class WikiSearchSource {
   ///
   /// Each result's text is an excerpt of at most [excerptRunes] runes, windowed
   /// on the first and last query match; a page within that bound is returned whole.
-  Future<WikiSearchScan> searchScan(String query, {int excerptRunes = searchSnippetRunes}) async {
+  /// [anyLabelOf] requires overlap with the page labels before ranking and omits
+  /// locators for degradations whose page labels could not be read.
+  Future<WikiSearchScan> searchScan(
+    String query, {
+    int excerptRunes = searchSnippetRunes,
+    DomainLabels? anyLabelOf,
+  }) async {
     final wikiDir = Directory(p.join(workspaceDir, 'wiki'));
     if (!wikiDir.existsSync()) return const WikiSearchScan(results: []);
 
     final terms = _queryTerms(query);
     if (terms.isEmpty) return const WikiSearchScan(results: []);
 
+    final labelAdmission = anyLabelOf == null ? null : <String, bool>{};
     final results = <MemorySearchResult>[];
     var files = 0;
     var bytes = 0;
@@ -72,7 +79,7 @@ class WikiSearchSource {
           MemorySearchDegradation(
             layer: 'wiki',
             reason: size > MemoryResourceLimits.sourceBytes ? 'sourceBytes' : 'bodyBytes',
-            locator: locator,
+            locator: anyLabelOf == null ? locator : null,
             observed: size > MemoryResourceLimits.sourceBytes ? size : bytes + size,
             limit: size > MemoryResourceLimits.sourceBytes
                 ? MemoryResourceLimits.sourceBytes
@@ -99,7 +106,7 @@ class WikiSearchSource {
           MemorySearchDegradation(
             layer: 'wiki',
             reason: 'readFailure',
-            locator: locator,
+            locator: anyLabelOf == null ? locator : null,
             observed: bytes,
             limit: MemoryResourceLimits.recursiveBodyBytes,
             omittedCount: 1,
@@ -107,15 +114,22 @@ class WikiSearchSource {
         );
         continue;
       }
-      final body = _stripFrontmatter(raw);
+      final split = _completeFrontmatter(raw);
+      final frontmatter = split?.frontmatter;
+      if (anyLabelOf != null &&
+          (frontmatter == null ||
+              !labelAdmission!.putIfAbsent(frontmatter, () => _admitsFrontmatter(frontmatter, anyLabelOf)))) {
+        continue;
+      }
+      final body = split?.body.trimLeft() ?? raw;
       final haystack = body.toLowerCase();
       final matches = terms.where(haystack.contains).length;
       if (matches == 0) continue;
 
       final source = locator;
-      final provenance = _frontmatterValue(raw, 'provenance');
+      final provenance = _provenance(frontmatter);
       final isTrusted = trustedWikiProvenance.contains(provenance);
-      final isSourceBacked = provenance == 'llm-authored' && _hasSourceFrontmatter(raw);
+      final isSourceBacked = provenance == 'llm-authored' && _hasSources(frontmatter);
       results.add(
         MemorySearchResult(
           text: _snippet(body, terms, excerptRunes),
@@ -128,7 +142,7 @@ class WikiSearchSource {
         ),
       );
     }
-    _recordFileExhaustion(degradations, fileScan, workspaceDir);
+    _recordFileExhaustion(degradations, fileScan, workspaceDir, includeLocator: anyLabelOf == null);
 
     results.sort((a, b) {
       final byScore = a.score.compareTo(b.score);
@@ -211,7 +225,8 @@ class WikiSearchSource {
         continue;
       }
       if (raw == null) continue;
-      final body = _stripFrontmatter(raw);
+      final split = _completeFrontmatter(raw);
+      final body = split?.body.trimLeft() ?? raw;
       final source = locator;
       results.add(
         MemorySearchResult(
@@ -220,7 +235,7 @@ class WikiSearchSource {
           category: 'synthesized knowledge',
           score: 0,
           role: 'wiki',
-          provenance: _frontmatterValue(raw, 'provenance') ?? 'wiki',
+          provenance: _provenance(split?.frontmatter) ?? 'wiki',
           locator: source,
         ),
       );
@@ -238,25 +253,60 @@ class WikiSearchSource {
   }
 
   /// Resolves one wiki locator without following symlinks or leaving `wiki/`.
-  Future<MemorySearchResult?> resolve(String locator) async {
+  /// When [anyLabelOf] is supplied, unreadable pages and pages without an
+  /// overlapping label return `null`.
+  Future<MemorySearchResult?> resolve(String locator, {DomainLabels? anyLabelOf}) async {
     final normalized = locator.replaceAll('\\', '/');
     if (!normalized.startsWith('wiki/') || normalized.contains('/../') || normalized.endsWith('/..')) return null;
     final root = Directory(p.absolute(p.join(workspaceDir, 'wiki')));
     if (!root.existsSync()) return null;
     final file = File(p.normalize(p.join(p.absolute(workspaceDir), normalized)));
     if (!isRegularFileWithinRoot(root, file)) return null;
-    final raw = MemoryFileService.readRegularFile(file, role: MemoryRole.wiki);
+    final String? raw;
+    try {
+      raw = MemoryFileService.readRegularFile(file, role: MemoryRole.wiki);
+    } on Exception {
+      if (anyLabelOf != null) return null;
+      rethrow;
+    }
     if (raw == null) return null;
+    final split = _completeFrontmatter(raw);
+    if (anyLabelOf != null && !_admitsFrontmatter(split?.frontmatter, anyLabelOf)) return null;
     return MemorySearchResult(
-      text: _stripFrontmatter(raw),
+      text: split?.body.trimLeft() ?? raw,
       source: normalized,
       category: 'synthesized knowledge',
       score: 0,
       role: 'wiki',
-      provenance: _frontmatterValue(raw, 'provenance') ?? 'wiki',
+      provenance: _provenance(split?.frontmatter) ?? 'wiki',
       locator: normalized,
     );
   }
+
+  /// Returns the labels on the exact stored page [text].
+  ///
+  /// Missing or invalid frontmatter or domains reads as unlabelled.
+  static DomainLabels pageDomains(String text) => _frontmatterDomains(_completeFrontmatter(text)?.frontmatter);
+
+  static DomainLabels _frontmatterDomains(String? frontmatter) {
+    if (frontmatter == null) return DomainLabels.empty;
+    try {
+      final parsed = loadYaml(frontmatter);
+      final value = parsed is YamlMap ? parsed['domains'] : null;
+      return value == null ? DomainLabels.empty : DomainLabels.parse(value, field: 'domains');
+    } on YamlException {
+      return DomainLabels.empty;
+    } on FormatException {
+      return DomainLabels.empty;
+    }
+  }
+
+  /// Whether the labels on the exact stored page [text] overlap [anyLabelOf].
+  static bool matchesDomains(String text, DomainLabels anyLabelOf) =>
+      _admitsFrontmatter(_completeFrontmatter(text)?.frontmatter, anyLabelOf);
+
+  static bool _admitsFrontmatter(String? frontmatter, DomainLabels anyLabelOf) =>
+      _frontmatterDomains(frontmatter).values.any(anyLabelOf.values.contains);
 
   static List<String> _queryTerms(String query) => query
       .replaceAll('"', ' ')
@@ -268,14 +318,17 @@ class WikiSearchSource {
   static void _recordFileExhaustion(
     List<MemorySearchDegradation> degradations,
     ({List<File> files, File? firstOmitted, int omittedCount, bool complete}) scan,
-    String workspaceDir,
-  ) {
+    String workspaceDir, {
+    bool includeLocator = true,
+  }) {
     if (scan.complete && scan.omittedCount == 0) return;
     degradations.add(
       MemorySearchDegradation(
         layer: 'wiki',
         reason: scan.complete ? 'fileLimit' : 'traversalLimit',
-        locator: scan.firstOmitted == null ? null : p.relative(scan.firstOmitted!.path, from: workspaceDir),
+        locator: includeLocator && scan.firstOmitted != null
+            ? p.relative(scan.firstOmitted!.path, from: workspaceDir)
+            : null,
         observed: scan.complete ? scan.files.length + scan.omittedCount : null,
         limit: scan.complete ? MemoryResourceLimits.recursiveFiles : null,
         omittedCount: scan.omittedCount,
@@ -283,31 +336,24 @@ class WikiSearchSource {
     );
   }
 
-  /// The frontmatter block of a stored wiki page, or `null` when it has none.
-  ///
-  /// An unterminated fence reads as no frontmatter: search ranks what it can
-  /// read, where the page store refuses the same page outright.
-  static String? _frontmatter(String text) => splitFrontmatter(text)?.frontmatter;
-
-  static String _stripFrontmatter(String text) {
-    final split = splitFrontmatter(text);
-    if (split == null || split.frontmatter == null) return text;
-    return split.body.trimLeft();
+  // Keep the entire page available to unrestricted readers if an opening fence is unterminated.
+  static ({String frontmatter, String body})? _completeFrontmatter(String text) {
+    if (splitFrontmatter(text) case (frontmatter: final String frontmatter, :final body)) {
+      return (frontmatter: frontmatter, body: body);
+    }
+    return null;
   }
 
-  static String? _frontmatterValue(String text, String key) {
-    final frontmatter = _frontmatter(text);
-    if (frontmatter == null) return null;
-    final pattern = RegExp('^${RegExp.escape(key)}:\\s*(.+?)\\r?\$', multiLine: true);
-    return pattern.firstMatch(frontmatter)?.group(1)?.replaceAll('"', '').trim();
-  }
+  static final _provenanceLine = RegExp(r'^provenance:\s*(.+?)\r?$', multiLine: true);
+
+  static String? _provenance(String? frontmatter) =>
+      frontmatter == null ? null : _provenanceLine.firstMatch(frontmatter)?.group(1)?.replaceAll('"', '').trim();
 
   /// Whether the page records at least one source.
   ///
   /// Accepts the block, flow, and single-scalar shapes the writer accepts, so a
   /// hand-edited or foreign-tool-written page is not demoted for its YAML style.
-  static bool _hasSourceFrontmatter(String text) {
-    final frontmatter = _frontmatter(text);
+  static bool _hasSources(String? frontmatter) {
     if (frontmatter == null) return false;
     final match = RegExp(r'^sources:[ \t]*(.*?)\r?$', multiLine: true).firstMatch(frontmatter);
     if (match == null) return false;

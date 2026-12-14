@@ -127,7 +127,7 @@
     <rect class="box" x="24" y="176" width="192" height="50" rx="9"/>
     <text class="name" x="36" y="195">Channel message</text>
     <text class="sub" x="36" y="211">ChannelManager → queue</text>
-    <g class="d"><text class="p1" x="36" y="702"><tspan class="b">Channel message</tspan> · handleInboundMessage resolves channel, session key and thread binding; ChannelTaskBridge may consume the message first</text><text class="p2" x="36" y="722">Unconsumed messages go to MessageQueue (per-session FIFO, 1000 ms debounce); bound to a logical agent, the turn takes the worker lane.</text></g>
+    <g class="d"><text class="p1" x="36" y="702"><tspan class="b">Channel message</tspan> · handleInboundMessage resolves the channel and session key. ChannelTaskBridge handles commands and rate limits.</text><text class="p2" x="36" y="722">MessageQueue feeds channel dispatch. Task bindings give the turn a task ID. A named channel agent takes the worker lane.</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#10-scheduling-and-heartbeat"><g class="n tint k-host" id="cron">
     <rect class="box" x="24" y="236" width="192" height="50" rx="9"/>

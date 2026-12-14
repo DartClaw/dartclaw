@@ -82,7 +82,6 @@ void main() {
         channelType: 'googlechat',
         threadId: 'spaces/AAA/threads/BBB',
         taskId: task.id,
-        sessionKey: 'agent:main:task:${task.id}',
         createdAt: DateTime.parse('2026-03-10T10:00:00Z'),
         lastActivity: DateTime.parse('2026-03-10T10:01:00Z'),
       ),

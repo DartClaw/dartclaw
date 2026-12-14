@@ -627,14 +627,7 @@ class TurnManager implements core.TurnManager {
       origin: origin,
       provenance: provenance,
     );
-    try {
-      executeTurn(sessionId, turnId, messages, source: source, agentName: agentName);
-      return turnId;
-    } catch (_) {
-      // Execute dispatch failed — release the reserved turn before bubbling.
-      releaseTurn(sessionId, turnId);
-      rethrow;
-    }
+    return executeReservedTurn(this, sessionId, turnId, messages, source: source, agentName: agentName);
   }
 
   @override
@@ -868,6 +861,23 @@ class TurnManager implements core.TurnManager {
       await _sessions?.updateExecutionMode(session.id, policy.mode);
     }
     return policy;
+  }
+}
+
+String executeReservedTurn(
+  TurnManager turns,
+  String sessionId,
+  String turnId,
+  List<Map<String, dynamic>> messages, {
+  required String? source,
+  required String agentName,
+}) {
+  try {
+    turns.executeTurn(sessionId, turnId, messages, source: source, agentName: agentName);
+    return turnId;
+  } catch (_) {
+    turns.releaseTurn(sessionId, turnId);
+    rethrow;
   }
 }
 

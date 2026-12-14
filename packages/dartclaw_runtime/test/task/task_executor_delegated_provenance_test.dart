@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/knowledge/wiki_page_store.dart';
 import 'package:dartclaw_runtime/src/mcp/knowledge_write_gate.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
@@ -11,6 +12,8 @@ import 'package:dartclaw_runtime/src/task/delegated_turn_provenance.dart';
 import 'package:dartclaw_runtime/src/task/review_resolvers.dart';
 import 'package:dartclaw_runtime/src/mcp/workflow_run_control_tools.dart';
 import 'package:dartclaw_runtime/src/task/workflow_run_control.dart';
+import 'package:dartclaw_testing/dartclaw_testing.dart'
+    show InMemoryTaskRepository, InMemoryTemporalKnowledgeGraphService;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowService;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -47,11 +50,13 @@ TurnProvenance _slackTurn(String sender, {bool delegated = false}) => TurnProven
 void main() {
   late _ContextRecordingWorker worker;
   late WorkflowTaskExecutorTestContext ctx;
+  late InMemoryTaskRepository taskRepository;
 
   setUp(() async {
     worker = _ContextRecordingWorker()..responseText = 'Done.';
     ctx = WorkflowTaskExecutorTestContext(worker);
-    await ctx.setUp();
+    taskRepository = InMemoryTaskRepository();
+    await ctx.setUp(taskRepository: taskRepository);
   });
 
   tearDown(() => ctx.tearDown(workerDispose: worker.dispose));
@@ -118,6 +123,79 @@ void main() {
   );
 
   group('a delegated turn carries its requester', () {
+    final admittingRow = AllowlistRowRef.parse('channel:slack:group:C0ENG');
+
+    test('a task carries its stored admitting row', () async {
+      await ctx.tasks.create(
+        id: 'labelled-task',
+        title: 'Channel task',
+        description: 'Started from the engineering row.',
+        autoStart: true,
+        origin: RunOrigin(
+          surface: 'slack',
+          channelType: 'slack',
+          recipientId: 'C0ENG',
+          sessionKey: 'agent:main:group:slack:C0ENG',
+          senderId: _member,
+          admittingRow: admittingRow,
+        ),
+      );
+
+      await runQueued();
+
+      expect(worker.contexts.single.provenance?.admittingRow, admittingRow);
+    });
+
+    test('a workflow step carries its run origin admitting row', () async {
+      await startRun(
+        'labelled-run',
+        RunOrigin(surface: 'slack', channelType: 'slack', recipientId: 'C0ENG', admittingRow: admittingRow),
+      );
+      await queueStep('labelled-step', 'labelled-run');
+
+      await runQueued();
+
+      expect(worker.contexts.single.provenance?.admittingRow, admittingRow);
+    });
+
+    for (final invalid in ['owner', null]) {
+      test('a task with an unreadable row $invalid does not start a turn', () async {
+        final task = await ctx.tasks.create(
+          id: 'unreadable-row',
+          title: 'Broken origin',
+          description: 'Never grant owner access.',
+          autoStart: true,
+        );
+        await taskRepository.update(
+          task.copyWith(
+            configJson: {
+              ...task.configJson,
+              'origin': {...chatOrigin(_member).toJson(), 'admittingRow': invalid},
+            },
+          ),
+        );
+
+        await runQueued();
+
+        expect(worker.contexts, isEmpty);
+        final failed = (await ctx.tasks.get(task.id))!;
+        expect(failed.status, TaskStatus.failed);
+        expect(failed.configJson['errorSummary'], contains('origin'));
+      });
+    }
+
+    test('a workflow step with an admitting row but no origin channel does not start a turn', () async {
+      await startRun('missing-channel', RunOrigin(surface: 'slack', admittingRow: admittingRow));
+      await queueStep('missing-channel-step', 'missing-channel');
+
+      await runQueued();
+
+      expect(worker.contexts, isEmpty);
+      final failed = (await ctx.tasks.get('missing-channel-step'))!;
+      expect(failed.status, TaskStatus.failed);
+      expect(failed.configJson['errorSummary'], contains('origin'));
+    });
+
     test('a task with a chat origin runs as that sender on that channel', () async {
       await ctx.tasks.create(
         id: 'chat-task',
@@ -198,6 +276,30 @@ void main() {
       );
     });
 
+    test('a workflow step keeps its channel requester when the stored origin has no reply destination', () async {
+      await startRun(
+        'partial-chat',
+        RunOrigin.fromJson({'surface': 'slack', 'channelType': 'slack', 'senderId': _member}),
+      );
+      await queueStep('partial-chat-step', 'partial-chat');
+
+      await runQueued();
+
+      final provenance = worker.contexts.single.provenance;
+      expect(provenance?.channelType, 'slack');
+      expect(provenance?.senderId, _member);
+      expect(provenance?.delegated, isTrue);
+      expect(provenance?.sessionKey, isNull);
+    });
+
+    test('an unknown workflow channel fails even without a reply destination', () async {
+      await startRun('invalid-chat', RunOrigin.fromJson({'surface': 'slack', 'channelType': 'unknown-channel'}));
+      await queueStep('invalid-chat-step', 'invalid-chat');
+      final task = (await ctx.tasks.get('invalid-chat-step'))!;
+
+      await expectLater(delegatedTurnProvenance(task, ctx.workflowRuns), throwsArgumentError);
+    });
+
     test('a workflow step of a run started outside chat stays non-channel', () async {
       for (final surface in ['web', 'api', 'cli', 'github', 'cron', 'unknown']) {
         worker.contexts.clear();
@@ -228,6 +330,7 @@ void main() {
         ..registerTool(TaskCreateTool(tasks: ctx.tasks))
         ..registerTool(
           WikiWriteTool(
+            authority: KnowledgeReadAuthority(kg: InMemoryTemporalKnowledgeGraphService(), mcpClients: const []),
             wiki: WikiPageStore(workspaceDir: workspace.path),
             contextualWriteGuard: gate.guardFor('wiki_write'),
           ),

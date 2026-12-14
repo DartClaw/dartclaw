@@ -187,6 +187,7 @@ final class _VectorIndex implements VectorIndex {
     required String userId,
     required String modelFingerprint,
     int limit = 20,
+    DomainLabels? anyLabelOf,
   }) async => const [];
 
   @override

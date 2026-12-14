@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 844" width="1000" height="844" role="img" aria-labelledby="title desc">
   <title id="title">Session resolution</title>
-  <desc id="desc">An inbound channel message derives a SessionKey from the DM or group scope, the owning agent and the thread, passes the thread-binding, pause and task-bridge checks, is queued, and reaches SessionService.getOrCreateByKey in dispatchChannelTurn. The main session, scheduled jobs, tasks and sessions_spawn build a key from an id; web chat creates an unkeyed user session. Sessions live under sessions/ in the data directory.</desc>
+  <desc id="desc">An inbound channel message derives a SessionKey from scope, agent and thread, then passes pause and task-bridge checks. A task binding adds the task ID to the channel turn. Other surfaces build keyed sessions, while web chat creates an unkeyed user session.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -94,7 +94,7 @@
 
   <text class="kick" x="24" y="32">FLOW · SessionService.getOrCreateByKey</text>
   <text class="title" x="24" y="58">Session resolution</text>
-  <text class="lede" x="24" y="80">Every caller ends at SessionService. Only channel messages derive their key; the other surfaces build theirs from an id.</text>
+  <text class="lede" x="24" y="80">Channel messages derive a session key from scope. A task binding adds context to that same channel session.</text>
 
   <g class="k-chan"><rect class="band" x="16" y="100" width="470" height="420" rx="14"/><text class="kick" x="32" y="122">CHANNEL MESSAGE · KEY DERIVED FROM SCOPE</text></g>
   <g class="k-chan"><rect class="band inner" x="26" y="244" width="450" height="264" rx="10"/><text class="kick" x="42" y="266">OWNED BY CHANNEL MESSAGING</text></g>
@@ -132,36 +132,35 @@
     <text class="sub" x="70" y="225">scope from LiveScopeConfig, agent from the allowlist row</text>
     <g class="d"><text class="p1" x="36" y="796"><tspan class="b">deriveSessionKey</tspan> · ChannelManager.deriveSessionKey: DmScope or GroupScope pick the SessionKey factory</text><text class="p2" x="36" y="816">The allowlist row's agent becomes the agentId component; message.threadId appends :thread:&lt;id&gt;.</text></g>
   </g></a>
-  <a href="../channel-messaging-architecture.md"><g class="n tint k-chan" id="c3">
+  <a href="../channel-messaging-architecture.md#93-pause-and-resume"><g class="n tint k-sec" id="c3">
     <rect class="box" x="42" y="276" width="418" height="46" rx="9"/>
     <g class="step"><circle cx="62" cy="299.0" r="10"/><text x="62" y="303.0">3</text></g>
-    <text class="name" x="80" y="295">thread binding lookup</text>
-    <text class="sub" x="80" y="311">task thread: use the binding's sessionKey</text>
-    <g class="chip k-neu"><rect x="324" y="283" width="126" height="16" rx="8"/><text x="331" y="295">bound: binding key</text></g>
-    <g class="d"><text class="p1" x="36" y="796"><tspan class="b">thread binding lookup</tspan> · ChannelTaskBridge.lookupThreadBinding answers only for task bindings</text><text class="p2" x="36" y="816">A run binding never routes a message to a session.</text></g>
+    <text class="name" x="80" y="295">pause check</text>
+    <text class="sub" x="80" y="311">reserved commands exempt</text>
+    <g class="chip k-sec"><rect x="349" y="283" width="101" height="16" rx="8"/><text x="356" y="295">paused: queued</text></g>
+    <g class="d"><text class="p1" x="36" y="796"><tspan class="b">pause check</tspan> · PauseController holds the message with its channel session key</text><text class="p2" x="36" y="816">Resume groups held messages by session, channel, conversation and thread.</text></g>
   </g></a>
-  <a href="../channel-messaging-architecture.md"><g class="n tint k-sec" id="c4">
+  <a href="../channel-messaging-architecture.md#41-routing-precedence"><g class="n tint k-sec" id="c4">
     <rect class="box" x="42" y="334" width="418" height="46" rx="9"/>
     <g class="step"><circle cx="62" cy="357.0" r="10"/><text x="62" y="361.0">4</text></g>
-    <text class="name" x="80" y="353">pause check</text>
-    <text class="sub" x="80" y="369">reserved commands exempt</text>
-    <g class="chip k-sec"><rect x="349" y="341" width="101" height="16" rx="8"/><text x="356" y="353">paused: queued</text></g>
-    <g class="d"><text class="p1" x="36" y="796"><tspan class="b">pause check</tspan> · while paused, PauseController queues the message with its resolved route</text><text class="p2" x="36" y="816">Resume drains the queue per session key.</text></g>
+    <text class="name mono-name" x="80" y="353">ChannelTaskBridge.tryHandle</text>
+    <text class="sub" x="80" y="369">reserved commands and per-sender rate limit</text>
+    <g class="chip k-neu"><rect x="349" y="341" width="101" height="16" rx="8"/><text x="356" y="353">handled: stops</text></g>
+    <g class="d"><text class="p1" x="36" y="796"><tspan class="b">ChannelTaskBridge.tryHandle</tspan> · handles reserved commands and the per-sender rate limit</text><text class="p2" x="36" y="816">Commands and rate-limit refusals stop dispatch.</text></g>
   </g></a>
-  <a href="../channel-messaging-architecture.md"><g class="n tint k-chan" id="c5">
+  <a href="../channel-messaging-architecture.md#71-messagequeue"><g class="n tint k-chan" id="c5">
     <rect class="box" x="42" y="392" width="418" height="46" rx="9"/>
     <g class="step"><circle cx="62" cy="415.0" r="10"/><text x="62" y="419.0">5</text></g>
-    <text class="name mono-name" x="80" y="411">ChannelTaskBridge.tryHandle</text>
-    <text class="sub" x="80" y="427">reserved commands, rate limit, bound thread</text>
-    <g class="chip k-neu"><rect x="349" y="399" width="101" height="16" rx="8"/><text x="356" y="411">handled: stops</text></g>
-    <g class="d"><text class="p1" x="36" y="796"><tspan class="b">ChannelTaskBridge.tryHandle</tspan> · reserved commands, the per-sender rate limit and a bound thread are handled here</text><text class="p2" x="36" y="816">If the bridge handles the message, routing stops: no session turn is dispatched.</text></g>
+    <text class="name mono-name" x="80" y="411">MessageQueue</text>
+    <text class="sub" x="80" y="427">thread-aware debounce, per-session queue</text>
+    <g class="d"><text class="p1" x="36" y="796"><tspan class="b">MessageQueue</tspan> · enqueues each message with the ordinary channel session key</text><text class="p2" x="36" y="816">Different threads stay separate during debounce even when they share a session.</text></g>
   </g></a>
-  <a href="../channel-messaging-architecture.md"><g class="n tint k-chan" id="c6">
+  <a href="../channel-messaging-architecture.md#72-dispatchchannelturn"><g class="n tint k-chan" id="c6">
     <rect class="box" x="42" y="450" width="418" height="46" rx="9"/>
     <g class="step"><circle cx="62" cy="473.0" r="10"/><text x="62" y="477.0">6</text></g>
-    <text class="name mono-name" x="80" y="469">MessageQueue, dispatchChannelTurn</text>
-    <text class="sub" x="80" y="485">debounce; persists the user message</text>
-    <g class="d"><text class="p1" x="36" y="796"><tspan class="b">MessageQueue, dispatchChannelTurn</tspan> · dispatchChannelTurn: getOrCreateByKey(type: channel), insert the user message, then admission</text><text class="p2" x="36" y="816">The message is persisted before admission, so a cap-deferred turn waits and retries inside dispatchChannelTurn.</text></g>
+    <text class="name mono-name" x="80" y="469">dispatchChannelTurn</text>
+    <text class="sub" x="80" y="485">add any task ID to channel turn context</text>
+    <g class="d"><text class="p1" x="36" y="796"><tspan class="b">dispatchChannelTurn</tspan> · gets the channel session, persists the message and starts the turn</text><text class="p2" x="36" y="816">Any current task binding contributes its ID. The channel determines history, reader and policy.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#4-session-resolution"><g class="n tint k-host" id="main">
     <rect class="box" x="522" y="132" width="438" height="50" rx="9"/>
@@ -196,7 +195,7 @@
   <a href="../session-state-architecture.md#sessionservice"><g class="n solid k-host" id="ss">
     <rect class="box" x="24" y="556" width="952" height="68" rx="9"/>
     <text class="name mono-name" x="36" y="579">SessionService</text>
-    <text class="sub" x="36" y="597">getOrCreateByKey (keyed) or createSession (web chat); dartclaw_core storage</text>
+    <text class="sub" x="36" y="597">getOrCreateByKey (keyed) or createSession (web chat)</text>
     <text class="sub" x="36" y="613">RepoLock on .session_keys.json; drops a stale or archived mapping and creates a new session</text>
     <g class="d"><text class="p1" x="36" y="796"><tspan class="b">SessionService</tspan> · getOrCreateByKey is serialized by RepoLock on .session_keys.json</text><text class="p2" x="36" y="816">A live session is lazy-migrated (type, channelKey, provider, securityProfile, executionMode) and checked against its pinned AgentWorkspace.</text></g>
   </g></a>

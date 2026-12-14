@@ -46,7 +46,7 @@ typedef TurnObserver = Future<bool> Function(
   Future<String> responseFuture,
 );
 
-typedef _DebounceKey = ({String sessionKey, String senderJid});
+typedef _DebounceKey = ({String sessionKey, String senderJid, ChannelType channelType, String? threadId});
 
 class _QueueEntry {
   final ChannelMessage message;
@@ -135,7 +135,7 @@ class MessageQueue {
 
   /// Enqueue an inbound channel message for processing.
   ///
-  /// Messages within the debounce window from the same session key are coalesced.
+  /// Messages from the same sender in the same session and thread are coalesced within the debounce window.
   /// Returns immediately. Sends a busy response if queue is full.
   void enqueue(ChannelMessage message, Channel sourceChannel, String sessionKey) {
     if (_disposed) return;
@@ -149,7 +149,12 @@ class MessageQueue {
     }
 
     // Debounce: accumulate text within the window
-    final debounceKey = (sessionKey: sessionKey, senderJid: message.senderJid);
+    final debounceKey = (
+      sessionKey: sessionKey,
+      senderJid: message.senderJid,
+      channelType: sourceChannel.type,
+      threadId: sourceChannel.threadedNotifications?.extractThread(message.metadata),
+    );
     final buf = _debounce[debounceKey];
     if (buf != null) {
       buf.texts.add(message.text);

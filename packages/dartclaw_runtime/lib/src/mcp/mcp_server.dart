@@ -78,15 +78,14 @@ final class McpCallerContext {
   /// Copied from [McpCallerIdentity.deployment].
   final bool deployment;
 
-  /// The turn the calling harness is executing, resolved by the host at call time. Null for a caller that is not
-  /// running a turn. A turn with no sender is not a channel turn, and each reader gates it by its own rule.
+  /// Provenance from the live harness turn at dispatch. A live non-channel turn can carry no provenance.
   final TurnProvenance? turn;
 }
 
 /// MCP tool that runs as the transport-authenticated caller.
 ///
-/// Dispatch calls [callWithContext] with the caller's identity and the turn it is running, and refuses the call when
-/// the transport has no identity to give. Nothing in the call's arguments can set either.
+/// Dispatch calls [callWithContext] with the caller's identity and turn provenance. The transport must supply an
+/// identity, and a container must also have a live harness turn. The request arguments set neither.
 abstract class ContextualMcpTool implements McpTool {
   Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context);
 
@@ -99,7 +98,17 @@ const _callerContextRequired = 'Tool requires authenticated caller context';
 
 /// One authenticated `/mcp` caller, as the transport that authenticated it resolves it at each call.
 final class McpCaller {
-  const new({required this.identity, this.turn = _noTurn, this.policy, this.guardsAsCaller = false});
+  const new({required this.identity, this.turn = _noTurn, this.policy, this.guardsAsCaller = false})
+    : _activeTurn = null;
+
+  /// A pipe-authenticated caller. The pipe names the guard and audit principal even when its harness is idle.
+  const new container({
+    required this.identity,
+    required HarnessTurnContext? Function() activeTurn,
+    required McpCallerPolicy this.policy,
+  }) : _activeTurn = activeTurn,
+       turn = _noTurn,
+       guardsAsCaller = true;
 
   /// The deployment itself: the shared gateway token, or the bearerless loopback endpoint.
   static const deployment = McpCaller(identity: _steward);
@@ -111,8 +120,9 @@ final class McpCaller {
   /// every [ContextualMcpTool].
   final McpCallerIdentity? Function() identity;
 
-  /// The turn the caller is running, or null.
+  /// Provenance supplied by a caller outside the container bridge.
   final TurnProvenance? Function() turn;
+  final HarnessTurnContext? Function()? _activeTurn;
 
   /// Narrows `tools/list` and `tools/call`; null admits every registered tool.
   final McpCallerPolicy? policy;
@@ -306,11 +316,18 @@ class McpProtocolHandler {
       return _errorResponse(id, -32602, validationError);
     }
 
-    // Both read now, together: across the guard's await the harness could move to another turn, pairing one turn's
+    // Read together: across the guard's await the harness could move to another turn, pairing one turn's
     // session with the next turn's provenance.
     final identity = _caller.identity();
-    final turn = _caller.turn();
-    final refusal = await _evaluateDispatch(tool, args, identity);
+    final activeTurn = _caller._activeTurn;
+    final liveTurn = activeTurn?.call();
+    final turn = activeTurn == null ? _caller.turn() : liveTurn?.provenance;
+    final refusal = await _evaluateDispatch(
+      tool,
+      args,
+      identity,
+      missingRequiredTurn: activeTurn != null && liveTurn == null,
+    );
     ToolResult result;
     if (refusal != null) {
       result = refusal;
@@ -367,9 +384,18 @@ class McpProtocolHandler {
   ///
   /// [identity] attributes the audit entry. The guard chain sees it only for a caller that
   /// [McpCaller.guardsAsCaller].
-  Future<ToolResult?> _evaluateDispatch(McpTool tool, Map<String, dynamic> args, McpCallerIdentity? identity) async {
-    final chain = _guardChain;
+  Future<ToolResult?> _evaluateDispatch(
+    McpTool tool,
+    Map<String, dynamic> args,
+    McpCallerIdentity? identity, {
+    required bool missingRequiredTurn,
+  }) async {
     final principal = identity?.authorityId ?? mcpStewardPrincipal;
+    if (missingRequiredTurn && tool is ContextualMcpTool) {
+      return _denyDispatch(tool, principal, identity, 'A live harness turn is required');
+    }
+
+    final chain = _guardChain;
     final guarded = _caller.guardsAsCaller ? identity : null;
 
     if (chain != null) {

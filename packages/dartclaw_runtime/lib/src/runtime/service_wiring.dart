@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' as config_tools;
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         ProcessRunner,
@@ -57,6 +58,7 @@ import '../server.dart'
 import '../server_composition.dart';
 import '../conversation/human_command_catalog.dart';
 import '../conversation/product_conversation_search.dart';
+import '../knowledge/knowledge_read_authority.dart';
 import '../improvement/improvement_inbox.dart' show ImprovementInbox;
 import '../memory/memory_admin_service.dart';
 import '../mcp/context_research_tool.dart' show sourceLinkerFor;
@@ -70,6 +72,8 @@ import 'channel_agent_binding.dart';
 import 'channel_wiring.dart';
 import 'harness_wiring.dart';
 import 'improvement_wiring.dart';
+import 'model_resolver.dart' show resolveChannelTurnOverrides;
+import 'provider_resolution.dart' show collectRegisteredProviderEntries, contextResearchSynthesisToolless;
 import 'scheduling_wiring.dart';
 import 'security_wiring.dart';
 import 'storage_wiring.dart';
@@ -789,14 +793,15 @@ class _RuntimeAssembly {
     final security = await _wireSecurity(ctx, agentDefs);
     final harness = await _wireHarness(ctx, storage, security, workflowProviderScope);
     final task = await _wirePreServerTasks(ctx, storage, project);
+    late final ChannelWiring? channel;
     // Injected before the channels are wired: it rebuilds the review handler
     // ChannelWiring.wire captures by value, so a later injection would leave
     // the chat review path on a delivery-less service.
-    task.setPushBackFeedbackDelivery(_pushBackFeedbackDelivery(ctx, storage));
-    final channel = headless ? null : await _wireChannels(ctx, storage, task, harness);
+    task.setPushBackFeedbackDelivery(_pushBackFeedbackDelivery(ctx, storage, () => channel));
+    channel = headless ? null : await _wireChannels(ctx, storage, task, harness);
     final alertRouter = channel == null ? null : _wireAlertRouter(ctx, storage, channel);
     _wireRestartSentinel(ctx);
-    final providerStatus = await _wireProviderStatus(ctx, harness, security);
+    final providerStatus = await _composeProviderStatus(config, harness, _credentialRegistry(ctx));
     ctx.bindTurns(_composeTurns(config, ctx, storage, harness, security));
     // One-shot clients must not acknowledge the serving runtime's turn records.
     if (!headless && harness.executions.primary != null) {
@@ -890,6 +895,8 @@ class _RuntimeAssembly {
         workflowService,
         runControl,
         configWriter,
+        harnessFactory: harnessFactory,
+        allowlistRows: channel.allowlistRows,
         outboundMcpTransportFactory: outboundMcpTransportFactory,
       );
     }
@@ -1049,7 +1056,7 @@ class _RuntimeAssembly {
       // `declare` is synchronous and I/O-free by contract, so declaring here
       // ahead of HarnessWiring's own declare is safe; the content guard needs
       // the registrar-owned (ACP) providers before harness wiring runs.
-      declaredProviderEntries: firstClaimProviderEntries([
+      declaredProviderEntries: collectRegisteredProviderEntries([
         for (final registrar in harnessRegistrars) registrar.declare(config),
       ]),
       providerProbeEnvironment: (providerId) => _providerProbeEnvironment(ctx, providerId),
@@ -1174,23 +1181,6 @@ class _RuntimeAssembly {
     final rawFields = pending['fields'];
     final fields = rawFields is List ? rawFields.join(', ') : null;
     stderrLine(fields == null ? 'Restarted after config change' : 'Restarted after config change (pending: $fields)');
-  }
-
-  Future<ProviderStatusService> _wireProviderStatus(
-    _WiringContext ctx,
-    HarnessWiring harness,
-    SecurityWiring security,
-  ) async {
-    final providerStatus = ProviderStatusService(
-      providers: ProvidersConfig(entries: harness.providerStatusEntries),
-      registry: _credentialRegistry(ctx),
-      defaultProvider: config.agent.provider,
-      executions: harness.executions,
-      credentialsDir: config.credentialsDir,
-      isHostExecution: harness.isHostExecution,
-    );
-    await providerStatus.probe();
-    return providerStatus;
   }
 
   /// A registry over the current credential state, including the dedicated
@@ -1418,20 +1408,55 @@ class _RuntimeAssembly {
   /// who pushed back: the shared-knowledge write gate then refuses it wherever admin senders are configured,
   /// rather than treating a channel session's turn as unattributed.
   ///
-  /// The turn manager is bound after this closure is installed.
-  PushBackFeedbackDelivery _pushBackFeedbackDelivery(_WiringContext ctx, StorageWiring storage) {
+  /// The channels and turn manager are bound after this closure is installed.
+  PushBackFeedbackDelivery _pushBackFeedbackDelivery(
+    _WiringContext ctx,
+    StorageWiring storage,
+    ChannelWiring? Function() channelGetter,
+  ) {
     return ({required String taskId, required RunOrigin origin, required String feedback}) async {
-      final session = await storage.sessions.getOrCreateByKey(origin.chat!.sessionKey, type: SessionType.channel);
+      final sessionKey = origin.chat!.sessionKey;
+      final provenance = originProvenance(origin, includeSender: false)!;
+      final channel = channelGetter();
+      final ref = origin.admittingRow;
+      final row = ref == null ? null : channel?.allowlistRows?.rowFor(ref);
+      ChannelAgentBinding? binding;
+      if (ref != null) {
+        final key = SessionKey.parse(sessionKey);
+        if (key.scope == 'dm' || key.scope == 'group') {
+          // A stored origin can outlive its row or binding while its key still names the original agent.
+          final agent = row?.agent ?? 'main';
+          if (Uri.decodeComponent(key.agentId) != agent) {
+            throw StateError('Channel session "$sessionKey" does not belong to agent "$agent".');
+          }
+          binding = channel?.bindingFor(row);
+        }
+      }
+      final session = await getOrCreateChannelSession(storage.sessions, sessionKey, binding);
       final messages = [
         {'role': 'user', 'content': feedback},
       ];
-      await ctx.turnManagerGetter().startTurn(
+      final turns = ctx.turnManagerGetter();
+      if (binding != null) {
+        final overrides = resolveChannelTurnOverrides(sessionKey: sessionKey, config: config, row: row);
+        await binding.startTurn(
+          turns,
+          session.id,
+          messages,
+          source: 'push-back',
+          provenance: provenance,
+          model: overrides.model,
+          effort: overrides.effort,
+        );
+        return;
+      }
+      await turns.startTurn(
         session.id,
         messages,
         source: 'push-back',
         isHumanInput: true,
         promptScope: PromptScope.primary,
-        provenance: originProvenance(origin, includeSender: false),
+        provenance: provenance,
       );
     };
   }
@@ -1458,6 +1483,7 @@ class _RuntimeAssembly {
       messageRedactor: ctx.messageRedactor,
       behavior: harness.behavior,
       configNotifier: ctx.configNotifier,
+      hasFilteredReader: () => harness.knowledgeReadAuthority?.hasFilteredReader ?? false,
     );
     await scheduling.wire(
       turns: ctx._serverTurns,

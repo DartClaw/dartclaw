@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Memory</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="icons.css">
+  <link rel="stylesheet" href="components.css">
+  <link rel="stylesheet" href="mockup.css">
+  <style>
+    #memory-view { max-width: var(--container-max); width: 100%; margin-inline: auto; }
+    .memory-comparison {
+      display: grid;
+      gap: var(--sp-2);
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .memory-comparison dt { color: var(--fg-sub1); margin-bottom: var(--sp-1); }
+    .memory-comparison dd { margin: 0; overflow-wrap: anywhere; }
+    .memory-evidence { display: grid; gap: var(--sp-3); padding: 0; list-style: none; }
+    .memory-evidence li { display: grid; gap: var(--sp-1); justify-items: start; }
+    .memory-coverage { border-top: var(--border); padding-top: var(--sp-3); }
+    .memory-section { display: grid; gap: var(--sp-4); }
+    .memory-detail { display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
+    .memory-footer { border-top: var(--border); padding-top: var(--sp-4); }
+    #reviews-link { gap: var(--sp-2); }
+    @media (max-width: 1024px) { .memory-detail { grid-template-columns: 1fr; } }
+    @media (max-width: 768px), (pointer: coarse) {
+      .memory-comparison { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main id="main-content" class="content-area" tabindex="-1">
+    <div class="content-inner content-inner--wide">
+      <div id="memory-view" class="memory-section">
+        <nav class="tabs" aria-label="Memory views">
+          <a class="tab t-label" href="#overview" id="overview-link">Overview</a>
+          <a class="tab t-label active" href="#reviews" id="reviews-link" aria-current="page">Reviews <span id="pending-count" class="status-badge status-badge-muted" aria-label="1 pending">1</span></a>
+        </nav>
+        <div id="selected-corpus" class="spread">
+          <div>
+            <p class="eyebrow t-caption tracking-caps muted">Selected private corpus</p>
+            <p><strong>Owner</strong> <span class="muted">· Owner only</span></p>
+          </div>
+        </div>
+        <div class="memory-section" id="memory-state"></div>
+        <noscript>Enable JavaScript to walk through the Memory examples.</noscript>
+      </div>
+    </div>
+  </main>
+
+  <template id="overview">
+    <div class="spread">
+      <h2 class="t-page-title" tabindex="-1">Personal memory administration</h2>
+      <a class="btn btn-ghost" href="#reviews">Review proposed changes</a>
+    </div>
+    <section class="card stack" aria-labelledby="overview-entries">
+      <div class="card-header spread">
+        <h3 id="overview-entries" class="t-heading">Canonical entries</h3>
+        <span class="muted t-caption" data-collection>Collection revision 18</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <caption class="sr-only">Entries in the owner’s private corpus</caption>
+          <thead><tr><th scope="col">Topic</th><th scope="col">Content</th><th scope="col">State</th></tr></thead>
+          <tbody>
+            <tr><td>Launch date</td><td data-date>Launch is tentatively planned for Monday.</td><td>Active</td></tr>
+            <tr data-booking hidden><td>Room booking</td><td>The owner will book a room for the launch.</td><td>Active</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </template>
+
+  <template id="reviews">
+    <div class="stack">
+      <h2 class="t-page-title" tabindex="-1">Reviews</h2>
+      <p class="prose muted">Check the evidence and audience before saving changes to personal memory.</p>
+    </div>
+    <section class="stack" aria-labelledby="pending-heading">
+      <h3 id="pending-heading" class="t-heading">Pending</h3>
+      <article class="card stack">
+        <div class="spread">
+          <h4 class="t-heading">Launch planning</h4>
+          <span class="status-badge status-badge-warning">Needs review</span>
+        </div>
+        <p>Update the launch date and save a room booking commitment.</p>
+        <div class="spread">
+          <p class="t-caption muted">Dreaming · <time datetime="2026-12-15T09:10:00+01:00">15 Dec, 09:10 CET</time> · 2 changes</p>
+          <a class="btn btn-primary" href="#review">Review change set</a>
+        </div>
+      </article>
+    </section>
+    <section class="stack" aria-labelledby="applied-heading">
+      <h3 id="applied-heading" class="t-heading">Applied</h3>
+      <p class="muted">Saved changes and their reversal options appear here.</p>
+    </section>
+    <section class="stack" aria-labelledby="source-handoffs-heading">
+      <h3 id="source-handoffs-heading" class="t-heading">Source-only handoffs</h3>
+      <div><a class="btn btn-ghost" href="#notes">Open conversation-only notes</a></div>
+    </section>
+  </template>
+
+  <template id="review">
+    <div class="stack">
+      <div><a class="btn btn-ghost" href="#reviews" data-icon="arrow-left" id="review-back">Back to Reviews</a></div>
+      <div class="spread">
+        <div class="stack">
+          <h2 class="t-page-title" tabindex="-1">Review Launch planning</h2>
+          <p class="muted">Personal memory · Owner only · <span data-base>Collection revision&nbsp;18</span></p>
+        </div>
+        <span class="status-badge status-badge-warning"><span class="status-dot status-dot--attention" aria-hidden="true"></span> Needs review</span>
+      </div>
+      <p class="prose">Approve both changes for the owner’s private memory, or reject the whole set.</p>
+    </div>
+    <div class="memory-detail">
+      <section class="card stack" aria-labelledby="changes-heading">
+        <div class="card-header card-header--sm spread">
+          <h3 class="t-heading" id="changes-heading">Proposed changes</h3>
+          <span class="t-caption muted">1 revision · 1 addition</span>
+        </div>
+        <section class="stack" aria-labelledby="launch-change">
+          <h4 class="t-label" id="launch-change">Launch date</h4>
+          <dl class="memory-comparison">
+            <div class="well"><dt class="t-caption">Current</dt><dd data-current>Launch is tentatively planned for Monday.</dd></div>
+            <div class="well"><dt class="t-caption">Proposed revision</dt><dd>Launch on Thursday. The dependency arrives Wednesday.</dd></div>
+          </dl>
+          <p class="muted">The owner moved the launch because the dependency arrives Wednesday.</p>
+        </section>
+        <hr>
+        <section class="stack" aria-labelledby="room-change">
+          <h4 class="t-label" id="room-change">Room booking</h4>
+          <dl class="memory-comparison">
+            <div class="well"><dt class="t-caption">Current</dt><dd>No entry</dd></div>
+            <div class="well"><dt class="t-caption">Proposed addition</dt><dd>The owner will book a room for the launch.</dd></div>
+          </dl>
+          <p class="muted">The owner took responsibility for booking a room.</p>
+        </section>
+      </section>
+      <div class="stack">
+        <section class="card stack" aria-labelledby="evidence-heading">
+          <div class="card-header card-header--sm"><h3 class="t-heading" id="evidence-heading">Original messages</h3></div>
+          <div>
+            <a class="btn btn-ghost" href="conversation.html">Open Launch planning</a>
+          </div>
+          <ul class="memory-evidence">
+            <li>
+              <a class="btn btn-ghost" id="evidence-m1" href="conversation.html?from=review#m1">Owner · 14 Dec, 23:00</a>
+              <p>“Monday looks likely.”</p>
+              <p class="t-caption muted">Earlier context · Provisional</p>
+            </li>
+            <li>
+              <a class="btn btn-ghost" id="evidence-m2" href="conversation.html?from=review#m2">Owner · 15 Dec, 08:40</a>
+              <p>“Move it to Thursday. The dependency arrives Wednesday.”</p>
+            </li>
+            <li>
+              <a class="btn btn-ghost" id="evidence-m3" href="conversation.html?from=review#m3">Owner · 15 Dec, 08:44</a>
+              <p>“I’ll book the room. Which venue?”</p>
+            </li>
+          </ul>
+          <div class="memory-coverage">
+            <p class="t-caption muted">Times in CET</p>
+            <p class="t-caption">2 new exchanges reviewed from the 08:40 request through the 08:44 completion on 15 Dec. The Monday message was reread as context. History before 14 Dec, 23:00 was outside the first scan.</p>
+          </div>
+        </section>
+        <section class="card stack" aria-labelledby="handoff-heading">
+          <div class="card-header card-header--sm"><h3 class="t-heading" id="handoff-heading">Handoff notes</h3></div>
+          <p><strong>Open question</strong> · Which venue?</p>
+          <p class="muted">This question stays in the handoff.</p>
+        </section>
+      </div>
+    </div>
+    <footer class="memory-footer stack">
+      <div class="cluster" id="review-actions">
+        <a class="btn btn-primary" href="#saved">Approve and save 2 changes</a>
+        <button class="btn btn-ghost" type="button" id="reject-review" aria-controls="reject-confirm" aria-expanded="false">Reject change set</button>
+      </div>
+      <div id="reject-confirm" class="delete-confirm-bar" hidden>
+        <p class="confirm-msg" id="reject-question" tabindex="-1">Reject both changes? Memory stays unchanged. Dreaming won’t suggest this set again on the same evidence.</p>
+        <button class="btn btn-ghost" id="cancel-reject" type="button">Cancel</button>
+        <a class="btn btn-danger-fill" href="#rejected">Reject both changes</a>
+      </div>
+    </footer>
+  </template>
+
+  <template id="notes">
+    <div><a class="btn btn-ghost" href="#reviews" data-icon="arrow-left">Back to Reviews</a></div>
+    <article class="card stack">
+      <div class="card-header spread">
+        <h2 class="t-heading" tabindex="-1">Öresund launch</h2>
+        <span class="status-badge status-badge-muted">Handoff only</span>
+      </div>
+      <p><strong>Audience</strong> · Original Slack thread in #engineering</p>
+      <p><strong>Open question</strong> · Which venue? Alex offered to book the room.</p>
+      <p class="prose">No personal memory destination has the same audience. These notes stay with the thread.</p>
+      <div><a class="btn btn-primary" href="conversation.html?from=notes#team">Open original team thread</a></div>
+    </article>
+  </template>
+
+  <template id="empty">
+    <section class="card empty-state">
+      <h2 class="empty-state-title" tabindex="-1">No pending reviews</h2>
+      <p>There are no changes waiting for review in the selected corpus.</p>
+      <a class="btn btn-primary" href="scheduling.html">Open Scheduling</a>
+    </section>
+  </template>
+
+  <template id="unavailable">
+    <article class="card panel-error stack">
+      <h2 class="t-heading" tabindex="-1">Review unavailable</h2>
+      <p>This review can no longer be opened.</p>
+      <div><a class="btn btn-ghost" href="#empty">Back to Reviews</a></div>
+    </article>
+  </template>
+
+  <template id="newer">
+    <article class="card panel-warning stack">
+      <h2 class="t-heading" tabindex="-1">The conversation has new messages</h2>
+      <p class="prose">An eligible exchange completed after the review ended on 15 Dec at 08:44 CET. Prepare a new review before making a decision.</p>
+      <div class="cluster">
+        <a class="btn btn-primary" href="#updated">Prepare new review</a>
+        <a class="btn btn-ghost" href="conversation.html?from=newer#m4">Open Launch planning</a>
+      </div>
+    </article>
+  </template>
+
+  <template id="updated">
+    <article class="card stack">
+      <div class="card-header spread">
+        <h2 class="t-heading" tabindex="-1">Launch planning · New review</h2>
+        <span class="status-badge status-badge-muted">No change proposed</span>
+      </div>
+      <p><strong>Latest finding</strong> · The Thursday launch was cancelled.</p>
+      <p class="prose">There is no confirmed replacement date. The Thursday proposal is closed and the saved entry remains unchanged.</p>
+      <p class="t-caption muted">Reviewed through the 15 Dec, 11:14 CET completion.</p>
+      <div><a class="btn btn-ghost" id="evidence-m4" href="conversation.html?from=updated#m4">Owner · 15 Dec, 11:13 CET</a></div>
+    </article>
+  </template>
+
+  <template id="conflict">
+    <article class="card panel-warning stack">
+      <h2 class="t-heading" tabindex="-1">Memory changed since this review</h2>
+      <p class="prose">A newer revision replaced the reviewed base. Nothing from this proposal was saved. Prepare a new review against revision 19.</p>
+      <div class="cluster">
+        <a class="btn btn-primary" href="#rebased">Prepare new review</a>
+        <a class="btn btn-ghost" href="#reviews-conflict">Back to Reviews</a>
+      </div>
+    </article>
+  </template>
+
+  <template id="uncertain">
+    <article class="card panel-info stack">
+      <h2 class="t-heading" tabindex="-1">Checking the original approval</h2>
+      <p class="prose">The connection ended before DartClaw reported the save result. Check the original outcome before making another change.</p>
+      <div class="cluster"><a class="btn btn-primary" href="#saved">Check approval outcome</a></div>
+    </article>
+  </template>
+
+  <template id="saved">
+    <article class="card stack">
+      <div class="card-header spread">
+        <h2 class="t-heading" tabindex="-1">2 changes saved</h2>
+        <span class="status-badge status-badge-success">Approved</span>
+      </div>
+      <p>The launch date and room booking commitment are saved in the owner’s private memory.</p>
+      <p class="t-caption muted">Launch planning · Owner only · Collection revision <span data-saved-revision>19</span></p>
+      <p class="prose" data-search-status>Search is catching up. Results may be incomplete while the index updates.</p>
+      <div class="cluster">
+        <a class="btn btn-primary" href="#indexed" data-check-index>Check search status</a>
+        <a class="btn btn-ghost" href="#applied">Back to Reviews</a>
+      </div>
+    </article>
+  </template>
+
+  <template id="applied">
+    <h2 class="t-page-title" tabindex="-1">Reviews</h2>
+    <section class="stack" aria-labelledby="applied-pending">
+      <h3 class="t-heading" id="applied-pending">Pending</h3>
+      <p class="muted">No pending reviews for this corpus.</p>
+    </section>
+    <section class="stack" aria-labelledby="applied-history">
+      <h3 class="t-heading" id="applied-history">Applied</h3>
+      <article class="card stack">
+        <div class="spread">
+          <h4 class="t-heading">Launch planning</h4>
+          <span class="status-badge status-badge-success">Saved</span>
+        </div>
+        <p>Launch date revised · Room booking added</p>
+        <div class="spread">
+          <p class="t-caption muted">Owner only · 2 effective changes</p>
+          <a class="btn btn-ghost" href="#reverse">Review reversal</a>
+        </div>
+      </article>
+    </section>
+  </template>
+
+  <template id="reverse">
+    <div class="stack">
+      <div><a class="btn btn-ghost" href="#applied" data-icon="arrow-left">Back to Reviews</a></div>
+      <h2 class="t-page-title" tabindex="-1">Reverse Launch planning changes</h2>
+      <p class="muted">Personal memory · Owner only · 2 changes</p>
+    </div>
+    <section class="card stack" aria-labelledby="undo-heading">
+      <div class="card-header">
+        <h3 id="undo-heading" class="t-heading">Reversal preview</h3>
+      </div>
+      <h4 class="t-label">Launch date</h4>
+      <dl class="memory-comparison">
+        <div class="well"><dt class="t-caption">Current</dt><dd>Launch on Thursday. The dependency arrives Wednesday.</dd></div>
+        <div class="well"><dt class="t-caption">Restore</dt><dd data-restored>Launch is tentatively planned for Monday.</dd></div>
+      </dl>
+      <hr>
+      <h4 class="t-label">Room booking</h4>
+      <dl class="memory-comparison">
+        <div class="well"><dt class="t-caption">Current</dt><dd>The owner will book a room for the launch.</dd></div>
+        <div class="well"><dt class="t-caption">Remove</dt><dd>No entry</dd></div>
+      </dl>
+      <p class="muted">This changes private memory. The original conversation remains available under its own retention rules.</p>
+      <div class="cluster">
+        <a class="btn btn-ghost" href="#applied">Cancel</a>
+        <a class="btn btn-danger-fill" href="#reversed">Reverse both changes</a>
+      </div>
+    </section>
+  </template>
+
+  <template id="reversed">
+    <article class="card stack">
+      <div class="card-header spread">
+        <h2 class="t-heading" tabindex="-1">2 changes reversed</h2>
+        <span class="status-badge status-badge-success">Reversed</span>
+      </div>
+      <p>The previous launch entry was restored and the room booking entry was removed from the owner’s private memory.</p>
+      <div class="cluster">
+        <a class="btn btn-primary" href="#overview-reversed">Open Memory Overview</a>
+        <a class="btn btn-ghost" href="#applied-reversed">Back to Reviews</a>
+      </div>
+    </article>
+  </template>
+
+  <template id="blocked">
+    <article class="card panel-warning stack">
+      <h2 class="t-heading" tabindex="-1">Reversal blocked</h2>
+      <p class="prose">The launch entry was edited after approval. Reversing this set would overwrite that edit. Both entries were left unchanged.</p>
+      <div class="cluster">
+        <a class="btn btn-primary" href="#current">Inspect current entries</a>
+        <a class="btn btn-ghost" href="#applied-blocked">Back to Reviews</a>
+      </div>
+    </article>
+  </template>
+
+  <template id="current">
+    <article class="card stack">
+      <div class="card-header"><h2 class="t-heading" tabindex="-1">Current entries</h2></div>
+      <p class="muted">Owner only · Collection revision 20</p>
+      <dl class="memory-comparison">
+        <div class="well"><dt class="t-caption">Launch date · Edited after approval</dt><dd>Launch is on hold. The dependency has been delayed.</dd></div>
+        <div class="well"><dt class="t-caption">Room booking</dt><dd>The owner will book a room for the launch.</dd></div>
+      </dl>
+      <div><a class="btn btn-ghost" href="#applied-blocked">Back to Reviews</a></div>
+    </article>
+  </template>
+
+  <template id="rejected">
+    <section class="card empty-state">
+      <h2 class="empty-state-title" tabindex="-1">Change set rejected</h2>
+      <p>Memory is unchanged. No pending reviews remain in this corpus.</p>
+      <a class="btn btn-primary" href="#overview-rejected">Open Memory Overview</a>
+    </section>
+  </template>
+
+  <script src="shell.js"></script>
+  <script>
+    const activeView = document.getElementById('memory-state');
+    const params = new URLSearchParams(location.search);
+    const savedViews = ['saved', 'indexed', 'applied', 'reverse', 'overview-saved'];
+    const reversedViews = ['reversed', 'applied-reversed', 'overview-reversed'];
+    const overviewViews = ['overview', 'current', 'overview-saved', 'overview-reversed', 'overview-rejected', 'overview-empty'];
+    const emptyViews = ['rejected', 'empty', 'unavailable', 'updated', 'overview-rejected', 'overview-empty'];
+    function renderMemory(moveFocus) {
+      if (location.hash === '#main-content') return;
+      const fixture = location.hash.slice(1) || 'reviews';
+      const rebased = fixture.endsWith('-rebased') || fixture === 'rebased';
+      const state = fixture.replace(/-rebased$/, '');
+      const blocked = ['blocked', 'current', 'applied-blocked'].includes(state);
+      const unresolved = ['newer', 'conflict', 'uncertain'].find(reason =>
+        [reason, 'reviews-' + reason, 'overview-' + reason].includes(state));
+      const showsSaved = savedViews.includes(state);
+      const showsReversed = reversedViews.includes(state);
+      const showsEmpty = emptyViews.includes(state);
+      const preservesOutcome = showsSaved || showsReversed || showsEmpty;
+      const isOverview = overviewViews.includes(state) || state.startsWith('overview-');
+      const viewName = {
+        rebased: 'review', indexed: 'saved', 'applied-reversed': 'applied', 'applied-blocked': 'applied',
+        ['reviews-' + unresolved]: 'reviews', ['overview-' + unresolved]: 'overview',
+        'overview-saved': 'overview', 'overview-reversed': 'overview', 'overview-rejected': 'overview', 'overview-empty': 'overview'
+      }[state] || state;
+      const view = document.getElementById(viewName);
+      const content = view instanceof HTMLTemplateElement ? view : document.getElementById('reviews');
+      activeView.replaceChildren(content.content.cloneNode(true));
+
+      const overviewLink = document.getElementById('overview-link');
+      const reviewsLink = document.getElementById('reviews-link');
+      const activeLink = isOverview ? overviewLink : reviewsLink;
+      [overviewLink, reviewsLink].forEach(link => {
+        link.classList.toggle('active', link === activeLink);
+        if (link === activeLink) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+      });
+      const linkedState = name => '#' + name + (rebased ? '-rebased' : '');
+      overviewLink.href = blocked ? '#current' : unresolved ? '#overview-' + unresolved
+        : showsSaved ? linkedState('overview-saved')
+        : showsReversed ? linkedState('overview-reversed')
+        : (state === 'rejected' || state === 'overview-rejected') ? linkedState('overview-rejected')
+        : showsEmpty ? '#overview-empty' : '#overview';
+      reviewsLink.href = blocked ? '#applied-blocked' : unresolved ? '#reviews-' + unresolved
+        : showsSaved ? linkedState('applied')
+        : showsReversed ? linkedState('applied-reversed') : showsEmpty ? '#empty' : '#reviews';
+      document.getElementById('pending-count').hidden = preservesOutcome || blocked || !!unresolved || state === 'notes';
+      document.querySelector('.sidebar-system-panel a[data-icon="memory"]').href = overviewLink.href;
+      if (state === 'applied-blocked') {
+        const reversal = activeView.querySelector('[href="#reverse"]');
+        reversal.href = '#blocked';
+        reversal.textContent = 'Why reversal is blocked';
+      }
+      if (unresolved && viewName === 'reviews') {
+        const card = activeView.querySelector('article');
+        card.querySelector('.status-badge').textContent = { newer: 'New messages', conflict: 'Memory changed', uncertain: 'Save unconfirmed' }[unresolved];
+        const link = card.querySelector('a');
+        link.href = '#' + unresolved;
+        link.textContent = 'Check status';
+        activeView.querySelector('[aria-labelledby="source-handoffs-heading"]').remove();
+      }
+      document.getElementById('selected-corpus').hidden = state === 'notes' || state === 'unavailable';
+
+      const inConversation = params.get('from') === 'summary' && ['review', 'saved', 'indexed', 'rejected'].includes(state);
+      document.querySelector('#memory-view .tabs').hidden = inConversation;
+      if (inConversation) {
+        window.chatTitle('Launch planning');
+        document.getElementById('selected-corpus').hidden = true;
+        if (state === 'review') {
+          const back = document.getElementById('review-back');
+          back.textContent = 'Back to session summary';
+          back.href = 'conversation.html#summary';
+          for (const link of activeView.querySelectorAll('.memory-evidence a')) {
+            link.href = 'conversation.html?from=summary' + link.hash;
+          }
+        } else {
+          const back = document.createElement('a');
+          back.className = 'btn btn-ghost';
+          back.href = 'conversation.html';
+          back.textContent = 'Back to conversation';
+          activeView.querySelector('article, section').append(back);
+        }
+      }
+
+      if (rebased && state === 'rebased') {
+        activeView.querySelector('#review-back').href = '#reviews-rebased';
+        activeView.querySelector('h2').textContent = 'Review Launch planning again';
+        activeView.querySelector('[data-base]').textContent = 'Collection revision 19';
+        activeView.querySelector('[data-current]').textContent = 'Launch is tentatively planned for Monday. Venue unconfirmed.';
+        activeView.querySelector('[href="#saved"]').href = '#saved-rebased';
+        activeView.querySelector('[href="#rejected"]').href = '#rejected-rebased';
+        for (const link of activeView.querySelectorAll('[href^="conversation.html?from=review#"]')) {
+          link.href = link.getAttribute('href').replace('#', '&base=rebased#');
+        }
+      }
+      if (rebased && ['rebased', 'reviews', 'overview'].includes(state)) {
+        overviewLink.href = '#overview-rebased';
+        reviewsLink.href = '#reviews-rebased';
+        document.querySelector('.sidebar-system-panel a[data-icon="memory"]').href = overviewLink.href;
+        if (state === 'reviews') activeView.querySelector('[href="#review"]').href = '#rebased';
+      }
+      if (rebased && state === 'rejected') activeView.querySelector('[href="#overview-rejected"]').href = '#overview-rejected-rebased';
+      if (rebased && ['saved', 'indexed'].includes(state)) {
+        activeView.querySelector('[data-saved-revision]').textContent = '20';
+        activeView.querySelector('[href="#indexed"]').href = '#indexed-rebased';
+        activeView.querySelector('[href="#applied"]').href = '#applied-rebased';
+      }
+      if (rebased && state === 'applied') activeView.querySelector('[href="#reverse"]').href = '#reverse-rebased';
+      if (rebased && state === 'reverse') {
+        activeView.querySelector('[data-restored]').textContent = 'Launch is tentatively planned for Monday. Venue unconfirmed.';
+        activeView.querySelector('[href="#reversed"]').href = '#reversed-rebased';
+        activeView.querySelectorAll('[href="#applied"]').forEach(link => link.href = '#applied-rebased');
+      }
+      if (rebased && state === 'reversed') {
+        activeView.querySelector('[href="#overview-reversed"]').href = '#overview-reversed-rebased';
+        activeView.querySelector('[href="#applied-reversed"]').href = '#applied-reversed-rebased';
+      }
+      if (state === 'applied-reversed') {
+        const badge = activeView.querySelector('.status-badge');
+        badge.textContent = 'Reversed';
+        badge.classList.replace('status-badge-success', 'status-badge-muted');
+        const outcomeLink = activeView.querySelector('[href="#reverse"]');
+        outcomeLink.href = linkedState('reversed');
+        outcomeLink.textContent = 'View reversal outcome';
+      }
+      if (state === 'indexed') {
+        activeView.querySelector('[data-search-status]').textContent = 'Search is up to date for this corpus.';
+        activeView.querySelector('[data-check-index]').remove();
+      }
+      if (viewName === 'overview') {
+        activeView.querySelector('a').href = reviewsLink.getAttribute('href');
+        activeView.querySelector('a').textContent = 'Open Reviews';
+        if (showsSaved) {
+          activeView.querySelector('[data-collection]').textContent = 'Collection revision ' + (rebased ? 20 : 19);
+          activeView.querySelector('[data-date]').textContent = 'Launch on Thursday. The dependency arrives Wednesday.';
+          activeView.querySelector('[data-booking]').hidden = false;
+        }
+        if (showsReversed) {
+          activeView.querySelector('[data-collection]').textContent = 'Collection revision ' + (rebased ? 21 : 20);
+          if (rebased) activeView.querySelector('[data-date]').textContent = 'Launch is tentatively planned for Monday. Venue unconfirmed.';
+        }
+        if (unresolved === 'conflict' || (rebased && ['overview', 'overview-rejected'].includes(state))) {
+          activeView.querySelector('[data-collection]').textContent = 'Collection revision 19';
+          activeView.querySelector('[data-date]').textContent = 'Launch is tentatively planned for Monday. Venue unconfirmed.';
+        }
+      }
+      const rejectReview = document.getElementById('reject-review');
+      if (rejectReview) {
+        const confirmBar = document.getElementById('reject-confirm');
+        const actions = document.getElementById('review-actions');
+        rejectReview.addEventListener('click', () => {
+          actions.hidden = true;
+          confirmBar.hidden = false;
+          rejectReview.setAttribute('aria-expanded', 'true');
+          document.getElementById('reject-question').focus();
+          confirmBar.scrollIntoView({block: 'nearest'});
+        });
+        document.getElementById('cancel-reject').addEventListener('click', () => {
+          confirmBar.hidden = true;
+          actions.hidden = false;
+          rejectReview.setAttribute('aria-expanded', 'false');
+          rejectReview.focus();
+        });
+      }
+      if (moveFocus) {
+        document.getElementById('main-content').scrollTop = 0;
+        activeView.querySelector('h2').focus({ preventScroll: true });
+      }
+    }
+
+    renderMemory(false);
+    addEventListener('hashchange', () => renderMemory(true));
+    const returnTo = params.get('return');
+    // Let fragment navigation finish before restoring the operator's place.
+    window.addEventListener('pageshow', () => {
+      if (['m1', 'm2', 'm3', 'm4'].includes(returnTo)) document.getElementById('evidence-' + returnTo)?.focus();
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scheduling · DartClaw</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="icons.css">
+  <link rel="stylesheet" href="components.css">
+  <link rel="stylesheet" href="mockup.css">
+  <style>
+    .job-table { overflow: auto; border: var(--border); border-radius: var(--radius-lg); }
+    .job-table td { vertical-align: middle; }
+    .job-table tr:last-child td { border-bottom: 0; }
+    .job-actions { justify-content: flex-end; }
+    .job-table .actions-heading { text-align: right; }
+    .job-name { color: var(--fg); font-weight: var(--weight-bold); }
+    .run-metadata { display: grid; gap: var(--sp-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 12ch), 1fr)); margin: 0; }
+    .run-metadata dd { margin: 0; }
+    #settings-view { max-width: var(--container-max); width: 100%; margin-inline: auto; }
+    @media (max-width: 768px) {
+      .job-table th, .job-table td { padding-inline: var(--sp-2); }
+      .job-actions { display: grid; justify-content: end; justify-items: stretch; }
+    }
+  </style>
+</head>
+<body>
+  <main id="main-content" class="content-area" tabindex="-1">
+    <div class="content-inner content-inner--wide">
+      <section id="schedule-view" class="stack" aria-labelledby="job-heading">
+        <h2 class="t-page-title" id="job-heading" tabindex="-1">Scheduled jobs</h2>
+        <div class="job-table card">
+          <table class="data-table">
+            <caption class="sr-only">Dreaming schedule and controls</caption>
+            <thead>
+              <tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col" class="actions-heading">Actions</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <span class="job-name">Dreaming</span>
+                  <div class="muted t-caption">System job</div>
+                </td>
+                <td><span class="status-badge status-badge-success" id="schedule-badge">Scheduled</span></td>
+                <td>
+                  <div class="cluster job-actions">
+                    <a class="btn btn-ghost" id="settings-link" href="#settings" hidden>Open settings</a>
+                    <a class="btn btn-ghost" id="pause-link" href="#paused">Pause</a>
+                    <a class="btn btn-ghost" id="resume-link" href="#completed" hidden>Resume</a>
+                    <a class="btn btn-primary" id="run-link" href="#running-active">Run now</a>
+                    <button class="btn btn-primary" id="running-button" type="button" disabled aria-describedby="run-description" hidden>Run now</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <section class="card stack" aria-labelledby="next-run-heading">
+          <div class="spread">
+            <h3 class="t-heading" id="next-run-heading">Next run</h3>
+            <strong id="next-run">16 Dec, 09:00 CET</strong>
+          </div>
+          <p class="muted prose" id="schedule-detail">Dreaming runs daily and reviews newly completed exchanges.</p>
+        </section>
+        <section aria-labelledby="history-heading" class="stack">
+          <h3 class="t-heading" id="history-heading" tabindex="-1">Dreaming run history</h3>
+          <article class="card stack" id="run-record">
+            <div class="spread">
+              <div class="cluster" id="run-status" role="status">
+                <span class="status-badge status-badge-success" id="run-badge">Completed</span>
+                <span class="muted t-caption" id="run-time">Scheduled · 15 Dec, 09:00 CET</span>
+              </div>
+              <a class="btn btn-ghost" id="check-link" href="#result" hidden>Check run status</a>
+            </div>
+            <p class="prose" id="run-description">One proposal is ready to review in Memory.</p>
+            <dl class="run-metadata well">
+              <div><dt class="eyebrow t-caption tracking-caps">Reviewed</dt><dd id="reviewed">2 new · 1 reread</dd></div>
+              <div><dt class="eyebrow t-caption tracking-caps">Deferred</dt><dd id="deferred">0 exchanges</dd></div>
+              <div><dt class="eyebrow t-caption tracking-caps">Proposals</dt><dd id="proposals">1</dd></div>
+              <div><dt class="eyebrow t-caption tracking-caps">Model usage</dt><dd id="usage">1 call · 2,460 tokens</dd></div>
+              <div><dt class="eyebrow t-caption tracking-caps">Cost</dt><dd id="cost">$0.0042</dd></div>
+            </dl>
+            <div class="cluster">
+              <a class="btn btn-ghost" id="reviews-link" href="memory.html">Open Memory reviews</a>
+            </div>
+          </article>
+          <div class="card empty-state" id="no-run" hidden>
+            <p class="empty-state-title" id="no-run-title">No runs yet</p>
+            <p id="no-run-detail">The first outcome appears here after Dreaming runs.</p>
+          </div>
+        </section>
+      </section>
+
+      <section id="settings-view" class="stack" aria-labelledby="settings-heading" hidden>
+        <div class="tabs" aria-label="Settings section">
+          <span class="tab active t-label" aria-current="page">Memory</span>
+        </div>
+        <h2 class="t-page-title" id="settings-heading" tabindex="-1">Memory configuration</h2>
+        <form class="card stack" id="dreaming-setting">
+          <div class="card-header">
+            <h3 class="t-heading">Dreaming</h3>
+          </div>
+          <div class="form-field form-field--inline">
+            <label for="enable-dreaming" class="t-label">Enable Dreaming</label>
+            <span class="form-toggle">
+              <input id="enable-dreaming" type="checkbox" role="switch" aria-describedby="dreaming-hint">
+              <span class="form-toggle-slider" aria-hidden="true"></span>
+            </span>
+          </div>
+          <p class="muted prose" id="dreaming-hint">When enabled, Dreaming reviews eligible conversation exchanges daily. It works with memory journal and curation off. Changes to personal memory require approval.</p>
+          <div class="cluster">
+            <button type="submit" class="btn btn-primary">Save changes</button>
+            <a class="btn btn-ghost" id="settings-cancel" href="#off">Cancel</a>
+          </div>
+        </form>
+      </section>
+    </div>
+  </main>
+  <script src="shell.js"></script>
+  <script>
+    (() => {
+      const byId = id => document.getElementById(id);
+      const nextDailyRun = '16 Dec, 09:00 CET';
+      const scheduledTime = 'Scheduled · 15 Dec, 09:00 CET';
+      const manualTime = 'Manual · 15 Dec, 10:05 CET';
+      const completed = {
+        outcome: 'Completed', tone: 'success',
+        description: 'One proposal is ready to review in Memory.',
+        reviewed: '2 new · 1 reread', deferred: '0 exchanges', proposals: '1',
+        usage: '1 call · 2,460 tokens', cost: '$0.0042'
+      };
+      const examples = {
+        completed: { record: completed },
+        off: {
+          status: 'Off', tone: 'muted', next: 'No run scheduled', settings: 'settings',
+          detail: 'Enable Dreaming in Settings → Memory to schedule the first review.',
+          noRun: 'No runs yet'
+        },
+        restart: {
+          status: 'Restart required', tone: 'warning', next: 'After restart', settings: 'settings-enabled',
+          detail: 'Dreaming is enabled in settings. Restart DartClaw to load the job.',
+          noRun: 'No runs yet'
+        },
+        first: {
+          detail: 'Dreaming is scheduled. The first run starts from a bounded point in each conversation. Review details show which exchanges were covered.',
+          noRun: 'No runs yet'
+        },
+        running: {
+          paused: true, record: {
+            outcome: 'Running', tone: 'info', time: manualTime, check: 'result',
+            description: 'A manual run is in progress. The schedule remains paused.'
+          }
+        },
+        'running-active': {
+          record: {
+            outcome: 'Running', tone: 'info', time: manualTime, check: 'manual-complete',
+            description: 'A manual run is in progress. The next daily run stays on schedule.'
+          }
+        },
+        result: {
+          paused: true, record: { ...completed, time: manualTime }
+        },
+        'manual-complete': { record: { ...completed, time: manualTime } },
+        empty: {
+          record: {
+            outcome: 'No new exchanges', tone: 'muted',
+            description: 'There were no new eligible exchanges.',
+            reviewed: '0 exchanges', deferred: '0 exchanges', proposals: '0', usage: '0 calls · 0 tokens', cost: '$0'
+          }
+        },
+        none: {
+          record: {
+            outcome: 'No findings', tone: 'muted',
+            description: 'Dreaming reviewed 3 eligible exchanges and found no changes to propose.',
+            reviewed: '3 exchanges', deferred: '0 exchanges', proposals: '0', usage: '1 call · 2,460 tokens', cost: 'Not reported'
+          }
+        },
+        deferred: {
+          record: {
+            outcome: 'Partially reviewed', tone: 'warning',
+            description: 'Foreground work took priority. The next run can pick up the 3 deferred exchanges.',
+            reviewed: '2 exchanges', deferred: '3 exchanges', proposals: '0', usage: '1 call · 1,280 tokens', cost: 'Not reported'
+          }
+        },
+        failed: {
+          record: {
+            outcome: 'Interrupted', tone: 'error',
+            description: 'DartClaw stopped during the run. The next run resumes from the last recorded progress.',
+            reviewed: '0 recorded', deferred: 'Not reported', proposals: '0 recorded', usage: 'Not reported', cost: 'Not reported'
+          }
+        }
+      };
+
+      function badge(id, label, tone) {
+        const element = byId(id);
+        element.className = 'status-badge status-badge-' + tone;
+        element.textContent = label;
+      }
+
+      function render(moveFocus = false) {
+        const state = location.hash.slice(1);
+        const isSettings = state === 'settings' || state === 'settings-enabled';
+        byId('schedule-view').hidden = isSettings;
+        byId('settings-view').hidden = !isSettings;
+        if (isSettings) {
+          const enabled = state === 'settings-enabled';
+          byId('enable-dreaming').checked = enabled;
+          byId('settings-cancel').href = enabled ? '#restart' : '#off';
+          if (moveFocus) byId('settings-heading').focus();
+          return;
+        }
+
+        const selected = state === 'paused' ? 'first' : state.replace(/-paused$/, '');
+        const scene = Object.hasOwn(examples, selected) ? selected : 'completed';
+        const example = examples[scene];
+        const paused = example.paused || state === 'paused' || state.endsWith('-paused');
+        const running = Boolean(example.record?.check);
+        badge('schedule-badge', example.status ?? (paused ? 'Paused' : 'Scheduled'),
+          example.tone ?? (paused ? 'muted' : 'success'));
+        byId('next-run').textContent = example.next ?? (paused ? 'Paused' : nextDailyRun);
+        byId('schedule-detail').textContent = paused
+          ? 'Daily runs are paused. Manual runs keep the schedule paused.'
+          : example.detail ?? 'Dreaming runs daily and reviews newly completed exchanges.';
+        byId('settings-link').hidden = !example.settings;
+        if (example.settings) byId('settings-link').href = '#' + example.settings;
+        byId('pause-link').hidden = Boolean(example.settings || paused || running);
+        byId('pause-link').href = scene === 'first' ? '#paused' : '#' + scene + '-paused';
+        byId('resume-link').hidden = !paused || running;
+        byId('resume-link').href = scene === 'result' ? '#manual-complete' : '#' + scene;
+        byId('run-link').hidden = Boolean(example.settings || running);
+        byId('run-link').href = paused ? '#running' : '#running-active';
+        byId('running-button').hidden = !running;
+
+        const record = example.record;
+        byId('run-record').hidden = !record;
+        byId('no-run').hidden = Boolean(record);
+        if (record) {
+          badge('run-badge', record.outcome, record.tone);
+          byId('run-time').textContent = record.time ?? scheduledTime;
+          byId('run-description').textContent = record.description;
+          byId('reviews-link').href = record.proposals === '1' ? 'memory.html' : 'memory.html#empty';
+          byId('reviews-link').hidden = running;
+          byId('check-link').hidden = !running;
+          if (running) byId('check-link').href = '#' + record.check;
+          for (const field of ['reviewed', 'deferred', 'proposals', 'usage', 'cost']) {
+            byId(field).textContent = record[field] ?? 'Pending';
+          }
+        } else {
+          byId('no-run-title').textContent = example.noRun;
+          byId('no-run-detail').textContent = example.settings
+            ? 'Run status will appear after the job is loaded and has run.'
+            : 'The first outcome appears here after Dreaming runs.';
+        }
+        if (moveFocus) byId(running || state === 'result' || state === 'manual-complete'
+          ? 'history-heading' : 'job-heading').focus();
+      }
+
+      byId('dreaming-setting').addEventListener('submit', event => {
+        event.preventDefault();
+        location.hash = byId('enable-dreaming').checked ? 'first' : 'off';
+      });
+      window.addEventListener('hashchange', () => render(true));
+      render();
+    })();
+  </script>
+</body>
+</html>

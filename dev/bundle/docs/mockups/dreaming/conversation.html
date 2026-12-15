@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Launch planning · DartClaw</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="icons.css">
+  <link rel="stylesheet" href="components.css">
+  <link rel="stylesheet" href="mockup.css">
+  <style>
+    .thread-tools {
+      width: 100%;
+      max-width: var(--container-max);
+      padding: var(--sp-2) var(--sp-4) var(--sp-1);
+      margin-inline: auto;
+    }
+    .thread-tools .btn, .review-actions .btn, .sources .btn { min-height: var(--sp-12); }
+    .handoff-area { flex: 1; }
+    .findings { display: grid; gap: var(--sp-3); }
+    .findings article + article {
+      border-top: var(--border);
+      padding-top: var(--sp-3);
+    }
+    .findings h3 { margin-bottom: var(--sp-1); }
+    .sources { margin-top: var(--sp-1); }
+    .source-target {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+      scroll-margin-block: var(--sp-3);
+    }
+    .publication-fact {
+      display: grid;
+      gap: var(--sp-1);
+      overflow-wrap: anywhere;
+      margin: 0;
+    }
+    .publication-fact dd { margin: 0; }
+    .publication-fact dt:not(:first-child) { margin-top: var(--sp-2); }
+    .review-actions { margin-top: var(--sp-3); }
+    #handoff-area :focus { scroll-margin-block: var(--sp-2); }
+  </style>
+</head>
+<body>
+  <main id="main-content" class="chat-area" tabindex="-1">
+    <p id="handoff-announcement" class="sr-only" aria-live="polite"></p>
+
+    <header id="thread-tools" class="thread-tools spread">
+      <div id="thread-label" class="muted t-caption">Private web conversation</div>
+      <a id="open-summary" class="btn btn-ghost" data-icon="file-text" href="#summary" data-request>Session summary</a>
+      <a id="source-return" class="btn btn-ghost" data-icon="arrow-left" href="#summary" hidden>Back to summary</a>
+    </header>
+
+    <section id="owner-thread" class="messages" aria-label="Launch planning messages">
+      <article id="m1" class="msg msg-user" tabindex="-1">
+        <p class="msg-role t-caption tracking-caps">You <time class="muted" datetime="2026-12-14T23:00:00+01:00">· 14 Dec, 23:00</time></p>
+        <div class="msg-content"><p>Monday looks likely.</p></div>
+      </article>
+      <article class="msg msg-assistant">
+        <p class="msg-role t-caption tracking-caps">DartClaw</p>
+        <div class="msg-content"><p>I’ll treat Monday as provisional.</p></div>
+      </article>
+      <article id="m2" class="msg msg-user" tabindex="-1">
+        <p class="msg-role t-caption tracking-caps">You <time class="muted" datetime="2026-12-15T08:40:00+01:00">· 15 Dec, 08:40</time></p>
+        <div class="msg-content"><p>Move it to Thursday. The dependency arrives Wednesday.</p></div>
+      </article>
+      <article class="msg msg-assistant">
+        <p class="msg-role t-caption tracking-caps">DartClaw</p>
+        <div class="msg-content"><p>Thursday for launch, after the Wednesday dependency.</p></div>
+      </article>
+      <article id="m3" class="msg msg-user" tabindex="-1">
+        <p class="msg-role t-caption tracking-caps">You <time class="muted" datetime="2026-12-15T08:44:00+01:00">· 15 Dec, 08:44</time></p>
+        <div class="msg-content"><p>I’ll book the room. Which venue?</p></div>
+      </article>
+      <article class="msg msg-assistant">
+        <p class="msg-role t-caption tracking-caps">DartClaw</p>
+        <div class="msg-content"><p>The venue is still open.</p></div>
+      </article>
+      <article id="m4" class="msg msg-user" tabindex="-1" hidden>
+        <p class="msg-role t-caption tracking-caps">You <time class="muted" datetime="2026-12-15T11:13:00+01:00">· 15 Dec, 11:13 CET</time></p>
+        <div class="msg-content"><p>The launch is cancelled. We don’t have a new date.</p></div>
+      </article>
+      <article id="m4-answer" class="msg msg-assistant" hidden>
+        <p class="msg-role t-caption tracking-caps">DartClaw</p>
+        <div class="msg-content"><p>The launch is cancelled. A new date is open.</p></div>
+      </article>
+    </section>
+
+    <section id="team-thread" class="messages" aria-label="Öresund launch messages" hidden>
+      <article id="t1" class="msg msg-user" tabindex="-1">
+        <p class="msg-role t-caption tracking-caps">Alex <time class="muted" datetime="2026-12-14T23:00:00+01:00">· 14 Dec, 23:00</time></p>
+        <div class="msg-content"><p>Could we launch Öresund on Monday?</p></div>
+      </article>
+      <article class="msg msg-assistant">
+        <p class="msg-role t-caption tracking-caps">DartClaw</p>
+        <div class="msg-content"><p>Monday is a proposal. When does the dependency arrive?</p></div>
+      </article>
+      <article id="t2" class="msg msg-user" tabindex="-1">
+        <p class="msg-role t-caption tracking-caps">Blair <time class="muted" datetime="2026-12-15T08:40:00+01:00">· 15 Dec, 08:40</time></p>
+        <div class="msg-content"><p>Move the Öresund launch to Thursday. The dependency is due Wednesday.</p></div>
+      </article>
+      <article class="msg msg-assistant">
+        <p class="msg-role t-caption tracking-caps">DartClaw</p>
+        <div class="msg-content"><p>Thursday for Öresund after the Wednesday dependency.</p></div>
+      </article>
+      <article id="t3" class="msg msg-user" tabindex="-1">
+        <p class="msg-role t-caption tracking-caps">Alex <time class="muted" datetime="2026-12-15T08:44:00+01:00">· 15 Dec, 08:44</time></p>
+        <div class="msg-content"><p>I’ll book the room. Which venue?</p></div>
+      </article>
+      <article class="msg msg-assistant">
+        <p class="msg-role t-caption tracking-caps">DartClaw</p>
+        <div class="msg-content"><p>Alex will book the room. The venue is still open.</p></div>
+      </article>
+      <article id="t4" class="msg msg-user" tabindex="-1" hidden>
+        <p class="msg-role t-caption tracking-caps">Blair <time class="muted" datetime="2026-12-15T09:05:00+01:00">· 15 Dec, 09:05</time></p>
+        <div class="msg-content"><p>Cancel the launch. The dependency has slipped. We have no new date.</p></div>
+      </article>
+      <article id="t4-answer" class="msg msg-assistant" hidden>
+        <p class="msg-role t-caption tracking-caps">DartClaw</p>
+        <div class="msg-content"><p>The Thursday launch is cancelled. A new date is open.</p></div>
+      </article>
+    </section>
+
+    <div id="chat-input" class="input-area">
+      <div class="composer">
+        <textarea disabled rows="1" aria-label="Message DartClaw" placeholder="Message DartClaw…"></textarea>
+        <div class="composer-toolbar">
+          <div class="composer-meta">
+            <button type="button" class="btn btn-primary btn-icon composer-send" data-icon="arrow-up" aria-label="Send" disabled></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <section id="handoff-area" class="content-area handoff-area" aria-labelledby="handoff-title" hidden>
+      <div class="content-inner">
+        <header class="spread">
+          <div>
+            <p id="review-origin" class="muted t-caption"></p>
+            <h2 id="handoff-title" class="t-page-title" tabindex="-1">Session summary</h2>
+          </div>
+          <a id="back-to-chat" class="btn btn-ghost" data-icon="arrow-left" href="#">Back to conversation</a>
+        </header>
+
+        <section id="summary-panel" class="stack" hidden>
+          <div class="well stack">
+            <p><strong>Coverage</strong> · 3 completed exchanges · 14 Dec, 23:00 to 15 Dec, 08:44 CET</p>
+            <p class="muted">The scan limit left out exchanges before 14 Dec, 23:00 CET. Last completion reviewed at 08:44 CET.</p>
+          </div>
+          <article class="card">
+            <div class="card-header">
+              <h3 class="t-heading">Handoff notes</h3>
+            </div>
+            <div class="findings">
+              <article>
+                <h3 class="t-label">Decision and correction</h3>
+                <p id="decision-copy">Launch Thursday because the dependency arrives Wednesday. Monday was provisional.</p>
+                <p class="sources cluster">
+                  <a class="btn btn-ghost" id="decision-source" href="#m2">Open correction</a>
+                  <a class="btn btn-ghost" id="proposal-source" href="#m1">Open Monday proposal</a>
+                </p>
+              </article>
+              <article>
+                <h3 class="t-label">Assigned action and open question</h3>
+                <p id="action-copy">You’ll book the room. The venue is still open.</p>
+                <p class="sources"><a class="btn btn-ghost" id="action-source" href="#m3">Open room booking message</a></p>
+              </article>
+            </div>
+          </article>
+          <article id="memory-option" class="card">
+            <div class="card-header"><h3 class="t-heading">Personal memory</h3></div>
+            <div class="stack">
+              <p>One change set for your private memory. Review the current values and proposed changes together.</p>
+              <div class="review-actions"><a class="btn btn-primary" href="memory.html?from=summary#review">Review memory change set</a></div>
+            </div>
+          </article>
+          <article id="publication-option" class="card" hidden>
+            <div class="card-header"><h3 class="t-heading">Share a decision</h3></div>
+            <div class="stack">
+              <p>The notes stay in this thread. No personal memory destination matches its audience.</p>
+              <div class="review-actions"><a class="btn btn-primary" href="#publication">Review publication</a></div>
+            </div>
+          </article>
+        </section>
+
+        <article id="publication-panel" class="card approval-card approval-card--waiting stack" hidden>
+          <div class="card-header">
+            <span class="status-dot status-dot--attention" aria-hidden="true"></span>
+            <h3 class="t-heading">Awaiting Blair’s confirmation</h3>
+          </div>
+          <p>Confirm in the original Slack thread. This publishes one graph fact.</p>
+          <div class="well">
+            <dl class="publication-fact">
+              <dt class="t-caption tracking-caps muted">Fact</dt>
+              <dd><strong>Öresund · Launch decision</strong></dd>
+              <dd id="fact-copy"></dd>
+              <dt class="t-caption tracking-caps muted">Effective from</dt>
+              <dd>15 Dec 2026, 08:40 CET</dd>
+              <dt class="t-caption tracking-caps muted">Destination</dt>
+              <dd>Knowledge graph</dd>
+              <dt class="t-caption tracking-caps muted">Domain label</dt>
+              <dd><code id="fact-domain">eng</code></dd>
+              <dt class="t-caption tracking-caps muted">Who can read it</dt>
+              <dd id="fact-audience"></dd>
+            </dl>
+          </div>
+          <p class="muted">The handoff notes and original messages stay in this thread.</p>
+          <p class="sources cluster t-caption">
+            <a class="btn btn-ghost" id="publication-source" href="#t2">Open supporting message</a>
+            <span class="muted">Reviewed through 15 Dec, 08:44 CET</span>
+          </p>
+          <div class="approval-card-actions review-actions">
+            <a id="publish-fact" class="btn btn-primary" href="#published" data-replace>Publish to eng</a>
+            <a class="btn btn-ghost" href="#changed">Change wording or audience</a>
+            <a class="btn btn-ghost" href="#team-summary" data-replace>Cancel</a>
+          </div>
+        </article>
+
+        <article id="changed-panel" class="card stack" hidden>
+          <div class="card-header"><h3 class="t-heading">Previous confirmation expired</h3></div>
+          <p>Changing the wording or audience starts a fresh preview and requires a new confirmation. Nothing has been published.</p>
+          <div class="cluster review-actions">
+            <a class="btn btn-primary" href="#revised">Review revised wording</a>
+            <a class="btn btn-ghost" href="#public-preview">Review with public label</a>
+            <a class="btn btn-ghost" href="#team-summary" data-replace>Cancel</a>
+          </div>
+        </article>
+
+        <article id="updated-panel" class="card stack" hidden>
+          <div class="card-header"><h3 class="t-heading">Updated handoff notes</h3></div>
+          <p><strong>Öresund launch cancelled.</strong> The dependency has slipped and a new date is still open.</p>
+          <p class="muted">Reviewed through the completion on 15 Dec at 09:05 CET. The earlier preview has expired.</p>
+          <div class="sources review-actions"><a class="btn btn-ghost" id="cancellation-source" href="#t4">Open cancellation</a></div>
+        </article>
+
+        <article id="receipt-panel" class="card approval-card approval-card--approved stack" hidden>
+          <div class="card-header"><h3 class="t-heading">Knowledge graph</h3></div>
+          <p class="approval-card-resolution" role="status"><span class="icon icon-check" aria-hidden="true"></span><strong id="receipt-state"></strong></p>
+          <p><strong>Öresund · Launch decision</strong></p>
+          <p id="receipt-fact"></p>
+          <p id="receipt-summary" class="muted"></p>
+        </article>
+
+        <article id="notice-panel" class="card stack" hidden>
+          <div class="card-header">
+            <span id="notice-icon" class="icon icon-info" aria-hidden="true"></span>
+            <h3 id="notice-title" class="t-heading"></h3>
+          </div>
+          <p id="notice-copy" class="prose"></p>
+          <div id="notice-actions" class="review-actions">
+            <a id="notice-action" class="btn btn-primary" href="#" data-request></a>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <script src="shell.js"></script>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const sourceParams = new URLSearchParams(location.search);
+    const from = sourceParams.get('from');
+    const memoryReview = sourceParams.get('base') === 'rebased' ? '#rebased' : '#review';
+    const originalOwners = ['m1', 'm2', 'm3', 'm4'];
+    const originalTeam = ['t1', 't2', 't3', 't4'];
+    const teamPages = ['team', 'team-summary', 'publication', 'revised', 'public-preview', 'changed',
+      'newer', 'updated', 'sender', 'wiki', 'denied', 'published', 'revised-published', 'public-published', 'repeat',
+      'team-loading', 'updating', ...originalTeam];
+    const sampleFact = 'Launch Thursday, 17 Dec 2026. The dependency is due Wednesday, 16 Dec 2026.';
+    const revisedFact = 'Öresund launches on 17 Dec 2026 after the dependency due on 16 Dec 2026.';
+    const publicationPages = ['publication', 'revised', 'public-preview'];
+    const receiptPages = ['published', 'revised-published', 'public-published', 'repeat'];
+    const notices = {
+      loading: ['Preparing summary', 'Checking completed exchanges in this conversation.'],
+      'team-loading': ['Preparing summary', 'Checking completed exchanges in this Slack thread.'],
+      updating: ['Preparing updated summary', 'Checking the latest completed exchange.'],
+      none: ['No findings', 'Reviewed two completed exchanges through 15 Dec at 08:44 CET. There are no supported decisions, actions or open questions.'],
+      unavailable: ['Summary unavailable', 'The source messages can no longer be opened.'],
+      failed: ['Couldn’t prepare summary', 'The review ended before it could finish. You can request another summary.', '#summary', 'Request summary again'],
+      newer: ['Review expired', 'A newer exchange completed in this thread. Nothing was published. Review the latest evidence to continue.', '#updated', 'Request updated summary'],
+      sender: ['Can’t confirm publication', 'This confirmation belongs to another sender. Nothing was published. Return to this thread to make your own request.'],
+      wiki: ['Wiki publication unavailable', 'This thread’s reader cannot write to the wiki. A graph publication needs its own review.', '#publication', 'Review graph publication'],
+      denied: ['Review unavailable', 'This review is unavailable. Reopen the original conversation if you still have access.']
+    };
+    let previousPage;
+    let returnFocus;
+
+    function render() {
+      const current = from === 'notes' ? 'team' : location.hash.slice(1);
+      const isTeam = teamPages.includes(current);
+      const isThread = ['', 'team', ...originalOwners, ...originalTeam].includes(current);
+      const mayShowOrigin = current !== 'denied' && current !== 'unavailable';
+      const original = ['updated', 'newer'].includes(current) ? '#t4' : isTeam ? '#team' : '#';
+      const target = originalOwners.includes(current) || originalTeam.includes(current) ? byId(current) : null;
+      const isSummary = current === 'summary' || current === 'team-summary';
+      const isPublication = publicationPages.includes(current);
+      const isReceipt = receiptPages.includes(current);
+      const notice = notices[current];
+      const isPublic = ['public-preview', 'public-published'].includes(current);
+      const revised = ['revised', 'revised-published'].includes(current);
+      const domain = isPublic ? 'public' : 'eng';
+      const fact = revised ? revisedFact : sampleFact;
+
+      if (current === 'denied' || current === 'unavailable') {
+        window.chatTitle('Conversation');
+      } else {
+        window.chatTitle(isTeam ? 'Öresund launch' : 'Launch planning');
+      }
+      byId('thread-tools').hidden = !isThread;
+      byId('owner-thread').hidden = !isThread || isTeam;
+      byId('team-thread').hidden = !isThread || !isTeam;
+      byId('m4').hidden = current !== 'm4';
+      byId('m4-answer').hidden = current !== 'm4';
+      byId('t4').hidden = current !== 't4';
+      byId('t4-answer').hidden = current !== 't4';
+      byId('chat-input').hidden = !isThread || isTeam || Boolean(target);
+      byId('handoff-area').hidden = isThread;
+      byId('thread-label').textContent = isTeam
+        ? (from === 'notes' ? 'Read-only · Slack · #engineering' : 'Slack thread preview · #engineering')
+        : 'Private web conversation';
+      byId('open-summary').hidden = Boolean(target) || from === 'notes';
+      byId('open-summary').href = isTeam ? '#team-summary' : '#summary';
+      byId('source-return').hidden = !target && from !== 'notes';
+      byId('source-return').textContent = ['review', 'updated', 'newer', 'summary'].includes(from) ? 'Back to memory review'
+        : from === 'notes' ? 'Back to notes' : 'Back to review';
+      byId('source-return').href = from === 'review' && target
+        ? 'memory.html?return=' + current + memoryReview
+        : from === 'summary' ? 'memory.html?from=summary&return=' + current + '#review'
+        : from === 'updated' ? 'memory.html?return=m4#updated'
+        : from === 'newer' ? 'memory.html#newer'
+        : from === 'notes' ? 'memory.html#notes'
+        : isTeam ? (current === 't4' ? (previousPage === 'newer' ? '#newer' : '#updated')
+          : publicationPages.includes(previousPage) ? '#' + previousPage : '#team-summary') : '#summary';
+
+      byId('review-origin').textContent = mayShowOrigin
+        ? (isTeam ? 'Slack thread preview · #engineering' : 'Private web conversation · Owner only')
+        : '';
+      byId('back-to-chat').hidden = !mayShowOrigin;
+      byId('back-to-chat').href = original;
+      byId('handoff-title').textContent = isPublication ? 'Review publication'
+        : current === 'changed' ? 'Change publication'
+        : isReceipt ? 'Publication receipt'
+        : ['sender', 'wiki', 'denied', 'newer'].includes(current) ? 'Publication review'
+        : 'Session summary';
+      byId('summary-panel').hidden = !isSummary;
+      byId('decision-copy').textContent = isTeam
+        ? 'Blair moved the Öresund launch to Thursday because the dependency is due Wednesday. Alex’s Monday proposal was provisional.'
+        : 'Launch Thursday because the dependency arrives Wednesday. Monday was provisional.';
+      byId('action-copy').textContent = isTeam
+        ? 'Alex will book the room. The venue is still open.'
+        : 'You’ll book the room. The venue is still open.';
+      byId('decision-source').href = isTeam ? '#t2' : '#m2';
+      byId('proposal-source').href = isTeam ? '#t1' : '#m1';
+      byId('action-source').href = isTeam ? '#t3' : '#m3';
+      byId('memory-option').hidden = isTeam;
+      byId('publication-option').hidden = !isTeam;
+      byId('publication-panel').hidden = !isPublication;
+      byId('fact-copy').textContent = fact;
+      byId('fact-domain').textContent = domain;
+      byId('fact-audience').textContent = isPublic
+        ? 'All authorized shared-knowledge readers, including readers limited to public.'
+        : 'Unfiltered shared-knowledge readers and readers whose domains include eng.';
+      byId('publish-fact').textContent = 'Publish to ' + domain;
+      byId('publish-fact').href = isPublic ? '#public-published' : revised ? '#revised-published' : '#published';
+      byId('changed-panel').hidden = current !== 'changed';
+      byId('updated-panel').hidden = current !== 'updated';
+      byId('receipt-panel').hidden = !isReceipt;
+      byId('receipt-state').textContent = current === 'repeat' ? 'Already published' : 'Published';
+      byId('receipt-fact').textContent = fact;
+      byId('receipt-summary').textContent = current === 'repeat'
+        ? 'The original eng publication is recorded. Repeating the confirmation created no new fact.'
+        : 'Confirmed by Blair in the original thread · 15 Dec, 08:51 CET · ' + domain;
+
+      byId('notice-panel').hidden = !notice;
+      if (notice) {
+        const [title, copy, action, label] = notice;
+        const isBlocking = ['failed', 'newer', 'sender', 'wiki', 'denied', 'unavailable'].includes(current);
+        byId('notice-panel').classList.toggle('panel-warning', isBlocking);
+        byId('notice-icon').className = 'icon ' + (isBlocking ? 'icon-triangle-alert' : 'icon-info');
+        byId('notice-title').textContent = title;
+        byId('notice-copy').textContent = copy;
+        byId('notice-actions').hidden = !action;
+        if (action) {
+          byId('notice-action').href = action;
+          byId('notice-action').toggleAttribute('data-request', current !== 'wiki');
+          byId('notice-action').textContent = label;
+        }
+      }
+
+      for (const originalId of [...originalOwners, ...originalTeam]) {
+        byId(originalId).classList.toggle('source-target', originalId === current);
+      }
+      if (target) {
+        target.focus({preventScroll: true});
+        target.scrollIntoView({block: 'center', behavior: 'instant'});
+      } else if (isThread) {
+        const thread = byId(isTeam ? 'team-thread' : 'owner-thread');
+        thread.scrollTo({top: thread.scrollHeight, behavior: 'instant'});
+        if (previousPage !== undefined) byId('open-summary').focus({preventScroll: true});
+      } else {
+        byId('handoff-area').scrollTop = 0;
+        const restoredCitation = (isSummary || isPublication || current === 'updated') && returnFocus
+          ? byId(returnFocus) : null;
+        const heading = restoredCitation || (notice ? byId('notice-title') : byId('handoff-title'));
+        heading.tabIndex = restoredCitation ? 0 : -1;
+        heading.focus();
+        returnFocus = null;
+      }
+      byId('handoff-announcement').textContent = current.endsWith('loading') || current === 'updating'
+        ? 'Preparing summary' : '';
+      previousPage = current;
+    }
+
+    byId('main-content').addEventListener('click', (event) => {
+      const link = event.target.closest('a');
+      if (!link || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if ([...originalOwners, ...originalTeam].includes(link.hash.slice(1))) returnFocus = link.id;
+      if (link.hasAttribute('data-request')) {
+        event.preventDefault();
+        const result = link.hash;
+        const pending = result === '#team-summary' ? '#team-loading' : result === '#updated' ? '#updating' : '#loading';
+        location.hash = pending;
+        setTimeout(() => {
+          if (location.hash === pending) location.replace(result);
+        }, 350);
+      }
+      if (link.hasAttribute('data-replace')) {
+        event.preventDefault();
+        location.replace(link.hash);
+      }
+    });
+
+    window.addEventListener('hashchange', render);
+    render();
+  </script>
+</body>
+</html>

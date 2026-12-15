@@ -2,6 +2,10 @@
 
 **Status:** Accepted (amended 2026-08-13 — profiles are templates; containers belong to one execution owner and never cross principals; amended 2026-08-27 by [ADR-055](055-container-by-default-posture.md) — an undeclared posture resolves to isolated wherever a container runtime is detected; amended 2026-11-20 by [ADR-064](064-container-isolation-opt-in.md) — isolation is opt-in: an undeclared posture is disabled, and only `container.enabled: true` isolates; amended 2026-12-11 by [ADR-069](069-standing-workflow-container-with-bash-and-git-inside.md) — under isolation workflows use one standing workspace container per instance, shared across runs, instead of one per step)
 
+**Channel admission (2026-12-15).** [ADR-071](071-channel-development-access.md) requires an explicit
+development grant before a channel can reach the development environment, on the host or in a container.
+It applies to the current owners and ADR-069's standing container.
+
 ## Context
 
 DartClaw's container isolation (S21, 0.6) uses a single shared Docker container (`dartclaw-agent`) for all agents. The `sleep infinity` + `docker exec` pattern dispatches turns into this container with strong host-level security flags (`--network none`, `--cap-drop ALL`, `--read-only`, `--tmpfs /tmp`, `--security-opt no-new-privileges`). API keys never enter the container — a CredentialProxy on Unix socket + socat TCP bridge handles credential injection.

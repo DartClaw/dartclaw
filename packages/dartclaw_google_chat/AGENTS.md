@@ -23,7 +23,7 @@
 
 ## Gotchas
 - Workspace Events subscription TTLs: 4h for full-data, 7d for name-only. Renewal fires at **75%** of TTL (`_renewalFraction = 0.75`), not at expiry. `reconcile()` recreates expired subs at startup; 409 `ALREADY_EXISTS` is recoverable by fetching the existing sub.
-- `PubSubClient` is pull-based with default 2s interval, max 100 msgs/pull, exponential backoff capped at 32s, degrades after 5 consecutive errors, gives up after 10. Yields to the timer queue every iteration — do not introduce `await Future.delayed(Duration.zero)` patterns or microtask-only awaits in the loop (causes microtask starvation; see `dev/state/LEARNINGS.md`).
+- `PubSubClient` is pull-based with default 2s interval, max 100 msgs/pull, exponential backoff capped at 32s, degrades after 5 consecutive errors, gives up after 10. Yields to the timer queue every iteration — do not introduce `await Future.delayed(Duration.zero)` patterns or microtask-only awaits in the loop (causes microtask starvation; see `dev/LEARNINGS.md`).
 - `GoogleChatChannel.sendMessage` has subtle placeholder/quote-reply logic: typing placeholder + native quote can't both apply (Chat API has no PATCH for `quotedMessageMetadata`) — code sends a new quoted message and deletes the placeholder, falling back to editing if quoting 403/400s. Don't simplify without preserving the "deleted by author" avoidance.
 - Reactions silently latch off after the first 403 / insufficient-scope response (`addReaction` returns `null`). Test flows that depend on reactions must reset that latch.
 - `ownsJid()` is `jid.startsWith('spaces/')` — Chat resource names, not JIDs. Don't add `@` heuristics.

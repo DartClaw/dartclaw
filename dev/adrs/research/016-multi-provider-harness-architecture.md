@@ -18,6 +18,5 @@ The adapter model preserves multi-harness support, canonical tool taxonomy, and 
 Claude JSONL, Codex JSON-RPC, and alternative harness research showed common task semantics but materially different transport and tool-call details.
 
 ## Sources (private)
-- `docs/research/alternative-agent-harnesses/research.md`
-- `docs/research/codex-cli-harness/research.md`
-- `docs/research/multi-provider-architecture`
+
+Alternative agent harnesses, the Codex CLI protocol and multi-provider architecture.

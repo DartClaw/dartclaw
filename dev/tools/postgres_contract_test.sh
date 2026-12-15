@@ -7,7 +7,7 @@ fixture="$(mktemp -d "$root_dir/.agent_temp/postgres-contract-test.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/bin" "$fixture/dev/tools" "$fixture/packages/dartclaw_core" \
   "$fixture/packages/dartclaw_runtime" "$fixture/apps/dartclaw_cli"
-cp "$root_dir/dev/tools/postgres_contract.sh" "$fixture/dev/tools/"
+cp "$root_dir/dev/tools/"{postgres_contract,test_scratch}.sh "$fixture/dev/tools/"
 
 cat > "$fixture/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -33,6 +33,12 @@ EOF
 cat > "$fixture/bin/dart" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+mkdir -p "$TMPDIR/dart_test.kernel.orphan"
+for arg in "$@"; do
+  if [[ "$arg" == json:* ]]; then
+    echo partial > "${arg#json:}"
+  fi
+done
 echo "dart $* URL=${DARTCLAW_TEST_POSTGRES_URL:-}" >> "$POSTGRES_TEST_LOG"
 exit "${POSTGRES_TEST_DART_EXIT:-0}"
 EOF
@@ -43,9 +49,18 @@ EOF
 chmod +x "$fixture/bin/docker" "$fixture/bin/dart" "$fixture/bin/sleep"
 export PATH="$fixture/bin:$PATH"
 export POSTGRES_TEST_LOG="$fixture/commands.log"
+export TMPDIR="$fixture/scratch"
+mkdir "$TMPDIR"
+check_cleanup() {
+  if [[ -n "$(find "$TMPDIR" -mindepth 1 -print)" || -e "$fixture/build/postgres-contract/postgres.json" ]]; then
+    echo "PostgreSQL check left temporary files behind." >&2
+    exit 1
+  fi
+}
 unset DARTCLAW_TEST_POSTGRES_URL DARTCLAW_TEST_POSTGRES_PLAIN_URL DARTCLAW_TEST_PGVECTOR_URL
 
 bash "$fixture/dev/tools/postgres_contract.sh" > "$fixture/output" 2>&1
+check_cleanup
 if [[ "$(rg -c 'docker run .*127.0.0.1::5432' "$POSTGRES_TEST_LOG")" != 2 ]]; then
   echo 'The contract must provision separate plain PostgreSQL and pgvector databases.' >&2
   exit 1
@@ -61,6 +76,7 @@ rg -q 'including managed research, rebuild, and temporary retention' "$fixture/o
 DARTCLAW_TEST_POSTGRES_PLAIN_URL='postgres://plain.invalid/test' \
   DARTCLAW_TEST_PGVECTOR_URL='postgres://vector.invalid/test' \
   bash "$fixture/dev/tools/postgres_contract.sh" > "$fixture/output" 2>&1
+check_cleanup
 if rg -q '^docker ' "$POSTGRES_TEST_LOG"; then
   echo 'A supplied database must not start or remove containers.' >&2
   exit 1
@@ -75,6 +91,7 @@ expect_failure() {
   : > "$POSTGRES_TEST_LOG"
   local actual=0
   env "$variable=$value" bash "$fixture/dev/tools/postgres_contract.sh" > "$fixture/output" 2>&1 || actual=$?
+  check_cleanup
   if [[ "$actual" != "$code" ]]; then
     cat "$fixture/output" >&2
     echo "Expected exit $code, got $actual" >&2

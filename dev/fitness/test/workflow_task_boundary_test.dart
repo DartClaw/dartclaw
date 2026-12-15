@@ -7,9 +7,9 @@
 //   `package:dartclaw_core/`, and the third-party packages the workflow pubspec
 //   already declares.
 //
-// Why (ADR-023, docs/adrs/023-workflow-task-boundary.md in dartclaw-private):
+// Why (ADR-023, dev/adrs/023-workflow-task-boundary.md):
 //   The workflow engine orchestrates the task system; it does not replace it.
-//   The tier order in dev/package_tiers.txt already forbids the upward edge to
+//   The tier order in dev/config/package_tiers.txt already forbids the upward edge to
 //   `dartclaw_runtime` and the same-tier edges to the channel packages, and
 //   dependency_direction_test.dart is the one authority for those. What it does
 //   NOT forbid is a downward edge to `dartclaw_bridge` or `dartclaw_client`,

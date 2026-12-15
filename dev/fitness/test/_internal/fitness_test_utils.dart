@@ -12,7 +12,7 @@ const fitnessReadmePath = '$fitnessSuiteDir/README.md';
 File allowlistFile(String repoRoot, String filename) => File('$repoRoot/$fitnessSuiteDir/test/allowlist/$filename');
 
 /// Repo-root-relative path of the declared package tier order.
-const packageTiersPath = 'dev/package_tiers.txt';
+const packageTiersPath = 'dev/config/package_tiers.txt';
 
 /// The class-modifier prefix a Dart declaration may carry, as a regex fragment.
 ///

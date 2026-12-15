@@ -2,7 +2,7 @@
 
 Strategic-design view of DartClaw: subdomain investment posture, bounded contexts, and the named patterns that
 integrate them. This document owns context **ids**, used by architecture/domain models and for grouping the
-[Ubiquitous Language](../state/UBIQUITOUS_LANGUAGE.md), which owns the terms. Package topology and tier order are in
+[Ubiquitous Language](../UBIQUITOUS_LANGUAGE.md), which owns the terms. Package topology and tier order are in
 [System Architecture](system-architecture.md); this map says where each context lives, not how packages depend on each
 other.
 
@@ -145,9 +145,9 @@ The figure draws each external upstream once; the provider CLIs carry two patter
 
 ## Ubiquitous Language
 
-[UBIQUITOUS_LANGUAGE.md](../state/UBIQUITOUS_LANGUAGE.md) has one `##` section per context, each heading slugging to the
+[UBIQUITOUS_LANGUAGE.md](../UBIQUITOUS_LANGUAGE.md) has one `##` section per context, each heading slugging to the
 id above (`Guarding & Audit` becomes `guarding-audit`). Listed here are only terms whose meaning is contested or
-load-bearing at a boundary; the glossary's [Overloaded Terms](../state/UBIQUITOUS_LANGUAGE.md#overloaded-terms) table
+load-bearing at a boundary; the glossary's [Overloaded Terms](../UBIQUITOUS_LANGUAGE.md#overloaded-terms) table
 carries the full disambiguation.
 
 | Context | Contested / load-bearing terms |
@@ -219,7 +219,7 @@ _For core_: deterministic host-driven pipelines are a stated differentiator agai
 topology (integration/story branches, promotion, agent-resolved merge) has no off-the-shelf equivalent; it carries the
 richest vocabulary in the glossary.
 _For supporting_: `dartclaw_workflow` is the largest package after the runtime and core, inside a product whose
-philosophy ([PRODUCT.md](../state/PRODUCT.md)) favors minimal scope; a general agent runtime does not obviously need a
+philosophy ([PRODUCT.md](../PRODUCT.md)) favors minimal scope; a general agent runtime does not obviously need a
 workflow engine to be differentiated.
 _Why it matters_: a supporting classification limits workflow investment to what the agent runtime needs; a core
 classification supports broader workflow capability. LOC targets stay a separate structural check under ADR-033. Settle

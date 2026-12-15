@@ -6,7 +6,7 @@
 
 ### Binding Rules
 
-`dev/state/PRODUCT.md` § Core Philosophy is binding; breaking it is a defect. The most-missed rules:
+`dev/PRODUCT.md` § Core Philosophy is binding; breaking it is a defect. The most-missed rules:
 
 - **Scope is a contract.** Every changed line traces to the request, the active spec, or a Boy Scout tidy (a behavior-preserving fix in code or docs the change already edits, or a mechanical one elsewhere). Surface larger adjacent improvements; don't make them.
 - **Fix, don't defer.** Fix production code behind a test hazard or defect in the same change. Tech Debt takes only what needs a requirements input or an architecture decision.
@@ -24,23 +24,28 @@
 
 Read a document whole when its trigger matches; skills cite entries by name, so keep names stable. Prune when appending; split an oversized document into topic files beside it, one pointer line each, opened only when the task names the topic. Fix a document your change makes wrong in the same change. Where a document and the code disagree on a fact (path, symbol, route, label, command), the code wins; on a rule, decision, spec, or intended behaviour, surface the conflict, since either may be wrong.
 
-Create a missing document and its entry from `project-document-templates.md`, else via a subagent running `andthen:init` with `seed <name>`. Planning documents (PRDs, plans, FIS, roadmap, research, wireframes) live in private `../dartclaw-private/`; public work sees only exported bundles.
+Create a missing document and its entry from `project-document-templates.md`, else via a subagent running `andthen:init` with `seed <name>`. All inputs for the active milestone belong in this checkout. Keep the roadmap, product and inspiration backlogs, competitive analysis and future drafts private. Write paths from the public repository root. Cite private sources by title and section.
 
-- **Product** – `dev/state/PRODUCT.md`: vision, Core Philosophy, scope, § Deciding, non-goals (rejected concepts included), Proportionality facts. Read before proposing a feature, design, or new machinery, triaging a request, or settling a direction or strategy question; § Deciding says which option wins and what only the owner decides.
-- **Roadmap** – `../dartclaw-private/docs/ROADMAP.md` (private): the only roadmap. Read when sequencing work across milestones; maintainers update it. Public-only work follows its assigned requirements or exported plan; never create a public mirror.
-- **Specs & Plans** – `dev/bundle/docs/specs/<version-or-feature>/` (support docs in `dev/bundle/docs/`, private `docs/` layout): exported copies of the private `prd.md`, `plan.json`, and one FIS per story (`s01-*.md`, …); no ADRs. `dev/state/SPEC-LIFECYCLE.md` says when bundle files appear and go. Read the governing FIS before implementing; update it and its story's `plan.json` row as you go. `plan.json` has one writer per copy at a time, so a `plan` breakdown's story subagents never write it. An oversized FIS is a story too big: decompose it (`OVERSIZE:`), never trim it.
-- **Decisions** – `dev/state/DECISIONS.md`: ADR index, Still Current notes, supersession lineage. Read before proposing or changing a design or architecture choice; don't relitigate a settled one without new evidence.
+- **Product** – `dev/PRODUCT.md`: vision, Core Philosophy, scope, § Deciding, non-goals (rejected concepts included), Proportionality facts. Read before proposing a feature, design, or new machinery, triaging a request, or settling a direction or strategy question; § Deciding says which option wins and what only the owner decides.
+- **Specs & Plans** – `dev/specs/<version>/`: `prd.md`, `plan.json`, one feature implementation spec (FIS) per story (`s01-*.md`, …), and optional `intent.md`. Keep only the active version here. Its PRD governs scope once implementation starts. Read the governing FIS before implementing. Update it and its plan row as you go. Give `plan.json` one writer at a time. Story subagents never write it during breakdown. Decompose an oversized FIS (`OVERSIZE:`).
+- **Spec Lifecycle** – `dev/guidelines/SPEC-LIFECYCLE.md`: authoring, implementation, live qualification and release consolidation. Read before starting a plan or closing a milestone.
+- **Decisions** – `dev/DECISIONS.md`: ADR index, Still Current notes, supersession lineage. Read before proposing or changing a design or architecture choice; don't relitigate a settled one without new evidence.
 - **ADRs** – `dev/adrs/` (public-safe research appendices in `dev/adrs/research/`). Read the cited ADR before revisiting a decision; add one per new decision.
+- **Research** – `dev/specs/<version>/research/`, indexed by its `INDEX.md`. Include the evidence needed to implement and test the active spec. Keep original studies and unrelated research private.
 - **Architecture** – `dev/architecture/`: `system-architecture.md`, a deep-dive per subsystem (e.g. `control-protocol.md`, `security-architecture.md`, `configuration-architecture.md`), `architecture-governance.md`. The hand-written SVGs in `dev/architecture/diagrams/` and `docs/guide/recipes/diagrams/` are the source of truth; conventions and render check in `dev/architecture/diagrams/README.md`. Read before changing or reasoning about a component, boundary, or data flow; update doc and figure together.
-- **Context Map** – `dev/architecture/context-map.md`: bounded contexts, subdomain classes, integration patterns; canonical context names. Read before placing a feature, boundary, or integration.
-- **Ubiquitous Language** – `dev/state/UBIQUITOUS_LANGUAGE.md`: canonical terms, synonyms to avoid. Read before naming or describing domain concepts; add a row when a term settles.
-- **Prompt Surfaces** – `dev/state/PROMPT-SURFACES.md`: every host-authored model-facing prompt, schema over model output, and model-reply parser, with its output contract and validator. Read before adding or re-contracting one.
+- **Domain Map** (Context Map) – `dev/architecture/context-map.md`: bounded contexts, subdomain classes, integration patterns; canonical context names. Read before placing a feature, boundary, or integration.
+- **Ubiquitous Language** – `dev/UBIQUITOUS_LANGUAGE.md`: canonical terms, synonyms to avoid. Read before naming or describing domain concepts; add a row when a term settles.
+- **Prompt Surfaces** – `dev/architecture/PROMPT-SURFACES.md`: every host-authored model-facing prompt, schema over model output, and model-reply parser, with its output contract and validator. Read before adding or re-contracting one.
 - **Guidelines** – `dev/guidelines/`. Read a guideline when its condition under Project Guidelines and Standards matches the task.
+- **Wireframes** – `dev/wireframes/`, indexed in `page-inventory.md`, with departures in `deviations.md`. Read before changing a flow.
+- **Mockups** – `dev/specs/<version>/mockups/<feature>/`: frozen interactive pages and inventory. Read before building or validating a screen. A mockup takes precedence over a wireframe.
 - **Design System** – `dev/design-system/`: `DESIGN.md` is canonical (tokens, rationale; YAML frontmatter per the [DESIGN.md spec](https://github.com/google-labs-code/design.md)), rendered by `tokens.css`, `components.css`, `icons.css`, `showcase.html`. Read before writing UI markup, styles, or templates; update when adding a token or component.
 - **Visual Validation** – `dev/guidelines/VISUAL-VALIDATION-WORKFLOW.md`: serving, auth, capture, viewports, the UI smoke test (`dev/testing/UI-SMOKE-TEST.md`), testing profiles. Read before capturing a screen; validate a UI change on screen, never from code alone.
-- **Learnings** – `dev/state/LEARNINGS.md`. Read at task start; add a bullet when bitten by a non-obvious failure that passes its admission test.
-- **Tech Debt** – `dev/state/TECH-DEBT-BACKLOG.md`: only debt needing a requirements input or an architecture decision. Read when working in an area with a listed item; add an entry when deferring such a fix.
+- **Learnings** – `dev/LEARNINGS.md`. Read at task start; add a bullet when bitten by a non-obvious failure that passes its admission test.
+- **Tech Debt** – `dev/TECH-DEBT-BACKLOG.md`: only debt needing a requirements input or an architecture decision. Read when working in an area with a listed item; add an entry when deferring such a fix.
 - **Key Dev Commands** – `dev/guidelines/KEY_DEVELOPMENT_COMMANDS.md`: run, build, example configs, the CI-equivalent gate, the `fast`/`full`/single-test tiers, Windows and Linux VM scripts. Read before running verification.
+- **Contributing** – `CONTRIBUTING.md`: setup, branches and checks. Read before starting a branch, committing or opening a pull request.
+- **Testing Profiles** – `dev/testing/README.md`: scenarios, profiles and hardware setup. Read before running a scenario or smoke test.
 - **Testing Strategy** – `dev/guidelines/TESTING-STRATEGY.md`: four-layer pyramid, async patterns, coverage, shared fakes, anti-patterns. Read before authoring tests.
 - **User Guide** – `docs/guide/`, `docs/sdk/`. Read the relevant guide before changing user-facing behavior, config keys, CLI, channels, web UI, or the SDK (e.g. `configuration.md` covers `providers.*`, `workflows-reference.md` workflow YAML fields).
 - **Changelog** – `CHANGELOG.md`. Add an entry for every user-facing change.
@@ -61,7 +66,7 @@ Create a missing document and its entry from `project-document-templates.md`, el
 
 - Comments state rationale only (a constraint, invariant, or workaround the code cannot show); public API dartdoc states the contract. Full rules: `DART-EFFECTIVE-GUIDELINES.md` § Proportionality & Anti-Rot.
 - No story IDs or titles in code, filenames, or user-facing docs; project and development documents may use them.
-- Version-specific documents (qualification ledgers, milestone runbooks) live only in the bundle's `dev/bundle/docs/specs/<version>/`, canonical in private `docs/specs/<version>/`.
+- Keep feature-specific inputs, runbooks and qualification ledgers under `dev/specs/<version>/`. Archive them privately at release per Spec Lifecycle. Keep raw evidence under `.agent_temp/`.
 - Tests pass on Linux and macOS: prefer Dart APIs to platform-specific shell flags.
 - Take timestamps from `date '+%Y-%m-%d %H:%M %Z'`; internal time may be in the wrong timezone.
 

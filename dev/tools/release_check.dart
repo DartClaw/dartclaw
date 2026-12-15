@@ -478,8 +478,8 @@ class _ReleaseCheck {
     for (final path in [
       'dev/bundle',
       'dev/specs',
+      'dev/mockups',
       'dev/research',
-      'dev/wireframes',
       'dev/diagrams',
       'dev/testing/evidence',
     ]) {
@@ -488,22 +488,13 @@ class _ReleaseCheck {
         leaked.addAll(
           dir
               .listSync(recursive: true, followLinks: false)
-              .where((entry) => entry is File && !entry.path.endsWith('/.gitkeep'))
+              .whereType<File>()
+              .where((entry) => !const {'.gitkeep', '.DS_Store'}.contains(entry.uri.pathSegments.last))
               .map((entry) => entry.path),
         );
       }
     }
-    for (final name in [
-      'LEARNINGS',
-      'STACK',
-      'UBIQUITOUS_LANGUAGE',
-      'TECH-DEBT-BACKLOG',
-      'SPEC-LIFECYCLE',
-      'ROADMAP',
-      'PRODUCT',
-      'PRODUCT-BACKLOG',
-      'INSPIRATION-BACKLOG',
-    ]) {
+    for (final name in ['ROADMAP', 'PRODUCT-BACKLOG', 'INSPIRATION-BACKLOG']) {
       if (File('$root/dev/$name.md').existsSync()) leaked.add('dev/$name.md');
     }
     if (leaked.isNotEmpty) {

@@ -478,15 +478,42 @@ esac
     expect(file('.agent_temp/calls').existsSync(), isFalse);
   });
 
-  test('exported bundles block qualification before expensive gates', () {
-    file('dev/bundle/spec.md', 'transient');
-    git(['add', 'dev/bundle/spec.md']);
-    commit('Bundle');
-    final result = run(['--local']);
-    expect(result.exitCode, 1);
-    expect('${result.stdout}${result.stderr}', contains('Transient release inputs'));
-    expect(file('.agent_temp/calls').existsSync(), isFalse);
+  test('shared documents and local Finder metadata pass release cleanup', () {
+    const paths = ['dev/PRODUCT.md', 'dev/LEARNINGS.md', 'dev/wireframes/design.html'];
+    for (final path in paths) {
+      file(path, 'canonical\n');
+    }
+    git(['add', ...paths]);
+    commit('Project documents');
+    file('dev/specs/.DS_Store', 'local metadata');
+    final result = run(['--gate', 'cleanup']);
+    expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
   });
+
+  for (final path in [
+    'dev/bundle/spec.md',
+    'dev/mockups/example/index.html',
+    'dev/research/study.md',
+    'dev/testing/evidence/run.log',
+    'dev/ROADMAP.md',
+    'dev/INSPIRATION-BACKLOG.md',
+    'dev/PRODUCT-BACKLOG.md',
+    'dev/specs/0.27/prd.md',
+    'dev/specs/0.next/plan.json',
+    'dev/specs/0.27/mockups/example/index.html',
+    'dev/specs/0.27/research/INDEX.md',
+  ]) {
+    test('$path blocks qualification before expensive gates', () {
+      file(path, 'transient');
+      git(['add', path]);
+      commit('Transient file');
+      final result = run(['--local']);
+      expect(result.exitCode, 1);
+      expect('${result.stdout}${result.stderr}', contains('Transient release inputs'));
+      expect('${result.stdout}${result.stderr}', contains(path));
+      expect(file('.agent_temp/calls').existsSync(), isFalse);
+    });
+  }
 }
 
 String _findRoot(String start) {

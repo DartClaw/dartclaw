@@ -3,15 +3,13 @@ set -euo pipefail
 
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 container=""
+source "$root_dir/dev/tools/test_scratch.sh"
 
 cleanup() {
-  if [[ -n "$container" ]]; then
-    docker rm -f -v "$container" >/dev/null
-  fi
+  cleanup_test_scratch
+  stop_database
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 require_docker() {
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
@@ -53,61 +51,50 @@ stop_database() {
 
 run_plain_lane() {
   export DARTCLAW_TEST_SEARCH_BACKEND=lexical
-  local report_dir="$root_dir/build/postgres-contract"
   local manifest="$root_dir/packages/dartclaw_core/test/storage/contract/contract_groups.json"
-  local postgres_report="$report_dir/postgres.json"
-  mkdir -p "$report_dir"
+  local postgres_report="$test_scratch/postgres.json"
 
-  (
-    cd "$root_dir/packages/dartclaw_core"
-    dart test --run-skipped -t integration --reporter=failures-only --concurrency=1 \
-      --file-reporter=json:"$postgres_report" \
-      test/storage/contract/postgres_backend_contract_test.dart \
-      test/storage/postgres_backend_live_test.dart \
-      test/storage/postgres_schema_gate_live_test.dart \
-      test/storage/postgres_provisioner_live_test.dart \
-      test/storage/postgres_interlock_live_test.dart \
-      test/storage/index_reconciler_postgres_live_test.dart \
-      test/search/postgres_fts_index_live_test.dart \
-      test/search/conversation_index_postgres_live_test.dart \
-      test/search/conversation_search_backends_contract_test.dart \
-      test/knowledge/postgres_fact_search_live_test.dart \
-      test/knowledge/evidence_store_postgres_live_test.dart
-  )
+  run_dart_tests "$root_dir/packages/dartclaw_core" --run-skipped -t integration --reporter=failures-only --concurrency=1 \
+    --file-reporter=json:"$postgres_report" \
+    test/storage/contract/postgres_backend_contract_test.dart \
+    test/storage/postgres_backend_live_test.dart \
+    test/storage/postgres_schema_gate_live_test.dart \
+    test/storage/postgres_provisioner_live_test.dart \
+    test/storage/postgres_interlock_live_test.dart \
+    test/storage/index_reconciler_postgres_live_test.dart \
+    test/search/postgres_fts_index_live_test.dart \
+    test/search/conversation_index_postgres_live_test.dart \
+    test/search/conversation_search_backends_contract_test.dart \
+    test/knowledge/postgres_fact_search_live_test.dart \
+    test/knowledge/evidence_store_postgres_live_test.dart
 
-  (
-    cd "$root_dir/packages/dartclaw_runtime"
-    dart test --run-skipped -t integration --reporter=failures-only --concurrency=1 \
-      test/runtime/storage_wiring_postgres_live_test.dart \
-      test/runtime/storage_wiring_postgres_search_live_test.dart \
-      test/runtime/storage_wiring_postgres_interlock_live_test.dart \
-      test/integration/postgres_serve_run_probe_test.dart \
-      test/integration/prompt_job_run_postgres_live_test.dart \
-      test/integration/runs_list_postgres_live_test.dart \
-      test/integration/run_metrics_page_postgres_live_test.dart \
-      test/task/task_service_review_feedback_postgres_live_test.dart \
-      test/task/workflow_gate_feedback_postgres_live_test.dart \
-      test/improvement/improvement_signal_reader_postgres_live_test.dart \
-      test/improvement/improvement_intake_postgres_live_test.dart \
-      test/improvement/improvement_run_completion_postgres_live_test.dart \
-      test/improvement/improvement_inbox_postgres_live_test.dart \
-      test/integration/improvements_page_postgres_live_test.dart \
-      test/mcp/improvement_signals_tool_postgres_live_test.dart \
-      test/integration/workspace_memory_postgres_live_test.dart \
-      test/integration/knowledge_read_matrix_postgres_live_test.dart \
-      test/integration/knowledge_inbox_evidence_postgres_live_test.dart \
-      test/integration/slack_history_feed_postgres_live_test.dart
-  )
+  run_dart_tests "$root_dir/packages/dartclaw_runtime" --run-skipped -t integration --reporter=failures-only --concurrency=1 \
+    test/runtime/storage_wiring_postgres_live_test.dart \
+    test/runtime/storage_wiring_postgres_search_live_test.dart \
+    test/runtime/storage_wiring_postgres_interlock_live_test.dart \
+    test/integration/postgres_serve_run_probe_test.dart \
+    test/integration/prompt_job_run_postgres_live_test.dart \
+    test/integration/runs_list_postgres_live_test.dart \
+    test/integration/run_metrics_page_postgres_live_test.dart \
+    test/task/task_service_review_feedback_postgres_live_test.dart \
+    test/task/workflow_gate_feedback_postgres_live_test.dart \
+    test/improvement/improvement_signal_reader_postgres_live_test.dart \
+    test/improvement/improvement_intake_postgres_live_test.dart \
+    test/improvement/improvement_run_completion_postgres_live_test.dart \
+    test/improvement/improvement_inbox_postgres_live_test.dart \
+    test/integration/improvements_page_postgres_live_test.dart \
+    test/mcp/improvement_signals_tool_postgres_live_test.dart \
+    test/integration/workspace_memory_postgres_live_test.dart \
+    test/integration/knowledge_read_matrix_postgres_live_test.dart \
+    test/integration/knowledge_inbox_evidence_postgres_live_test.dart \
+    test/integration/slack_history_feed_postgres_live_test.dart
 
-  (
-    cd "$root_dir/apps/dartclaw_cli"
-    dart test --run-skipped -t integration --reporter=failures-only --concurrency=1 \
-      test/commands/postgres_sanctioned_clients_live_test.dart \
-      test/commands/rebuild_index_command_postgres_live_test.dart \
-      test/commands/feedback/review_feedback_postgres_live_test.dart \
-      test/commands/run_metrics_postgres_live_test.dart \
-      test/tool/seed_visual_profile_live_test.dart
-  )
+  run_dart_tests "$root_dir/apps/dartclaw_cli" --run-skipped -t integration --reporter=failures-only --concurrency=1 \
+    test/commands/postgres_sanctioned_clients_live_test.dart \
+    test/commands/rebuild_index_command_postgres_live_test.dart \
+    test/commands/feedback/review_feedback_postgres_live_test.dart \
+    test/commands/run_metrics_postgres_live_test.dart \
+    test/tool/seed_visual_profile_live_test.dart
 
   dart run "$root_dir/dev/tools/contract_groups_check.dart" \
     --manifest "$manifest" --expect shared,postgres --report "$postgres_report"
@@ -115,25 +102,16 @@ run_plain_lane() {
 
 run_vector_lane() {
   export DARTCLAW_TEST_SEARCH_BACKEND=hybrid
-  (
-    cd "$root_dir/packages/dartclaw_core"
-    dart test --run-skipped -t integration --reporter=failures-only --concurrency=1 \
-      test/storage/postgres_schema_gate_vector_live_test.dart \
-      test/search/postgres_vector_index_live_test.dart
-  )
+  run_dart_tests "$root_dir/packages/dartclaw_core" --run-skipped -t integration --reporter=failures-only --concurrency=1 \
+    test/storage/postgres_schema_gate_vector_live_test.dart \
+    test/search/postgres_vector_index_live_test.dart
 
-  (
-    cd "$root_dir/packages/dartclaw_runtime"
-    dart test --run-skipped -t integration --reporter=failures-only --concurrency=1 \
-      test/runtime/storage_wiring_hybrid_postgres_live_test.dart \
-      test/integration/workspace_memory_postgres_live_test.dart
-  )
+  run_dart_tests "$root_dir/packages/dartclaw_runtime" --run-skipped -t integration --reporter=failures-only --concurrency=1 \
+    test/runtime/storage_wiring_hybrid_postgres_live_test.dart \
+    test/integration/workspace_memory_postgres_live_test.dart
 
-  (
-    cd "$root_dir/apps/dartclaw_cli"
-    dart test --run-skipped -t integration --reporter=failures-only --concurrency=1 \
-      test/commands/rebuild_index_command_postgres_live_test.dart
-  )
+  run_dart_tests "$root_dir/apps/dartclaw_cli" --run-skipped -t integration --reporter=failures-only --concurrency=1 \
+    test/commands/rebuild_index_command_postgres_live_test.dart
 }
 
 plain_url="${DARTCLAW_TEST_POSTGRES_PLAIN_URL:-${DARTCLAW_TEST_POSTGRES_URL:-}}"

@@ -18,5 +18,5 @@ The decision prioritized local operability, minimal dependencies, and predictabl
 Dart ONNX packages were Flutter-oriented at the time; later local options such as Ollama HTTP and llama.cpp server improved the outlook but did not change the initial low-dependency path.
 
 ## Sources (private)
-- `docs/research/vector-search-approach`
-- `docs/research/vector-search-approach/local-embeddings-dart.md`
+
+Vector search options and the feasibility of local embeddings in Dart.

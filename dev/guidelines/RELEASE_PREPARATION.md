@@ -2,8 +2,8 @@
 
 **Shipping a version branch is releasing it.** `andthen:ship` on `feat/<version>` runs release preparation through
 the scope-frozen commit (release sequence step 1) before it publishes, because that branch merges only as the release.
-Its bundle deletion is the exported-bundle cleanup, done after the private PRD is consolidated
-(`../state/SPEC-LIFECYCLE.md`), and live or owner checks it cannot run are reported as holds.
+Consolidate the milestone PRD before pruning finished planning files. See [Spec Lifecycle](SPEC-LIFECYCLE.md)
+for what to keep. Live or owner checks that the skill cannot run remain holds.
 
 Start with the completed review evidence. Preparation normally consists of version pins and CHANGELOG, spec
 consolidation and cleanup, focused checks for subsequent changes, squash to `main`, and one push-triggered Checks
@@ -15,7 +15,7 @@ source SHA or saved reviewed diff, environment, result and log. Reuse a passing 
 relevant inputs with the final candidate: source, tests, assets, lockfiles, tooling and configuration. Record the
 comparison and both candidate identities. For subsequent changes, run the affected checks; run a full gate again
 when its affected scope cannot be bounded. Version changes require version/schema checks and a build of the new
-version; documentation and bundle cleanup alone do not invalidate runtime test evidence. Database and provider
+version. Documentation changes and spec consolidation alone leave runtime test evidence valid. Database and provider
 evidence also requires the same relevant environment. Missing evidence remains a hold.
 
 `bash dev/tools/release_check.sh --version <version> --local` runs all local gates when that coverage is missing.
@@ -40,7 +40,7 @@ bash dev/tools/release_check.sh --version 0.27.0 --status
 
 | Gate ID | Proof | Execution |
 |---|---|---|
-| `cleanup`, `versions` | No exported bundle; all version pins agree | Host |
+| `cleanup`, `versions` | No private roadmap or backlogs. After archiving, clear `dev/specs/` and temporary `dev/testing/evidence/`. The gate also rejects stranded files under `dev/{bundle,mockups,research,diagrams}/`. All version pins agree. | Host |
 | `secrets` | No provider-shaped credential literal in tracked files (`dev/tools/secret_scan.sh`); fixtures assemble fake tokens at runtime | Host |
 | `doc-cuts` | The release range removes at most 1000 net markdown lines (`dev/tools/check_doc_cuts.sh`), else a commit message in it carries `Docs-Cut: <reason>` | Host |
 | `dependencies`, `assets` | Tracked enforced lockfiles; generated embedded assets | Host |
@@ -79,9 +79,9 @@ Exit codes: **0** means the selected automated gates passed, **1** means failure
 `linux` gate and exits 3 on an otherwise successful run. `--gate` and `--local` results cover only the selected
 automated gates. Select only the manual, live, and platform checks relevant to changed surfaces and claims in this release.
 
-A milestone's qualification ledger lives in its plan bundle, not in the public tree, and never adds release gates.
-Unavailable environments needed for a selected claim
-remain holds; optional device and owner audits are deferred under the experimental-stage testing scope below.
+Keep milestone-specific qualification instructions beside its plan and fold release-relevant results into the
+milestone PRD. Qualification adds no release gates. Unavailable environments needed for a selected claim remain
+holds. Defer optional device and owner audits under the experimental-stage testing scope below.
 
 GitHub `Checks` runs only `Check` (dependencies, assets, format, analyze, architecture) and `PowerShell scripts`.
 The final CI gate requires both green by name on the full HEAD SHA and excludes pull-request runs whose Check job
@@ -134,7 +134,7 @@ wait for that matrix on every iteration.
 The release cut requires `Check` and `PowerShell scripts` green on the pushed main commit. A required-check ruleset for `main`
 is separate repository setup: enabling it would block the documented direct squash push until that exact commit has
 passed checks on another ref. Set it up with a direct-push-compatible sequence outside the release cut. No PR is
-required by this release workflow. Maintainers record milestone status in the private `docs/ROADMAP.md`.
+required by this release workflow. Maintainers record milestone status in the private roadmap.
 
 **Release-workflow dry run.** When a release lands a change to `dev/tools/build_*`, `dev/tools/install_windows_test.ps1`, `install.ps1`, `dev/testing/profiles/windows-runtime/`, or `.github/workflows/release-binaries.yml`, run `Release Binaries` from `workflow_dispatch` on the branch before squashing. It builds all four targets, validates the archives, runs the Windows smoke and the installer test, and publishes nothing — `publish` is gated on `github.ref_type == 'tag'`. Nothing else exercises that matrix until the tag is pushed.
 
@@ -172,7 +172,12 @@ experimental-stage scope in
 - Homebrew: approve the `Release Binaries` workflow's `homebrew` job in the `distribution-publication` environment, confirm both rendered formulas reached `DartClaw/homebrew-dartclaw`, then verify co-installation with the documented fully qualified names, `brew install DartClaw/dartclaw/dartclaw DartClaw/dartclaw/dartclaw-workflow && dartclaw --version && dartclaw-workflow --version`, because Homebrew 7 refuses a bare `brew install dartclaw` from the untrusted tap. If the environment secret is absent, render with `dart run dev/tools/render_homebrew_formula.dart` and publish manually. A successful job that reports skipping publication is not publication evidence; the same applies to Scoop.
 - Scoop: confirm the `scoop` job rendered each published Windows ZIP checksum into its own manifest in `DartClaw/scoop-dartclaw` (`bucket/dartclaw.json`, `bucket/dartclaw-workflow.json`), then follow [Windows Scoop Qualification](../testing/scenarios/windows-scoop.md) for the install/version/update/uninstall audit on Windows x64 for both, including co-installation with `scoop install dartclaw/dartclaw dartclaw/dartclaw-workflow && dartclaw --version && dartclaw-workflow --version`. If publication fails, render with `dev/tools/render_scoop_manifest.dart` (adding `--artifact dartclaw-workflow` for the lean manifest) and publish manually.
 
-**Before the exported-bundle-cleanup gate can pass:** consolidate the private canonical PRD into the complete record of the cycle — each numbered story's outcome and worthwhile plan/FIS learnings folded in, standalone FIS + interlude PRDs integrated into the *Adjacent & interlude work* section — and *move* (don't delete) any unfinished/future-milestone specs to the private repo under their target version (`docs/specs/0.next-<slug>/`). The public bundle is then removed, and the private `docs/specs/<version>/` is pruned to `prd.md`: the PRD is the sole surviving per-version document. See `dev/state/SPEC-LIFECYCLE.md` § *Before removal: integrate into the canonical PRD*.
+Consolidate `dev/specs/<version>/prd.md` into the cycle's record. Include story outcomes, useful implementation
+observations and release evidence. Summarize standalone stories and interlude PRDs under *Adjacent & interlude
+work*. Replace the private proposal with the consolidated public PRD and archive its designs and research
+beside it. Verify the archive and return unfinished work to private planning before removing the milestone
+directory and its `.gitignore` exception. See [Spec Lifecycle](SPEC-LIFECYCLE.md).
+If consolidation exceeds the doc-cuts limit, include `Docs-Cut: <reason>` in the consolidation commit and the final squash message. On `main` the gate checks only the squash commit.
 
 Then bump in a single commit:
 - `dartclawVersion` in `packages/dartclaw_runtime/lib/src/version.dart`
@@ -199,14 +204,14 @@ generator's `--check`, which the fitness suite runs.
 
 Development happens directly on `feat/<version>` — no nested sub-branches for individual fixes/stories; the branch squash-merges as one unit.
 
-1. **Scope-frozen** commit on `feat/<version>` – final version pins and CHANGELOG entry, consolidated private PRD and exported-bundle cleanup. Assemble review evidence and run only missing or affected checks. The dry run above is required if this release touched the release-workflow surface. Do not push each preparation fix for CI.
-2. **Squash-merge** to `main` with the release-style message; that commit *is* the release. Compare the final candidate with the evidence inputs, run cleanup/version/whitespace checks, and fill any coverage gaps. Push once, then run `release_check.sh --version <version> --gate ci` after its Checks run is green. Require coverage of every gate in the ledger, all selected manual checks, and an exact-SHA green CI receipt. `--status` must exit 0 only when using the runner for all gate evidence; reused review evidence is recorded in the ledger, never relabelled as a fresh receipt. Maintainers mark the milestone "release-ready, awaiting tag" in the private roadmap.
+1. **Scope-frozen** commit on `feat/<version>` – final version pins and CHANGELOG entry, verified private archive and finished planning file cleanup. Assemble review evidence and run only missing or affected checks. The dry run above is required if this release touched the release-workflow surface. Do not push each preparation fix for CI.
+2. **Squash-merge** to `main` with the release-style message, including any required `Docs-Cut: <reason>` line. Compare the final candidate with the evidence inputs, run cleanup/version/whitespace checks, and fill any coverage gaps. Push once, then run `release_check.sh --version <version> --gate ci` after its Checks run is green. Require coverage of every gate in the ledger, all selected manual checks, and an exact-SHA green CI receipt. `--status` must exit 0 only when using the runner for all gate evidence; reused review evidence is recorded in the ledger, never relabelled as a fresh receipt.
 3. **Tag** annotated `v<version>` from the squash commit; push tag.
    The release workflow stages eight archives across four native targets privately. Only after every build and the staged Windows
    installer test pass does one job publish the archives, their checksums, and aggregate `SHA256SUMS.txt`. Homebrew and
    Scoop publication starts only after that job succeeds.
 4. **Delete the remote feature branch; retain the local `feat/<version>` branch as the release-development archive.**
-5. **Branch `feat/<next>`** from the squash commit. Maintainers update the private roadmap to mark the previous version as released and open the new milestone as Active. No bookkeeping commit is needed on `main` itself – the tag is the source of truth for "released."
+5. **Branch `feat/<next>`** from the squash commit. Record the release in the private roadmap. Open only the newly active milestone under `dev/specs/` and allow that directory in `.gitignore`. The tag identifies the released commit.
 
 **`main` carries exactly one commit per release. Never push a follow-up commit to it.** A job that never got a runner
 (GitHub annotates it "not acquired by Runner", most often `macos-arm64`) is not a build failure: re-run the failed jobs

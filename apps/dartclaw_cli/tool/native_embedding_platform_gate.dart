@@ -187,7 +187,7 @@ final class NativeEmbeddingPlatformGate {
     final outerStage = await Directory.systemTemp.createTemp('dartclaw-native-platform-gate-');
     Map<String, Object?> evidence;
     try {
-      final manifestPath = _join(root.path, 'dev/native_artifacts.json');
+      final manifestPath = _join(root.path, 'dev/config/native_artifacts.json');
       final manifest = await NativeArtifactManifest.load(manifestPath);
       final artifact = manifest.forTarget(target);
       final hostArchitecture = _hostArchitecture();

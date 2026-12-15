@@ -215,7 +215,7 @@ Future<void> main() async {
 }
 
 // Dependency direction itself is governed by the declared tier order in
-// dev/package_tiers.txt (dev/fitness/test/dependency_direction_test.dart). This
+// dev/config/package_tiers.txt (dev/fitness/test/dependency_direction_test.dart). This
 // keeps only the rule that is about a barrel's shape rather than an edge.
 _CheckResult _checkCoreBarrelDoesNotLaunderKernel(String repoRoot) {
   // Targeted show-clause re-exports (migration bridges) are fine; an unbounded

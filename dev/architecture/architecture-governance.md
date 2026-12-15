@@ -31,7 +31,7 @@ The scripts complement the analyzer and tests; they do not replace them.
 
 ## Dependency Direction
 
-Dependency direction is governed by the tier order in [`dev/package_tiers.txt`](../package_tiers.txt), not by
+Dependency direction is governed by the tier order in [`dev/config/package_tiers.txt`](../config/package_tiers.txt), not by
 `arch_check.dart`:
 
 [![Package topology: tier order](diagrams/system-package-topology.svg)](diagrams/system-package-topology.svg)

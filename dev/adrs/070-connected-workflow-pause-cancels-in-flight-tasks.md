@@ -38,4 +38,4 @@ The factory uses the task ID for the attempt's artifact directory and persists t
 
 ## Project Compliance
 
-The [Product decision rules](../state/PRODUCT.md#deciding) give data safety precedence, then favor extending the existing owner with fewer concepts. Cancellation protects the checkout and reuses the task lifecycle. The maintainer is currently the sole user and accepts this behavior change without a compatibility switch.
+The [Product decision rules](../PRODUCT.md#deciding) give data safety precedence, then favor extending the existing owner with fewer concepts. Cancellation protects the checkout and reuses the task lifecycle. The maintainer is currently the sole user and accepts this behavior change without a compatibility switch.

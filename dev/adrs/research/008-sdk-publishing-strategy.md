@@ -17,6 +17,5 @@ The staged approach balances pub.dev quality, API discipline, and early adoption
 The package audit found missing README/CHANGELOG/example coverage, broad barrel exports, and sparse public docs; those became publication gates.
 
 ## Sources (private)
-- `docs/research/sdk-publishing-strategy/recommendation.md`
-- `docs/research/sdk-publishing-strategy/research.md`
-- `docs/research/sdk-publishing-strategy/tradeoff-matrix.md`
+
+SDK publishing strategy, including the trade-off matrix and recommendation.

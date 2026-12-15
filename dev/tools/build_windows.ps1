@@ -126,7 +126,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     $manifestPath = if ($env:DARTCLAW_NATIVE_MANIFEST) {
       $env:DARTCLAW_NATIVE_MANIFEST
     } else {
-      Join-Path $script:RootDir 'dev/native_artifacts.json'
+      Join-Path $script:RootDir 'dev/config/native_artifacts.json'
     }
     $preparer = Join-Path $script:RootDir 'apps/dartclaw_cli/tool/native_artifact_preparation.dart'
     $prepareArgs = @(

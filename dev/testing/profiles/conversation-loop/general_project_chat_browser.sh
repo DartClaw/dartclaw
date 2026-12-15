@@ -122,7 +122,7 @@ ab set viewport 375 667
 ab screenshot "${EVIDENCE_ROOT}/unavailable-mobile.png"
 
 if [ "${COMPARE_WIREFRAMES}" -eq 1 ]; then
-  WIREFRAME_ROOT="${REPO_ROOT}/../dartclaw-private/docs/wireframes"
+  WIREFRAME_ROOT="${REPO_ROOT}/dev/wireframes"
   test -f "${WIREFRAME_ROOT}/general-chat.html"
   test -f "${WIREFRAME_ROOT}/project-chat.html"
   agent-browser --session general-project-wireframe open "file://${WIREFRAME_ROOT}/general-chat.html" >"${EVIDENCE_ROOT}/wireframe-general-open.log"

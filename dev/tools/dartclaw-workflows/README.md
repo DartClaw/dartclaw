@@ -2,7 +2,7 @@
 
 Run the built-in `implement-story`, `implement-prd`, and `code-review` workflows directly against this `dartclaw-public` checkout. The fourth built-in, `propose-improvements`, is serve-only.
 
-This is maintainer tooling, not an end-user example profile. It is for day-to-day DartClaw development when you want DartClaw to implement public-repo specs and plans without launching it from the private testing profile. Workflows run **server-less** via the standalone CLI path, operating on this checkout (the cwd repo) and keeping runtime state under `.dartclaw/` (config committed, execution files and worktrees gitignored). AndThen skills are resolved from your existing per-provider AndThen install (ADR-040) — this profile does not clone or cache AndThen.
+This is maintainer tooling, not an end-user example profile. It is for day-to-day DartClaw development when you want DartClaw to implement public-repo specs and plans. Workflows run **server-less** via the standalone CLI path, operating on this checkout (the cwd repo) and keeping runtime state under `.dartclaw/` (config committed, execution files and worktrees gitignored). AndThen skills are resolved from your existing per-provider AndThen install (ADR-040) — this profile does not clone or cache AndThen.
 
 ## What you can run
 
@@ -34,7 +34,7 @@ The `story.sh` / `plan.sh` / `review.sh` / `multi-review.sh` convenience scripts
 
 After updating from an older checkout that provisioned the pre-rename discovery skill directories, start the workflow profile normally. `SkillProvisioner.ensureCacheCurrent` removes stale discovery skill directories from the profile data dir and reprovisions the renamed `dartclaw-discover-andthen-*` skills on the next workflow start.
 
-For the conceptual overview (what these pipelines do and the `dartclaw-*` vs `andthen:*` skill-namespace distinction), see `docs/guide/workflows.md` § Built-In Workflows as Worked Examples; the cross-repo spec lifecycle is `dev/state/SPEC-LIFECYCLE.md`.
+For the conceptual overview (what these pipelines do and the `dartclaw-*` vs `andthen:*` skill-namespace distinction), see `docs/guide/workflows.md` § Built-In Workflows as Worked Examples; the spec lifecycle is `dev/guidelines/SPEC-LIFECYCLE.md`.
 
 ## Setup
 
@@ -49,7 +49,7 @@ This profile is **maintainer-only** and intentionally permissive – not a harde
 - `providers.claude.inherit_user_settings: true` by default – Claude workflow steps can see user-scope plugins and `andthen:*` skills. Set it to `false` only when you intentionally want project-only Claude settings.
 - `dev_mode: true`, `tasks.completion_action: accept`, `governance.budget.daily_tokens: 10000000` – generous budgets and auto-accept completions.
 
-A misclicked or runaway workflow can rewrite arbitrary files in this checkout (and beyond) without prompting. Use one of the user-facing profiles (`examples/run.sh` or the private testing profiles) for anything where that is unacceptable.
+A misclicked or runaway workflow can rewrite arbitrary files in this checkout (and beyond) without prompting. Use one of the user-facing profiles (`examples/run.sh` or the [testing profiles](../../testing/README.md)) for anything where that is unacceptable.
 
 ## No server mode
 
@@ -74,17 +74,17 @@ Run `implement-story` from an existing FIS:
 
 ```bash
 bash dev/tools/dartclaw-workflows/run.sh workflow run implement-story \
-  -v 'FEATURE=dev/bundle/docs/specs/0.16.5/fis/s13-pre-decomposition-helpers.md'
+  -v 'FEATURE=dev/specs/0.31/s01-threaded-conversation-round-trip.md'
 ```
 
 Run `implement-prd`:
 
 ```bash
 bash dev/tools/dartclaw-workflows/run.sh workflow run implement-prd \
-  -v 'FEATURE=Implement the next planned DartClaw milestone from the active PRD and plan'
+  -v 'FEATURE=dev/specs/0.31/prd.md'
 ```
 
-For planned milestones authored in the companion private repo, first export the implementation bundle from `dartclaw-private` with `/dartclaw-export-implementation-bundle`. The exported `dev/bundle/` directory is disposable workflow input; remove it before squash-merging the public branch.
+Use the canonical PRD or story path in `dev/specs/<version>/`. Commit the plan, story files and referenced assets before starting a worktree run so the new checkout contains them.
 
 For inline runs against the current branch (no separate workflow branch / worktree), use the `story.sh` / `plan.sh` shorthands:
 

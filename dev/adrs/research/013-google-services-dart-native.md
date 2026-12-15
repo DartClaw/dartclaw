@@ -17,7 +17,5 @@ Dart-native integration keeps credentials, retries, and audit in the host while 
 The trade-off matrix and recommendation favored native code because Google service operations are structured HTTP/API calls rather than a reason to add a second runtime.
 
 ## Sources (private)
-- `docs/research/google-services-integration`
-- `docs/research/google-services-integration/recommendation.md`
-- `docs/research/google-services-integration/research.md`
-- `docs/research/google-services-integration/tradeoff-matrix.md`
+
+Google services integration, including the Dart implementation options, trade-off matrix and recommendation.

@@ -238,7 +238,7 @@ Guard verdict semantics, audit records and the guard timeout (5 seconds per guar
 
 ## 4. Codex Protocol
 
-`CodexHarness` drives `codex app-server`, a long-lived process speaking JSON-RPC 2.0-like messages as JSONL. `CodexProtocolAdapter` does all wire translation and also accepts the older `ClientResponse` envelope shapes. DartClaw never uses `--yolo`; the configured approval policy decides which operations reach the host. Protocol research: private repo `docs/research/codex-cli-harness/research.md`.
+`CodexHarness` drives `codex app-server`, a long-lived process speaking JSON-RPC 2.0-like messages as JSONL. `CodexProtocolAdapter` does all wire translation and also accepts the older `ClientResponse` envelope shapes. DartClaw never uses `--yolo`; the configured approval policy decides which operations reach the host. The Codex CLI harness study documents the protocol.
 
 ### 4.1 Spawn and handshake
 

@@ -1,0 +1,755 @@
+{
+  "schemaVersion": "2",
+  "prd": "dev/specs/0.31/prd.md",
+  "overview": {
+    "summary": "Keep each team conversation attributable and recoverable, then let its authorized participants review private changes and explicitly publish a decision another reader can verify."
+  },
+  "sharedDecisions": [
+    {
+      "title": "Execution and evidence",
+      "description": "Use repository-relative paths. The plan is in dev/specs/0.31/ and the design is dev/specs/0.31/mockups/dreaming/. Update affected public guides, architecture and figures, prompt inventory and migration guidance with the owning change. S19 checks them together. Keep the three groups in one release: conversation and authority S01–S07, continuity and research S08–S13, reviewed knowledge and qualification S14–S19. S01 runs the controlled Google Chat webhook and fresh Claude process check before S02 per dev/guidelines/SPEC-LIFECYCLE.md. S19 checks live native continuity after S09–S11. Record any unavailable check separately. Only external service runs establish live support.",
+      "stories": [
+        "S01",
+        "S02",
+        "S03",
+        "S04",
+        "S05",
+        "S06",
+        "S07",
+        "S08",
+        "S09",
+        "S10",
+        "S11",
+        "S12",
+        "S13",
+        "S14",
+        "S15",
+        "S16",
+        "S17",
+        "S18",
+        "S19"
+      ]
+    },
+    {
+      "title": "Conversation route and binding",
+      "description": "channel_manager.dart#ChannelManager.deriveSessionKey and session_key.dart#SessionKey.channelRoute own one route for webhook, events, normal queue, pause drain and command targeting. channel_wiring.dart#dispatchChannelTurn, group pre-creation and reset share the bound selection at session_service.dart#SessionService.getOrCreateByKey. The route maps to the current session ID. Replacement ends that lifetime. thread_binding.dart#ThreadBindingStore.create serves commands, tools and the API on the same loaded instance, keyed by ThreadBinding.key(channelType, threadId). Verify the destination as well. A binding contributes context alone.",
+      "stories": [
+        "S01",
+        "S02",
+        "S03",
+        "S04",
+        "S05",
+        "S06",
+        "S07",
+        "S09",
+        "S14",
+        "S18",
+        "S19"
+      ]
+    },
+    {
+      "title": "Original and eligible completion",
+      "description": "message_service.dart#MessageService.insertMessage, insertMessageWithIdentity and replaceMessageWithIdentity persist originals by session ID and message ID. Channel dispatch, HTTP message routes, ConversationService submit, steer, queue release, retry and branch copies meet TurnRunner completion and guard outcomes here. S01 links a successful pair. S03 extends that same selection over conversation_service_persistence.dart#_observeOutcome and session_service.dart#SessionService.updateConversationState to bind active ID, attempt, trusted speaker and answer. Coalescing preserves each original ID, trusted sender, order and attachments under one admitted attempt, final answer and completion position. Assign stable order at eligible completion within a conversation lifetime. Keep late completions discoverable. Never substitute storage order, timestamp or general conversation revision. Scope unkeyed clears to a new lifetime even if the ID survives.",
+      "stories": [
+        "S01",
+        "S02",
+        "S03",
+        "S04",
+        "S07",
+        "S08",
+        "S09",
+        "S10",
+        "S11",
+        "S14",
+        "S15",
+        "S16",
+        "S18",
+        "S19"
+      ]
+    },
+    {
+      "title": "Origin, reader and work",
+      "description": "channel_wiring.dart#dispatchChannelTurn receives TurnProvenance from the admitting group or DM row. Carry that row reference, route, initiating request, binding and sender through MCP creation, Google /new, scheduled delegation, revisions and push-back. Persist RunOrigin with each task or run by ID via database_task_repository.dart#DatabaseTaskRepository.insert and database_workflow_run_repository.dart#DatabaseWorkflowRunRepository.insert or the corresponding file repositories. delegated_turn_provenance.dart#delegatedTurnProvenance takes the parent run for steps. Recheck the loaded row and target. ADR-071 development access, tool grants, human authority and audience are independent.",
+      "stories": [
+        "S02",
+        "S05",
+        "S06",
+        "S07",
+        "S09",
+        "S11",
+        "S13",
+        "S14",
+        "S18",
+        "S19"
+      ]
+    },
+    {
+      "title": "Admitted inputs and private audience",
+      "description": "S07 resolves conversation audience separately from the active sender, AllowlistRowRef and Selected Private Corpus. Require both the Personal Memory Principal and a matching authorized audience for private corpus use. A shared row, agent or workspace alone cannot authorize automatic copies. Apply the same effective scope to prompt inputs, history eligibility, tools, observations, provider continuity and review. For an unsafe destination skip capture and keep notes at source. Recheck grants before reuse.",
+      "stories": [
+        "S03",
+        "S05",
+        "S07",
+        "S08",
+        "S09",
+        "S10",
+        "S11",
+        "S13",
+        "S14",
+        "S15",
+        "S16",
+        "S17",
+        "S18"
+      ]
+    },
+    {
+      "title": "Derived records and upgrade",
+      "description": "Preserve originals and approved knowledge. Each owner extends the single 0.30 migration or refuses ambiguity with recovery instructions. Any PostgreSQL changes share storage/postgres_schema_gate.dart and schema_identity.dart. conversation_index_projection.dart#ConversationIndexProjection.document serves ConversationIndexer and rebuild with principal, session and message identity. Authorize from originals on every open. Every later producer joins reset, retention and deletion at creation, including offline cleanup. Keep model work out of cleanup and internal artifacts out of chat search.",
+      "stories": [
+        "S01",
+        "S02",
+        "S03",
+        "S04",
+        "S05",
+        "S06",
+        "S07",
+        "S08",
+        "S09",
+        "S10",
+        "S11",
+        "S12",
+        "S13",
+        "S14",
+        "S15",
+        "S16",
+        "S17",
+        "S18",
+        "S19"
+      ]
+    },
+    {
+      "title": "Provider context and recovery",
+      "description": "One live context belongs to a session lifetime, compatible provider handle, instructions, agent, workspace, grants and covered eligible history. S09 owns the path choice. S10 correlates readings and events to this context. S11 owns retained summaries by lifetime and verified prefix with that scope. A provider ID alone establishes neither eligibility nor coverage. Frame untrusted history separately from the active request. No second primary worker or redispatch.",
+      "stories": [
+        "S03",
+        "S07",
+        "S08",
+        "S09",
+        "S10",
+        "S11",
+        "S19"
+      ]
+    },
+    {
+      "title": "Research and delivery",
+      "description": "knowledge_read_authority.dart#KnowledgeReadAuthority.researchCandidates supplies reader-filtered inputs to context_research_tool.dart#ContextResearchTool for chat and named clients. S13 rechecks the supplied versions at tool return per ADR-072. S02 and S06 reauthorize recipient, route and work before stream or delayed post. Even on the correct route, withhold material when the destination audience exceeds the source grant. Check links again at open. An evidence URL differs from a reader-bound bearer.",
+      "stories": [
+        "S02",
+        "S06",
+        "S07",
+        "S12",
+        "S13",
+        "S18",
+        "S19"
+      ]
+    },
+    {
+      "title": "Private findings and progress",
+      "description": "S14 owns one source-bound findings contract for explicit Session summary and the S15 scheduled or manual job. Match proposals on conversation lifetime, audience, destination and original evidence versions across both entries. Keep the reviewed completion distinct from the scan cursor. S15 settles the cursor by conversation and audience only with a committed review (including valid unresolved notes) or validated empty result. Earlier rereads count only as evidence. A backlog beyond the reviewed position makes a preview stale. schedule_service.dart#ScheduleService owns one built-in job ID for timer, pause, resume and manual triggers. Extend runJobNow and _FireRecord.begin/finish together for this job. prompt_job_run_repository.dart#PromptJobRunRepository.insert stores a distinct run ID under the job ID with counts, usage and status only.",
+      "stories": [
+        "S14",
+        "S15",
+        "S16",
+        "S17",
+        "S18",
+        "S19"
+      ]
+    },
+    {
+      "title": "Exact decision and receipt",
+      "description": "Bind a separate decision identity to the authenticated actor, source conversation, versions, last eligible completion considered, exact set, destination, domains and authenticated base. Recheck authority before disclosure. Resolve a matching committed receipt before new-write freshness, even after later edits. Block a second write while unresolved. Under the source mutation boundary recheck current position and permissions at commit. Only explicit preparation can invoke a model. S16 owns operator decisions via memory_apply_service.dart#MemoryApplyService.apply and memory_corpus_service.dart#MemoryCorpusService.changeSelected, keyed by corpus and revision. Record the exact approval durably with the canonical change. S17 reverses through the same authority. S18 separately confirms an exact publication in the originating conversation through temporal_knowledge_graph_service.dart#TemporalKnowledgeGraphService.addFact under existing grants. Keep wiki_page_store.dart#WikiPageStore.writePage restrictions. For a correction, the authorized owner invalidates the previous fact separately before preparing a fresh preview. No scheduled publication.",
+      "stories": [
+        "S14",
+        "S15",
+        "S16",
+        "S17",
+        "S18",
+        "S19"
+      ]
+    }
+  ],
+  "bindingConstraints": [
+    {
+      "featureId": "INTRO",
+      "anchor": "dev/specs/0.31/prd.md#executive-summary"
+    },
+    {
+      "featureId": "LIFE",
+      "anchor": "dev/specs/0.31/prd.md#what-survives-compaction"
+    },
+    {
+      "featureId": "A1",
+      "anchor": "dev/specs/0.31/prd.md#a1-route-and-reply-in-the-same-conversation"
+    },
+    {
+      "featureId": "A2",
+      "anchor": "dev/specs/0.31/prd.md#a2-preserve-speakers-and-their-authority"
+    },
+    {
+      "featureId": "A3",
+      "anchor": "dev/specs/0.31/prd.md#a3-send-the-actual-request-exactly-once"
+    },
+    {
+      "featureId": "A4",
+      "anchor": "dev/specs/0.31/prd.md#a4-recover-a-long-conversation-after-losing-provider-state"
+    },
+    {
+      "featureId": "A5",
+      "anchor": "dev/specs/0.31/prd.md#a5-keep-memory-within-its-audience"
+    },
+    {
+      "featureId": "A6",
+      "anchor": "dev/specs/0.31/prd.md#a6-reset-one-conversation-safely"
+    },
+    {
+      "featureId": "A7",
+      "anchor": "dev/specs/0.31/prd.md#a7-measure-the-right-conversation-and-account-for-capture"
+    },
+    {
+      "featureId": "A8",
+      "anchor": "dev/specs/0.31/prd.md#a8-preserve-searchable-originals-and-enforce-deletion"
+    },
+    {
+      "featureId": "A9",
+      "anchor": "dev/specs/0.31/prd.md#a9-make-a-team-decision-usable-outside-the-thread"
+    },
+    {
+      "featureId": "ACCESS",
+      "anchor": "dev/specs/0.31/prd.md#workflow-access-decision"
+    },
+    {
+      "featureId": "DREAM",
+      "anchor": "dev/specs/0.31/prd.md#dreaming"
+    },
+    {
+      "featureId": "D1",
+      "anchor": "dev/specs/0.31/prd.md#d1-find-new-work-once"
+    },
+    {
+      "featureId": "D2",
+      "anchor": "dev/specs/0.31/prd.md#d2-extract-within-one-audience"
+    },
+    {
+      "featureId": "D3",
+      "anchor": "dev/specs/0.31/prd.md#d3-review-before-remembering"
+    },
+    {
+      "featureId": "ORDER",
+      "anchor": "dev/specs/0.31/prd.md#planning-and-acceptance-order"
+    },
+    {
+      "featureId": "SCOPE",
+      "anchor": "dev/specs/0.31/prd.md#scope-boundaries"
+    }
+  ],
+  "stories": [
+    {
+      "id": "S01",
+      "name": "Threaded conversation round trip",
+      "dependsOn": [],
+      "status": "pending",
+      "fis": "s01-threaded-conversation-round-trip.md",
+      "completedTaskIds": [],
+      "scope": "Walking skeleton for Team Conversations. Start from the four 0.30 reproductions. Carry two Google webhook threads from admission through a persisted sender and paired successful exchange, cold follow-up and reply to the right thread. Double only the external chat and provider transports. Keep queued web, bound reset and explicit resume as baseline evidence for their owners.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#executive-summary",
+        "dev/specs/0.31/prd.md#findings-on-5fae73cf8",
+        "dev/specs/0.31/prd.md#a1-route-and-reply-in-the-same-conversation",
+        "dev/specs/0.31/prd.md#a2-preserve-speakers-and-their-authority",
+        "dev/specs/0.31/prd.md#a3-send-the-actual-request-exactly-once",
+        "dev/specs/0.31/prd.md#a6-reset-one-conversation-safely",
+        "dev/specs/0.31/prd.md#planning-and-acceptance-order"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/016-multi-provider-harness-architecture.md",
+        "dev/specs/0.31/research/team-context-2026-12/research.md"
+      ],
+      "sequencing": "Conversation identity and routing come first. Qualify this path live after the skeleton per dev/guidelines/SPEC-LIFECYCLE.md."
+    },
+    {
+      "id": "S02",
+      "name": "Channel routes and sender queues",
+      "dependsOn": [
+        "S01"
+      ],
+      "status": "pending",
+      "fis": "s02-channel-routes-and-sender-queues.md",
+      "completedTaskIds": [],
+      "scope": "Complete direct channel routing, including Google Workspace Events, Slack roots, DM and group scopes, task binding context, attachment and edit placement, ambiguous space migration and missing-thread refusal. Preserve trust, order and limits across pause, debounce and queue selection.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a1-route-and-reply-in-the-same-conversation",
+        "dev/specs/0.31/prd.md#a2-preserve-speakers-and-their-authority",
+        "dev/specs/0.31/prd.md#executive-summary"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/071-channel-development-access.md",
+        "dev/adrs/072-research-source-revalidation.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S03",
+      "name": "Admitted exchanges and branches",
+      "dependsOn": [
+        "S01",
+        "S02"
+      ],
+      "status": "pending",
+      "fis": "s03-admitted-exchanges-and-branches.md",
+      "completedTaskIds": [],
+      "scope": "Own eligible exchange selection and durable completion order for every admission. Finish queued web input, speaker-safe replay, outcomes, retry, edit and fork isolation, including legacy uncertainty.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a2-preserve-speakers-and-their-authority",
+        "dev/specs/0.31/prd.md#a3-send-the-actual-request-exactly-once",
+        "dev/specs/0.31/prd.md#executive-summary",
+        "dev/specs/0.31/prd.md#what-survives-compaction"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/016-multi-provider-harness-architecture.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S04",
+      "name": "Bound rollover and web reset",
+      "dependsOn": [
+        "S01",
+        "S03"
+      ],
+      "status": "pending",
+      "fis": "s04-bound-rollover-and-web-reset.md",
+      "completedTaskIds": [],
+      "scope": "Own first creation, pre-creation, keyed replacement and unkeyed clear across HTTP, channel commands and timers. Keep configured binding and distinct schedule intent, fence late work and remove web residues.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a1-route-and-reply-in-the-same-conversation",
+        "dev/specs/0.31/prd.md#a6-reset-one-conversation-safely",
+        "dev/specs/0.31/prd.md#a8-preserve-searchable-originals-and-enforce-deletion"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/071-channel-development-access.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S05",
+      "name": "Channel development admission",
+      "dependsOn": [
+        "S01",
+        "S04"
+      ],
+      "status": "pending",
+      "fis": "s05-channel-development-admission.md",
+      "completedTaskIds": [],
+      "scope": "Apply ADR-071 to ordinary chat and work. Preserve the initiating row and binding across every launch, delegation and continuation. Prove refusal before resources or mutation, and preserve trusted step grants and owner execution.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#workflow-access-decision",
+        "dev/specs/0.31/prd.md#a5-keep-memory-within-its-audience",
+        "dev/specs/0.31/prd.md#a1-route-and-reply-in-the-same-conversation"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/071-channel-development-access.md",
+        "dev/adrs/064-container-isolation-opt-in.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S06",
+      "name": "Work authority and return routes",
+      "dependsOn": [
+        "S01",
+        "S05"
+      ],
+      "status": "pending",
+      "fis": "s06-work-authority-and-return-routes.md",
+      "completedTaskIds": [],
+      "scope": "Authorize work reads, mutations and human controls against both actor and target. Deliver revisions, approval edits and outcomes only to the authorized origin. Preserve non-chat destinations and record failed delivery separately.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a1-route-and-reply-in-the-same-conversation",
+        "dev/specs/0.31/prd.md#a5-keep-memory-within-its-audience",
+        "dev/specs/0.31/prd.md#workflow-access-decision",
+        "dev/specs/0.31/prd.md#a9-make-a-team-decision-usable-outside-the-thread"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/071-channel-development-access.md",
+        "dev/adrs/072-research-source-revalidation.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S07",
+      "name": "Private memory audiences",
+      "dependsOn": [
+        "S01",
+        "S05",
+        "S06"
+      ],
+      "status": "pending",
+      "fis": "s07-private-memory-audiences.md",
+      "completedTaskIds": [],
+      "scope": "Own audience decisions for private inputs, memory tools, automatic writes, journal and curation. Quarantine ambiguous derivatives on upgrade. Prove thread isolation, temporary retention and permitted excerpt sharing. Supply the decision for continuity and later reviews.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a5-keep-memory-within-its-audience",
+        "dev/specs/0.31/prd.md#a7-measure-the-right-conversation-and-account-for-capture",
+        "dev/specs/0.31/prd.md#executive-summary"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/071-channel-development-access.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S08",
+      "name": "Originals search and retention",
+      "dependsOn": [
+        "S01",
+        "S04",
+        "S07"
+      ],
+      "status": "pending",
+      "fis": "s08-originals-search-and-retention.md",
+      "completedTaskIds": [],
+      "scope": "Preserve owner search, original identity and origin through forks, archive, hybrid ranking and rebuild. Own current-conversation query and exact lookup, maintenance and stale-target denial on clear and deletion. Later producers extend the lifecycle checks.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a8-preserve-searchable-originals-and-enforce-deletion",
+        "dev/specs/0.31/prd.md#a4-recover-a-long-conversation-after-losing-provider-state",
+        "dev/specs/0.31/prd.md#executive-summary"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/045-pluggable-database-backend.md",
+        "dev/adrs/060-postgresql-only-storage.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S09",
+      "name": "Safe provider continuity",
+      "dependsOn": [
+        "S01",
+        "S07",
+        "S08"
+      ],
+      "status": "pending",
+      "fis": "s09-safe-provider-continuity.md",
+      "completedTaskIds": [],
+      "scope": "Select live, complete native resume, fresh or cold input once across Claude, Codex, ACP and workflow continuations. Cover speaker changes, revoked or blocked context, mid-turn changes and switching back after intervening work.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a2-preserve-speakers-and-their-authority",
+        "dev/specs/0.31/prd.md#a3-send-the-actual-request-exactly-once",
+        "dev/specs/0.31/prd.md#a4-recover-a-long-conversation-after-losing-provider-state",
+        "dev/specs/0.31/prd.md#what-survives-compaction"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/016-multi-provider-harness-architecture.md",
+        "dev/adrs/071-channel-development-access.md"
+      ],
+      "sequencing": "Use the retained original and lifecycle checks before qualifying a lost worker against the same session."
+    },
+    {
+      "id": "S10",
+      "name": "Context readings and capture",
+      "dependsOn": [
+        "S01",
+        "S09"
+      ],
+      "status": "pending",
+      "fis": "s10-context-readings-and-capture.md",
+      "completedTaskIds": [],
+      "scope": "Own context-local occupancy, warning, billing separation, compaction event routing and real capture outcomes. Bound and isolate observations, retire false flush success and expose trustworthy event metadata for recovery.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a7-measure-the-right-conversation-and-account-for-capture",
+        "dev/specs/0.31/prd.md#a5-keep-memory-within-its-audience",
+        "dev/specs/0.31/prd.md#a4-recover-a-long-conversation-after-losing-provider-state"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/016-multi-provider-harness-architecture.md",
+        "dev/specs/0.31/research/compaction-observability/research.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S11",
+      "name": "Bounded conversation recovery",
+      "dependsOn": [
+        "S01",
+        "S08",
+        "S10"
+      ],
+      "status": "pending",
+      "fis": "s11-bounded-conversation-recovery.md",
+      "completedTaskIds": [],
+      "scope": "Recover from long history with verified native coverage or one bounded tool-free increment, safe recent pairs, explicit gaps and original lookup. Own PostCompact summary handling, durable reuse and race-safe disposal. Reopen live work status before acting.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a4-recover-a-long-conversation-after-losing-provider-state",
+        "dev/specs/0.31/prd.md#a7-measure-the-right-conversation-and-account-for-capture",
+        "dev/specs/0.31/prd.md#a8-preserve-searchable-originals-and-enforce-deletion",
+        "dev/specs/0.31/prd.md#what-survives-compaction"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/016-multi-provider-harness-architecture.md",
+        "dev/adrs/031-native-first-structured-outputs.md",
+        "dev/specs/0.31/research/compaction-observability/research.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S12",
+      "name": "Bounded temporal research",
+      "dependsOn": [
+        "S01",
+        "S07",
+        "S08",
+        "S11"
+      ],
+      "status": "pending",
+      "fis": "s12-bounded-temporal-research.md",
+      "completedTaskIds": [],
+      "scope": "Own reader-first graph matching and temporal evidence through graph query, timeline and research. Exercise Swedish and multiword names, fixed database work, named client limits, feed provenance and conflicting dates.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a9-make-a-team-decision-usable-outside-the-thread",
+        "dev/specs/0.31/prd.md#findings-on-5fae73cf8"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/042-context-research-synthesis-and-citation-model.md",
+        "dev/adrs/072-research-source-revalidation.md",
+        "dev/specs/0.31/research/team-context-2026-12/research.md"
+      ],
+      "sequencing": "Prove exclusion of a real recovery summary from shared research."
+    },
+    {
+      "id": "S13",
+      "name": "Research revalidation and sharing",
+      "dependsOn": [
+        "S01",
+        "S06",
+        "S09",
+        "S12"
+      ],
+      "status": "pending",
+      "fis": "s13-research-revalidation-and-sharing.md",
+      "completedTaskIds": [],
+      "scope": "Own ADR-072 packet checks and diagnostics, including uncited candidates. Enforce source opens, copied and structured link sharing and the tool-return versus delivery boundary. Cover delayed work and stream start.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a9-make-a-team-decision-usable-outside-the-thread",
+        "dev/specs/0.31/prd.md#a5-keep-memory-within-its-audience"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/042-context-research-synthesis-and-citation-model.md",
+        "dev/adrs/072-research-source-revalidation.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S14",
+      "name": "Session summary and private findings",
+      "dependsOn": [
+        "S01",
+        "S11",
+        "S13"
+      ],
+      "status": "pending",
+      "fis": "s14-session-summary-and-private-findings.md",
+      "completedTaskIds": [],
+      "scope": "Own the requested Session summary with Dreaming off, original links, bounded earlier context, validated findings, source-only notes and a reusable private review identity. Keep both review artifacts and rejected evidence out of retrieval. Supply extraction and review storage to the scheduler and decision surfaces.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a9-make-a-team-decision-usable-outside-the-thread",
+        "dev/specs/0.31/prd.md#dreaming",
+        "dev/specs/0.31/prd.md#d2-extract-within-one-audience",
+        "dev/specs/0.31/prd.md#d3-review-before-remembering"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/031-native-first-structured-outputs.md",
+        "dev/adrs/054-model-first-delegation-and-one-authority-per-concern.md",
+        "dev/specs/0.31/mockups/dreaming/conversation.html",
+        "dev/specs/0.31/mockups/dreaming/memory.html",
+        "dev/specs/0.31/mockups/dreaming/inventory.md",
+        "dev/specs/0.31/mockups/dreaming/index.html",
+        "dev/specs/0.31/mockups/dreaming/design-system-gaps.md",
+        "dev/specs/0.31/mockups/dreaming/validation-report.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S15",
+      "name": "Daily Dreaming and run controls",
+      "dependsOn": [
+        "S01",
+        "S14"
+      ],
+      "status": "pending",
+      "fis": "s15-daily-dreaming-and-run-controls.md",
+      "completedTaskIds": [],
+      "scope": "Own Settings opt-in, Scheduling and run history. Process one bounded prefix at a time through the same findings path, persist progress with settlement, and prove overlap, interruption, two-day correction and no-work behavior.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#dreaming",
+        "dev/specs/0.31/prd.md#d1-find-new-work-once",
+        "dev/specs/0.31/prd.md#d2-extract-within-one-audience",
+        "dev/specs/0.31/prd.md#d3-review-before-remembering"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/031-native-first-structured-outputs.md",
+        "dev/specs/0.31/mockups/dreaming/scheduling.html",
+        "dev/specs/0.31/mockups/dreaming/inventory.md",
+        "dev/specs/0.31/mockups/dreaming/index.html",
+        "dev/specs/0.31/mockups/dreaming/design-system-gaps.md",
+        "dev/specs/0.31/mockups/dreaming/validation-report.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S16",
+      "name": "Private review and approval",
+      "dependsOn": [
+        "S01",
+        "S14",
+        "S15"
+      ],
+      "status": "pending",
+      "fis": "s16-private-review-and-approval.md",
+      "completedTaskIds": [],
+      "scope": "Own Memory Overview and Reviews plus the shared in-conversation decision. Scope listing, stale and rejected states, explicit regeneration and atomic whole-set apply. Recover an exact interrupted approval and reconcile indexing through the memory authority.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#dreaming",
+        "dev/specs/0.31/prd.md#d3-review-before-remembering",
+        "dev/specs/0.31/prd.md#d2-extract-within-one-audience",
+        "dev/specs/0.31/prd.md#a9-make-a-team-decision-usable-outside-the-thread"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/specs/0.31/mockups/dreaming/memory.html",
+        "dev/specs/0.31/mockups/dreaming/conversation.html",
+        "dev/specs/0.31/mockups/dreaming/inventory.md",
+        "dev/specs/0.31/mockups/dreaming/index.html",
+        "dev/specs/0.31/mockups/dreaming/design-system-gaps.md",
+        "dev/specs/0.31/mockups/dreaming/validation-report.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S17",
+      "name": "Reversal and corrected recall",
+      "dependsOn": [
+        "S01",
+        "S16"
+      ],
+      "status": "pending",
+      "fis": "s17-reversal-and-corrected-recall.md",
+      "completedTaskIds": [],
+      "scope": "Own Applied and the full inverse preview. Reverse safely after restart and prove actual recall before, during and after a correction, including competing edits, independent knowledge and audience exclusion.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#dreaming",
+        "dev/specs/0.31/prd.md#d3-review-before-remembering",
+        "dev/specs/0.31/prd.md#a5-keep-memory-within-its-audience"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/specs/0.31/mockups/dreaming/memory.html",
+        "dev/specs/0.31/mockups/dreaming/inventory.md",
+        "dev/specs/0.31/mockups/dreaming/index.html",
+        "dev/specs/0.31/mockups/dreaming/design-system-gaps.md",
+        "dev/specs/0.31/mockups/dreaming/validation-report.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S18",
+      "name": "Explicit thread publication",
+      "dependsOn": [
+        "S01",
+        "S06",
+        "S13",
+        "S14",
+        "S16"
+      ],
+      "status": "pending",
+      "fis": "s18-explicit-thread-publication.md",
+      "completedTaskIds": [],
+      "scope": "Own authenticated in-conversation publication of a handoff, exact preview and separate confirmation, including channel controls and read-only refusals. Prove one authorized write, then the explicit decision-to-action journey in a fresh thread and through named MCP.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#a9-make-a-team-decision-usable-outside-the-thread",
+        "dev/specs/0.31/prd.md#dreaming",
+        "dev/specs/0.31/prd.md#d3-review-before-remembering",
+        "dev/specs/0.31/prd.md#a5-keep-memory-within-its-audience"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/071-channel-development-access.md",
+        "dev/adrs/072-research-source-revalidation.md",
+        "dev/specs/0.31/mockups/dreaming/conversation.html",
+        "dev/specs/0.31/mockups/dreaming/inventory.md",
+        "dev/specs/0.31/mockups/dreaming/index.html",
+        "dev/specs/0.31/mockups/dreaming/design-system-gaps.md",
+        "dev/specs/0.31/mockups/dreaming/validation-report.md"
+      ],
+      "sequencing": null
+    },
+    {
+      "id": "S19",
+      "name": "Joined qualification and documentation",
+      "dependsOn": [
+        "S01",
+        "S17",
+        "S18"
+      ],
+      "status": "pending",
+      "fis": "s19-joined-qualification-and-documentation.md",
+      "completedTaskIds": [],
+      "scope": "Join the two-speaker journey with Pat’s follow-up and measure it. Check populated, interrupted and fresh installs and qualify the live paths. Reconcile public migration, guide, prompt and architecture coverage and the milestone acceptance record without publishing or pruning.",
+      "sourceRefs": [
+        "dev/specs/0.31/prd.md#executive-summary",
+        "dev/specs/0.31/prd.md#planning-and-acceptance-order",
+        "dev/specs/0.31/prd.md#scope-boundaries",
+        "dev/specs/0.31/prd.md#a1-route-and-reply-in-the-same-conversation",
+        "dev/specs/0.31/prd.md#a2-preserve-speakers-and-their-authority",
+        "dev/specs/0.31/prd.md#a3-send-the-actual-request-exactly-once",
+        "dev/specs/0.31/prd.md#a4-recover-a-long-conversation-after-losing-provider-state",
+        "dev/specs/0.31/prd.md#a5-keep-memory-within-its-audience",
+        "dev/specs/0.31/prd.md#a6-reset-one-conversation-safely",
+        "dev/specs/0.31/prd.md#a7-measure-the-right-conversation-and-account-for-capture",
+        "dev/specs/0.31/prd.md#a8-preserve-searchable-originals-and-enforce-deletion",
+        "dev/specs/0.31/prd.md#a9-make-a-team-decision-usable-outside-the-thread",
+        "dev/specs/0.31/prd.md#dreaming",
+        "dev/specs/0.31/prd.md#d1-find-new-work-once",
+        "dev/specs/0.31/prd.md#d2-extract-within-one-audience",
+        "dev/specs/0.31/prd.md#d3-review-before-remembering"
+      ],
+      "provenance": null,
+      "assetRefs": [
+        "dev/adrs/071-channel-development-access.md",
+        "dev/adrs/072-research-source-revalidation.md",
+        "dev/specs/0.31/mockups/dreaming/conversation.html",
+        "dev/specs/0.31/mockups/dreaming/memory.html",
+        "dev/specs/0.31/mockups/dreaming/scheduling.html",
+        "dev/specs/0.31/mockups/dreaming/inventory.md",
+        "dev/specs/0.31/mockups/dreaming/index.html",
+        "dev/specs/0.31/mockups/dreaming/design-system-gaps.md",
+        "dev/specs/0.31/mockups/dreaming/validation-report.md"
+      ],
+      "sequencing": null
+    }
+  ]
+}

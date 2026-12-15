@@ -60,7 +60,7 @@ hosted runtime; its obsolete storage-specific half is retired.
 ## Amendment (2026-08-22) – the rule is enforced by tier position
 
 `dependency_direction_test.dart` no longer reads a per-edge table. The allowed edges are derived from a declared
-package tier order in [`dev/package_tiers.txt`](../package_tiers.txt): an import or re-export may only point at a
+package tier order in [`dev/config/package_tiers.txt`](../config/package_tiers.txt): an import or re-export may only point at a
 strictly lower tier, and same-tier edges are forbidden. The ports-with-the-domain-contract rule this ADR decided is
 unchanged — it is now *expressed* by tier position rather than restated per edge, so a violation is refused by the
 order itself instead of by an entry someone has to remember not to add.

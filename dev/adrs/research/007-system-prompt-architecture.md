@@ -17,5 +17,5 @@ Layering adds a small assembly surface, but keeps security policy auditable and 
 OpenClaw prompt analysis and system-prompt research showed that policy, project identity, and task instructions have different lifetimes and should not be collapsed.
 
 ## Sources (private)
-- `docs/research/openclaw-system-prompt`
-- `docs/research/system-prompt-architecture`
+
+OpenClaw system prompt analysis and the DartClaw system prompt design.

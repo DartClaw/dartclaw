@@ -3,7 +3,7 @@
 **Status:** Accepted – 2026-12-10 (owner decision; scheduled into 0.29.1 on 2026-12-11)
 **Deciders:** DartClaw team (owner decision, 2026-12-10)
 
-**Related:** [ADR-041](041-framework-agnostic-workflow-engine-generic-output-validation.md) (framework semantics live only in built-in YAML and skill payloads), [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md) (no prose scraping; one authority per concern), [ADR-063](063-workflow-git-candidate-approval.md) (execution-surface holds; not extended here), [ADR-068](068-no-host-bash-in-agent-workspaces-under-container-isolation.md) (host Bash refusal for agent workspaces under isolation). Settled line it builds on, in `../state/DECISIONS.md` § Still Current: "No AndThen-specific filenames in production code".
+**Related:** [ADR-041](041-framework-agnostic-workflow-engine-generic-output-validation.md) (framework semantics live only in built-in YAML and skill payloads), [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md) (no prose scraping; one authority per concern), [ADR-063](063-workflow-git-candidate-approval.md) (execution-surface holds; not extended here), [ADR-068](068-no-host-bash-in-agent-workspaces-under-container-isolation.md) (host Bash refusal for agent workspaces under isolation). Settled line it builds on, in `../DECISIONS.md` § Still Current: "No AndThen-specific filenames in production code".
 
 ---
 

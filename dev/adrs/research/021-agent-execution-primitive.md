@@ -17,4 +17,5 @@ A first-class execution primitive increases runtime structure, but makes task po
 The decomposition research found repeated execution responsibilities spread across harness, task, and workflow code.
 
 ## Sources (private)
-- `docs/research/agent-execution-decomposition/research.md`
+
+Agent execution decomposition study.

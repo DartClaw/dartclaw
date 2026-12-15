@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dreaming and conversation handoff · DartClaw</title>
+  <link rel="icon" href="assets/logo-avatar-512-8bit.png">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="icons.css">
+  <link rel="stylesheet" href="components.css">
+  <link rel="stylesheet" href="mockup.css">
+  <style>
+    main { padding: var(--sp-6); }
+    .content-inner { padding-block: var(--sp-6); }
+    .intro { display: flex; align-items: center; gap: var(--sp-4); }
+    .intro img { width: var(--sp-12); }
+    .intro h1 { margin-top: var(--sp-1); }
+    .paths { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
+    .paths article { grid-template-rows: auto 1fr auto; }
+    .paths article .btn { justify-self: start; }
+    .examples section { display: grid; grid-template-columns: 1fr 4fr; align-items: baseline; gap: var(--sp-3); }
+    .examples a { display: inline-flex; align-items: center; text-decoration: underline; text-underline-offset: .2em; }
+    .examples .cluster { column-gap: var(--sp-4); row-gap: var(--sp-1); }
+    footer { overflow-wrap: anywhere; }
+    @media (max-width: 768px), (pointer: coarse) { .examples a { min-height: 44px; } }
+    @media (max-width: 768px) {
+      main { padding: var(--sp-4); }
+      .content-inner { padding-block: var(--sp-2); }
+      .paths, .examples section { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <main id="main-content" tabindex="-1">
+    <div class="content-inner">
+      <header class="intro">
+        <img class="pixel-art" src="assets/logo-avatar-512-8bit.png" alt="">
+        <div>
+          <div class="eyebrow t-caption tracking-caps">DartClaw · 0.31 design</div>
+          <h1 class="t-display">Dreaming and conversation handoff</h1>
+        </div>
+      </header>
+      <p class="muted prose">The Öresund launch moved from Monday to Thursday. Walk through a private correction or see what the team can publish from the original thread.</p>
+      <div class="paths">
+        <article class="card stack">
+          <h2 class="t-heading">Memory · Reviews</h2>
+          <p>Check two proposed changes against the original messages. Approve both, reject them or reverse a save.</p>
+          <a class="btn btn-primary" href="memory.html">Open reviews</a>
+        </article>
+        <article class="card stack">
+          <h2 class="t-heading">Conversation · Session summary</h2>
+          <p>Request a handoff in Launch planning. Follow a citation or open the same private review.</p>
+          <a class="btn btn-ghost" href="conversation.html">Open conversation</a>
+        </article>
+        <article class="card stack">
+          <h2 class="t-heading">Team thread · Publication</h2>
+          <p>Review the exact fact and audience as a channel participant. Only the approved text can leave this thread.</p>
+          <a class="btn btn-ghost" href="conversation.html#team">Open team thread</a>
+        </article>
+        <article class="card stack">
+          <h2 class="t-heading">Scheduling · Dreaming</h2>
+          <p>Check the next run and last outcome. Pause the schedule or start a manual review.</p>
+          <a class="btn btn-ghost" href="scheduling.html">Open scheduling</a>
+        </article>
+      </div>
+      <div class="stack examples">
+        <h2 class="t-heading">Try another outcome</h2>
+        <section>
+          <h3 class="t-label">Discovery</h3>
+          <div class="cluster">
+            <a href="scheduling.html#off">Opt in</a><a href="scheduling.html#restart">Restart required</a>
+            <a href="scheduling.html#empty">Nothing new</a><a href="scheduling.html#none">No findings</a>
+            <a href="scheduling.html#deferred">Partial run</a><a href="scheduling.html#failed">Interrupted run</a>
+          </div>
+        </section>
+        <section>
+          <h3 class="t-label">Memory</h3>
+          <div class="cluster">
+            <a href="memory.html#review">Compare changes</a><a href="memory.html#newer">New exchange</a>
+            <a href="memory.html#conflict">Competing edit</a><a href="memory.html#uncertain">Interrupted save</a>
+            <a href="memory.html#saved">Search pending</a><a href="memory.html#blocked">Reversal conflict</a>
+            <a href="memory.html#notes">Source only</a><a href="memory.html#empty">Nothing pending</a>
+            <a href="memory.html#unavailable">Access lost</a>
+          </div>
+        </section>
+        <section>
+          <h3 class="t-label">Handoff</h3>
+          <div class="cluster">
+            <a href="conversation.html#summary">Private summary</a><a href="conversation.html#none">No findings</a>
+            <a href="conversation.html#unavailable">Missing source</a><a href="conversation.html#failed">Failed request</a>
+          </div>
+        </section>
+        <section>
+          <h3 class="t-label">Publication</h3>
+          <div class="cluster">
+            <a href="conversation.html#publication">Preview</a><a href="conversation.html#changed">Changed draft</a>
+            <a href="conversation.html#newer">New evidence</a><a href="conversation.html#sender">Different sender</a>
+            <a href="conversation.html#wiki">Wiki refused</a><a href="conversation.html#denied">Access lost</a>
+            <a href="conversation.html#repeat">Repeat confirmation</a>
+          </div>
+        </section>
+      </div>
+      <footer class="t-caption muted stack">
+        <p>Each link opens an independent example. The mockup saves nothing and sends no messages. Use Mockup to return here.</p>
+        <p>Afterglow · dev/design-system/DESIGN.md · Last changed 2026-12-09</p>
+      </footer>
+    </div>
+  </main>
+</body>
+</html>

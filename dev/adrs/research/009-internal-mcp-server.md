@@ -17,6 +17,5 @@ A Dart-native server gives the host full control over authorization, observabili
 The design matrix favored direct host ownership because MCP access needs the same policy and audit model as other DartClaw runtime actions.
 
 ## Sources (private)
-- `docs/research/internal-mcp-server/recommendation.md`
-- `docs/research/internal-mcp-server/research.md`
-- `docs/research/internal-mcp-server/tradeoff-matrix.md`
+
+Internal MCP server design, including the trade-off matrix and recommendation.

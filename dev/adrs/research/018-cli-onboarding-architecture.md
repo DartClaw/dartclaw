@@ -18,7 +18,5 @@ The hybrid flow keeps first-run actions deterministic and auditable while still 
 The onboarding research and OpenClaw analysis both favored progressive disclosure over a large up-front wizard.
 
 ## Sources (private)
-- `docs/research/cli-onboarding-patterns/research.md`
-- `docs/research/cli-onboarding-patterns/trade-off-analysis.md`
-- `docs/research/cole-medin-agent-patterns/research.md`
-- `docs/research/openclaw-power-user-analysis/report.md`
+
+CLI onboarding patterns and trade-offs, Cole Medin’s agent workflows and the OpenClaw power-user study.

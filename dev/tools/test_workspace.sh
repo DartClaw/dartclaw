@@ -10,6 +10,8 @@ if [[ $# -gt 0 && ( $# -ne 1 || $1 != --separate-fitness ) ]]; then
   exit 2
 fi
 
+source "$ROOT_DIR/dev/tools/test_scratch.sh"
+
 # Process substitution on the loop would swallow a failed pub command and run a partial list.
 package_paths="$(dart pub workspace list | awk 'NR > 1 && $2 != "./" { print $2 }')"
 if [[ -z "$package_paths" ]]; then
@@ -45,8 +47,5 @@ while IFS= read -r package_path; do
   fi
 
   echo "==> Testing ${package_path}"
-  (
-    cd "${package_path}"
-    dart test --reporter=failures-only
-  )
+  run_dart_tests "$package_path" --reporter=failures-only
 done <<< "$package_paths"

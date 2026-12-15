@@ -100,6 +100,6 @@ This refines ADR-016's observability consequence. It does not change its replace
 - `packages/dartclaw_server/lib/src/task/runner_observer.dart`
 - `packages/dartclaw_server/test/task/runner_observer_test.dart`
 - `packages/dartclaw_server/test/execution_coordinator_test.dart`
-- `dev/bundle/docs/specs/0.25/s75-one-worker-status-vocabulary.md`
-- `dev/state/TECH-DEBT-BACKLOG.md#td-125--worker-quarantine-is-never-reported-as-crashed-unreachable-quarantined-arm-in-runnerobserver`
+- 0.25 PRD, S75 (worker status vocabulary)
+- `dev/TECH-DEBT-BACKLOG.md#td-125--worker-quarantine-is-never-reported-as-crashed-unreachable-quarantined-arm-in-runnerobserver`
 - Trade-off artifacts: `../../.agent_temp/reports/s75-quarantine-decision/s75-quarantined-worker-lifecycle/`

@@ -19,7 +19,7 @@ document owns only package topology, tier order, the composition root, service w
 | **Outpost pattern** | Purpose-built CLI tools in the best language for the job (GOWA in Go for WhatsApp, `signal-cli` for Signal), driven as subprocesses with structured I/O |
 | **Auditable** | Dependency direction, per-package `lib/` size targets and the package count are enforced mechanically ([Architecture Governance](architecture-governance.md), [ADR-033](../adrs/033-architectural-governance-via-fitness-functions.md)) |
 
-Product-level philosophy and scale: [PRODUCT.md](../state/PRODUCT.md). Two rules bind every subsystem: model-first
+Product-level philosophy and scale: [PRODUCT.md](../PRODUCT.md). Two rules bind every subsystem: model-first
 delegation and one authority per concern ([ADR-054](../adrs/054-model-first-delegation-and-one-authority-per-concern.md)).
 
 ---
@@ -324,7 +324,7 @@ retrieval and synthesis for each request.
 ## Package Architecture
 
 A Dart pub workspace with 16 members: 14 packages under `packages/`, `apps/dartclaw_cli` and the non-shipping
-`dev/fitness` gates. `dev/package_tiers.txt` is the sole authority for dependency direction: **an import or re-export
+`dev/fitness` gates. `dev/config/package_tiers.txt` is the sole authority for dependency direction: **an import or re-export
 may only point at a strictly lower tier, and same-tier edges are forbidden.** There is no per-edge exception mechanism
 ([ADR-034](../adrs/034-enforced-package-dependency-direction.md), [ADR-056](../adrs/056-package-topology-consolidation.md);
 the gates are in [Architecture Governance](architecture-governance.md)).
@@ -450,7 +450,7 @@ and single-threaded; isolates are used only for blocking git clone, fetch and pu
 | [Observability & Operations](observability-operations-architecture.md) | Health, alerts, audit mechanics, usage, logging, SSE |
 | [Context Map](context-map.md) | Bounded contexts and context-mapping patterns |
 | [Architecture Governance](architecture-governance.md) | Fitness functions and structural gates |
-| [LEARNINGS](../state/LEARNINGS.md), [UBIQUITOUS_LANGUAGE](../state/UBIQUITOUS_LANGUAGE.md) | Known traps; canonical terms |
+| [LEARNINGS](../LEARNINGS.md), [UBIQUITOUS_LANGUAGE](../UBIQUITOUS_LANGUAGE.md) | Known traps; canonical terms |
 | [User-facing architecture overview](../../docs/guide/architecture.md) | Operator-oriented summary |
 
 ### Key ADRs

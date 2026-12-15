@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DartClaw – General chat wireframe</title>
+  <link rel="stylesheet" href="general-project-chat.css">
+  <script src="general-project-chat.js" defer></script>
+</head>
+<body data-page="general">
+  <div class="prototype-bar" aria-label="Wireframe controls">
+    <strong>Wireframe</strong>
+    <label for="fixture">Projects</label>
+    <select id="fixture"><option value="none">None configured</option><option value="configured">Website and Cookbook configured</option></select>
+    <label for="scenario">Scenario</label>
+    <select id="scenario">
+      <option value="chat">Chat</option><option value="move">Move chat</option><option value="pending">Pending work</option>
+      <option value="unavailable">Current project unavailable</option><option value="destination-unavailable">Destination unavailable</option>
+      <option value="invalid">Invalid draft reference</option><option value="stale">Stale context</option>
+    </select>
+    <span class="prototype-note">Messages and service controls are illustrative.</span>
+    <output id="prototype-feedback" aria-live="polite"></output>
+  </div>
+  <div class="app">
+    <aside class="rail" aria-label="Main navigation"><div id="desktop-nav"></div></aside>
+    <main class="content">
+      <header class="head">
+        <details class="mobile-menu"><summary aria-label="Open navigation">☰</summary><nav id="mobile-nav" aria-label="Main navigation"></nav></details>
+        <div class="heading"><h1 id="chat-title"></h1><span id="project-badge" class="badge" hidden></span></div>
+        <div class="head-actions"><span class="model-label">Claude · Sonnet</span><button id="move-trigger" class="secondary" type="button" hidden>Move chat</button></div>
+      </header>
+      <section id="transcript" class="transcript" aria-label="Messages"></section>
+      <form id="composer" class="composer" aria-label="Message composer">
+        <details id="context-details" class="context" hidden><summary id="context-summary"></summary><div id="context-popover" class="popover"></div></details>
+        <textarea id="draft" aria-label="Message" placeholder="Ask anything..."></textarea>
+        <div class="composer-tools"><div><button class="secondary illustrative" type="button" data-feedback="File attachment is illustrative in this wireframe.">＋ Attach</button><button class="secondary illustrative" type="button" data-feedback="Commands are illustrative in this wireframe.">/ Commands</button></div><div><span class="model-label">Claude · Sonnet</span><button id="send" type="submit">Send ↑</button></div></div>
+      </form>
+    </main>
+  </div>
+  <dialog id="move-dialog" aria-labelledby="move-title">
+    <h2 id="move-title">Move chat</h2>
+    <p>Choose where this conversation should continue. Its history and draft stay here. No files move.</p>
+    <div id="destinations" class="destinations" role="group" aria-label="Destination"></div>
+    <p id="move-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions"><button id="cancel-move" class="secondary" type="button">Cancel</button><button id="confirm-move" type="button">Move chat</button></div>
+  </dialog>
+</body>
+</html>

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — 2026-06-22 (0.19). Records the decision and its enforcement; the migration is specced separately as a sibling plan bundle (`dev/bundle/docs/specs/workflow-andthen-decoupling/`).
+Accepted — 2026-06-22 (0.19). Records the decision and its enforcement; the migration was specified separately in the workflow and AndThen decoupling plan.
 
 **Refines / extends:** [ADR-025](025-andthen-as-runtime-prerequisite.md) (depend on AndThen as a runtime prerequisite) and [ADR-040](040-andthen-skills-via-canonical-name-resolution.md) (resolve AndThen skills by canonical name, no clone/install). This ADR does **not** reverse either: AndThen remains the default operator-installed SDD framework, and skills are still referenced by canonical name. It adds the rule that the workflow engine's `.dart` code carries **no** framework-specific knowledge — the AndThen coupling lives only in bundled `definitions/*.yaml` and bundled DC-native `skills/` payloads, never in engine code.
 
@@ -36,7 +36,7 @@ Everything framework-specific is the skill's job:
 
 ### Open edge case: no active workspace root
 
-When no active workspace root resolves, the generic `format: path` validator performs **containment-only and skips the existence check** (existence is verified only when a root is present). This is behavior-preserving and consistent with the workspace-root cwd-fallback fix in `dev/bundle/docs/specs/standalone-workflow-active-workspace-root-cwd-fallback.md`.
+When no active workspace root resolves, the generic `format: path` validator performs **containment-only and skips the existence check** (existence is verified only when a root is present). This is behavior-preserving and consistent with the workspace-root cwd-fallback fix for standalone workflows.
 
 ## Consequences
 

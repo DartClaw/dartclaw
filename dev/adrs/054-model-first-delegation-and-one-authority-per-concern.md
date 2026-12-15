@@ -3,7 +3,7 @@
 **Status:** Accepted – 2026-08-19 (0.25)
 **Deciders:** DartClaw team
 
-**Related:** [ADR-031](031-native-first-structured-outputs.md) (provider-enforced structured output – the mechanism this ADR makes the default contract for delegated judgment), [ADR-041](041-framework-agnostic-workflow-engine-generic-output-validation.md) (**reaffirmed below**, not superseded), [ADR-009](009-internal-mcp-server.md) (the internal MCP server as the tool surface a delegated capability is registered on), [ADR-033](033-architectural-governance-via-fitness-functions.md) (the governance level the enforcement greps for this ADR join), [ADR-012](012-per-type-container-isolation.md) / [ADR-015](015-container-isolation-strategy.md) (the isolation boundary the carve-out keeps deterministic). Reaffirms the **"No AndThen-specific filenames in production code"** standing decision (`../state/DECISIONS.md` § Still Current, 2026-07-04) rather than restating it.
+**Related:** [ADR-031](031-native-first-structured-outputs.md) (provider-enforced structured output – the mechanism this ADR makes the default contract for delegated judgment), [ADR-041](041-framework-agnostic-workflow-engine-generic-output-validation.md) (**reaffirmed below**, not superseded), [ADR-009](009-internal-mcp-server.md) (the internal MCP server as the tool surface a delegated capability is registered on), [ADR-033](033-architectural-governance-via-fitness-functions.md) (the governance level the enforcement greps for this ADR join), [ADR-012](012-per-type-container-isolation.md) / [ADR-015](015-container-isolation-strategy.md) (the isolation boundary the carve-out keeps deterministic). Reaffirms the **"No AndThen-specific filenames in production code"** standing decision (`../DECISIONS.md` § Still Current, 2026-07-04) rather than restating it.
 
 ---
 
@@ -67,7 +67,7 @@ The test for anything not on that list: it stays deterministic if it is a **secu
 
 Applied to the questions this carve-out exists to answer – may guard, egress or container-placement evaluation move behind a model turn? budgets, pause, the loop detector? memory corpus authority or CAS? git and worktree locking? Signal byte-offset formatting? `/stop`? cron validation? protocol framing? the execution coordinator's lease, capacity and quarantine invariants? – **the answer is no, in every case.** No enforcement decision moves to a model.
 
-Guard *coverage*, as distinct from guard placement, is stated per provider and is not uniform: Claude spawns are intercepted on the host guard chain, while Codex host-guard enforcement is approval-routed – broadest under `approval: on-request`, partial under granular, and reaching no host guard at all under the recommended `approval: never` posture ([DECISIONS.md](../state/DECISIONS.md) § Still Current). This ADR moves no enforcement decision to a model; it does not claim host interception exists where it does not.
+Guard *coverage*, as distinct from guard placement, is stated per provider and is not uniform: Claude spawns are intercepted on the host guard chain, while Codex host-guard enforcement is approval-routed – broadest under `approval: on-request`, partial under granular, and reaching no host guard at all under the recommended `approval: never` posture ([DECISIONS.md](../DECISIONS.md) § Still Current). This ADR moves no enforcement decision to a model; it does not claim host interception exists where it does not.
 
 One clarification the wording must carry, because it is the seam where the two halves meet: **schema validation of model output stays host-side.** It is one pass, from the schema constant, with a fail-closed default. It does not become a tolerant parse, a fallback chain, or a "best effort" coercion. Validating once is the host's job; validating three ways until something sticks is the anti-pattern.
 
@@ -94,7 +94,7 @@ The following are the documented templates. Each is in-tree and can be read as t
 Two consequences of the reaffirmation:
 
 - The framework-agnostic engine is a constraint on this milestone's consolidation work, not a casualty of it. Collapsing duplicated authorities must not reintroduce framework knowledge into engine code as a side effect of moving it.
-- The **"No AndThen-specific filenames in production code"** standing decision (`../state/DECISIONS.md` § Still Current, 2026-07-04) completes ADR-041's direction and remains in force. This ADR points at it rather than restating it – there is one authority for that rule, and it is that entry.
+- The **"No AndThen-specific filenames in production code"** standing decision (`../DECISIONS.md` § Still Current, 2026-07-04) completes ADR-041's direction and remains in force. This ADR points at it rather than restating it – there is one authority for that rule, and it is that entry.
 
 ## Consequences
 
@@ -103,7 +103,7 @@ Two consequences of the reaffirmation:
 - A reviewer or review-council agent can name the defect class and cite this record, instead of arguing taste. The root `AGENTS.md` states both rules as binding and points reviewers here, so this record is the review standard.
 - The deletions this milestone makes become a standard rather than a one-off: a change that re-derives a model-supplied value or adds a second implementation of an existing seam is reportable as a defect on the day it is proposed.
 - Removing a re-derivation layer usually removes nondeterminism rather than adding it – the host was amplifying it, not containing it.
-- Every host-authored model-facing prompt surface is enumerated in `../state/PROMPT-SURFACES.md` with its output contract and validating component, so a later change can tell whether a surface is new, duplicated, or silently ungoverned.
+- Every host-authored model-facing prompt surface is enumerated in `../architecture/PROMPT-SURFACES.md` with its output contract and validating component, so a later change can tell whether a surface is new, duplicated, or silently ungoverned.
 
 ### Trade-off (explicit)
 

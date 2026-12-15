@@ -3,10 +3,10 @@
 //
 // How to resolve a failure:
 //   Wrong-direction or same-tier edge: move the shared type down, or split a
-//   tier in dev/package_tiers.txt. There is no per-edge exception.
+//   tier in dev/config/package_tiers.txt. There is no per-edge exception.
 //   Declared-but-unimported: delete the dependency from the pubspec.
 //   Imported-but-undeclared: add it, then re-check its direction.
-//   Unassigned member: give it a tier in dev/package_tiers.txt.
+//   Unassigned member: give it a tier in dev/config/package_tiers.txt.
 
 import 'dart:io';
 

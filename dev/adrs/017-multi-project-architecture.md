@@ -85,7 +85,7 @@ confidentiality between runs sharing that container.
 file policy and still leave a process able to read any clone mounted for its owner. A future requirement to keep
 sibling clones confidential belongs in mount admission. The maintainer is currently the sole user and accepts
 removal of the runtime export and constructor arguments in one change. This follows the
-[Product decision rules](../state/PRODUCT.md#deciding) and [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md).
+[Product decision rules](../PRODUCT.md#deciding) and [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md).
 
 **Implementation plan (one 0.29.1 cleanup).**
 
@@ -256,7 +256,7 @@ Add directories as flat context, no formal project model.
 
 ## References
 
-- Multi-project support was planned for 0.next-projects; this ADR is the durable decision record.
+- This ADR records the decisions for multi-project support.
 - Product backlog Projects section — original `Project` model design.
 - [ADR-012: Per-Type Container Isolation](012-per-type-container-isolation.md) — security profiles, container mount architecture
 - [ADR-003: Coding Task Support](003-coding-task-support-and-agent-extensibility.md) — `.claude/` ecosystem, behavior file cascade

@@ -77,7 +77,7 @@ alongside a named channel turn and verify mounts, process sharing and step grant
 
 ## Project Compliance
 
-[Product](../state/PRODUCT.md#deciding) rules 2 and 4 preserve the audience boundary with one operator
+[Product](../PRODUCT.md#deciding) rules 2 and 4 preserve the audience boundary with one operator
 setting and the existing execution paths. [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md)
 keeps admission deterministic and shared across entry points.
 

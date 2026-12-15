@@ -107,7 +107,7 @@
 - `integration` tag is skipped by default (live API creds); `dart test` runs unit + contract. Integration runs via `dart test --run-skipped -t integration packages/dartclaw_core`.
 - Shared fakes live in `dartclaw_testing` (`fake_agent_harness.dart`, `fake_codex_process.dart`, `fake_channel.dart`, `in_memory_session_service.dart`, etc.) — reuse them, do not re-roll.
 - Harness-test fakes that wrap `dartclaw_kernel` types (not barrel-eligible) live in `test/harness/harness_test_support.dart` (e.g. `RecordingGuard`, a capture-only `Guard` with `contexts`/`lastContext` and a configurable verdict) — reuse there.
-- Async harness loops: never use `(_) async {}` polling without yielding to the timer queue (microtask starvation causes multi-GB leaks; see `dev/state/LEARNINGS.md`).
+- Async harness loops: never use `(_) async {}` polling without yielding to the timer queue (microtask starvation causes multi-GB leaks; see `dev/LEARNINGS.md`).
 
 ## Key files
 - `lib/dartclaw_core.dart` — barrel; authoritative public API.

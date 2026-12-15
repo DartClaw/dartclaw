@@ -25,5 +25,4 @@ A 2026-07-25 validation spike: `dart build cli` produces the sqlite3-style bundl
 
 ## Sources (private)
 
-- `dartclaw-private/docs/research/dart-native-hybrid-search/research.md`
-- `dartclaw-private/docs/research/dart-native-hybrid-search/spike-llamadart-embeddings.md`
+Dart-native hybrid search study and the llamadart embedding experiment.

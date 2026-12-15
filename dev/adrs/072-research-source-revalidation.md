@@ -63,7 +63,7 @@ sides of tool return, then remove the recipient's access before a delayed post.
 
 ## Project Compliance
 
-[Product](../state/PRODUCT.md#deciding) rules 2 and 4 protect the reader without an extra model call.
+[Product](../PRODUCT.md#deciding) rules 2 and 4 protect the reader without an extra model call.
 [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md) leaves source checks with the host.
 The host never infers provenance from generated prose.
 

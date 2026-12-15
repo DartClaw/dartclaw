@@ -8,7 +8,7 @@
 // Why:
 //   Cyclic dependencies cause build instability, make incremental compilation
 //   unreliable, and signal a failure to maintain clean architectural layers.
-//   The tier order in dev/package_tiers.txt defines the intended DAG; this test
+//   The tier order in dev/config/package_tiers.txt defines the intended DAG; this test
 //   catches any deviation at PR time.
 //
 // How to resolve a failure:

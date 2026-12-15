@@ -21,7 +21,7 @@ void main() {
   tearDown(() => root.deleteSync(recursive: true));
 
   test('production manifest pins exactly the four shipped targets', () async {
-    final manifest = await NativeArtifactManifest.load(p.join(_repoRoot(), 'dev', 'native_artifacts.json'));
+    final manifest = await NativeArtifactManifest.load(p.join(_repoRoot(), 'dev', 'config', 'native_artifacts.json'));
     expect(manifest.artifacts.keys, unorderedEquals(['macos-arm64', 'linux-arm64', 'linux-x64', 'windows-x64']));
     expect(manifest.release, 'v0.3.0');
   });
@@ -238,7 +238,7 @@ VerifiedArtifact _model(List<int> bytes, String digest) => VerifiedArtifact(
 
 String _repoRoot() {
   var current = Directory.current.absolute.path;
-  while (!File(p.join(current, 'dev', 'native_artifacts.json')).existsSync()) {
+  while (!File(p.join(current, 'dev', 'config', 'native_artifacts.json')).existsSync()) {
     final parent = p.dirname(current);
     if (parent == current) throw StateError('Repository root not found');
     current = parent;

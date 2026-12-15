@@ -53,7 +53,7 @@ Every `type: bash` step runs in the container through `docker exec`, with the st
 
 The operator extends `container.image` using the recipes in `docs/guide/security.md`. A missing tool fails its gate. ADR-067's gates treat exit codes 126 and 127 like −1: unfixable, with no triage attempt.
 
-### D6 – Workspace and task mounts (TD-151, for 0.31)
+### D6 – Workspace and task mounts (TD-151)
 
 The standing container and the task containers use one layout decision. Today the owner profile binds the workspace read-write, and the task manager creates linked worktrees under its `.dartclaw/worktrees`. A check in `runHostWorktreeGit` precedes each requested worktree command. It cannot establish exclusive access while a container still has a writable path to that tree.
 
@@ -102,7 +102,7 @@ Running every Git command on the host would require a separate, race-safe way to
 
 ## Implementation Notes
 
-Its own milestone (0.31), planned with `andthen:plan` after ADR-067 ships in 0.29.1. Planning needs to resolve how required AndThen skills become visible to the standing container's preflight so the built-ins can reach their gates.
+Scheduled for 0.32 by the owner on 2026-12-15. ADR-067 shipped in 0.29.1. Planning needs to resolve how required AndThen skills become visible to the standing container's preflight so the built-ins can reach their gates.
 
 - **`dartclaw_runtime`, container and gateway:**
   - Container owner keyed by instance, or by run in the optional mode.

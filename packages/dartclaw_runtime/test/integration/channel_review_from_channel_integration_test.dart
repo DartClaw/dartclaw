@@ -6,6 +6,8 @@ import 'package:test/test.dart';
 
 import '../task/task_review_test_support.dart';
 
+import '../task/channel_notification_test_support.dart';
+
 void main() {
   late TaskService tasks;
   late EventBus eventBus;
@@ -30,13 +32,18 @@ void main() {
     taskFileGuard = RecordingTaskFileGuard();
     reviewService = TaskReviewService(
       tasks: tasks,
+      workAuthority: loadedNotificationOrigin,
       mergeExecutor: mergeExecutor,
       worktreeManager: worktreeManager,
       taskFileGuard: taskFileGuard,
     );
     manager = ChannelManager(queue: queue, config: const ChannelConfig.defaults());
     manager.registerChannel(channel);
-    notificationSubscriber = TaskNotificationSubscriber(tasks: tasks, channelManager: manager);
+    notificationSubscriber = TaskNotificationSubscriber(
+      authority: loadedNotificationOrigin,
+      tasks: tasks,
+      channelManager: manager,
+    );
     notificationSubscriber.subscribe(eventBus);
   });
 
@@ -71,6 +78,7 @@ void main() {
       'accept',
       channelType: 'whatsapp',
       senderId: 'sender@s.whatsapp.net',
+      route: (channelType: 'whatsapp', recipientId: 'sender@s.whatsapp.net', threadId: null),
     );
     await flushAsync(3);
 

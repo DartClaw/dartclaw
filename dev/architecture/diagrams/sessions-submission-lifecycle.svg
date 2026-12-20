@@ -90,7 +90,7 @@
 
   <text class="kick" x="24" y="32">STATE MACHINE · ConversationSubmissionClaim · commitState, then workState</text>
   <text class="title" x="24" y="58">Conversation submission lifecycle</text>
-  <text class="lede" x="24" y="80">A web message is persisted before it dispatches; work that cannot start now waits as queued and is never overtaken.</text>
+  <text class="lede" x="24" y="80">Admission persists the active request. A successful answer links it to replay and branch recovery.</text>
 
 
 
@@ -98,7 +98,7 @@
     <g class="e main f-preparing t-accepted"><path d="M174,149 H220"/><text class="el" x="197" y="141" text-anchor="middle">commit</text></g>
     <g class="e main f-accepted t-dispatching"><path d="M392,149 H438"/><text class="el" x="415" y="141" text-anchor="middle">verified</text></g>
     <g class="e main f-dispatching t-running"><path d="M630,149 H678"/><text class="el" x="654" y="141" text-anchor="middle">reserved</text></g>
-    <g class="e main f-running t-terminal"><path d="M828,186 V260"/><text class="el" x="836" y="230" text-anchor="start">turn outcome</text></g>
+    <g class="e main f-running t-terminal"><path d="M828,186 V260"/><text class="el" x="836" y="230" text-anchor="start">stored outcome</text></g>
     <g class="e  f-running t-stopping"><path d="M710,186 V244 H535 V260"/><text class="el" x="622" y="238" text-anchor="middle">stop / steer</text></g>
     <g class="e  f-stopping t-terminal"><path d="M630,299 H678"/><text class="el" x="654" y="291" text-anchor="middle">cancel</text></g>
     <g class="e  f-preparing t-queued"><path d="M99,186 V299 H220"/><text class="el" x="107" y="244" text-anchor="start">committed, work active</text></g>
@@ -134,8 +134,8 @@
     <rect class="box" x="680" y="112" width="296" height="74" rx="9"/>
     <text class="name" x="692" y="135">running</text>
     <text class="sub" x="692" y="153">turn reserved, executeTurn started</text>
-    <g class="chip k-neu"><rect x="692" y="162" width="82" height="16" rx="8"/><text x="699" y="174">↻ uncertain</text></g>
-    <g class="d"><text class="p1" x="36" y="580"><tspan class="b">running</tspan> · workState running carries the turnId; _observeOutcome waits for the turn outcome</text><text class="p2" x="36" y="600">Restart cannot confirm the turn, so recovery marks the claim uncertain; the next dispatch settles it as failed ("Dispatch was never confirmed").</text></g>
+    <g class="chip k-neu"><rect x="692" y="162" width="82" height="16" rx="8"/><text x="699" y="174">↻ recover</text></g>
+    <g class="d"><text class="p1" x="36" y="580"><tspan class="b">running</tspan> · workState running carries the turnId; _observeOutcome waits for the stored outcome</text><text class="p2" x="36" y="600">After restart, a linked successful original confirms completion. Otherwise the claim becomes uncertain and is never resent.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#submission-lifecycle"><g class="n tint k-ext" id="queued">
     <rect class="box" x="222" y="262" width="170" height="74" rx="9"/>
@@ -156,7 +156,8 @@
     <rect class="box" x="680" y="262" width="296" height="74" rx="9"/>
     <text class="name" x="692" y="285">terminal</text>
     <text class="sub" x="692" y="303">completed | failed | cancelled</text>
-    <g class="d"><text class="p1" x="36" y="580"><tspan class="b">terminal</tspan> · _observeOutcome records the terminal state and the tool records</text><text class="p2" x="36" y="600">Only a completed turn releases the next queued item (_dispatchFirstQueued); failed, cancelled or shutdown holds the rest.</text></g>
+    <text class="sub" x="692" y="321">success records the linked exchange</text>
+    <g class="d"><text class="p1" x="36" y="580"><tspan class="b">terminal</tspan> · _observeOutcome records the terminal state and the tool records</text><text class="p2" x="36" y="600">A completed answer stores its request ID and completion position before the next queued request can dispatch.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#shutdown"><g class="n tint k-sec" id="held">
     <rect class="box" x="222" y="408" width="408" height="62" rx="9"/>

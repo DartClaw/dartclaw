@@ -1,6 +1,6 @@
 # Architecture
 
-> Current through: **0.30.0**
+> Current through: **0.31.0**
 
 DartClaw is a 2-layer agent runtime where each layer has a distinct role and trust level. The Dart host owns all state, security, and orchestration. Agent CLI binaries handle reasoning and tool execution. This document explains how they fit together, why they are separated, and how the major subsystems interact.
 
@@ -186,7 +186,7 @@ derived search indexes.** They remain separate backup targets.
     ├── memory/topics/<topic>.md      # Canonical topic documents
     ├── MEMORY.archive.md             # Canonical archive
     ├── MEMORY.audit.md               # Content-free deletion audit (not indexed)
-    ├── .dartclaw-memory-corpus.json   # Derived authenticated member manifest
+    ├── .dartclaw-memory-corpus.json   # Member manifest and approval and reversal proofs
     ├── errors.md                     # Canonical error role (capped 50)
     ├── learnings.md                  # Canonical learning role (newest 50)
     ├── SOUL.md, USER.md, TOOLS.md    # Behavior files (identity, profile, env)
@@ -197,10 +197,12 @@ Mutable files use atomic writes (temp file + rename) to prevent corruption on cr
 serialize writes via Dart `StreamController` queues. Personal-memory apply, observation, learning, and pruning writes
 share one corpus authority and workspace lock; derived-index reconciliation follows canonical success.
 
-The corpus manifest is coordination state, not memory content. It authenticates canonical member identity, role,
+The corpus manifest authenticates canonical member identity, role,
 length, digest, and record IDs so targeted reads and sparse writes preserve unopened documents. Startup authenticates
 the complete canonical union in bounded batches before it reports the derived index healthy. If the manifest is missing,
-DartClaw rebuilds it from canonical Markdown; inconsistent canonical content fails closed before index publication.
+DartClaw can rebuild member metadata from Markdown. Only the manifest and a recovering transaction journal
+can prove which private approvals and reversals committed. Back them up alongside sessions, which hold the
+corresponding receipts. Inconsistent canonical content blocks index publication.
 
 ### PostgreSQL
 
@@ -213,17 +215,22 @@ DartClaw rebuilds it from canonical Markdown; inconsistent canonical content fai
 PostgreSQL 14+ uses native full-text search for the default lexical mode. Hybrid retrieval is explicit and adds an
 administrator-installed pgvector extension plus an embedding provider. Startup validates the connection and schema.
 `dartclaw init` provisions the database and bootstraps its empty application schema. After manual provisioning,
-`doctor --fix` may bootstrap only an empty application schema. `dartclaw serve` upgrades a database at the released
-0.29 schema in place, keeping existing records and leaving graph facts unlabelled. It creates empty evidence tables.
-Any other incompatible store is refused untouched. Open a database last used by 0.28.1 once with a 0.29.x build
-before upgrading to 0.30. See [PostgreSQL](postgresql.md) for native
+`doctor --fix` may bootstrap only an empty application schema. Both `dartclaw serve` and `rebuild-index` can upgrade
+the released 0.30 schema in place. They validate all four task foreign keys and add nullable columns for
+audited fire details and graph publication witnesses. Other incompatible stores are refused.
+Bring older schemas through a 0.30.x build first. See [PostgreSQL](postgresql.md) for native
 setup, backup/restore, and the bounded v0.26.1 cutover. Standalone workflow runs (`dartclaw workflow run
 --standalone`) need no database: they keep their execution records in a locked JSON checkpoint under
 `<data_dir>/standalone/`.
 
 ### Crash Recovery
 
-Messages in NDJSON files use their line number as a cursor. After a crash or restart, the client requests "all messages after cursor X" to resume exactly where it left off. This is more reliable than timestamp-based recovery because line numbers are monotonic and gap-free.
+Messages in NDJSON files use their line number as a cursor. After a crash or restart, the client requests "all messages after cursor X" to resume exactly where it left off. Before appending, DartClaw finishes a complete last line that lacks a newline or removes an incomplete suffix.
+If the session key register is unreadable, restore it with the matching session directories. If it is missing, DartClaw
+can recover unique active main, channel, scheduled and task keys. It refuses to guess between conflicting sessions.
+
+When the server restarts, tasks left running become `interrupted`. Review the work before retrying it.
+A provider or tool may already have acted before the interruption.
 
 Separately, active turn reservations are persisted synchronously in `turn_state.json`. On restart, the server removes orphaned records and surfaces a one-time recovery notice for the affected sessions. Webhook dedup uses per-delivery marker files in `webhook_deliveries/`; processed markers expire after seven days from commit. Leftover `state.db` and `webhook_deliveries.db` files are ignored and may be deleted.
 
@@ -271,7 +278,10 @@ changes the hard limit. Container managers have an independent lifecycle and can
 
 Since 0.14.4, `TurnRunner` treats text deltas and tool events as forward progress. That keeps session idle timers fresh during long-running tool execution and lets governance stall timers warn or cancel only when the provider event stream actually goes silent, instead of after a fixed wall-clock timeout. A tool call that has started and not yet completed holds the stall timer however long it runs silently; the timer restarts when the last one completes, and the wall-clock `turn_timeout` still bounds the turn.
 
-Since 0.16, the turn stack also tracks provider compaction lifecycle signals. Claude emits `PreCompact` and `compact_boundary`; Codex parses `contextCompaction` items. `ContextMonitor` uses those signals to suppress heuristic flushes when a deterministic provider hook exists, deduplicate pre-compaction flush turns, and emit task timeline compaction markers for running task sessions.
+The turn runner correlates Claude hook and boundary signals and Codex root compaction items with the active session,
+live provider context and running task. A native hook or a measured reserve crossing can trigger a bounded canonical
+observation. The [Context Monitor](../../dev/architecture/observability-operations-architecture.md#contextmonitor)
+uses the same provider reading for occupancy and warnings.
 
 ## Channel System
 

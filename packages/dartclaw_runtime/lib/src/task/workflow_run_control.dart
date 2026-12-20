@@ -4,9 +4,12 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:logging/logging.dart';
 
 import '../governance/refusal_audit.dart';
+import '../mcp/mcp_caller_origin.dart';
+import 'channel_work_authority.dart';
 import 'review_resolvers.dart' show toolReviewResolver, webReviewResolver;
 
 /// Why [WorkflowRunControl] refused a call.
+
 enum RunControlRefusal {
   /// Execution-surface holds require a person.
   personRequired,
@@ -92,6 +95,8 @@ final class WorkflowRunControl {
   static const _failedMessage = 'The approval could not be resolved. Try again.';
 
   final WorkflowService _workflows;
+  final ChannelWorkAuthority _workAuthority;
+  final WorkflowChatNotificationsConfig? _configuredNotifications;
   final bool Function(String senderId) _isAdmin;
   final ReviewResolver Function(String channelType, String senderId, String? displayName) _channelResolver;
   final GuardAuditLogger _auditLogger;
@@ -100,10 +105,14 @@ final class WorkflowRunControl {
   /// gate's feedback row, as `channelReviewResolver` does against `governance.admin_senders`.
   new({
     required WorkflowService workflows,
+    ChannelWorkAuthority workAuthority = const ChannelWorkAuthority.unavailable(),
+    WorkflowChatNotificationsConfig? configuredNotifications,
     required bool Function(String senderId) isAdmin,
     required ReviewResolver Function(String channelType, String senderId, String? displayName) channelResolver,
     required GuardAuditLogger auditLogger,
   }) : _workflows = workflows,
+       _workAuthority = workAuthority,
+       _configuredNotifications = configuredNotifications,
        _isAdmin = isAdmin,
        _channelResolver = channelResolver,
        _auditLogger = auditLogger;
@@ -118,6 +127,7 @@ final class WorkflowRunControl {
       ChannelRunApprovalAction.requestChanges => _RunAction.requestChanges,
       ChannelRunApprovalAction.checkRequestChanges => _RunAction.checkRequestChanges,
     };
+    final route = request.route;
     final result = await _resolve(
       hook: 'button',
       source: WorkflowApprovalSource.button,
@@ -132,6 +142,7 @@ final class WorkflowRunControl {
         nonce: request.nonce,
         channelType: request.channelType,
         messageId: request.postMessageId,
+        route: route,
       ),
     );
     return switch (result) {
@@ -148,13 +159,15 @@ final class WorkflowRunControl {
         RunControlRefusal.personRequired => ChannelRunApprovalRefusal.notPending,
       }, message),
       // A click names its run, so an unknown one is a stale or forged button.
-      RunControlNotFound() => const ChannelRunApprovalRefused(
-        ChannelRunApprovalRefusal.invalid,
-        'This approval button is no longer valid',
-      ),
+      RunControlNotFound() => _invalidPost,
       RunControlFailed(:final message) => ChannelRunApprovalFailed(message),
     };
   }
+
+  static const _invalidPost = ChannelRunApprovalRefused(
+    ChannelRunApprovalRefusal.invalid,
+    'This approval button is no longer valid',
+  );
 
   /// Resumes [runId] for the live chat turn [turn], which must carry an admin sender.
   Future<RunControlResult> resumeFromTool(String runId, TurnProvenance? turn) =>
@@ -210,7 +223,7 @@ final class WorkflowRunControl {
   Future<RunControlResult> _fromTool(_RunAction action, String runId, TurnProvenance? turn, {String? feedback}) async {
     final channel = turn?.channelType;
     // An approval gate needs a human: delegated work may write as its requester but never resolve a gate.
-    if (turn == null || channel == null || turn.delegated) {
+    if (turn == null || channel == null || turn.delegated || turn.senderId?.isNotEmpty != true) {
       const message = 'Run control needs a chat turn';
       await auditRefusal(
         _auditLogger,
@@ -233,6 +246,7 @@ final class WorkflowRunControl {
       runId: runId,
       channel: channel,
       feedback: feedback,
+      caller: mcpCallerOrigin(turn),
     );
   }
 
@@ -249,6 +263,7 @@ final class WorkflowRunControl {
     String? executionSurfaceCandidate,
     bool adminGated = true,
     WorkflowApprovalExpectation? expect,
+    RunOrigin? caller,
   }) async {
     WorkflowRun? existing;
     Object? readFailure;
@@ -272,8 +287,8 @@ final class WorkflowRunControl {
       reason: reason,
     );
 
-    // An unidentified channel sender is an admin only where every sender is (the knowledge-write gate's rule).
-    if (adminGated && !_isAdmin(senderId ?? '')) {
+    // Approval paths require an authenticated sender even when the admin list is open.
+    if (adminGated && (senderId == null || senderId.isEmpty || !_isAdmin(senderId))) {
       await audit(
         allowed: false,
         reason: senderId == null ? 'channel turn carries no sender' : 'sender is not in governance.admin_senders',
@@ -285,11 +300,24 @@ final class WorkflowRunControl {
       await audit(allowed: false, failed: true, reason: 'resolution failed: ${readFailure.runtimeType}');
       return const RunControlFailed(_failedMessage);
     }
-    if (existing == null) {
-      await audit(allowed: false, reason: 'run not found');
+    final route = expect?.route;
+    bool allows(RunOrigin target) {
+      if (caller != null) return _workAuthority.allows(target, caller);
+      if (expect == null) return true;
+      if (target.surface == RunOrigin.unknown.surface || route == null || route.channelType != expect.channelType) {
+        return false;
+      }
+      return target.isChannelOrigin
+          ? _workAuthority.allowsInteraction(target, route, senderId!)
+          : ChannelWorkAuthority.matchesConfiguredDestination(_configuredNotifications, route);
+    }
+
+    if (existing == null || !allows(existing.origin)) {
+      await audit(allowed: false, reason: 'run unavailable for this caller');
       return const RunControlNotFound();
     }
 
+    final mayAct = caller == null && expect == null ? null : allows;
     final resolver = WorkflowApprovalResolver(source: source, identity: identity);
     try {
       WorkflowRun? continued;
@@ -298,20 +326,22 @@ final class WorkflowRunControl {
           continued = await _workflows.resume(
             runId,
             expect: expect,
+            mayAct: mayAct,
             resolver: resolver,
             executionSurfaceCandidate: executionSurfaceCandidate,
           );
         case _RunAction.cancel:
-          await _workflows.cancel(runId, feedback: feedback, expect: expect, resolver: resolver);
+          await _workflows.cancel(runId, feedback: feedback, expect: expect, mayAct: mayAct, resolver: resolver);
         case _RunAction.requestChanges:
           continued = await _workflows.requestChanges(
             runId,
             feedback: feedback ?? '',
             expect: expect,
+            mayAct: mayAct,
             resolver: resolver,
           );
         case _RunAction.checkRequestChanges:
-          await _workflows.checkRequestChanges(runId, expect: expect);
+          await _workflows.checkRequestChanges(runId, expect: expect, mayAct: mayAct);
           // A check that passes resolved nothing, so it leaves no entry.
           return const RunControlResolved();
       }
@@ -324,6 +354,7 @@ final class WorkflowRunControl {
       await audit(allowed: false, reason: refusal.reason.name);
       final web = source == WorkflowApprovalSource.web;
       return switch (refusal.reason) {
+        WorkflowApprovalRefusal.originRefused => RunControlRefused(RunControlRefusal.notPending, refusal.message),
         WorkflowApprovalRefusal.stopUnconfirmed => RunControlRefused(RunControlRefusal.notPending, refusal.message),
         WorkflowApprovalRefusal.personRequired => RunControlRefused(RunControlRefusal.personRequired, refusal.message),
         WorkflowApprovalRefusal.invalidNonce => RunControlRefused(

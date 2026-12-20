@@ -661,7 +661,7 @@ void main() {
       await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
       await seedVisualProfile(backend: backend, dataDir: dataDir, now: now);
       final seededEvents = await backend.query('SELECT id, task_id FROM task_events');
-      // Re-create a 0.29 schema whose visual profile was last seeded on 0.28.1.
+      // Re-create the released 0.30 schema with visual profile data from before Factory Loop seeding.
       await backend.execute('DELETE FROM workflow_runs WHERE id = ?', [_gateRunId]);
       await backend.execute('DELETE FROM workflow_runs WHERE id = ?', [visualImprovementProposerRunId]);
       await backend.execute('DELETE FROM task_events');
@@ -672,8 +672,8 @@ void main() {
         TRUNCATE review_feedback, prompt_job_runs, improvement_proposals, improvement_held_patterns,
           improvement_signal_reads
       ''');
-      await backend.execute('DROP TABLE evidence_chunks, evidence_records');
-      await backend.execute('ALTER TABLE kg_facts DROP COLUMN domains');
+      await backend.execute('ALTER TABLE prompt_job_runs DROP COLUMN details');
+      await backend.execute('ALTER TABLE kg_facts DROP COLUMN publication_witness');
       final released = await DatabaseTaskRepository(backend).list();
       expect(released, hasLength(8));
 

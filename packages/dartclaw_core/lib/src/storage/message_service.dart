@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
@@ -30,7 +31,8 @@ class MessageService {
 
   final String baseDir;
   static const _uuid = Uuid();
-  final Map<String, int> _lineCounts = {};
+  final Map<String, _TranscriptPosition> _positions = {};
+  var _nextReplayRevision = 0;
   late final BoundedWriteQueue _queue;
   final List<MessageServiceObserver> _observers = [];
   final SessionRetentionResolver? retentionForSession;
@@ -52,6 +54,18 @@ class MessageService {
     if (_observers.contains(observer)) throw StateError('Message service observer is already registered');
     _observers.add(observer);
   }
+
+  /// Process-local evidence for changes to a transcript's replay inputs.
+  ///
+  /// User appends do not change eligible history until an assistant original
+  /// settles. An assistant append, unverified replacement or repair advances
+  /// the revision. Clearing a transcript discards its evidence.
+  ({int revision, int? previous, String? answerId}) replayRevision(String sessionId) =>
+      _positions.putIfAbsent(sessionId, _TranscriptPosition.new).replayRevision ??= (
+        revision: ++_nextReplayRevision,
+        previous: null,
+        answerId: null,
+      );
 
   Future<Message> insertMessage({
     required String sessionId,
@@ -75,53 +89,28 @@ class MessageService {
       );
     }
 
-    final completer = Completer<Message>();
+    late final Message message;
     final op = WriteOp(() async {
-      // FK check: session dir must exist
-      final sessionDir = Directory(p.join(baseDir, sessionId));
-      if (!sessionDir.existsSync()) {
-        throw StateError('Session directory does not exist: $sessionId');
-      }
-
-      final id = _uuid.v4();
-      final now = DateTime.now();
-      final ndjsonFile = File(p.join(sessionDir.path, 'messages.ndjson'));
-
-      final message = Message(
-        cursor: 0, // placeholder, assigned after append
-        id: id,
+      final file = _messagesFile(sessionId);
+      if (!file.parent.existsSync()) throw StateError('Session directory does not exist: $sessionId');
+      final position = _positions.putIfAbsent(sessionId, _TranscriptPosition.new);
+      final cached = position.appendPosition;
+      final count = cached != null && file.statSync().size == cached.bytes
+          ? cached.lines
+          : (await _repairTornFinalLine(file, position)).length;
+      message = Message(
+        cursor: count + 1,
+        id: _uuid.v4(),
         sessionId: sessionId,
         role: role,
         content: content,
         metadata: metadata,
-        createdAt: now,
+        createdAt: DateTime.now(),
       );
-
-      final line = jsonEncode(message.toJson());
-      final currentCount = _lineCounts[sessionId] ?? await _countLines(ndjsonFile);
-      await ndjsonFile.writeAsString('$line\n', mode: FileMode.append);
-      final lineCount = currentCount + 1;
-      _lineCounts[sessionId] = lineCount;
-
-      completer.complete(
-        Message(
-          cursor: lineCount,
-          id: id,
-          sessionId: sessionId,
-          role: role,
-          content: content,
-          metadata: metadata,
-          createdAt: now,
-        ),
-      );
+      await _append(file, position, message);
     });
     _queue.add(op);
-    unawaited(
-      op.completer.future.catchError((Object e, StackTrace st) {
-        if (!completer.isCompleted) completer.completeError(e, st);
-      }),
-    );
-    return completer.future.then((message) {
+    return op.completer.future.then((_) {
       _notify((observer) => observer.onMessageAppended(message));
       return message;
     });
@@ -169,7 +158,8 @@ class MessageService {
       final sessionDir = Directory(p.join(baseDir, sessionId));
       if (!sessionDir.existsSync()) throw StateError('Session directory does not exist: $sessionId');
       final file = File(p.join(sessionDir.path, 'messages.ndjson'));
-      final lines = await _repairTornFinalLine(file);
+      final position = _positions.putIfAbsent(sessionId, _TranscriptPosition.new);
+      final lines = await _repairTornFinalLine(file, position);
       for (var index = 0; index < lines.length; index++) {
         final line = lines[index].trim();
         if (line.isEmpty) continue;
@@ -184,11 +174,10 @@ class MessageService {
           throw MessageIdentityConflict(messageId);
         }
         inserted = existing;
-        _lineCounts[sessionId] = lines.where((item) => item.trim().isNotEmpty).length;
         return;
       }
 
-      final cursor = lines.where((item) => item.trim().isNotEmpty).length + 1;
+      final cursor = lines.length + 1;
       final message = Message(
         cursor: cursor,
         id: messageId,
@@ -198,8 +187,7 @@ class MessageService {
         metadata: metadata,
         createdAt: createdAt,
       );
-      await file.writeAsString('${jsonEncode(message.toJson())}\n', mode: FileMode.append);
-      _lineCounts[sessionId] = cursor;
+      await _append(file, position, message);
       inserted = message;
       appended = true;
     });
@@ -214,12 +202,16 @@ class MessageService {
   /// Publishes a previously inserted stable message to the configured observer.
   void publishMessage(Message message) => _notify((observer) => observer.onMessageAppended(message));
 
-  /// Rewrites one queued user message while preserving its stable identity and cursor.
+  /// Rewrites an original while preserving its stable identity and cursor.
+  ///
+  /// Set [queuedEdit] only when the caller has verified under the conversation
+  /// mutation lock that the original remains queued or held before dispatch.
   Future<Message> replaceMessageWithIdentity({
     required String sessionId,
     required String messageId,
     required String content,
     String? metadata,
+    bool queuedEdit = false,
   }) async {
     if (await _retention(sessionId) == ConversationRetention.process) {
       final entries = _processMessages[sessionId] ?? const [];
@@ -227,12 +219,14 @@ class MessageService {
       if (index < 0) throw StateError('Message does not exist: $messageId');
       final updated = _replaceMessageContent(entries[index], content: content, metadata: metadata);
       entries[index] = updated;
+      if (!queuedEdit) _advanceReplayRevision(_positions.putIfAbsent(sessionId, _TranscriptPosition.new));
       return updated;
     }
     Message? replaced;
     final op = WriteOp(() async {
       final file = _messagesFile(sessionId);
-      final lines = await _repairTornFinalLine(file);
+      final position = _positions.putIfAbsent(sessionId, _TranscriptPosition.new);
+      final lines = await _repairTornFinalLine(file, position);
       for (var index = 0; index < lines.length; index++) {
         final line = lines[index].trim();
         if (line.isEmpty) continue;
@@ -243,6 +237,7 @@ class MessageService {
         final updated = _replaceMessageContent(existing, content: content, metadata: metadata);
         lines[index] = jsonEncode(updated.toJson());
         await atomicWriteBytes(file, utf8.encode('${lines.join('\n')}\n'));
+        if (!queuedEdit) _advanceReplayRevision(position);
         replaced = updated;
         return;
       }
@@ -254,6 +249,53 @@ class MessageService {
 
   Future<List<Message>> getMessages(String sessionId) => _readMessagesForward(sessionId, startLine: 1);
 
+  /// Reads at most [count] originals without loading the complete transcript.
+  Future<List<Message>> getMessagesPrefix(String sessionId, {required int count}) =>
+      _streamMessages(sessionId).take(count).toList();
+
+  /// Limits automatic recovery to 1 MiB of durable transcript data.
+  Future<({List<Message> head, List<Message> tail, bool complete})> getRecoveryOriginals(String sessionId) =>
+      _originalWindow(sessionId, 1024 * 1024);
+
+  /// Reads up to 8 MiB of a durable transcript for explicit lookup and revalidation.
+  /// Larger files are split between their ends. Tail rows have no absolute line cursor.
+  Future<({List<Message> head, List<Message> tail, bool complete})> getLookupOriginals(String sessionId) =>
+      _originalWindow(sessionId, 8 * 1024 * 1024);
+
+  Future<({List<Message> head, List<Message> tail, bool complete})> _originalWindow(
+    String sessionId,
+    int maxBytes,
+  ) async {
+    if (await _retention(sessionId) == ConversationRetention.process) {
+      return (head: List<Message>.of(_processMessages[sessionId] ?? const []), tail: const <Message>[], complete: true);
+    }
+    final file = _messagesFile(sessionId);
+    if (!await file.exists()) return (head: const <Message>[], tail: const <Message>[], complete: true);
+    final bytes = maxBytes ~/ 2;
+    final source = await file.open();
+    try {
+      final length = await source.length();
+      final prefix = await source.read(length <= maxBytes ? length : bytes);
+      if (prefix.length == length) {
+        return (head: _parseSlice(sessionId, prefix, head: true), tail: const <Message>[], complete: true);
+      }
+      await source.setPosition(length - bytes);
+      final suffix = await source.read(bytes);
+      return (
+        head: _parseSlice(sessionId, prefix.sublist(0, prefix.lastIndexOf(10) + 1), head: true),
+        tail: suffix.contains(10)
+            ? _parseSlice(sessionId, suffix.sublist(suffix.indexOf(10) + 1), head: false)
+            : const <Message>[],
+        complete: false,
+      );
+    } finally {
+      await source.close();
+    }
+  }
+
+  List<Message> _parseSlice(String id, List<int> bytes, {required bool head}) =>
+      _decodeLines(id, const LineSplitter().convert(utf8.decode(bytes, allowMalformed: true)), start: head ? 1 : 0);
+
   Future<List<Message>> getMessagesAfterCursor(String sessionId, int cursor) =>
       _readMessagesForward(sessionId, startLine: cursor + 1);
 
@@ -264,56 +306,32 @@ class MessageService {
     final ndjsonFile = _messagesFile(sessionId);
     if (!ndjsonFile.existsSync()) return [];
 
-    final lines = await ndjsonFile.readAsLines();
-    final messages = <Message>[];
-    for (var i = startLine - 1; i < lines.length; i++) {
-      final line = lines[i].trim();
-      if (line.isEmpty) continue;
-      try {
-        final json = jsonDecode(line) as Map<String, dynamic>;
-        json['cursor'] = i + 1;
-        messages.add(Message.fromJson(json));
-      } catch (e) {
-        _log.warning('Malformed NDJSON line ${i + 1} in session $sessionId: $e');
-      }
-    }
-    return messages;
+    return _decodeLines(sessionId, await _transcriptLines(ndjsonFile).toList(), start: startLine);
   }
 
-  Future<List<Message>> getMessagesTail(String sessionId, {int count = 200}) async {
-    if (count <= 0) return [];
+  List<Message> _decodeLines(String id, List<String> lines, {required int start}) => [
+    for (var index = start == 0 ? 0 : start - 1; index < lines.length; index++)
+      ?_decodeMessage(id, lines[index], start > 0 ? index + 1 : 0),
+  ];
+
+  Future<List<Message>> getMessagesTail(String sessionId, {int count = 200}) =>
+      _readMessagesBackwards(sessionId, count: count);
+
+  Future<List<Message>> getMessagesBefore(String sessionId, int cursor, {int count = 50}) =>
+      _readMessagesBackwards(sessionId, cursor: cursor, count: count);
+
+  Future<List<Message>> _readMessagesBackwards(String sessionId, {int? cursor, required int count}) async {
+    if ((cursor != null && cursor <= 1) || count <= 0) return [];
     if (await _retention(sessionId) == ConversationRetention.process) {
-      final entries = _processMessages[sessionId] ?? const [];
+      final originals = _processMessages[sessionId] ?? const [];
+      final entries = cursor == null ? originals : originals.where((message) => message.cursor < cursor).toList();
       return List.unmodifiable(entries.skip(entries.length > count ? entries.length - count : 0));
     }
     final ndjsonFile = _messagesFile(sessionId);
-
     if (!ndjsonFile.existsSync()) return [];
-
-    final lines = await ndjsonFile.readAsLines();
-    return _collectMessagesBackwards(sessionId, lines, startIndex: lines.length - 1, count: count);
-  }
-
-  Future<List<Message>> getMessagesBefore(String sessionId, int cursor, {int count = 50}) async {
-    if (cursor <= 1 || count <= 0) return [];
-    if (await _retention(sessionId) == ConversationRetention.process) {
-      final entries = (_processMessages[sessionId] ?? const []).where((message) => message.cursor < cursor).toList();
-      return List.unmodifiable(entries.skip(entries.length > count ? entries.length - count : 0));
-    }
-    final ndjsonFile = _messagesFile(sessionId);
-
-    if (!ndjsonFile.existsSync()) return [];
-
-    final lines = await ndjsonFile.readAsLines();
-    final startIndex = cursor - 2;
-    if (startIndex < 0) return [];
-
-    return _collectMessagesBackwards(
-      sessionId,
-      lines,
-      startIndex: startIndex < lines.length ? startIndex : lines.length - 1,
-      count: count,
-    );
+    final lines = await _transcriptLines(ndjsonFile).toList();
+    final startIndex = cursor == null ? lines.length - 1 : (cursor - 2).clamp(-1, lines.length - 1);
+    return _collectMessagesBackwards(sessionId, lines, startIndex: startIndex, count: count);
   }
 
   Future<List<Message>> getMessagesTailWhere(
@@ -382,13 +400,17 @@ class MessageService {
 
   Future<Message?> getMessage(String sessionId, String messageId) async {
     if (!isValidUuid(messageId)) throw ArgumentError('Invalid message ID');
-    for (final message in await _readMessagesForward(sessionId, startLine: 1)) {
+    await for (final message in _streamMessages(sessionId)) {
       if (message.id == messageId) return message;
     }
     return null;
   }
 
-  Stream<Message> _streamMessages(String sessionId) async* {
+  /// Streams the transcript for bounded completion selection.
+  Stream<Message> scanMessages(String sessionId, {required int maxBytes}) =>
+      _streamMessages(sessionId, maxBytes: maxBytes);
+
+  Stream<Message> _streamMessages(String sessionId, {int? maxBytes}) async* {
     if (await _retention(sessionId) == ConversationRetention.process) {
       yield* Stream.fromIterable(_processMessages[sessionId] ?? const []);
       return;
@@ -396,16 +418,39 @@ class MessageService {
     final file = _messagesFile(sessionId);
     if (!file.existsSync()) return;
     var cursor = 0;
-    await for (final line in file.openRead().transform(utf8.decoder).transform(const LineSplitter())) {
-      cursor += 1;
-      if (line.trim().isEmpty) continue;
-      try {
-        final json = jsonDecode(line) as Map<String, dynamic>;
-        json['cursor'] = cursor;
-        yield Message.fromJson(json);
-      } catch (error) {
-        _log.warning('Malformed NDJSON line $cursor in session $sessionId: $error');
+    final max = maxBytes == null || await file.length() <= maxBytes ? null : maxBytes;
+    await for (final line in _transcriptLines(file, max)) {
+      if (_decodeMessage(sessionId, line, ++cursor) case final message?) yield message;
+    }
+    if (max != null) throw StateError('Transcript scan reached its byte limit');
+  }
+
+  // A read can precede the first repairing append. Only an unterminated
+  // suffix may have a split code point. Keep terminated records strict.
+  Stream<String> _transcriptLines(File file, [int? max]) async* {
+    final pending = BytesBuilder(copy: false);
+    await for (final chunk in file.openRead(0, max)) {
+      final end = chunk.lastIndexOf(10) + 1;
+      if (end == 0) {
+        pending.add(chunk);
+        continue;
       }
+      pending.add(chunk.sublist(0, end));
+      yield* Stream.fromIterable(const LineSplitter().convert(utf8.decode(pending.takeBytes())));
+      if (end < chunk.length) pending.add(chunk.sublist(end));
+    }
+    if (pending.isNotEmpty) {
+      if (_completeTail(pending.takeBytes(), 0) case final tail?) yield tail;
+    }
+  }
+
+  String? _completeTail(List<int> bytes, int start) {
+    try {
+      final tail = utf8.decoder.convert(bytes, start);
+      jsonDecode(tail);
+      return tail;
+    } on FormatException {
+      return null;
     }
   }
 
@@ -413,6 +458,7 @@ class MessageService {
   Future<void> clearMessages(String sessionId) async {
     if (await _retention(sessionId) == ConversationRetention.process) {
       final cleared = _processMessages.remove(sessionId) ?? const [];
+      _positions.remove(sessionId);
       _notify((observer) => observer.onMessagesCleared(sessionId, cleared.map((message) => message.id).toList()));
       return;
     }
@@ -426,7 +472,7 @@ class MessageService {
         )).map((message) => message.id).toList(growable: false);
         await ndjsonFile.writeAsString('');
       }
-      _lineCounts.remove(sessionId);
+      _positions.remove(sessionId);
     });
     _queue.add(op);
     return op.completer.future.then((_) {
@@ -463,6 +509,9 @@ class MessageService {
       createdAt: createdAt,
     );
     entries.add(message);
+    if (role == 'assistant') {
+      _advanceReplayRevision(_positions.putIfAbsent(sessionId, _TranscriptPosition.new), answerId: messageId);
+    }
     if (notifyObserver) _notify((observer) => observer.onMessageAppended(message));
     return message;
   }
@@ -479,6 +528,15 @@ class MessageService {
 
   Future<void> dispose() async {
     await _queue.close();
+    _positions.clear();
+  }
+
+  void _advanceReplayRevision(_TranscriptPosition position, {String? answerId}) {
+    position.replayRevision = (
+      revision: ++_nextReplayRevision,
+      previous: position.replayRevision?.revision,
+      answerId: answerId,
+    );
   }
 
   void _notify(void Function(MessageServiceObserver observer) notification) {
@@ -491,29 +549,27 @@ class MessageService {
     }
   }
 
-  Future<int> _countLines(File file) async {
-    if (!file.existsSync()) return 0;
-    final lines = await file.readAsLines();
-    return lines.where((line) => line.trim().isNotEmpty).length;
+  Future<void> _append(File file, _TranscriptPosition position, Message message) async {
+    // A failed append can leave bytes on disk. Force the next writer through repair.
+    position.appendPosition = null;
+    await file.writeAsString('${jsonEncode(message.toJson())}\n', mode: FileMode.append);
+    position.appendPosition = (lines: message.cursor, bytes: file.lengthSync());
+    if (message.role == 'assistant') _advanceReplayRevision(position, answerId: message.id);
   }
 
-  Future<List<String>> _repairTornFinalLine(File file) async {
+  Future<List<String>> _repairTornFinalLine(File file, _TranscriptPosition position) async {
     if (!file.existsSync()) return [];
-    final source = await file.readAsString();
-    if (source.isEmpty) return [];
-    final lines = source.split('\n');
-    if (source.endsWith('\n')) {
-      lines.removeLast();
-      return lines;
-    }
-    final finalLine = lines.removeLast();
-    try {
-      jsonDecode(finalLine);
-      await file.writeAsString('$source\n');
-      lines.add(finalLine);
-    } on FormatException {
-      final repaired = lines.isEmpty ? '' : '${lines.join('\n')}\n';
-      await file.writeAsString(repaired);
+    final bytes = await file.readAsBytes();
+    final end = bytes.lastIndexOf(10) + 1;
+    final lines = const LineSplitter().convert(utf8.decoder.convert(bytes, 0, end));
+    if (end == bytes.length) return lines;
+
+    if (_completeTail(bytes, end) case final tail?) {
+      await file.writeAsString('\n', mode: FileMode.append);
+      lines.add(tail);
+    } else {
+      await atomicWriteBytes(file, bytes.sublist(0, end));
+      _advanceReplayRevision(position);
       _log.warning('Removed a torn final NDJSON line in ${file.path}');
     }
     return lines;
@@ -532,18 +588,26 @@ class MessageService {
   }) {
     final messages = <Message>[];
     for (var i = startIndex; i >= 0 && messages.length < count; i--) {
-      final line = lines[i].trim();
-      if (line.isEmpty) continue;
-      try {
-        final json = jsonDecode(line) as Map<String, dynamic>;
-        json['cursor'] = i + 1;
-        messages.add(Message.fromJson(json));
-      } catch (e) {
-        _log.warning('Malformed NDJSON line ${i + 1} in session $sessionId: $e');
-      }
+      if (_decodeMessage(sessionId, lines[i], i + 1) case final message?) messages.add(message);
     }
     return messages.reversed.toList();
   }
+
+  Message? _decodeMessage(String sessionId, String line, int cursor) {
+    if (line.trim().isEmpty) return null;
+    try {
+      final json = jsonDecode(line) as Map<String, dynamic>;
+      return Message.fromJson(json..['cursor'] = cursor);
+    } catch (_) {
+      _log.warning('Malformed NDJSON original in session $sessionId at cursor $cursor');
+      return null;
+    }
+  }
+}
+
+final class _TranscriptPosition {
+  ({int lines, int bytes})? appendPosition;
+  ({int revision, int? previous, String? answerId})? replayRevision;
 }
 
 /// A stable message identity already names different durable content.

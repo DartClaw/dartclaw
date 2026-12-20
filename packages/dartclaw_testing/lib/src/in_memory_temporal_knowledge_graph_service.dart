@@ -45,7 +45,7 @@ final class InMemoryTemporalKnowledgeGraphService extends TemporalKnowledgeGraph
     bool includeInvalidated = false,
     DomainLabels? anyLabelOf,
   }) async {
-    final instant = asOf == null || asOf.trim().isEmpty ? null : _parse(asOf, 'as_of');
+    final instant = asOf == null || asOf.trim().isEmpty ? DateTime.timestamp() : parseAsOf(asOf);
     final normalizedEntity = normalizeKnowledgeEntity(entity);
     final normalizedPredicate = predicate?.trim();
     final facts = _facts.values.where((fact) {
@@ -53,14 +53,37 @@ final class InMemoryTemporalKnowledgeGraphService extends TemporalKnowledgeGraph
       if (normalizedPredicate != null && normalizedPredicate.isNotEmpty && fact.predicate != normalizedPredicate) {
         return false;
       }
-      if (instant != null) return _isValidAt(fact, instant, includeInvalidated: includeInvalidated);
-      return includeInvalidated || fact.invalidatedAt == null;
+      return _isValidAt(fact, instant, includeInvalidated: includeInvalidated);
     }).toList();
     facts.sort((left, right) {
       final byStart = right.validFrom.compareTo(left.validFrom);
       return byStart != 0 ? byStart : right.id.compareTo(left.id);
     });
     return facts;
+  }
+
+  @override
+  Future<List<KnowledgeFact>> researchFacts(String question, {required int limit, DomainLabels? anyLabelOf}) async {
+    if (limit < 1) return const [];
+    final normalized = normalizeKnowledgeEntity(question);
+    final now = DateTime.timestamp();
+    final matches =
+        [
+          for (final fact in _facts.values)
+            if (_overlaps(fact, anyLabelOf) &&
+                RegExp(
+                  '(^|[^\\p{L}\\p{M}\\p{N}_])${RegExp.escape(fact.entity)}(\$|[^\\p{L}\\p{M}\\p{N}_])',
+                  unicode: true,
+                ).hasMatch(normalized))
+              (fact: fact, current: _isValidAt(fact, now, includeInvalidated: false)),
+        ]..sort((a, b) {
+          if (a.current != b.current) return a.current ? -1 : 1;
+          final byLength = b.fact.entity.runes.length.compareTo(a.fact.entity.runes.length);
+          if (byLength != 0) return byLength;
+          final byStart = DateTime.parse(b.fact.validFrom).compareTo(DateTime.parse(a.fact.validFrom));
+          return byStart != 0 ? byStart : b.fact.id.compareTo(a.fact.id);
+        });
+    return [for (final match in matches.take(limit)) match.fact];
   }
 
   @override

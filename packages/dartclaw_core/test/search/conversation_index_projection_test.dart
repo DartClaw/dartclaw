@@ -17,10 +17,10 @@ void main() {
       createdAt: DateTime.parse('2026-09-08T13:14:15+02:00'),
     );
 
-    final document = ConversationIndexProjection.document(message: message, sessionType: SessionType.user)!;
-    expect(document.id, 'message-id');
+    final document = ConversationIndexProjection.document(message: message, originType: SessionType.user)!;
+    expect(document.id, 'session-id/0/message-id');
     expect(document.chunks, ['Persisted answer']);
-    expect(document.metadata, {'session_id': 'session-id', 'role': 'assistant'});
+    expect(document.metadata, {'session_id': 'session-id/0', 'role': 'assistant'});
     expect(document.timestamp, DateTime.utc(2026, 9, 8, 11, 14, 15));
     expect(
       ConversationIndexProjection.document(
@@ -32,12 +32,12 @@ void main() {
           content: 'hidden',
           createdAt: DateTime.utc(2026),
         ),
-        sessionType: SessionType.user,
+        originType: SessionType.user,
       ),
       isNull,
     );
     for (final type in SessionType.values.where((type) => !type.isChatFacing)) {
-      expect(ConversationIndexProjection.document(message: message, sessionType: type), isNull);
+      expect(ConversationIndexProjection.document(message: message, originType: type), isNull);
     }
   });
 

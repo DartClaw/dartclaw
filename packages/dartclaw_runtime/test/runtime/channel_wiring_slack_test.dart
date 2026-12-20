@@ -66,7 +66,9 @@ credentials:
     group_allowlist:
       - id: C0123ABC
         agent: ana
-      - C0456DEF
+        development: true
+      - id: C0456DEF
+        development: true
 ''';
     const eventsSection = '''
   slack:
@@ -145,6 +147,82 @@ agent:
       expect(wired.channels.channelGroupConfigs.map((c) => c.channelType), isNot(contains('slack')));
     });
 
+    test('preserves native roots and configured session scopes', () async {
+      final wired = await wireChannels('''
+channels:
+  debounce_window_ms: 0
+  signal:
+    enabled: true
+  slack:
+    dm_allowlist:
+      - id: U1
+        development: true
+    group_allowlist:
+      - id: C0456DEF
+        development: true
+''');
+      final manager = wired.channels.channelManager!;
+      final api = FakeSlackWebApi();
+      final slack = SlackChannel(
+        config: const SlackConfig(enabled: true, groupAccess: GroupAccessMode.open, streaming: false),
+        api: api,
+        dmAccess: DmAccessController(mode: DmAccessMode.open),
+        mentionGating: MentionGating(requireMention: false, mentionPatterns: const [], ownJid: ''),
+        channelManager: manager,
+      );
+      manager.registerChannel(slack);
+      addTearDown(slack.disconnect);
+
+      Future<String> inbound(String channel, String sender, String ts, String? thread) async {
+        final count = api.posts.length;
+        await slack.dispatch.dispatch(
+          SlackEnvelope(
+            kind: SlackEnvelopeKind.event,
+            payload: {
+              'event': {
+                'type': 'message',
+                'user': sender,
+                'channel': channel,
+                'ts': ts,
+                'text': 'message $ts',
+                'thread_ts': ?thread,
+              },
+            },
+          ),
+        );
+        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        while (api.posts.length == count) {
+          if (DateTime.now().isAfter(deadline)) fail('Slack did not deliver the reply to $ts');
+          await pumpEventQueue();
+        }
+        final post = api.posts.last;
+        expect((post.channel, post.threadTs), (channel, thread ?? ts));
+        final provenance = wired.turns.started.last.provenance!;
+        expect(provenance.threadId, '$channel:${thread ?? ts}');
+        expect(provenance.sessionKey, endsWith(':thread:${thread ?? ts}'));
+        return wired.turns.started.last.sessionId;
+      }
+
+      for (final (index, groupScope) in GroupScope.values.indexed) {
+        manager.liveScopeConfig.update(SessionScopeConfig(dmScope: DmScope.perChannelContact, groupScope: groupScope));
+        final root = '1700$index.000100';
+        final secondRoot = '1700$index.000300';
+        final first = await inbound('C0456DEF', 'U1', root, null);
+        final followup = await inbound('C0456DEF', 'U2', '1700$index.000200', root);
+        final sibling = await inbound('C0456DEF', 'U1', secondRoot, null);
+        expect(followup == first, groupScope == GroupScope.shared);
+        expect(sibling, isNot(first));
+      }
+      for (final (index, dmScope) in DmScope.values.indexed) {
+        manager.liveScopeConfig.update(SessionScopeConfig(dmScope: dmScope, groupScope: GroupScope.shared));
+        final root = '1701$index.000100';
+        final secondRoot = '1701$index.000300';
+        final first = await inbound('D0456DEF', 'U1', root, null);
+        expect(await inbound('D0456DEF', 'U1', '1701$index.000200', root), first);
+        expect(await inbound('D0456DEF', 'U1', secondRoot, null), isNot(first));
+      }
+    });
+
     test('run origin thread: a Slack thread message records the thread its capability extracts', () async {
       final wired = await wireChannels(
         '$slackCredentials${'channels:\n  debounce_window_ms: 0\n$slackSection'}$agents',
@@ -172,6 +250,8 @@ agent:
           threadId: 'C0456DEF:1700000000.000100',
           sessionKey: sessionKey,
           senderId: 'U1',
+          requestId: inbound.id,
+          workBindingProof: testChannelWorkBindingProof(wired.channels.config),
           admittingRow: const AllowlistRowRef(ChannelType.slack, AllowlistKind.group, 'C0456DEF'),
         ),
       );
@@ -288,6 +368,7 @@ channels:
         await repository.insert(
           WorkflowRun(
             id: 'run-1',
+            origin: const RunOrigin(surface: 'api'),
             definitionName: definition.name,
             status: WorkflowRunStatus.awaitingApproval,
             startedAt: now,
@@ -306,7 +387,12 @@ channels:
         await workflows.bindApprovalPost(
           'run-1',
           nonce: interaction.nonce,
-          post: const WorkflowApprovalPost(channelType: 'slack', recipientId: 'C1', messageId: '1700.01'),
+          post: const WorkflowApprovalPost(
+            channelType: 'slack',
+            recipientId: 'C1',
+            messageId: '1700.01',
+            threadId: 'C1:1700.01',
+          ),
         );
         return (workflows, repository, interaction);
       }
@@ -344,6 +430,7 @@ channels:
           senderId: 'U-ADMIN',
           channelType: 'slack',
           postMessageId: '1700.01',
+          route: const (channelType: 'slack', recipientId: 'C1', threadId: 'C1:1700.01'),
         );
 
         expect(await wired.channels.runApprovalHandler(request), isA<ChannelRunApprovalFailed>());
@@ -353,6 +440,7 @@ channels:
         wired.channels.bindRunApprovals(
           WorkflowRunControl(
             workflows: workflows,
+            configuredNotifications: const WorkflowChatNotificationsConfig(channel: ChannelType.slack, recipient: 'C1'),
             isAdmin: (_) => true,
             channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
               channelType: channelType,
@@ -388,6 +476,7 @@ channels:
           senderId: 'U-ADMIN',
           channelType: 'slack',
           postMessageId: '1700.01',
+          route: const (channelType: 'slack', recipientId: 'C1', threadId: 'C1:1700.01'),
           feedback: 'split story 3',
         );
 
@@ -395,6 +484,7 @@ channels:
         wired.channels.bindRunApprovals(
           WorkflowRunControl(
             workflows: workflows,
+            configuredNotifications: const WorkflowChatNotificationsConfig(channel: ChannelType.slack, recipient: 'C1'),
             isAdmin: (_) => true,
             channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
               channelType: channelType,

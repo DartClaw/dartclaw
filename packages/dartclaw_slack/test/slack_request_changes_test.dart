@@ -14,6 +14,8 @@ import 'support/slack_harness.dart';
 const _nonce = 'a3f09c51d27e4b86a3f09c51d27e4b86';
 const _responseUrl = 'https://hooks.slack.com/actions/T1/2/click-secret';
 const _postTs = '1700000000.000000';
+const _threadTs = '1699999999.000000';
+const _route = (channelType: 'slack', recipientId: 'C1', threadId: 'C1:$_threadTs');
 const _feedbackBlock = 'run_request_changes_feedback';
 const _feedbackInput = 'feedback';
 
@@ -36,7 +38,7 @@ class _FakeGate {
         'Only admin senders can resolve approvals',
       );
     }
-    if (request.nonce != liveNonce || request.postMessageId != livePost) {
+    if (request.nonce != liveNonce || request.postMessageId != livePost || request.route != _route) {
       return const ChannelRunApprovalRefused(ChannelRunApprovalRefusal.invalid, 'This approval is no longer open.');
     }
     switch (request.action) {
@@ -76,6 +78,8 @@ Map<String, dynamic> _submission({
           runActionStepIdKey: 'gate',
           runActionNonceKey: _nonce,
           'postMessageId': _postTs,
+          'recipientId': 'C1',
+          'threadId': 'C1:$_threadTs',
         }),
     'state': {
       'values': {
@@ -121,6 +125,7 @@ void main() {
           responseUrl: responseUrl,
           triggerId: triggerId,
         );
+        interaction['message'] = {'ts': _postTs, 'thread_ts': _threadTs};
         if (mode == 'socket') {
           harness.server.sendInteractive(interaction);
           await harness.deliver(const []);
@@ -136,7 +141,7 @@ void main() {
 
       Future<Map<String, dynamic>?> submit(Map<String, dynamic> interaction) => _submitOn(harness, mode, interaction);
 
-      test('an admin click opens one modal within the click, carrying run, step, nonce and post', () async {
+      test('an admin click opens one modal within the click, carrying run, step, nonce, post and route', () async {
         await click(runRequestChangesActionId);
 
         final opened = harness.api.openedViews.single;
@@ -150,6 +155,8 @@ void main() {
           runActionStepIdKey: 'gate',
           runActionNonceKey: _nonce,
           'postMessageId': _postTs,
+          'recipientId': 'C1',
+          'threadId': 'C1:$_threadTs',
         });
         final input = ((opened.view['blocks'] as List).single as Map)['element'] as Map;
         expect(((opened.view['blocks'] as List).single as Map)['block_id'], _feedbackBlock);
@@ -162,6 +169,7 @@ void main() {
         expect(gate.requests.map((r) => r.action), [ChannelRunApprovalAction.checkRequestChanges]);
         expect(gate.requests.single.senderId, 'U1');
         expect(gate.requests.single.postMessageId, _postTs);
+        expect(gate.requests.single.route, _route);
         expect(gate.changesRequested, 0, reason: 'opening the form resolves nothing');
         expect(harness.api.ephemerals, isEmpty);
       });
@@ -225,6 +233,7 @@ void main() {
           expect(request.action, ChannelRunApprovalAction.requestChanges);
           expect((request.runId, request.stepId, request.nonce), ('run-1', 'gate', _nonce));
           expect((request.senderId, request.senderDisplayName, request.postMessageId), ('U1', 'Ada', _postTs));
+          expect(request.route, _route);
           expect(request.feedback, typed, reason: 'the host never trims or rewrites what the admin wrote');
           expect(gate.changesRequested, 1);
         },

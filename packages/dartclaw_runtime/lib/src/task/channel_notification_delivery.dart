@@ -1,6 +1,9 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:logging/logging.dart';
 
+import '../knowledge/source_link_sharing.dart';
+import 'channel_work_authority.dart';
+
 /// The page at [path] on the deployment's public [baseUrl], or `null` when it declares none.
 String? publicPageUrl(String? baseUrl, String path) {
   final base = baseUrl?.trim();
@@ -20,7 +23,94 @@ String? publicPageUrl(String? baseUrl, String path) {
 class ChannelNotificationDelivery {
   static final _log = Logger('ChannelNotificationDelivery');
 
+  new({ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable(), SourceLinkSharing? sourceLinks})
+    : _authority = authority,
+      _sourceLinks = sourceLinks;
+
+  final ChannelWorkAuthority _authority;
+  final SourceLinkSharing? _sourceLinks;
   final Set<String> _warned = {};
+
+  /// Reuses the loaded origin and its live check throughout a queued send or edit.
+  ({Channel channel, ChannelActionRoute route, bool Function() canDeliver})? originRoute(
+    ChannelManager channels,
+    RunOrigin origin,
+    String subject,
+  ) {
+    final chat = origin.chat;
+    final channel = channels.channels.where((item) => item.type.name == chat?.channelType).firstOrNull;
+    bool canDeliver() => _authority.isCurrent(origin);
+    if (chat == null ||
+        channel == null ||
+        (origin.threadId != null && channel.threadedNotifications == null) ||
+        !canDeliver()) {
+      if (_warned.add('$subject|origin')) {
+        _log.warning('Delivery refused for $subject: original conversation unavailable');
+      }
+      return null;
+    }
+    return (
+      channel: channel,
+      route: (channelType: chat.channelType, recipientId: chat.recipientId, threadId: origin.threadId),
+      canDeliver: canDeliver,
+    );
+  }
+
+  /// Carries the existing response through the last authorization check at the transport.
+  ChannelResponse guard(ChannelResponse response, bool Function() canDeliver, {AllowlistRowRef? recipient}) =>
+      ChannelResponse(
+        text: _sourceLinks?.filter(response.text, recipient) ?? response.text,
+        mediaAttachments: response.mediaAttachments,
+        metadata: response.metadata,
+        replyToMessageId: response.replyToMessageId,
+        structuredPayload: switch (response.structuredPayload) {
+          final payload? => _sourceLinks?.filterPayload(payload, recipient) ?? payload,
+          null => null,
+        },
+        canDeliver: () => response.mayDeliver && canDeliver(),
+      );
+
+  /// Sends a budget, loop, or feedback message through the same confined route as work notices.
+  Future<void> sendTextToOrigin(
+    ChannelManager channels,
+    RunOrigin origin,
+    String text,
+    String subject, {
+    bool Function()? stillActive,
+  }) async {
+    final destination = originRoute(channels, origin, subject);
+    if (destination == null) return;
+    final (:channel, :route, :canDeliver) = destination;
+    try {
+      final thread = route.threadId;
+      for (final chunk in channel.formatResponse(_sourceLinks?.filter(text, origin.admittingRow) ?? text)) {
+        final response = guard(
+          chunk,
+          () => (stillActive?.call() ?? true) && canDeliver(),
+          recipient: origin.admittingRow,
+        );
+        if (!response.mayDeliver) {
+          _warnOnce(subject, 'origin', channel, route.recipientId, null, refused: true);
+          return;
+        }
+        if (thread == null) {
+          await channel.sendMessage(route.recipientId, response);
+          if (!response.mayDeliver) {
+            _warnOnce(subject, 'origin', channel, route.recipientId, null, refused: true);
+            return;
+          }
+        } else {
+          final post = await channel.threadedNotifications!.sendToThread(route.recipientId, response, threadId: thread);
+          if (post?.threadId != thread) {
+            _warnOnce(subject, 'thread', channel, route.recipientId, null, refused: !response.mayDeliver);
+            return;
+          }
+        }
+      }
+    } catch (error) {
+      _warnOnce(subject, 'origin', channel, route.recipientId, error);
+    }
+  }
 
   /// Sends the plain text of [notification] to [recipientId].
   Future<void> sendPlain(
@@ -32,7 +122,7 @@ class ChannelNotificationDelivery {
     return sendRendered(
       channel,
       recipientId,
-      ChannelResponse(text: notification.text),
+      guard(ChannelResponse(text: notification.text), () => true),
       notification: notification,
       subject: subject,
     );
@@ -47,10 +137,14 @@ class ChannelNotificationDelivery {
     required String subject,
   }) async {
     try {
-      await channel.sendMessage(recipientId, response);
-      _logPosted(channel, recipientId, notification);
-    } catch (error, stackTrace) {
-      _log.warning('Failed to notify ${channel.type.name} recipient $recipientId for $subject', error, stackTrace);
+      if (response.mayDeliver) await channel.sendMessage(recipientId, response);
+      if (response.mayDeliver) {
+        _logPosted(channel, recipientId, notification);
+      } else {
+        _warnOnce(subject, 'recipient', channel, recipientId, null, refused: true);
+      }
+    } catch (error) {
+      _log.warning('Failed to notify ${channel.type.name} recipient $recipientId for $subject (${error.runtimeType})');
     }
   }
 
@@ -83,7 +177,7 @@ class ChannelNotificationDelivery {
     await sendRendered(
       channel,
       recipientId,
-      ChannelResponse(text: response.text),
+      ChannelResponse(text: response.text, canDeliver: () => response.mayDeliver),
       notification: notification,
       subject: subject,
     );
@@ -105,16 +199,20 @@ class ChannelNotificationDelivery {
     required String subject,
   }) async {
     Object? failure;
+    if (!response.mayDeliver) {
+      _warnOnce(subject, 'thread', channel, recipientId, null, refused: true);
+      return null;
+    }
     try {
       final post = await threads.sendToThread(recipientId, response, threadId: threadId);
-      if (post != null) {
+      if (post != null && post.threadId == threadId) {
         _logPosted(channel, recipientId, notification);
         return post;
       }
     } catch (error) {
       failure = error;
     }
-    _warnOnce(subject, 'thread', channel, recipientId, failure);
+    _warnOnce(subject, 'thread', channel, recipientId, failure, refused: !response.mayDeliver);
     return null;
   }
 
@@ -132,9 +230,20 @@ class ChannelNotificationDelivery {
   /// Lets the next miss for [subject] log again.
   void forget(String subject) => _warned.removeWhere((key) => key.startsWith('$subject|'));
 
-  void _warnOnce(String subject, String what, Channel channel, String recipientId, Object? failure) {
+  void _warnOnce(
+    String subject,
+    String what,
+    Channel channel,
+    String recipientId,
+    Object? failure, {
+    bool refused = false,
+  }) {
     if (!_warned.add('$subject|$what')) return;
-    final cause = failure == null ? 'the channel returned no $what identity' : 'failed: $failure';
+    final cause = refused
+        ? 'original conversation unavailable'
+        : failure == null
+        ? 'the channel did not confirm delivery'
+        : 'failed (${failure.runtimeType})';
     _log.warning('Could not post $subject to $what in ${channel.type.name} $recipientId ($cause)');
   }
 }

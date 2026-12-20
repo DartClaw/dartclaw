@@ -29,6 +29,7 @@ import 'package:dartclaw_runtime/src/mcp/citation_packet.dart';
 import 'package:dartclaw_runtime/src/mcp/context_engine_profile.dart';
 import 'package:dartclaw_runtime/src/mcp/kg_tools.dart';
 import 'package:dartclaw_runtime/src/mcp/live_citation_source_resolver.dart';
+import 'package:dartclaw_runtime/src/mcp/mcp_caller_origin.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
 import 'package:dartclaw_runtime/src/runtime/channel_agent_binding.dart';
 import 'package:dartclaw_runtime/src/runtime/provider_resolution.dart';
@@ -37,7 +38,8 @@ import 'package:dartclaw_runtime/src/memory/live_memory_source_resolver.dart';
 import 'package:dartclaw_runtime/src/memory_handlers.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart'
     show FakeAgentHarness, FakeChannel, FakeTurnManager, seedCanonicalMemory;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show DatabaseWorkflowRunRepository, WorkflowMaterializer;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart'
+    show DatabaseWorkflowRunRepository, WorkflowMaterializer, WorkflowRun;
 import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight;
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart' show Handler, Pipeline, Request;
@@ -48,10 +50,12 @@ import '../mcp/mcp_test_support.dart' show callTool, harnessRunning, resultPaylo
 import '../runtime/channel_wiring_test_support.dart';
 import '../runtime/harness_wiring_fixture.dart' show TurnContextHarness;
 import '../test_utils.dart' show resolveTemplatesDir;
+import 'thread_publication_postgres_cases.dart';
 
 part 'knowledge_read_matrix_source_links_fixture.dart';
 part 'knowledge_read_matrix_evidence_fixture.dart';
 part 'knowledge_read_matrix_research_evidence_fixture.dart';
+part 'knowledge_read_matrix_channel_fixture.dart';
 
 const _gatewayToken = 'fixture-deployment-token';
 const _open = McpClientConfig(name: 'ide', tokenReference: r'${IDE_TOKEN}', token: 'fixture-ide-token');
@@ -70,6 +74,7 @@ final _eng = McpClientConfig(
 final _clients = [_open, _eng, _none];
 
 void main() {
+  publicationPostgresCases();
   test('dispatched Slack turns read the graph as each admitting row and respect restart-only changes', () async {
     await withPostgresBackend((backend, _) async {
       await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
@@ -83,9 +88,8 @@ void main() {
       DartclawConfig load(String groupDomain) => DartclawConfig(
         server: ServerConfig(dataDir: dir.path),
         gateway: const GatewayConfig(authMode: 'token', token: _gatewayToken),
-        agent: const AgentConfig(
-          definitions: [AgentDefinition(id: 'eng-helper', description: 'Team helper', prompt: 'Team helper.')],
-        ),
+        agent: const AgentConfig(definitions: [_restrictedEngineeringAgent]),
+        container: const ContainerConfig(enabled: true),
         channels: ChannelConfig(
           channelConfigs: {
             'slack': {
@@ -99,7 +103,7 @@ void main() {
                 },
               ],
               'dm_allowlist': [
-                'U0ANA',
+                {'id': 'U0ANA', 'development': true},
                 {
                   'id': 'U0BOB',
                   'agent': 'eng-helper',
@@ -125,7 +129,10 @@ void main() {
         configNotifier: notifier,
         buildAgentBinder: () => ChannelAgentBinder(
           agents: {for (final agent in config.agent.definitions) agent.id: agent},
-          policyResolver: ExecutionPolicyResolver(config: config, availableContainerProfiles: const {}),
+          policyResolver: ExecutionPolicyResolver(
+            config: config,
+            availableContainerProfiles: const {'restricted', ExecutionPolicyResolver.neutralContainerProfile},
+          ),
           defaultProviderId: 'claude',
           behavior: BehaviorFileService(workspaceDir: config.workspaceDir),
         ),
@@ -136,7 +143,7 @@ void main() {
       try {
         final mcp = _handler(kg, rows: wired.channels.allowlistRows);
 
-        Future<TurnProvenance> dispatch(String sender, {String? group, bool bound = false}) async {
+        Future<String> reply(String sender, {String? group}) async {
           final replies = channel.sentMessages.length;
           manager.handleInboundMessage(
             ChannelMessage(channelType: ChannelType.slack, senderJid: sender, groupJid: group, text: 'Read release'),
@@ -146,6 +153,11 @@ void main() {
             if (DateTime.now().isAfter(deadline)) fail('No reply for $sender in $group');
             await pumpEventQueue();
           }
+          return channel.sentMessages.last.$2.text;
+        }
+
+        Future<TurnProvenance> dispatch(String sender, {String? group, bool bound = false}) async {
+          expect(await reply(sender, group: group), 'reply');
           if (bound) expect(turns.reserved.last.agentName, 'eng-helper');
           return (bound ? turns.reserved.last.provenance : turns.started.last.provenance)!;
         }
@@ -161,17 +173,17 @@ void main() {
         final eng = await dispatch('U0ANA', group: 'C0ENG', bound: true);
         final ana = await dispatch('U0ANA');
         final bob = await dispatch('U0BOB', bound: true);
-        final open = await dispatch('U0ANA', group: 'C0OPEN');
+        expect(await reply('U0ANA', group: 'C0OPEN'), contains('requires development: true'));
+        expect(turns.started, hasLength(1));
+        expect(turns.reserved, hasLength(2));
         expect(eng.admittingRow?.id, 'channel:slack:group:C0ENG');
         expect(ana.admittingRow?.id, 'channel:slack:dm:U0ANA');
         expect(bob.admittingRow?.id, 'channel:slack:dm:U0BOB');
-        expect(open.admittingRow, isNull);
         for (final tool in ['kg_query', 'kg_timeline']) {
           final owner = _toolText(
             (await mcp.forCaller(McpCaller.deployment).handleRequest(_request(tool, 'release')))!,
           );
           expect(await read(mcp, ana, tool), owner);
-          expect(await read(mcp, open, tool), owner);
           expect(_values(await read(mcp, eng, tool), tool), tool == 'kg_query' ? ['public', 'eng'] : ['eng', 'public']);
           expect(
             _values(await read(mcp, bob, tool), tool),
@@ -287,6 +299,7 @@ void main() {
           channelConfigs: {
             'slack': {
               'enabled': true,
+              'group_access': 'allowlist',
               'group_allowlist': [
                 {
                   'id': 'C0ENG',
@@ -294,7 +307,9 @@ void main() {
                   'domains': ['eng'],
                 },
               ],
-              'dm_allowlist': ['U0ANA'],
+              'dm_allowlist': [
+                {'id': 'U0ANA', 'development': true},
+              ],
             },
           },
         ),
@@ -372,31 +387,55 @@ steps:
             }
           }
 
-          final dispatched = slack.sentMessages.length;
-          manager.handleInboundMessage(
-            ChannelMessage(channelType: ChannelType.slack, senderJid: 'U0ANA', groupJid: group, text: 'Check release.'),
-          );
-          final deadline = DateTime.now().add(const Duration(seconds: 5));
-          while (slack.sentMessages.length == dispatched) {
-            if (DateTime.now().isAfter(deadline)) fail('No dispatched reply for $reader');
-            await pumpEventQueue();
+          final TurnProvenance requestingTurn;
+          if (group == null) {
+            final dispatched = slack.sentMessages.length;
+            manager.handleInboundMessage(
+              ChannelMessage(channelType: ChannelType.slack, senderJid: 'U0ANA', text: 'Check release.'),
+            );
+            final deadline = DateTime.now().add(const Duration(seconds: 5));
+            while (slack.sentMessages.length == dispatched) {
+              if (DateTime.now().isAfter(deadline)) fail('No dispatched reply for $reader');
+              await pumpEventQueue();
+            }
+            expect(slack.sentMessages.last.$2.text, 'Channel reply.');
+            requestingTurn = turns.single;
+          } else {
+            requestingTurn = await _recordRestrictedSlackTurn(config, group);
           }
-          final requestingTurn = turns.last;
           expect(requestingTurn.admittingRow?.id, reader);
           final caller = mcp.forCaller(harnessRunning(() => requestingTurn));
           await checkGraphCalls(caller, 'channel turn');
-          final taskResult = resultPayload(
-            toolResult(
-              await callTool(
-                caller,
-                'task_create',
-                arguments: {'title': 'Release check', 'description': 'Check the release.'},
-              ),
+          final taskResponse = toolResult(
+            await callTool(
+              caller,
+              'task_create',
+              arguments: {'title': 'Release check', 'description': 'Check the release.'},
             ),
           );
-          final runResult = resultPayload(
-            toolResult(await callTool(caller, 'workflow_run', arguments: {'definition': 'reader-check'})),
+          final runResponse = toolResult(
+            await callTool(caller, 'workflow_run', arguments: {'definition': 'reader-check'}),
           );
+          if (group != null) {
+            for (final refused in [taskResponse, runResponse]) {
+              expect(refused['isError'], isTrue);
+              expect(resultText(refused), contains('development: true'));
+            }
+            expect(await tasks.list(), isEmpty);
+            expect(await runs.list(), isEmpty);
+            for (final persisted in await _storeHistoricalFilteredWork(tasks, runs, requestingTurn)) {
+              final turn = (await delegatedTurnProvenance(persisted, runs))!;
+              expect(turn.admittingRow?.id, reader);
+              expect(turn.delegated, isTrue);
+              await checkGraphCalls(
+                mcp.forCaller(harnessRunning(() => turn)),
+                persisted.workflowRunId == null ? 'historical task' : 'historical workflow step',
+              );
+            }
+            continue;
+          }
+          final taskResult = resultPayload(taskResponse);
+          final runResult = resultPayload(runResponse);
           final task = (await tasks.getById(taskResult['task_id'] as String))!;
           final runId = runResult['run_id'] as String;
           final run = (await runs.getById(runId))!;
@@ -461,6 +500,7 @@ steps:
           channelConfigs: {
             'slack': {
               'enabled': true,
+              'group_access': 'allowlist',
               'group_allowlist': [
                 {
                   'id': 'C0ENG',
@@ -469,7 +509,9 @@ steps:
                 },
                 {'id': 'C0NONE', 'agent': 'eng-helper', 'domains': <String>[]},
               ],
-              'dm_allowlist': ['U0ANA'],
+              'dm_allowlist': [
+                {'id': 'U0ANA', 'development': true},
+              ],
             },
           },
         ),
@@ -530,9 +572,10 @@ steps:
         manager.registerChannel(slack);
 
         Future<McpProtocolHandler> dispatch({required String row, String? group}) async {
+          if (group != null) return mcp.forCaller(await _restrictedSlackCaller(runtime, config, group, workspace));
           final sent = slack.sentMessages.length;
           manager.handleInboundMessage(
-            ChannelMessage(channelType: ChannelType.slack, senderJid: 'U0ANA', groupJid: group, text: 'Read release.'),
+            ChannelMessage(channelType: ChannelType.slack, senderJid: 'U0ANA', text: 'Read release.'),
           );
           final deadline = DateTime.now().add(const Duration(seconds: 5));
           while (slack.sentMessages.length == sent) {
@@ -545,19 +588,10 @@ steps:
             }
             await pumpEventQueue();
           }
-          final context = turns.last;
+          expect(slack.sentMessages.last.$2.text, 'Channel reply.');
+          final context = turns.single;
           expect(context.provenance?.admittingRow?.id, row);
-          final agentId = group == null ? null : 'eng-helper';
-          return mcp.forCaller(
-            McpCaller(
-              identity: () => McpCallerIdentity(
-                authorityId: agentId == null ? mcpStewardPrincipal : 'agent:$agentId',
-                sessionId: context.sessionId,
-                agentId: agentId,
-              ),
-              turn: () => context.provenance,
-            ),
-          );
+          return mcp.forCaller(_channelCaller(context.provenance!, context.sessionId));
         }
 
         Future<String> memory(McpProtocolHandler caller, String tool, Map<String, dynamic> arguments) async {
@@ -578,37 +612,37 @@ steps:
             .where((result) => result['role'] == 'wiki')
             .map((result) => result['locator']);
         expect(ownerWiki, unorderedEquals(['wiki/eng.md', 'wiki/sales.md', 'wiki/public.md', 'wiki/open.md']));
-        expect(await memory(plain, 'memory_search', query), ownerSearch);
-        for (final agent in [eng, publicOnly]) {
-          final answer = jsonDecode(await memory(agent, 'memory_search', query)) as Map<String, dynamic>;
-          final records = (answer['results'] as List).cast<Map<String, dynamic>>();
-          expect(records.map((result) => result['snippet']), ['release engineering memory']);
+        for (final channel in [plain, eng, publicOnly]) {
+          final result = toolResult(await callTool(channel, 'memory_search', arguments: query));
+          expect(result['isError'], isTrue);
+          expect(resultText(result), contains('Private memory is refused'));
+          expect(resultText(result), isNot(contains('release engineering memory')));
         }
 
-        for (final (locator, missing, content) in [
-          ('wiki/eng.md', 'wiki/missing.md', 'release eng wiki'),
-          ('wiki/sales.md', 'wiki/missing.md', 'release sales wiki'),
-          ('wiki/public.md', 'wiki/missing.md', 'release public wiki'),
-          ('wiki/open.md', 'wiki/missing.md', 'release open wiki'),
-          ('${factIds['eng']}', '99999', 'release status eng'),
-          ('${factIds['sales']}', '99999', 'release status sales'),
-          ('${factIds['public']}', '99999', 'release status public'),
-          ('${factIds['open']}', '99999', 'release status open'),
-          ('processed/notes.md', 'processed/missing.md', 'release inbox notes'),
+        for (final (locator, content) in [
+          ('wiki/eng.md', 'release eng wiki'),
+          ('wiki/sales.md', 'release sales wiki'),
+          ('wiki/public.md', 'release public wiki'),
+          ('wiki/open.md', 'release open wiki'),
+          ('${factIds['eng']}', 'release status eng'),
+          ('${factIds['sales']}', 'release status sales'),
+          ('${factIds['public']}', 'release status public'),
+          ('${factIds['open']}', 'release status open'),
+          ('processed/notes.md', 'release inbox notes'),
         ]) {
           final args = {'locator': locator};
           final raw = await memory(owner, 'memory_read', args);
           final read = jsonDecode(raw) as Map<String, dynamic>;
           expect(((read['results'] as List).single as Map)['content'], content);
-          expect(await memory(plain, 'memory_read', args), raw);
-          for (final agent in [eng, publicOnly]) {
-            final absent = await memory(agent, 'memory_read', {'locator': missing});
-            expect((jsonDecode(absent) as Map<String, dynamic>)['results'], isEmpty);
-            expect(await memory(agent, 'memory_read', args), absent, reason: locator);
+          for (final channel in [plain, eng, publicOnly]) {
+            final denied = toolResult(await callTool(channel, 'memory_read', arguments: args));
+            expect(denied['isError'], isTrue);
+            expect(resultText(denied), contains('Private memory is refused'));
+            expect(resultText(denied), isNot(contains(content)));
           }
         }
 
-        await _proveEvidenceMemory(runtime, config, backend, plain: plain, agent: eng);
+        await _proveEvidenceMemory(runtime, config, backend, channels: [plain, eng, publicOnly]);
 
         const gone = 'channel:slack:group:C0GONE';
         final tasks = DatabaseTaskRepository(backend);
@@ -635,7 +669,7 @@ steps:
         expect(delegatedTurn.admittingRow?.id, gone);
         final delegated = mcp.forCaller(harnessRunning(() => delegatedTurn, sessionId: session.id));
         final auditReader = AuditLogReader(dataDir: dir.path);
-        var auditCount = 0;
+        var auditCount = (await auditReader.read(guardFilter: 'KnowledgeReadAuthority')).totalEntries;
         for (final (tool, args) in [
           ('memory_search', query),
           ('memory_read', {'locator': 'wiki/public.md'}),
@@ -687,7 +721,7 @@ steps:
       initTemplates(await resolveTemplatesDir());
       addTearDown(resetTemplates);
     }
-    await withPostgresBackend((backend, _) async {
+    await withPostgresBackend((backend, namespace) async {
       final dir = Directory.systemTemp.createTempSync('research_reader_matrix_');
       addTearDown(() => dir.deleteSync(recursive: true));
       final workspace = AgentWorkspace.managed(
@@ -728,6 +762,7 @@ steps:
           channelConfigs: {
             'slack': {
               'enabled': true,
+              'group_access': 'allowlist',
               'group_allowlist': [
                 {
                   'id': 'C0ENG',
@@ -736,7 +771,9 @@ steps:
                 },
                 {'id': 'C0NONE', 'agent': 'eng-helper', 'domains': <String>[]},
               ],
-              'dm_allowlist': ['U0ANA'],
+              'dm_allowlist': [
+                {'id': 'U0ANA', 'development': true},
+              ],
             },
           },
         ),
@@ -778,13 +815,13 @@ steps:
       if (evidenceProvider != null) {
         expect(contextResearchSynthesisToolless(config, factory), evidenceToolless);
       }
-      final runtime = await DartclawRuntime.build(
-        config,
+      Future<DartclawRuntime> build(DartclawConfig loaded, DatabaseBackend database) => DartclawRuntime.build(
+        loaded,
         dataDir: dir.path,
         runtimeCwd: dir.path,
         port: 0,
         harnessFactory: factory,
-        taskBackendFactory: (_) async => backend,
+        taskBackendFactory: (_) async => database,
         stderrLine: (_) {},
         exitFn: (code) => throw StateError('Unexpected runtime exit $code'),
         resolvedConfigPath: configFile.path,
@@ -793,6 +830,8 @@ steps:
         runWorkflowSkillsBootstrap: false,
         providerAuthPreflight: FakeProviderAuthPreflight(),
       );
+      final runtime = await build(config, backend);
+      var running = true;
       try {
         final kg = TemporalKnowledgeGraphService(backend);
         final ids = {
@@ -849,26 +888,16 @@ steps:
         }
 
         Future<McpCaller> dispatch(String row, {String? group}) async {
+          if (group != null) return _restrictedSlackCaller(runtime, config, group, workspace);
           final sent = slack.sentMessages.length;
           manager.handleInboundMessage(
-            ChannelMessage(
-              channelType: ChannelType.slack,
-              senderJid: 'U0ANA',
-              groupJid: group,
-              text: 'Research release.',
-            ),
+            ChannelMessage(channelType: ChannelType.slack, senderJid: 'U0ANA', text: 'Research release.'),
           );
           await driveHarnessesUntil(() => slack.sentMessages.length > sent);
-          final turn = turns.last;
+          expect(slack.sentMessages.last.$2.text, 'Channel reply.');
+          final turn = turns.single;
           expect(turn.provenance?.admittingRow?.id, row);
-          return McpCaller(
-            identity: () => McpCallerIdentity(
-              authorityId: group == null ? mcpStewardPrincipal : 'agent:eng-helper',
-              sessionId: turn.sessionId,
-              agentId: group == null ? null : 'eng-helper',
-            ),
-            turn: () => turn.provenance,
-          );
+          return _channelCaller(turn.provenance!, turn.sessionId);
         }
 
         Future<McpCaller> delegated(String row, String name) async {
@@ -939,7 +968,7 @@ steps:
         final plain = await dispatch(plainRow);
         final eng = await dispatch(engRow, group: 'C0ENG');
         if (sourceLinks) {
-          await _proveSourceLinks(
+          final issued = await _proveSourceLinks(
             runtime: runtime,
             config: config,
             graph: kg,
@@ -948,6 +977,9 @@ steps:
             client: await read('engineering client', _caller(_eng), bearer: _eng.token),
             channel: await read('engineering channel', eng),
           );
+          await runtime.shutdown();
+          running = false;
+          await _proveSourceLinkReaderRemoval(build, config, namespace, issued);
           return;
         }
         final publicOnly = await dispatch('channel:slack:group:C0NONE', group: 'C0NONE');
@@ -1013,19 +1045,18 @@ steps:
           return;
         }
         const all = ['eng', 'sales', 'public', 'open'];
-        String? ownerResponse;
         for (final (name, caller, bearer, labels, personal) in [
           ('owner', McpCaller.deployment, _gatewayToken, all, 'release OWNER-ONLY'),
-          ('plain', plain, null, all, 'release OWNER-ONLY'),
-          ('engineering', eng, null, ['eng', 'public'], 'release ENG-HELPER-ONLY'),
-          ('public-only', publicOnly, null, ['public'], 'release ENG-HELPER-ONLY'),
+          ('plain', plain, null, all, null),
+          ('engineering', eng, null, ['eng', 'public'], null),
+          ('public-only', publicOnly, null, ['public'], null),
           ('unresolved live', missing, null, <String>[], null),
           ('engineering client', _caller(_eng), _eng.token, ['eng', 'public'], null),
           ('open client', _caller(_open), _open.token, all, null),
           ('public client', _caller(_none), _none.token, ['public'], null),
           ('ghost client', ghost, null, <String>[], null),
           ('engineering task', engTask, null, ['eng', 'public'], null),
-          ('plain task', plainTask, null, all, 'release OWNER-ONLY'),
+          ('plain task', plainTask, null, all, null),
           ('unresolved task', goneTask, null, <String>[], null),
         ]) {
           final before = syntheses.length;
@@ -1067,8 +1098,6 @@ steps:
             packet.sourceList.where((ref) => ref.layer == CitationLayer.memory),
             hasLength(personal == null ? 0 : 1),
           );
-          if (name == 'owner') ownerResponse = raw;
-          if (name == 'plain' || name == 'plain task') expect(raw, ownerResponse, reason: name);
 
           final identity = caller.identity()!;
           final resolver = LiveCitationSourceResolver(
@@ -1107,7 +1136,7 @@ steps:
           ]),
         );
       } finally {
-        await runtime.shutdown();
+        if (running) await runtime.shutdown();
       }
     });
   }
@@ -1310,15 +1339,16 @@ steps:
   test('transition preserves unlabelled facts for the owner and open clients', () async {
     await withPostgresBackend((backend, _) async {
       await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-      await backend.execute('ALTER TABLE kg_facts DROP COLUMN domains');
-      await backend.execute('DROP TABLE evidence_chunks');
-      await backend.execute('DROP TABLE evidence_records');
+      // Released 0.30 already has domain labels and evidence tables.
+      await backend.execute('ALTER TABLE prompt_job_runs DROP COLUMN details');
+      await backend.execute('ALTER TABLE kg_facts DROP COLUMN publication_witness');
       await backend.execute("""
         INSERT INTO kg_facts (id, entity, predicate, value, valid_from, source)
         VALUES (11, 'release', 'status', 'first', '2026-01-01T00:00:00.000Z', 'fixture'),
                (12, 'release', 'status', 'second', '2026-01-01T00:00:00.000Z', 'fixture')
       """);
       await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+      await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
 
       final kg = TemporalKnowledgeGraphService(backend);
       final handler = _handler(kg);

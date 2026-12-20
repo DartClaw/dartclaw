@@ -204,8 +204,31 @@ See [Deprecated Configuration Keys](deprecated-config-keys.md) for the complete 
 All four channel integrations accept `domains` on structured `dm_allowlist` and `group_allowlist` entries.
 An omitted key leaves the row unfiltered. An empty list admits public records only. A filtered row requires
 a declared `agent` and `gateway.auth_mode: token`. Duplicate IDs in the same list are refused if either row
-declares domains. The settings page preserves domains when adding or removing IDs. Edit the row in
+declares domains. The settings page preserves row fields when adding or removing IDs. Edit the row in
 `dartclaw.yaml` and restart to change which graph facts it reads.
+
+### Channel development access
+
+Set `development: true` on a structured DM or group allowlist row to let its participants use the
+configured development environment. The grant belongs to that row. Every participant and thread on a
+granted group row shares that trust, including when each sender keeps a separate conversation history.
+Any `domains` list, including `[]`, conflicts with `development: true`.
+
+On upgrade, plain IDs and rows that omit `development` have no grant. Convert a personal DM or trusted team
+entry to a structured row and restart if it should keep using a host agent or workspace-mounted container.
+Tasks, workflows and Google Chat `/new` require a grant. A retry or continuation also requires the stored
+origin to match its current row and binding. Records without a verifiable origin remain available to inspect.
+Start new work from an authorized surface if an old record is refused.
+
+For knowledge-only chat, enable containers and bind the row's `agent` to an agent with
+`execution: container` and `security_profile: restricted`. That profile runs in a separate process
+namespace and has no workspace or project mounts. MCP reads still use the channel reader. Declare
+the agent's permitted tools and choose its shared knowledge domains separately.
+
+Host processes can reach files permitted by the runtime's OS account, including owner memory, wiki and other
+agent directories. A different working directory gives the same OS account the same access. Workspace containers
+can reach their actual mounts. Grant development only to participants trusted with those files and processes.
+Tool permissions, approval authority and publication checks still apply separately.
 
 <!-- The block between the BEGIN/END GENERATED CONFIG REFERENCE markers is written by dev/tools/render_config_reference.dart from ConfigMeta. Edit the field's FieldMeta description and re-run the tool; hand edits inside the block are overwritten. -->
 <!-- BEGIN GENERATED CONFIG REFERENCE -->
@@ -269,14 +292,14 @@ These are the settings most operators need first. The exhaustive reference below
 | `scheduling.heartbeat.interval_minutes` | integer | 1–1440 | Minutes between heartbeat turns. Each one costs a full turn of tokens. (restart required) |
 | `sessions.idle_timeout_minutes` | integer | minimum 0 | Minutes of silence before an eligible session resets. 0 turns the timeout off. (reload) |
 | `sessions.auto_settle_idle_days` | integer | 0–3650 | Whole idle days before an eligible completed conversation is settled. 0 turns automatic settling off. (restart required) |
-| `sessions.reset_hour` | integer | -1–23 | Local hour at which main, channel and cron sessions are archived and restarted under the same key. -1 keeps them until idle timeout or maintenance. User-created sessions are never reset. (reload) |
+| `sessions.reset_hour` | integer | -1–23 | Local hour for daily rollover of eligible keyed sessions. Omission uses 04:00 and keeps shared team threads. An explicit hour includes those threads. -1 disables daily rollover. Idle and explicit reset remain available. (reload) |
 | `sessions.dm_scope` | string | one of "per-channel-contact", "per-contact", "shared" | How direct messages map onto sessions: one shared, one per contact, or one per contact per channel. (live) |
 | `sessions.group_scope` | string | one of "per-member", "shared" | How group messages map onto sessions: one shared per group, or one per member. (live) |
 | `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out, INFO by default. Standalone workflow commands write warnings to the log file and show SEVERE and above in the terminal. FINE includes per-turn detail. (restart required) |
 | `logging.format` | string | one of "human", "json" | human is readable in a terminal; json emits line-delimited records for a log shipper. (restart required) |
 | `workspace.git_sync.enabled` | boolean |  | Commit workspace changes to the local repository on the git-sync schedule. On by default; not available under container isolation, where agents can write the workspace repository. (live) |
 | `workspace.git_sync.push_enabled` | boolean |  | Also push those commits to the workspace origin remote, when one exists. On by default; ignored while git sync itself is off. (live) |
-| `context.reserve_tokens` | integer | minimum 1 | Tokens held back from the window so a compaction flush always fits. (reload) |
+| `context.reserve_tokens` | integer | minimum 1 | Remaining context tokens below which automatic capture is considered for providers without a native hook. (reload) |
 | `context.max_result_bytes` | integer | minimum 1 | Outer cap in bytes on every successful tool result the MCP endpoint returns. An oversized one arrives as head and tail around a truncation marker. (reload) |
 
 ### Full Config Reference
@@ -318,7 +341,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `base_url` | null or string |  | Public URL used to build absolute links for pairing, webhooks and notifications. Null falls back to the bound interface and port. (restart required) |
 | **channels** |  |  |  |
 | `channels.<name>` | object |  | Channel integrations keyed by channel name. The built-in channels are declared field by field; any other map-valued key is loaded as the definition of a channel registered by a deployer. Read-only: an object-valued field is written wholesale, so a settable container would carry the read-only Google Chat service account and audience claim past their own refusal. The individual channel fields keep their own tiers. (file-only, not settable via API or CLI) |
-| `channels.debounce_window_ms` | integer | minimum 0 | Milliseconds inbound messages from one session are coalesced into a single turn. Default 1000; 0 starts a turn per message. (restart required) |
+| `channels.debounce_window_ms` | integer | minimum 0 | Milliseconds to wait before dispatching consecutive messages from the same sender and route as one turn. The default is 1000. A value of 0 starts a turn per message. (restart required) |
 | `channels.google_chat.audience.type` | null or string | one of "app-url", "project-number", null | Which audience claim an inbound signed request must carry: the app URL, or the numeric project number. (file-only, not settable via API or CLI) |
 | `channels.google_chat.audience.value` | null or string |  | Expected audience matching the declared form. A request that fails it is rejected before parsing. (file-only, not settable via API or CLI) |
 | `channels.google_chat.bot_user` | null or string |  | Chat user resource name of the bot, used to drop its own messages. Null disables self-filtering. (restart required) |
@@ -349,7 +372,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `channels.google_chat.space_events.pubsub_topic` | null or string |  | Topic the Workspace Events subscription publishes notifications to. (restart required) |
 | `channels.google_chat.typing_indicator` | boolean or string | one of "disabled", "emoji", "false", "message", "true", false, true | How work in progress is shown: a placeholder message, an emoji reaction, or nothing. A YAML boolean is also accepted, true meaning the placeholder message. (restart required) |
 | `channels.google_chat.webhook_path` | string |  | HTTP path the synchronous Chat webhook is mounted at. (restart required) |
-| `channels.max_queue_depth` | integer | minimum 1 | Messages held per session key while a turn is running. Default 100; a message beyond it is refused with a busy reply. (restart required) |
+| `channels.max_queue_depth` | integer | minimum 1 | Pending messages per session key, including debounce and paused messages. At the limit (default 100), the sender gets a busy or queue-full reply. (restart required) |
 | `channels.retry_policy.base_delay_ms` | integer | minimum 0 | Milliseconds of backoff before the first delivery retry, grown and jittered on later attempts. Default 1000. (restart required) |
 | `channels.retry_policy.jitter_factor` | number | 0–1 | Fraction of the backoff randomly added to each delivery retry, spreading a burst of failures apart. 0 retries on a fixed schedule; default 0.2. (restart required) |
 | `channels.retry_policy.max_attempts` | integer | minimum 1 | Send attempts for each chunk of a reply before the reply is dead-lettered; a failed turn is never re-run. Google Chat reports no send failure, so its replies are sent once. Default 3. (restart required) |
@@ -409,7 +432,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `context.identifier_instructions` | null or string |  | The custom wording used when identifier preservation is set to custom. (restart required) |
 | `context.identifier_preservation` | string | one of "custom", "off", "strict" | How hard compaction works to keep literal identifiers: strict, off, or custom wording. (restart required) |
 | `context.max_result_bytes` | integer | minimum 1 | Outer cap in bytes on every successful tool result the MCP endpoint returns. An oversized one arrives as head and tail around a truncation marker. (reload) |
-| `context.reserve_tokens` | integer | minimum 1 | Tokens held back from the window so a compaction flush always fits. (reload) |
+| `context.reserve_tokens` | integer | minimum 1 | Remaining context tokens below which automatic capture is considered for providers without a native hook. (reload) |
 | `context.warning_threshold` | integer | 50–99 | Percentage of the window at which the UI warns about remaining room. Clamped to 50–99. (live) |
 | **credentials** |  |  |  |
 | `credentials.<name>.api_key` | null or string |  | The key itself, normally an environment reference so the literal stays out of the file. (file-only, not settable via API or CLI) |
@@ -426,7 +449,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | **dev_mode** |  |  |  |
 | `dev_mode` | boolean |  | Serve assets from the checkout instead of the embedded copies and relax caching. Never leave it on in production. (restart required) |
 | **features** |  |  |  |
-| `features.thread_binding.enabled` | boolean |  | Associate a thread with a task, enable /bind, and post task notifications as new threads. Replies stay in the channel conversation and carry the bound task ID. Applies on every channel that threads (Google Chat, Slack). The one thread per workflow run in the workflow.chat_notifications channel does not depend on it. (restart required) |
+| `features.thread_binding.enabled` | boolean |  | Enable task thread bindings through /bind, task_bind and the API. Replies stay in the channel conversation and carry the bound task ID. Applies on every channel that threads (Google Chat, Slack). Task and workflow notices use their own delivery routes regardless of this flag. (restart required) |
 | `features.thread_binding.idle_timeout_minutes` | integer | 1–1440 | Minutes of thread inactivity before the binding is dropped. The sweep runs every five minutes, so removal can lag. (restart required) |
 | **gateway** |  |  |  |
 | `gateway.auth_mode` | string | one of "none", "token" | token demands the bearer credential on every request; none serves the instance unauthenticated. Read-only through the API — change it in YAML. (file-only, not settable via API or CLI) |
@@ -456,8 +479,8 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `governance.queue_strategy` | string | one of "fair", "fifo" | How waiting turns are picked: fifo by arrival, or fair round-robin across senders. (restart required) |
 | `governance.rate_limits.global.turns` | integer | minimum 0 | Agent turns allowed inside the window across every sender. 0 lifts the limit. (restart required) |
 | `governance.rate_limits.global.window` | integer or string | 1–1440 | Length of the instance-wide sliding window in minutes; YAML also accepts shorthand such as 5m or 1h. (restart required) |
-| `governance.rate_limits.per_sender.max_pause_queued` | integer | minimum 0 | Messages held back per sender while a turn is paused. 0 drops them. (restart required) |
-| `governance.rate_limits.per_sender.max_queued` | integer | minimum 0 | Messages held back per sender once the limit is hit; further ones are dropped. 0 drops immediately. (restart required) |
+| `governance.rate_limits.per_sender.max_pause_queued` | integer | minimum 0 | Messages held per sender across conversations during `/pause`. Set 0 to disable this extra limit. The regular queue limits still apply. (restart required) |
+| `governance.rate_limits.per_sender.max_queued` | integer | minimum 0 | Pending messages allowed per sender in one conversation queue, including debounce and paused messages. A value of 0 leaves the per-sender limit off. (restart required) |
 | `governance.rate_limits.per_sender.messages` | integer | minimum 0 | Messages one sender may send inside the window. 0 lifts the limit. (restart required) |
 | `governance.rate_limits.per_sender.window` | integer or string | 1–1440 | Length of the sliding window in minutes; YAML also accepts shorthand such as 5m or 1h. (restart required) |
 | `governance.turn_limits.stall_action` | string | one of "cancel", "ignore", "warn" | What a stalled turn triggers: a warning, a cancellation, or nothing. (restart required) |
@@ -524,6 +547,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | **memory** |  |  |  |
 | `memory.curation.enabled` | boolean |  | Revise, merge and remove canonical memory entries on a schedule. Opt-in, and it costs one turn per run. (restart required) |
 | `memory.curation.schedule` | string |  | Cron expression driving the curation run. (restart required) |
+| `memory.dreaming.enabled` | boolean |  | Review newly completed conversations daily and prepare private proposals for approval. Off by default. (restart required) |
 | `memory.journal.enabled` | boolean |  | Distil each day of turn logs into canonical observations. Opt-in, and it costs one turn per run. (restart required) |
 | `memory.journal.schedule` | string |  | Cron expression driving the distillation run. (restart required) |
 | `memory.max_bytes` | integer | minimum 1 | Byte budget applied to each prompt memory projection – the index and the errors section – independently. Must be positive; a larger budget spends more of every prompt. (restart required) |
@@ -592,7 +616,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `sessions.maintenance.prune_after_days` | integer | minimum 0 | Days of inactivity after which a session is archived. 0 archives nothing. (restart required) |
 | `sessions.maintenance.schedule` | string |  | Cron expression driving the automatic maintenance run. An empty string disables it. (restart required) |
 | `sessions.model` | null or string |  | Model used for scoped conversational turns. Null inherits the primary lane setting. (restart required) |
-| `sessions.reset_hour` | integer | -1–23 | Local hour at which main, channel and cron sessions are archived and restarted under the same key. -1 keeps them until idle timeout or maintenance. User-created sessions are never reset. (reload) |
+| `sessions.reset_hour` | integer | -1–23 | Local hour for daily rollover of eligible keyed sessions. Omission uses 04:00 and keeps shared team threads. An explicit hour includes those threads. -1 disables daily rollover. Idle and explicit reset remain available. (reload) |
 | **source_dir** |  |  |  |
 | `source_dir` | null or string |  | Checkout root used to locate templates and static assets during development. Null uses the embedded copies. (restart required) |
 | **static_dir** |  |  |  |
@@ -615,7 +639,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `workflow.approvals` | string | one of "auto", "auto-on-stall", "manual" | How far a run advances unattended: manual pauses on stalls and approval steps, auto-on-stall passes stalls only, auto passes both. (restart required) |
 | `workflow.chat_notifications.channel` | null or string | one of "googlechat", "signal", "slack", "whatsapp", null | Channel that receives the lifecycle of workflow runs started without a chat origin. Read at startup. A run started from a chat thread posts into that thread instead and never also here. Needs recipient; with neither set, such runs post nothing. (restart required) |
 | `workflow.chat_notifications.events` | array or null |  | Run lifecycle events to post: started, awaiting_approval, finished, failed, step_completed. Defaults to all but step_completed. Any unknown name ignores the whole chat_notifications block. (restart required) |
-| `workflow.chat_notifications.recipient` | null or string |  | Conversation identifier on the notification channel, such as a Slack channel ID. Each run opens one thread here where the channel threads. Needs channel. (restart required) |
+| `workflow.chat_notifications.recipient` | null or string |  | Conversation identifier on the notification channel, such as a Slack channel ID. Runs started outside chat open one thread here where the channel threads. Needs channel. (restart required) |
 | `workflow.cleanup.delete_remote_branch_on_failure` | boolean |  | Delete the pushed branch when a run fails. Off keeps it for post-mortem inspection. (restart required) |
 | `workflow.defaults.executor.effort` | null or string |  | Reasoning effort for executor-role steps. Null inherits the workflow-role setting. (restart required) |
 | `workflow.defaults.executor.model` | null or string |  | Model for executor-role steps. Accepts provider/model shorthand. (restart required) |
@@ -640,6 +664,13 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 
 With guards enabled, DartClaw's own MCP `web_fetch` is canonicalized before guard evaluation and is therefore subject to NetworkGuard's built-in allowlist plus `guards.network.extra_allowed_domains`. Existing MCP deployments must add every required non-default fetch domain. Per-agent additions under `guards.network.agent_overrides.<agent-id>.extra_domains` apply to that logical agent's turns.
 
+Cold replay treats recovered summaries and original excerpts as untrusted history. The default 4,000 characters per
+original and 50,000 total cover the excerpts and their framing, including summary and gap markers. The active
+request is budgeted separately. Compatible live context and verified native resume bypass rebuilding.
+Claude can summarize one bounded increment when earlier exchanges would be omitted. If a synthesis worker or
+eligible source is unavailable, the turn receives available recent pairs and an indication of missing history.
+Use [Conversation Search](search.md#conversation-search) to reopen an exact original.
+
 Use `memory.max_bytes` in new configs. `memory_max_bytes` remains available as a deprecated alias (see [Deprecated Keys](#deprecated-keys)), and `memory.pruning.*` configures scheduled canonical-entry archival and exact-replay deduplication. The bounded `MEMORY.md` index is regenerated by that corpus transaction.
 
 `knowledge.inbox` and `knowledge.wiki_lint` are disabled by default. Enable them explicitly to schedule filesystem inbox processing or wiki lint reports.
@@ -662,14 +693,14 @@ A workflow run posts its lifecycle to chat. `workflow.chat_notifications` choose
 
 `started` posts when a run goes from pending to running (not on a resume or retry), `awaiting_approval` when a step waits for an approval, `finished` when the run completes or is cancelled, `failed` when it fails, and `step_completed` adds one line per step. The approval message and a failure's error text are cut at 1,000 characters. When `base_url` is set, an approval post carries a link to `<base_url>/workflows/<runId>`.
 
-The first rule that matches decides where a run's posts go:
+A run started in chat posts to its original conversation while that route is authorized. Posts stay in the original
+thread when there is one. An unthreaded conversation receives plain messages there. If the route is unknown,
+incomplete or revoked, DartClaw drops the post and logs the delivery outcome. Messages already delivered stay visible.
 
-1. A run of unknown origin posts nothing.
-2. A run started from a chat conversation on a channel that does not thread (WhatsApp, Signal) posts plain messages to that conversation.
-3. A run started from a chat thread on a channel that threads (Google Chat, Slack) posts into that thread. It never also posts to the configured channel.
-4. Any other run posts to `workflow.chat_notifications`: one new thread per run when that channel threads, plain messages when it does not. With no block configured, such a run posts nothing. A run started from a threaded channel that recorded no thread falls here too.
-
-`chat_notifications` alone gives that one thread per run. `features.thread_binding.enabled` enables task notification threads, `/bind`, and `task_bind`. Replies in a task-bound thread stay in the channel conversation and carry the task ID. A run’s thread ends with the run’s last post.
+A run started outside chat uses `workflow.chat_notifications` when configured. A threaded notification destination
+opens one thread per run. That thread ends with the run's last post. An unthreaded destination gets plain messages.
+`features.thread_binding.enabled` enables `/bind` and `task_bind` for task context in replies. It applies independently
+of task and run notification delivery.
 
 An invalid block (a missing or unknown channel, a missing recipient, an empty or unknown `events` entry) is ignored whole with a warning that names the key. At startup, a channel that is not enabled, or a recipient that channel does not own, logs a warning and leaves runs started outside chat with nowhere to post. A post that cannot be delivered is logged and dropped, and never blocks or fails the run.
 
@@ -972,14 +1003,16 @@ Per-channel overrides in `sessions.channels.<type>` take precedence over the glo
 
 ## Session Maintenance
 
-Automatic cleanup of inactive, capped, or orphaned sessions. Runs as a scheduled job (configurable cron) and via the CLI.
+Automatic cleanup of inactive, capped, or orphaned sessions runs on a schedule or from the CLI. Preview evaluates
+each stage against the effects planned by earlier stages without applying them. Daily reset follows its own schedule.
+Compaction leaves retention in place.
 
 ### Pipeline Stages
 
 1. **Prune stale** — archive sessions inactive longer than `prune_after_days`
 2. **Count cap** — archive oldest sessions exceeding `max_sessions`
 3. **Cron retention** — delete orphaned cron sessions older than `cron_retention_hours`
-4. **Disk budget** — delete archived sessions if total disk exceeds `max_disk_mb`
+4. **Disk budget**. When session usage exceeds 80% of `max_disk_mb`, delete the oldest eligible archives until usage reaches that threshold. A value of `0` disables the stage.
 
 ### Protected Sessions
 
@@ -993,6 +1026,11 @@ These are never pruned or archived by maintenance:
 ```
 dartclaw sessions cleanup [--dry-run] [--enforce]
 ```
+
+For offline cleanup, stop the server before enforcing. The command retires deleted conversation rows and vectors
+without running a model. If the projection update fails, run `dartclaw rebuild-index` while the server is stopped.
+See [Conversation Search](search.md#conversation-search) for the lifecycle of the original records and their copies.
+
 
 - `--dry-run` — preview what would be archived/deleted (overrides config mode to `warn`)
 - `--enforce` — apply changes regardless of config mode

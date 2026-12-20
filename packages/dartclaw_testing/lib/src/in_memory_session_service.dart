@@ -3,6 +3,9 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 
 /// In-memory [SessionService] for package tests that do not need filesystem IO.
 class InMemorySessionService implements SessionService {
+  final _dmRoutes = <String, ChannelDmRoute>{};
+  final _artifacts = <String, Map<ConversationArtifact, Map<String, dynamic>>>{};
+
   /// Session types that mirror the real service's delete protections.
   static const protectedTypes = {SessionType.main, SessionType.channel, SessionType.cron, SessionType.task};
 
@@ -25,6 +28,7 @@ class InMemorySessionService implements SessionService {
   final Map<String, Session> _sessionsById = <String, Session>{};
   final Map<String, String> _sessionKeys = <String, String>{};
   final Map<String, ConversationState> _conversationStates = <String, ConversationState>{};
+  final _providerContexts = <String, ({int lifetime, String proof})>{};
   final Map<String, String> _temporaryEndStates = <String, String>{};
   int _nextSessionNumber = 1;
 
@@ -126,9 +130,56 @@ class InMemorySessionService implements SessionService {
   }
 
   @override
+  Future<String?> takeProviderContext(String id, int lifetime) async {
+    final state = await getConversationState(id);
+    if (state.clearing || state.lifetime != lifetime) return null;
+    final context = _providerContexts.remove(id);
+    return context?.lifetime == lifetime ? context?.proof : null;
+  }
+
+  @override
+  Future<bool> recordProviderContext(String id, int lifetime, String proof) async {
+    final state = await getConversationState(id);
+    if (_sessionsById[id]?.retention.isDurable != true || state.clearing || state.lifetime != lifetime) return false;
+    _providerContexts[id] = (lifetime: lifetime, proof: proof);
+    return true;
+  }
+
+  @override
+  Future<Map<String, dynamic>?> readConversationArtifact(String id, int lifetime, ConversationArtifact kind) async {
+    final session = _sessionsById[id];
+    if (session?.retention.isDurable != true || session?.type == SessionType.archive) return null;
+    final state = await getConversationState(id);
+    return state.lifetime == lifetime && !state.clearing ? (_artifacts[id]?[kind]) : null;
+  }
+
+  @override
+  Future<bool> writeConversationArtifact(
+    String id,
+    int lifetime,
+    ConversationArtifact kind, {
+    required String? generation,
+    required Map<String, dynamic> next,
+    required bool Function() stillAllowed,
+  }) async {
+    final session = _sessionsById[id];
+    if (session?.retention.isDurable != true || session?.type == SessionType.archive) return false;
+    final state = await getConversationState(id);
+    if (state.lifetime != lifetime ||
+        state.clearing ||
+        _artifacts[id]?[kind]?['generation'] != generation ||
+        !stillAllowed()) {
+      return false;
+    }
+    (_artifacts[id] ??= {})[kind] = Map.of(next);
+    return true;
+  }
+
+  @override
   Future<void> updateConversationState(String id, ConversationState state) async {
     final session = _sessionsById[id];
     if (session == null) throw StateError('Session not found: $id');
+    if (state.clearing) _artifacts.remove(id);
     _conversationStates[id] = state;
     _sessionsById[id] = session.copyWith(updatedAt: DateTime.now());
   }
@@ -328,6 +379,36 @@ class InMemorySessionService implements SessionService {
   }
 
   @override
+  Future<Session> getOrCreateCollapsedDm(
+    String key, {
+    required ChannelDmRoute route,
+    String? provider,
+    String? securityProfile,
+    ExecutionMode? executionMode,
+    AgentWorkspace? workspace,
+  }) async {
+    final existing = await getByKey(key);
+    final session = await getOrCreateByKey(
+      key,
+      type: SessionType.channel,
+      provider: provider,
+      securityProfile: securityProfile,
+      executionMode: executionMode,
+      workspace: workspace,
+    );
+    if (existing == null) {
+      _dmRoutes[session.id] = route;
+    } else if (_dmRoutes[session.id] != route) {
+      _dmRoutes.remove(session.id);
+    }
+    return session;
+  }
+
+  @override
+  Future<ChannelDmRoute?> readChannelDmRoute(String id) async =>
+      _sessionsById[id]?.type == SessionType.channel ? _dmRoutes[id] : null;
+
+  @override
   Future<Session?> getByKey(String key) async {
     final id = _sessionKeys[key];
     if (id == null) return null;
@@ -347,6 +428,10 @@ class InMemorySessionService implements SessionService {
       return null;
     }
     final updated = session.copyWith(type: type, updatedAt: DateTime.now());
+    if (type == SessionType.archive) {
+      _artifacts.remove(id);
+      _dmRoutes.remove(id);
+    }
     _sessionsById[id] = updated;
     _notify(() => _observer?.onSessionTypeChanged(id, session.type, type));
     return updated;
@@ -387,7 +472,10 @@ class InMemorySessionService implements SessionService {
 
     _notify(() => _observer?.onSessionDeleting(id, session));
     _sessionsById.remove(id);
+    _dmRoutes.remove(id);
     _conversationStates.remove(id);
+    _providerContexts.remove(id);
+    _artifacts.remove(id);
     _temporaryEndStates.remove(id);
     _sessionKeys.removeWhere((_, sessionId) => sessionId == id);
     eventBus?.fire(

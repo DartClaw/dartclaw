@@ -131,20 +131,8 @@ final class ControlRequest extends ClaudeMessage {
 
 /// Compact boundary signal — emitted after context compaction completes.
 ///
-/// Wire format: `{"type": "system", "subtype": "compact_boundary",
-///               "trigger": "auto|manual", "pre_tokens": 142857}`.
-final class CompactBoundary extends ClaudeMessage {
-  /// Trigger source: `"auto"` or `"manual"`.
-  final String trigger;
-
-  /// Token count before compaction. May be null if omitted by the binary.
-  final int? preTokens;
-
-  new({required this.trigger, this.preTokens});
-
-  @override
-  String toString() => 'CompactBoundary(trigger: $trigger, preTokens: $preTokens)';
-}
+final class CompactBoundary({required final String trigger, final int? preTokens, final int? postTokens})
+    extends ClaudeMessage;
 
 /// The CLI's current set of background tasks – subagents and shell commands
 /// running beside the conversation – re-listed in full on every change.
@@ -222,8 +210,8 @@ ClaudeMessage? parseJsonlLine(String line) {
   Map<String, dynamic> json;
   try {
     json = jsonDecode(line) as Map<String, dynamic>;
-  } catch (e) {
-    _log.warning('Failed to parse JSONL: $e');
+  } catch (_) {
+    _log.warning('Failed to parse Claude JSONL');
     return null;
   }
 
@@ -254,9 +242,15 @@ ClaudeMessage? _parseSystem(Map<String, dynamic> json) {
   }
 
   if (subtype == 'compact_boundary') {
-    final trigger = json['trigger'] as String? ?? 'auto';
-    final preTokens = json['pre_tokens'] as int?;
-    return CompactBoundary(trigger: trigger, preTokens: preTokens);
+    final metadata = switch (json['compact_metadata']) {
+      final Map<String, dynamic> nested => nested,
+      _ => json,
+    };
+    return CompactBoundary(
+      trigger: metadata['trigger'] == 'manual' ? 'manual' : 'auto',
+      preTokens: metadata['pre_tokens'] is int ? metadata['pre_tokens'] as int : null,
+      postTokens: metadata['post_tokens'] is int ? metadata['post_tokens'] as int : null,
+    );
   }
 
   if (subtype == 'background_tasks_changed') {
@@ -347,10 +341,25 @@ String _toolResultText(Object? content) => switch (content) {
   _ => '',
 };
 
+const postCompactCallbackId = 'hook_post_compact';
+
 ClaudeMessage _parseControlRequest(Map<String, dynamic> json) {
   final requestId = json['request_id'] as String? ?? '';
   final request = json['request'] as Map<String, dynamic>? ?? {};
   final subtype = request['subtype'] as String? ?? 'unknown';
+  final input = request['input'];
+  // Neither the callback nor the boundary attests the summary's inputs.
+  if (subtype == 'hook_callback' &&
+      (request['callback_id'] == postCompactCallbackId ||
+          (input is Map<String, dynamic> && input['hook_event_name'] == 'PostCompact'))) {
+    return ControlRequest(
+      requestId: requestId,
+      subtype: subtype,
+      data: const {
+        'input': {'hook_event_name': 'PostCompact'},
+      },
+    );
+  }
   return ControlRequest(requestId: requestId, subtype: subtype, data: request);
 }
 

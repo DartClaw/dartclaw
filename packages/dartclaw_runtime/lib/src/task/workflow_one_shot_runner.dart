@@ -19,6 +19,7 @@ import 'step_turn_runner.dart';
 import 'task_budget_policy.dart';
 import 'task_event_recorder.dart';
 import 'task_service.dart';
+import 'workflow_turn_history.dart';
 
 part 'workflow_one_shot_runner_helpers.dart';
 
@@ -102,6 +103,12 @@ final class WorkflowOneShotRunner {
       final num seconds when seconds >= 0 => Duration(seconds: seconds.toInt()),
       _ => null,
     };
+    final turnHistory = WorkflowTurnHistory(
+      messages: _messages,
+      runId: task.workflowRunId,
+      allowedTools: allowedTools,
+      readOnly: readOnly,
+    );
     final startedAt = DateTime.now();
     var inputTokens = 0;
     var outputTokens = 0;
@@ -112,7 +119,7 @@ final class WorkflowOneShotRunner {
     var turnIndex = 0;
 
     void accumulateUsage(TurnOutcome outcome) {
-      providerSessionId = outcome.providerSessionId?.isNotEmpty == true ? outcome.providerSessionId : providerSessionId;
+      providerSessionId = outcome.status == TurnStatus.completed ? outcome.providerSessionId : null;
       inputTokens += outcome.inputTokens;
       outputTokens += outcome.outputTokens;
       cacheReadTokens += outcome.cacheReadTokens;
@@ -163,8 +170,12 @@ final class WorkflowOneShotRunner {
       int? maxTurns,
       Map<String, dynamic>? outputSchema,
     }) async {
-      await _messages.insertMessage(sessionId: sessionId, role: 'user', content: prompt);
-      final messages = await _sessionHistory(sessionId);
+      await _tasks.requireExecutionAuthority(task);
+      final messages = await turnHistory.admit(
+        sessionId,
+        prompt,
+        channelScope: stepRunner.channelReplayGrantFor(provenance),
+      );
       if ((await _tasks.get(task.id))?.status == TaskStatus.cancelled) {
         return StepTurnRunner.cancelledOutcome(sessionId);
       }
@@ -340,19 +351,4 @@ final class WorkflowOneShotRunner {
       completedAt: DateTime.now(),
     );
   }
-
-  Future<List<Map<String, dynamic>>> _sessionHistory(String sessionId) async =>
-      (await _messages.getMessages(sessionId))
-          .map(
-            (message) => <String, dynamic>{
-              'id': message.id,
-              'sessionId': message.sessionId,
-              'role': message.role,
-              'content': message.content,
-              'cursor': message.cursor,
-              'metadata': message.metadata,
-              'createdAt': message.createdAt.toIso8601String(),
-            },
-          )
-          .toList(growable: false);
 }

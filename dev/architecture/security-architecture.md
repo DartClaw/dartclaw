@@ -2,7 +2,7 @@
 
 How DartClaw contains an agent that can run shell commands: container isolation, the guard chain, credential mediation, access control, audit, content classification, and runtime governance (rate limits, token budgets, loop detection, emergency controls). It is the authority for those concerns. Harness protocols and turn lifecycle live in [control-protocol.md](control-protocol.md), package wiring in [system-architecture.md](system-architecture.md), stores in [data-model.md](data-model.md), and log/metric mechanics in [observability-operations-architecture.md](observability-operations-architecture.md).
 
-**Current through**: 0.30.0
+**Current through**: 0.31.0
 
 ---
 
@@ -302,13 +302,30 @@ A profile ([ADR-012](../adrs/012-per-type-container-isolation.md)) is a template
 | Profile | Mounts | Used by |
 |---------|--------|---------|
 | `workspace` | `/workspace:rw`, `/project:ro` (the runtime's local repository; none when `serve` starts at or inside the data directory; data directory masked when it contains it), `/projects:ro`, the package-cache volume (configured named agents: their workspace and the admitted directory at `/project:ro` only, under the same skip and mask) | Owner and named-agent chats, default tasks, cron |
-| `restricted` | none, working dir `/tmp` | Search agent, explicitly declared tasks |
+| `restricted` | no workspace or project mounts, working dir `/tmp` | Search agent, knowledge-only channel agents, explicitly declared tasks |
 
 Lifetimes: a logical-agent container spans that owner's turns; an ordinary task container spans its turn; a workflow worker holds one authority for the whole step. A container authority is granted only to a provider whose container execution DartClaw mediates, which excludes every ACP registration. Task dispatch defaults to `workspace`; the authenticated HTTP task API may declare `workspace` or `restricted`; channel and model-facing task creation cannot declare a profile, and the `research` category is refused so the restricted boundary cannot be widened silently.
 
 Names use a deterministic FNV-1a digest of the exact data-dir string plus a per-process epoch and counter. The digest only disambiguates names, never ownership (the label carries the data dir verbatim); each data dir must have one server. The primary harness starts after server composition and MCP registration, and task polling and scheduling activate only after it and the post-MCP hook succeed.
 
 **Source**: `packages/dartclaw_runtime/lib/src/container/security_profile.dart`, `packages/dartclaw_runtime/lib/src/execution_policy_resolver.dart`
+
+### Channel Development Admission
+
+[ADR-071](../adrs/071-channel-development-access.md) requires `development: true` on the loaded DM or group
+row before channel work can start. The chat dispatcher resolves the named agent through `ExecutionPolicyResolver`
+and admits an ungranted row only with the restricted container profile. Rejection precedes session creation and
+worker reservation. The profile keeps owner files and development processes outside its mounts and process
+namespace. A named directory on the host still runs under the host account with access to neighboring files.
+
+Task and workflow entry points check the captured origin before persisting new work. Queued tasks and stored
+retry, resume, changes and recovery paths recheck the original row, route and current binding before dispatch.
+Workflow steps use the parent run origin. A generated follow-up draft retains that authority and stays private
+to the operator. A channel cannot schedule a job through a handoff that would lose its origin. Work with ambiguous
+historical authority remains inspectable. Execution placement, per-step tools, human approval and delivery
+authority keep their existing enforcement.
+
+**Source**: `packages/dartclaw_runtime/lib/src/runtime/channel_development_admission.dart`
 
 ### Execution Capacity
 
@@ -330,7 +347,7 @@ A named agent's managed workspace is `data_dir/agents/<id>/workspace`; the host 
 
 A process-retained temporary conversation gets a dedicated temporary authority only when the capability inventory matches the mediated container provider and workspace policy. Its session, messages, attachments, usage context, generated provider home, browser draft, and replay state stay out of durable stores; projection observers exclude it from lexical and vector indexes; contextual memory, wiki, and KG write tools refuse it; daily-log capture and knowledge-inbox intake omit it; audit and process logs keep only opaque metadata. Ending marks the session ending, confirms turn and root-process termination, destroys the container, clears process state, then revokes the link; failed confirmation leaves an auditable retryable state. Provider-side processing and authorized external tool effects are outside this guarantee.
 
-Research scope is authenticated independently of placement. Owners reach their personal memory, named agents reach their pinned personal memory when their policy grants `context_research`, and named MCP clients reach shared sources only. `KnowledgeReadAuthority` filters wiki, graph and evidence before synthesis and checks citations against the caller's reader. A filtered row's delegated work uses its shared scope without private memory. An unresolved reader receives no shared records and one refusal audit entry. The Knowledge Hub resolves citations as owner. Evidence reaches a synthesis turn only on a harness that can enforce native and MCP work-tool denial. All readers, including filtered rows, lose evidence from synthesis on other providers. An admitted hit withheld by the gate adds `withheldLayers`. Evidence citations use the live record's external URL and author with third-party provenance.
+Research scope is authenticated independently of placement. Owner-controlled sessions reach their pinned private corpus when their tool policy grants `context_research`. Channel turns, delegated channel work and named MCP clients reach shared sources only. A matching corpus principal and a personal conversation audience are both required for private access. `KnowledgeReadAuthority` filters wiki, graph and evidence before synthesis. Before returning, the tool checks the live reader and private scope and reopens every supplied source against the version captured for that call. A failed check withholds the entire packet and all source links. An unresolved reader receives no shared records and one refusal audit entry. The Knowledge Hub resolves citations as owner. Evidence reaches a synthesis turn only on a harness that can enforce native and MCP work-tool denial. An admitted hit withheld by that gate adds `withheldLayers`. Evidence citations carry the verified record's external URL and author with third-party provenance.
 
 ### Health and Reclamation
 
@@ -501,6 +518,14 @@ The route has one refusal body with "This source is no longer available." Only a
 response renders standalone without authenticated UI calls. The research tool mints links for verified wiki and graph
 citations when `base_url` is set, using the reader that supplied those candidates. Evidence uses its external URL.
 
+[ADR-072](../adrs/072-research-source-revalidation.md) sets the return boundary. Return-time checks cover the actual
+bounded inputs, including uncited sources. They are individual reads. The provider has already received the input
+and usage is recorded even if the packet is withheld. After tool return, existing channel guards recheck the
+recipient, thread and work authority before sending. Direct replies, Slack streams and work notifications also
+filter source-link targets in text and native payloads against the destination's reader. Sharing leaves valid
+same-reader links and external evidence URLs in place. Every subsequent open checks the current source, and a
+person holding a link can forward it outside the host. A tool response or channel bytes already sent cannot be recalled.
+
 **Source**: `packages/dartclaw_runtime/lib/src/auth/source_link_token.dart`, `knowledge/knowledge_read_authority.dart`
 
 ### Privileged Chat Actions
@@ -522,6 +547,10 @@ Three gates decide whether a chat sender may change shared state. All use `Gover
 **Task review gate**: a chat review card (Google Chat's `task_accept`/`task_reject`; Slack renders no review buttons) is gated by `adminGatedReviewHandler` (`task/channel_review_gate.dart`, applied by `ChannelWiring`): non-admin clicks are refused and leave the task in review. An admitted click is recorded with `channelReviewResolver` on a `review_feedback` row committed with the transition; a click naming no sender is refused, since its row could not say who resolved it. Entries use guard `TaskReviewGate`, hook `button` or `tool`, the task ID in `reason`; no nonce. The `task_review` tool (also `push_back`) admits a chat turn through the same rule (`admitTaskReview`) and refuses delegated turns; `task_bind`/`task_unbind` do the same for `/bind` and `/unbind`, with refusals audited under guard `ReservedCommand`, hook `tool`. HTTP review routes are unchanged. Web turns and callers with no turn are not gated.
 
 ### Webhooks
+
+The standalone Google Chat app verifies the configured audience and the signature. URL audiences require
+the verified email `chat@system.gserviceaccount.com` because Google issues ID tokens for many accounts.
+Project-number audiences require the Chat service account as issuer and its signing certificates.
 
 Webhook routes sit outside the gateway middleware (exact public paths plus the `/webhook/` prefix) and each verifies itself, so a new route there must bring its own check. WhatsApp GOWA (`/webhook/whatsapp`) uses a shared secret in the URL query, compared in constant time; Google Chat verifies a JWT (`GoogleJwtVerifier`); GitHub verifies `X-Hub-Signature-256` and requires an `x-github-delivery` id; Slack is below. The Slack path is public only when the Events handler exists (`channels.slack.mode: events`), as an exact path. Signal uses a local sidecar, not a webhook.
 
@@ -703,7 +732,7 @@ Admin-only controls for immediate intervention. They bypass rate limiting and pa
 
 It returns `EmergencyStopResult` with turn and task counts. Cancellation retains each lease until the managed root process has exited or the slot is quarantined; releasing capacity on the request alone would allow an overlapping replacement.
 
-**Pause and resume.** `/pause` suspends inbound channel message processing; it does not stop turns already running, web chat, tasks, or scheduled jobs. `PauseController` (in-memory, resets on restart) queues inbound messages up to 200 in total (and `max_pause_queued` per non-admin sender), answering each sender that their message is queued or that the queue is full. `pause()` is idempotent. `/resume` drains and unpauses atomically, collapsing messages per conversation route (session key, channel, group or sender) and per sender, as "While paused, N participant(s) sent messages:" followed by `- Sender: msg1, msg2`, then re-enqueues each collapsed message into `MessageQueue`, bypassing the per-sender rate limit. Replies for `/stop`, `/pause`, and `/resume` go to the issuing thread.
+**Pause and resume.** `/pause` suspends inbound channel message processing; it does not stop turns already running, web chat, tasks, or scheduled jobs. `PauseController` (in-memory, resets on restart) queues inbound messages up to 200 in total (and `max_pause_queued` per non-admin sender), answering each sender that their message is queued or that the queue is full. Held messages also count toward the ordinary session and sender limits from admission through replay. `pause()` is idempotent. `/resume` drains and unpauses atomically, then re-enqueues the originals into `MessageQueue` in admission order. The ordinary queue batches only consecutive input from the same sender and route. The drain bypasses the per-sender arrival rate limit. Replies for `/stop`, `/pause`, and `/resume` go to the issuing thread.
 
 A non-admin reserved command is refused with "Only admin senders can use this command." and audited (guard `ReservedCommand`, hook `channel_command`).
 

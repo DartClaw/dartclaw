@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -8,15 +9,21 @@ import 'package:dartclaw_core/dartclaw_core.dart' hide TurnRunner, TurnOutcome, 
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:uuid/uuid.dart';
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show SchemaValidator;
 
 import 'api/sse_broadcast.dart';
 import 'behavior/behavior_file_service.dart';
 import 'behavior/self_improvement_service.dart';
 import 'concurrency/session_lock_manager.dart';
 import 'context/context_monitor.dart';
+import 'conversation/admitted_exchanges.dart';
+import 'conversation/turn_completion.dart';
+import 'execution_coordinator.dart';
 import 'governance/budget_enforcer.dart';
+import 'governance/budget_exhausted_exception.dart';
 import 'logging/log_context.dart';
 import 'memory/daily_log_record.dart';
+import 'memory/conversation_memory_audience.dart';
 import 'observability/usage_tracker.dart';
 import 'runtime_context_telemetry.dart';
 import 'session/session_reset_service.dart';
@@ -28,6 +35,10 @@ import 'turn_liveness_tracker.dart';
 import 'turn_wait_status.dart';
 
 part 'turn_runner_cancellation.dart';
+part 'turn_runner_continuity.dart';
+part 'turn_runner_recovery.dart';
+part 'turn_runner_evidence.dart';
+part 'turn_runner_context.dart';
 part 'turn_runner_execution.dart';
 part 'turn_runner_execution_loop.dart';
 part 'turn_runner_memory.dart';
@@ -49,12 +60,15 @@ class TurnRunner implements core.TurnRunner {
   final MemoryFileService? _memoryFile;
   final MemoryFileService? Function(Session session, String? agentName)? _memoryFileForSession;
   final bool Function(Session session)? _dailyLogEligible;
+  final String? Function(TurnProvenance?)? _currentChannelReplayScope;
+  final Object? Function(String?)? _providerPolicyScope;
   final SessionService? _sessions;
   final TurnStateStore? _turnState;
   final KvService? _kv;
   final SessionLockManager _lockManager;
   final SessionResetService? _resetService;
   final ContextMonitor _contextMonitor;
+  final CompactionObservationWriter? _writeCompactionObservation;
   final MessageRedactor? _redactor;
   final SelfImprovementService? _selfImprovement;
   final UsageTracker? _usageTracker;
@@ -94,6 +108,10 @@ class TurnRunner implements core.TurnRunner {
   final _turnToolHooks = Map<String, TurnToolHookCallbackHandler>.of(const {});
 
   final Map<String, TurnContext> _activeTurns = {};
+  final Map<String, _LiveProviderContext> _liveContexts = {};
+  final _recoveryStops = <String, Completer<_RecoveryOutcome>>{};
+  final HistoryConfig _historyConfig;
+  final ExecutionCoordinator Function()? _recoveryExecutions;
   final Set<String> _cancelledTurns = {};
   final Set<String> _cancellingTurns = {};
   final Set<String> _externallyAdmittedTurns = {};
@@ -114,7 +132,6 @@ class TurnRunner implements core.TurnRunner {
   RuntimeToolHistoryObserved? _toolHistoryObserved;
   Future<void> _toolHistoryWrites = Future<void>.value();
   final Map<String, BehaviorPromptProvenance> _promptProvenance = {};
-  final Map<String, int> _turnContextWindows = {};
   final Map<String, ClaudeUsageSnapshot> _processUsageBaselines = {};
   final Set<String> _processUsageSeen = {};
 
@@ -169,6 +186,8 @@ class TurnRunner implements core.TurnRunner {
     MemoryFileService? memoryFile,
     MemoryFileService? Function(Session session, String? agentName)? memoryFileForSession,
     bool Function(Session session)? dailyLogEligible,
+    String? Function(TurnProvenance?)? currentChannelReplayScope,
+    Object? Function(String?)? providerPolicyScope,
     SessionService? sessions,
     TurnStateStore? turnState,
     KvService? kv,
@@ -177,9 +196,12 @@ class TurnRunner implements core.TurnRunner {
     SessionLockManager? lockManager,
     SessionResetService? resetService,
     ContextMonitor? contextMonitor,
+    CompactionObservationWriter? writeCompactionObservation,
     MessageRedactor? redactor,
     SelfImprovementService? selfImprovement,
     UsageTracker? usageTracker,
+    HistoryConfig historyConfig = const HistoryConfig(),
+    ExecutionCoordinator Function()? recoveryExecutions,
     SseBroadcast? sseBroadcast,
     TurnGuardEvaluator? guardEvaluator,
     TurnGovernanceEnforcer? governanceEnforcer,
@@ -201,15 +223,20 @@ class TurnRunner implements core.TurnRunner {
        _memoryFile = memoryFile,
        _memoryFileForSession = memoryFileForSession,
        _dailyLogEligible = dailyLogEligible,
+       _currentChannelReplayScope = currentChannelReplayScope,
+       _providerPolicyScope = providerPolicyScope,
        _sessions = sessions,
        _turnState = turnState,
        _kv = kv,
        _lockManager = lockManager ?? SessionLockManager(timerFactory: turnMonitorTimerFactory, now: turnMonitorNow),
        _resetService = resetService,
        _contextMonitor = contextMonitor ?? ContextMonitor(),
+       _writeCompactionObservation = writeCompactionObservation,
        _redactor = redactor,
        _selfImprovement = selfImprovement,
        _usageTracker = usageTracker,
+       _historyConfig = historyConfig,
+       _recoveryExecutions = recoveryExecutions,
        _sseBroadcast = sseBroadcast,
        _guardEvaluator =
            guardEvaluator ??
@@ -245,6 +272,15 @@ class TurnRunner implements core.TurnRunner {
   /// The underlying harness managed by this runner.
   @override
   AgentHarness get harness => _worker;
+
+  bool hasLiveContext(String sessionId, String? contextId) =>
+      contextId != null &&
+      _liveContexts[sessionId]?.observation.id == contextId &&
+      _worker is ContextReadingSource &&
+      (_worker as ContextReadingSource).retainsContext(sessionId);
+
+  /// Current grant for chat-origin history, including delegated workflow history.
+  String? channelReplayGrantFor(TurnProvenance? provenance) => _currentChannelReplayScope?.call(provenance);
 
   /// Turn budgets enforced by this runner.
   @internal
@@ -318,7 +354,7 @@ class TurnRunner implements core.TurnRunner {
     TurnOrigin? origin,
     TurnProvenance? provenance,
   }) async {
-    await admitTurn(sessionId, isHumanInput: isHumanInput);
+    await admitTurn(sessionId, isHumanInput: isHumanInput, provenance: provenance, taskId: taskId);
     try {
       return _reserveTurnState(
         sessionId,
@@ -354,8 +390,13 @@ class TurnRunner implements core.TurnRunner {
   /// The session lock is taken before the loop-chain and rate-limit checks:
   /// both record state, so an attempt the global cap rejects must not have
   /// counted. Only the read-only budget check precedes the lock.
-  Future<void> admitTurn(String sessionId, {required bool isHumanInput}) async {
-    await _governanceEnforcer.checkBudget(sessionId);
+  Future<void> admitTurn(
+    String sessionId, {
+    required bool isHumanInput,
+    TurnProvenance? provenance,
+    String? taskId,
+  }) async {
+    await _governanceEnforcer.checkBudget(sessionId, provenance: provenance, taskId: taskId);
 
     await _lockManager.acquire(
       sessionId,
@@ -365,7 +406,12 @@ class TurnRunner implements core.TurnRunner {
       onStuck: () => _emitWaitState(sessionId, TurnWaitState.stuck),
     );
     try {
-      await _governanceEnforcer.checkLoopPreTurn(sessionId, isHumanInput: isHumanInput);
+      await _governanceEnforcer.checkLoopPreTurn(
+        sessionId,
+        isHumanInput: isHumanInput,
+        provenance: provenance,
+        taskId: taskId,
+      );
       await _governanceEnforcer.awaitRateLimitWindow();
     } catch (_) {
       _lockManager.release(sessionId);
@@ -538,8 +584,17 @@ class TurnRunner implements core.TurnRunner {
     List<Map<String, dynamic>> messages, {
     String? source,
     String agentName = 'main',
+    LogicalAgentResponseCheck? checkResponse,
   }) {
-    unawaited(_runTurnAndSettle(sessionId: sessionId, turnId: turnId, messages: messages, source: source));
+    unawaited(
+      _runTurnAndSettle(
+        sessionId: sessionId,
+        turnId: turnId,
+        messages: messages,
+        source: source,
+        checkResponse: checkResponse,
+      ),
+    );
   }
 
   /// Rolls back a [reserveTurn] reservation without executing.
@@ -569,6 +624,9 @@ class TurnRunner implements core.TurnRunner {
     _turnProgressSnapshots.remove(sessionId);
     _forceClearTurnPolicy(sessionId);
     await _turnState?.delete(sessionId);
+    if (_liveContexts.remove(sessionId) != null) {
+      unawaited(_publishContextReading(sessionId, null, null));
+    }
     await _worker.resetSessionContinuity(sessionId);
   }
 
@@ -708,7 +766,7 @@ class TurnRunner implements core.TurnRunner {
   }
 
   /// Configures a best-effort notifier for loop detection events.
-  set loopDetectionNotifier(Future<void> Function(String sessionId, LoopDetection detection, String action)? notifier) {
+  set loopDetectionNotifier(LoopDetectionNotifier? notifier) {
     _governanceEnforcer.loopDetectionNotifier = notifier;
   }
 

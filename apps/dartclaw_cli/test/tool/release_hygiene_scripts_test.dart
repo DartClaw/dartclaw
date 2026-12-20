@@ -68,16 +68,26 @@ void main() {
       expect(script('check_doc_cuts.sh').exitCode, 0);
     });
 
-    test('a cut under the limit passes and dev/bundle is exempt', () {
+    test('a cut under the limit passes', () {
       commit('docs/small.md', List.filled(200, 'line').join('\n'), 'base');
-      commit('dev/bundle/old.md', List.filled(3000, 'line').join('\n'), 'bundle');
       git(['checkout', '--quiet', '-b', 'feat']);
       commit('docs/small.md', 'short\n', 'trim');
-      git(['rm', '--quiet', 'dev/bundle/old.md']);
-      expect(git(['commit', '--quiet', '-m', 'drop bundle']).exitCode, 0);
 
       expect(script('check_doc_cuts.sh').exitCode, 0);
     });
+
+    for (final path in ['dev/specs/0.27/s01-first-story.md', 'dev/bundle/old.md']) {
+      test('a large cut in $path requires acknowledgment', () {
+        commit(path, List.filled(1500, 'line').join('\n'), 'base');
+        git(['checkout', '--quiet', '-b', 'feat']);
+        expect(git(['rm', '--quiet', path]).exitCode, 0);
+        expect(git(['commit', '--quiet', '-m', 'remove document']).exitCode, 0);
+
+        final result = script('check_doc_cuts.sh');
+        expect(result.exitCode, 1);
+        expect(result.stderr, contains(path));
+      });
+    }
   });
 }
 

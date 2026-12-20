@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:dartclaw_core/dartclaw_core.dart' show ChannelResponse, sourceMessageIdMetadataKey, threadIdMetadataKey;
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -34,6 +36,112 @@ class _RecordingClient extends http.BaseClient {
 }
 
 void main() {
+  for (final existingPlaceholder in [false, true]) {
+    test('withholds direct Google Chat delivery after revocation while queued (edit: $existingPlaceholder)', () async {
+      final entered = Completer<void>();
+      final unblock = Completer<void>();
+      final requests = <http.Request>[];
+      final client = GoogleChatRestClient(
+        authClient: MockClient((request) async {
+          requests.add(request);
+          if (!entered.isCompleted) {
+            entered.complete();
+            await unblock.future;
+          }
+          return http.Response('{"name":"spaces/AAA/messages/BBB"}', 200);
+        }),
+        delay: (_) async {},
+      );
+      addTearDown(client.close);
+      final channel = GoogleChatChannel(config: const GoogleChatConfig(), restClient: client);
+      if (existingPlaceholder) {
+        channel.setPlaceholder(spaceName: 'spaces/AAA', turnId: 'native', messageName: 'spaces/AAA/messages/CCC');
+      }
+      final first = client.send(spaceName: 'spaces/AAA', text: 'first write');
+      await entered.future;
+      var permitted = true;
+      final queued = channel.sendMessage(
+        'spaces/AAA',
+        ChannelResponse(
+          text: 'protected reply',
+          metadata: const {threadIdMetadataKey: 'spaces/AAA/threads/ONE', sourceMessageIdMetadataKey: 'native'},
+          canDeliver: () => permitted,
+        ),
+      );
+      permitted = false;
+      unblock.complete();
+      await first;
+      await queued;
+      expect(requests, hasLength(1));
+      expect(requests.single.body, contains('first write'));
+    });
+  }
+
+  test('checks authority inside the send queue before editing an approval card', () async {
+    final entered = Completer<void>();
+    final unblock = Completer<void>();
+    final requests = <http.Request>[];
+    final client = GoogleChatRestClient(
+      authClient: MockClient((request) async {
+        requests.add(request);
+        entered.complete();
+        await unblock.future;
+        return http.Response('{"name":"spaces/AAA/messages/BBB"}', 200);
+      }),
+      delay: (_) async {},
+    );
+    addTearDown(client.close);
+    final first = client.send(spaceName: 'spaces/AAA', text: 'first write');
+    await entered.future;
+    var permitted = true;
+    final edit = client.editCardMessage(
+      'spaces/AAA/messages/BBB',
+      const {'cardsV2': []},
+      'settled',
+      canDeliver: () => permitted,
+    );
+    permitted = false;
+    unblock.complete();
+    await first;
+    expect(await edit, isFalse);
+    expect(requests.map((request) => request.method), ['POST']);
+  });
+
+  test('withholds a Google Chat unquoted fallback after revocation', () async {
+    var permitted = true;
+    final requests = <http.Request>[];
+    final client = GoogleChatRestClient(
+      authClient: MockClient((request) async {
+        requests.add(request);
+        if (requests.length == 1) {
+          permitted = false;
+          return http.Response('{}', 403);
+        }
+        return http.Response('{"name":"spaces/AAA/messages/BBB"}', 200);
+      }),
+      delay: (_) async {},
+    );
+    addTearDown(client.close);
+    final channel = GoogleChatChannel(
+      config: const GoogleChatConfig(quoteReplyMode: QuoteReplyMode.native),
+      restClient: client,
+    );
+    await channel.sendMessage(
+      'spaces/AAA',
+      ChannelResponse(
+        text: 'protected reply',
+        metadata: const {
+          'spaceType': 'SPACE',
+          'messageName': 'spaces/AAA/messages/inbound',
+          threadIdMetadataKey: 'spaces/AAA/threads/ONE',
+        },
+        canDeliver: () => permitted,
+      ),
+    );
+    expect(requests, hasLength(1));
+    expect(requests.single.body, contains('quotedMessageMetadata'));
+  });
+
   group('GoogleChatRestClient.send text', () {
     test('sends POST to correct URL with JSON body', () async {
       late http.Request captured;
@@ -347,6 +455,14 @@ void main() {
         authClient: MockClient((request) async => throw const SocketException('boom')),
       );
 
+      expect(await client.downloadMedia('spaces/AAA/messages/BBB/attachments/CCC'), isNull);
+    });
+
+    test('refuses an attachment larger than the per-file limit', () async {
+      final client = GoogleChatRestClient(
+        authClient: MockClient((request) async => http.Response.bytes(Uint8List(20 * 1024 * 1024 + 1), 200)),
+      );
+      addTearDown(client.close);
       expect(await client.downloadMedia('spaces/AAA/messages/BBB/attachments/CCC'), isNull);
     });
   });

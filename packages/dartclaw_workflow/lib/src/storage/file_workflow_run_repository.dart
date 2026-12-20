@@ -61,11 +61,7 @@ class FileWorkflowRunRepository implements WorkflowRunRepository, WorkflowRunCha
           return false;
         }
         _runs(state)[run.id] = {
-          ...run
-              .copyWith(
-                workflowWorktrees: run.workflowWorktrees.isEmpty ? existing.workflowWorktrees : run.workflowWorktrees,
-              )
-              .toJson(),
+          ...run.copyWith(workflowWorktrees: existing.workflowWorktrees).toJson(),
           'origin': existing.origin.toJson(),
         };
         return true;

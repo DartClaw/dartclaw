@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 570" width="1000" height="570" role="img" aria-labelledby="title desc">
   <title id="title">Worker crash recovery</title>
-  <desc id="desc">A harness worker is stopped, idle or busy. An exit nobody asked for, or an output stream fault, makes it crashed and fails the pending turn. The next turn() calls recoverFromCrash, which waits base times two to the power of crashCount minus one (5, 10, 20, 40, 80 seconds) and restarts, or throws StateError once crashCount exceeds 5. What a restart restores differs per provider, and an unconfirmed root exit blocks any restart.</desc>
+  <desc id="desc">An unexpected worker exit fails the in-flight request. The next turn can restart after backoff and rebuild from eligible history or resume verified durable state with only the active request. An unconfirmed root exit blocks a restart.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -90,7 +90,7 @@
 
   <text class="kick" x="24" y="32">STATE MACHINE · BaseHarness.WorkerState</text>
   <text class="title" x="24" y="58">Worker crash recovery</text>
-  <text class="lede" x="24" y="80">A crashed worker is restarted only by the next turn, after a backoff, and the harness gives up at the sixth crash in a row.</text>
+  <text class="lede" x="24" y="80">A crash fails the active attempt. The next turn can restart after backoff. An unverified resume is refused.</text>
 
   <g class="k-host"><rect class="band" x="16" y="92" width="968" height="178" rx="14"/><text class="kick" x="32" y="114">WORKER PROCESS · BaseHarness</text></g>
   <g class="k-host"><rect class="band" x="16" y="284" width="676" height="140" rx="14"/><text class="kick" x="32" y="306">PER PROVIDER · WHAT A RESTART RESTORES</text></g>
@@ -143,26 +143,26 @@
   <a href="../control-protocol.md#3-claude-code-protocol"><g class="n tint k-host" id="claude">
     <rect class="box" x="32" y="316" width="190" height="96" rx="9"/>
     <text class="name mono-name" x="44" y="339">Claude</text>
-    <text class="sub" x="44" y="357">cold process:</text>
-    <text class="sub" x="44" y="373">bounded history re-injected</text>
-    <text class="sub" x="44" y="389">by the next turn</text>
-    <g class="d"><text class="p1" x="36" y="522"><tspan class="b">Claude</tspan> · the process was cold: _startWithCleanup restarts it and the turn replays bounded persisted history</text><text class="p2" x="36" y="542">A conversation or spawn-flag change restarts it anyway (section 2.5).</text></g>
+    <text class="sub" x="44" y="357">Fresh: eligible history</text>
+    <text class="sub" x="44" y="373">Verified --resume:</text>
+    <text class="sub" x="44" y="389">active request only</text>
+    <g class="d"><text class="p1" x="36" y="522"><tspan class="b">Claude</tspan> · a fresh process receives bounded, eligible history and the active request</text><text class="p2" x="36" y="542">A verified --resume sends only the active request and its current attachments.</text></g>
   </g></a>
   <a href="../control-protocol.md#4-codex-protocol"><g class="n tint k-host" id="codex">
     <rect class="box" x="234" y="316" width="226" height="96" rx="9"/>
     <text class="name mono-name" x="246" y="339">Codex</text>
-    <text class="sub" x="246" y="357">cached thread ids cleared,</text>
-    <text class="sub" x="246" y="373">handshake repeated, new thread,</text>
-    <text class="sub" x="246" y="389">bounded history in first prompt</text>
-    <g class="d"><text class="p1" x="36" y="522"><tspan class="b">Codex</tspan> · thread/start opens a new thread; an explicit durable session uses thread/resume instead</text><text class="p2" x="36" y="542">recoverFromCrash is retried in a loop until the harness is idle or throws StateError.</text></g>
+    <text class="sub" x="246" y="357">thread/start: eligible history</text>
+    <text class="sub" x="246" y="373">Verified thread/resume:</text>
+    <text class="sub" x="246" y="389">active request only</text>
+    <g class="d"><text class="p1" x="36" y="522"><tspan class="b">Codex</tspan> · the restart clears cached thread IDs and repeats the handshake</text><text class="p2" x="36" y="542">An unavailable durable thread fails before turn/start.</text></g>
   </g></a>
   <a href="../control-protocol.md#5-acp"><g class="n ghost k-host" id="acp">
     <rect class="box" x="472" y="316" width="204" height="96" rx="9"/>
     <text class="name mono-name" x="484" y="339">ACP</text>
-    <text class="sub" x="484" y="357">no in-place restart:</text>
-    <text class="sub" x="484" y="373">the worker stays crashed and</text>
-    <text class="sub" x="484" y="389">the coordinator discards it</text>
-    <g class="d"><text class="p1" x="36" y="522"><tspan class="b">ACP</tspan> · AcpHarness does not extend BaseHarness; a process exit fails the active turn and leaves the worker crashed</text><text class="p2" x="36" y="542">ExecutionCoordinator reuses a worker only when its harness state is idle.</text></g>
+    <text class="sub" x="484" y="357">Discards the crashed worker</text>
+    <text class="sub" x="484" y="373">Fresh session each turn</text>
+    <text class="sub" x="484" y="389">with eligible history</text>
+    <g class="d"><text class="p1" x="36" y="522"><tspan class="b">ACP</tspan> · a process exit fails the active turn and leaves the worker crashed</text><text class="p2" x="36" y="542">A replacement sends eligible history and the active request to a fresh session.</text></g>
   </g></a>
   <a href="../control-protocol.md#7-crash-recovery-and-errors"><g class="n tint k-sec" id="unconf">
     <rect class="box" x="708" y="316" width="268" height="96" rx="9"/>

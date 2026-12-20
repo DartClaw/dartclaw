@@ -57,6 +57,7 @@ Map<String, dynamic> _buildContext(
   final corpora = (administration?['corpora'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
   final detail = administration?['detail'] as Map<String, dynamic>?;
   final health = administration?['health'] as Map<String, dynamic>? ?? const {};
+  final reviews = administration?['reviews'] as Map<String, Object?>? ?? const {};
   final selector = selected['selector']?.toString() ?? 'owner';
   final query = administration?['query']?.toString() ?? '';
   final page = administration?['page'] as int? ?? 1;
@@ -122,6 +123,8 @@ Map<String, dynamic> _buildContext(
 
   return {
     'adminAvailable': administration != null,
+    'reviews': reviews,
+    'reviewsActive': reviews['active'] == true,
     'adminUnavailableSelection': administration != null && selected['selector'] == '',
     'showDefaultLifecycle': administration == null || selector == 'owner',
     'adminCorpora': corpora

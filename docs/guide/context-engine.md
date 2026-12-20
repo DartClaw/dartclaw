@@ -68,10 +68,10 @@ itself a reason to expose a tool. `web_fetch` is classified write and is exclude
 |---|---|---|---|
 | Owner/default conversation | Owner personal memory | Wiki and temporal knowledge graph | Named-agent memory, knowledge inbox |
 | Shared gateway token (`/mcp` with the deployment token) | Owner personal memory | Wiki and temporal knowledge graph | Named-agent memory, knowledge inbox |
-| Named agent A | Agent A personal memory, when its tool policy grants `context_research` | Wiki and temporal knowledge graph | Owner memory, agent B memory, knowledge inbox |
-| Named agent B | Agent B personal memory, when granted | Wiki and temporal knowledge graph | Owner memory, agent A memory, knowledge inbox |
+| Owner session using named agent A | Agent A personal memory, when its tool policy grants `context_research` | Wiki and temporal knowledge graph | Owner memory, agent B memory, knowledge inbox |
+| Owner session using named agent B | Agent B personal memory, when granted | Wiki and temporal knowledge graph | Owner memory, agent A memory, knowledge inbox |
 | Named MCP client | None | Wiki and temporal knowledge graph visible to its reader | Every personal-memory corpus, knowledge inbox |
-| Channel row with `domains` | Its bound agent’s own memory, when granted | Wiki pages and graph facts matching its domains or labelled `public` | Owner and other agents’ memory |
+| Loaded channel DM or group row | None | Wiki and graph facts visible under the row’s domains | All private corpora |
 
 Evidence joins the shared sources in the table when the synthesis provider can run a toolless turn. The same
 label rule applies to wiki, graph and evidence, including public-only access for a declared empty label list.
@@ -82,7 +82,7 @@ files, rejected inputs, personal-memory provenance, and another principal's sour
 `kg_query`, `kg_timeline`, and research citations describe published facts without exposing the original private
 `source` field.
 
-The owner and clients that omit `domains` receive all graph facts through `kg_query` and `kg_timeline`. A client with
+The owner and clients that omit `domains` can read graph facts across all domains. A client with
 `domains` receives facts whose labels overlap its domains, plus facts labelled `public`. With `domains: []`, it receives
 only `public` facts. An unlabelled fact is visible only to unfiltered readers. `kg_contradictions` applies the same rule
 where the tool is available. The named-client profile includes `kg_query` and `kg_timeline`.
@@ -91,16 +91,35 @@ Add fact labels with `kg_add`'s optional `domains` list. Labels accept letters, 
 DartClaw trims, lowercases and deduplicates them. Omit the list or pass `[]` to add an unlabelled fact.
 Restart after changing a client's domains.
 
-`context_research` filters shared candidates before synthesis and checks every citation against the same reader.
-An unresolved reader receives no shared record and one audited refusal.
+`context_research` filters shared candidates before synthesis. Before returning, it rechecks the reader, private
+scope and version of every supplied source, including uncited inputs. A failed check returns one generic error
+before any packet or link is returned. The synthesis call still counts toward usage. An unresolved reader receives
+no shared record and one audited refusal.
+
+### Read decisions and research coverage
+
+Ask a question containing the entity name, including multiword names such as Northern Platform. Research retrieves up
+to eight graph facts in one database read. It admits the reader's labels before ranking and gives currently effective
+facts priority over other versions. Each request retrieves fresh sources.
+
+Use `kg_query` to check which facts are effective now. Set `as_of` to check a past date or use `kg_timeline` to compare
+all visible versions. Research receives the graph's effective dates and invalidation timestamps. An imported proposal
+has a source time and remains third-party evidence. Check each conflict against its own source and date before acting
+on a decision.
+
+An empty result describes the sources available for that call. `no_sources_found` means there was no admitted
+synthesis input. `no_relevant_sources` means the supplied sources yielded no relevant statement. A nonempty
+`degradedLayers` or `withheldLayers` signals incomplete coverage even on an empty answer. `metrics.truncated`
+signals output shortened to fit the budget. Each remaining statement carries only its own resolved citations.
+Statements marked `unattributed` need independent confirmation.
 
 ### Evidence and the synthesis provider
 
 `context_research` includes live evidence admitted for the reader when the default provider's harness supports
 toolless turns. Claude currently supports them. Evidence references have `layer: evidence`, `role: evidence`,
 the record's original `url` and `author`, and `provenance: third-party`. Both links in the evidence citation
-view open the original URL. DartClaw issues signed source links only for wiki and graph citations. Each evidence
-citation is rechecked against the record's current visibility before the packet is returned.
+view open the original URL. DartClaw issues signed source links only for wiki and graph citations. Evidence content,
+source time and attribution are checked with the other supplied inputs before the packet is returned.
 
 If the default provider cannot run toolless turns, research leaves evidence out of synthesis. The response
 includes `withheldLayers: ["evidence"]` when the reader had a matching evidence candidate, including when
@@ -111,21 +130,52 @@ logs a separate startup notice and `dartclaw doctor` reports a `context_research
 
 ### Memory tools
 
-On owner memory, `memory_search` includes the shared wiki and evidence, and `memory_read` opens wiki, graph,
-knowledge inbox and evidence locators. The owner, including the deployment token, and plain channel rows on
-owner memory read all live evidence. Evidence results carry their original URL and author and the `third-party`
-provenance marker. Where a read uses a domain predicate, wiki and evidence search match labels before ranking and
-the result limit. Hidden wiki, graph and evidence locators, and raw inbox locators, answer as missing for a
-filtered reader.
+The owner, including a deployment-token client, can use `memory_search` for personal memory, shared wiki and
+evidence. `memory_read` also opens exact graph, inbox and evidence locators. An owner-controlled session pinned
+to a named agent uses that agent’s corpus when its tool policy grants access. Evidence results include the original
+URL, author and third-party provenance.
 
-A live turn on a bound agent uses only that agent's corpus for both tools. Its evidence locator reads answer as
-missing. An owner-memory turn whose reader has domains or whose row has been removed receives a refusal and one
-denial audit entry per call. Named MCP clients are refused both memory tools by their profile.
+Channel turns use `context_research` and graph tools for shared knowledge. The memory tools refuse channel turns
+with an audit entry per call. Named MCP clients use their shared-source profile.
+
+#### Review and reverse private memory
+
+Open **Memory → Reviews → Applied** in the selected private corpus. **Review reversal** compares the current entries
+with the exact values it would restore or remove. Cancelling leaves the corpus unchanged. **Confirm reversal** restores
+the prior values at higher entry revisions and removes additions in a single commit. If an affected entry or the
+previewed corpus revision changes, inspect the current authorized entries before opening another preview. An edit
+to a stored entry while DartClaw is stopped can also block reversal. The source conversation and separately published
+facts retain their own lifecycle.
+
+Reverse changes **before** clearing, archiving or deleting the source conversation. Those actions retire
+the review and its reversal data. Saved entries remain in **Memory → Overview**, where you can edit or remove
+them individually.
+
+If the reversal stops before reporting an outcome, reopen the applied review and check the same reversal. Its saved
+receipt and the current search readiness are separate. While search is catching up, exact memory reads and fresh chat
+prompts use the canonical entries. Searches with an out-of-date projection omit that layer. An earlier observation
+can still appear as `observation` evidence. The `topic` result and its exact original entry revision identify the current
+curated value.
+
+#### Automatic capture and older memory
+
+An owner-controlled durable conversation can contribute to its pinned corpus. A daily log links tool activity to
+the admitted request and its completed outcome. Claude's native pre-compaction hook can trigger an observation.
+For providers without that hook, an available reading below the configured reserve can trigger capture at settlement.
+Both paths use eligible completed exchanges and the authorized corpus. Capture reports whether the write landed
+and makes no model call. The journal and curation jobs consume bounded admitted records. Channel captures stay in their source
+conversation when a shared workspace would widen their audience. Temporary conversations leave no durable source
+for automatic capture or recovery.
+
+Upgrading preserves ambiguous 0.30 daily logs, compaction observations and automatic derivatives in the canonical
+workspace for operator inspection. Their recorded provenance supplies no reuse grant, so prompts, tools, scheduled
+jobs and rebuilds leave them out. Previously approved entries keep their permissions. Inspect older material through
+the workspace or export it for review, then explicitly re-enter or publish only the approved content.
 
 ## Cost
 
-`context_research` runs a real model turn, so an authorised client spends your model budget. This is intended — it is
-the tool that makes the knowledge surface useful to another agent — but it means a client's reads are not free.
+`context_research` spends your model budget when it has admitted sources to synthesize. An empty source set returns
+without a model call.
 
 There are no per-client rate limits or token budgets. The deployment-wide
 [`governance.budget.daily_tokens`](governance.md) cap is the only bound on what a client can spend, and it is shared
@@ -136,30 +186,31 @@ they do not apply here.
 
 Add `domains` to a DM or group allowlist row to filter `kg_query`, `kg_timeline` and `kg_contradictions` to
 facts carrying any listed label or the `public` label. A declared empty list admits only public facts. A
-row without domains keeps the full graph. An open conversation with no loaded row reads as the owner.
+loaded row without domains reads unfiltered shared knowledge, including on a development-granted DM. An unresolved
+row receives no shared records. Changing domains requires a restart.
 
-A filtered row must bind a declared agent and requires `gateway.auth_mode: token`. Its turn uses only the
-bound agent's own private memory. In `context_research` it can read wiki pages, graph facts and eligible evidence
-matching that row's domains or labelled `public`. Two rows using the same agent can see different records. Changes
-to domains take effect at restart.
+Bind a filtered row to a declared restricted container agent with `gateway.auth_mode: token`. Tasks, workflow steps
+and push-back retain the admitting row, including when a task starts through Google Chat `/new`. The Reader controls
+shared sources. A channel message, sender or workspace binding provides no grant to a private corpus. A task whose
+older origin lacks a verified row remains available for operator inspection.
 
-A task or workflow run started by a channel turn inherits its admitting row, including tasks started with
-Google Chat `/new`. Tasks, workflow steps and push-back feedback read as that row. Task and workflow step turns
-whose reader has domains research the same shared records with no private memory. Push-back feedback restores the
-named agent binding from the stored channel row. Older tasks without that row cannot deliver feedback to a named
-agent's channel session. A removed row admits no shared records, and each refused research or memory call is audited
-once.
+Shared DM scope combines peers in one conversation. Use a per-contact or per-channel-contact DM scope for private
+exchanges. Per-member group scope separates model history and replies stay visible in the group. Unsupported
+unbound groups need a compatible restricted agent or an explicit development grant. When a loaded channel grant
+changes, the model starts with fresh input and reuses only exchanges recorded under the current grant. An authorized
+operator can still inspect the conversation originals. The channel platform controls previously delivered messages.
 
-`schedule_upsert` refuses schedule changes from active turns attributed to filtered or unloaded channel readers because
-its jobs run as the owner. Between turns a container cannot call contextual tools, including `schedule_upsert`.
-To keep scheduling off a channel lane, follow the
+For isolation from direct file access, use a restricted container with no private mounts. A trusted host or
+workspace-mounted agent can reach files allowed by its OS permissions or mounts. Keep private documents outside
+shared development environments. An explicit, authorized publication can put the approved excerpt into the
+wiki or graph, where the normal Reader checks apply.
+
+Channel scheduling requires a durable authority the current job format cannot carry. Use the independent operator
+schedule for owner work. A container’s contextual tool grants are active only during its turn. See
 [tool access guidance](scheduling.md#cron-jobs).
 
-Before adding labels to a row for the first time, finish or cancel in-flight work started before this release. Its
-stored origin lacks the row, so it retains its previous access.
-
 Every member who can message an agent with `context_research` can use the shared research surface it reaches.
-Each call runs a model turn on the owner's budget (see [Cost](#cost)).
+Calls with admitted sources run a model turn on the owner's budget (see [Cost](#cost)).
 
 **Name the tool in the prompt.** A closed `tools` list is enforced when the agent calls a tool. Outside container
 isolation the agent is offered only the DartClaw tools that list allows, but its own built-in tools (`Bash`, `Read`, ...)
@@ -171,6 +222,12 @@ read-only without a DartClaw login. Use an address channel members can reach. An
 as the reader whose research minted it. DartClaw checks the record's labels and that reader's loaded configuration
 on every open. If a record is relabelled out of view or deleted, or a restart removes the reader, the link shows
 "This source is no longer available."
+
+DartClaw withholds copied source links in direct channel replies and work notices unless they were issued to the
+destination's reader. A person who received a link can forward it independently. Source checks end when the
+tool returns. Delivery still checks the recipient, thread and work authority, and an authorized destination can
+receive the earlier answer after a source changes. The model has already seen its inputs, and a returned result
+or content already streamed to the channel stays outside DartClaw's control.
 
 Links minted as `owner` still open unfiltered. A pre-upgrade link opens as before until you configure any reader
 with `domains`. After that it opens only records labelled `public`. Links expire after 30 days or when the gateway
@@ -186,6 +243,34 @@ scheduled turns and the gateway token write as before.
 
 For a row with `domains`, `kg_invalidate` reports an invisible fact as a missing ID and leaves it unchanged.
 `wiki_write` refuses the reader for every slug.
+
+### Publish a decision from its thread
+
+In Slack or Google Chat, ask for `/session-summary` in the original thread. To read a retained handoff,
+including a Dreaming result, send `/session-summary saved` there and copy the listed `/session-summary <id>`
+command. This checks access again and opens the notes without another model call or publication controls.
+
+Request a fresh summary to publish. A handoff with a supported decision
+can offer **Review publication** to a sender eligible under the admin rule above. The review shows the sender,
+the exact graph fact and its effective time, and the domain labels that determine which filtered readers can open it.
+Unfiltered readers can see any published fact. Open the
+supporting message in the same thread, then choose **Publish** or **Cancel**. The private evidence stays in the
+original conversation. Only the displayed fact and attribution go to the graph.
+
+To replace the displayed fields, send `/publication-preview <summary-id> <JSON>` in the same thread. Use the
+summary ID shown on the preview and supply `entity`, `predicate`, `value`, `valid_from` and `domains`.
+`valid_to` is optional. For example, the payload
+`{"entity":"Öresund","predicate":"launch","value":"Thursday after Wednesday sign-off","valid_from":"2026-04-09","domains":["eng"]}`
+prepares a new preview that needs its own confirmation. Labels are independent of the channel's development
+grant. Use `["public"]` only if all authorized readers should see the fact. A wiki write uses its existing
+workflow and rules. Publication from a thread offers the temporal graph.
+
+A forwarded control, plain-text assent or scheduled review cannot confirm. A newer eligible exchange, changed
+source, changed graph timeline or lost access forces renewed review. Where the route cannot prove a native
+action, the handoff is read-only. This includes Slack DMs where the stored peer ID cannot prove the DM
+channel a click would come from. If delivery fails after saving, retry the same confirmation to recover its
+original fact ID while the source and retained control remain available. Use `kg_invalidate` to correct a
+published fact, then review and confirm the replacement separately.
 
 ## Audit
 
@@ -215,5 +300,5 @@ secret, and neither the config API, the web UI, nor a log line ever renders it.
 ## See also
 
 - [Security](security.md) — the guard chain, what MCP dispatch does and does not enforce
-- [Configuration](configuration.md#gateway) — `gateway.mcp_clients` in the full field reference
+- [Configuration](configuration.md#full-config-reference) — `gateway.mcp_clients` in the full field reference
 - [Web UI & API](web-ui-and-api.md) — the tools themselves, and the rest of the HTTP surface

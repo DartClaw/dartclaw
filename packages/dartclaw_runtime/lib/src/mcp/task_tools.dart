@@ -4,11 +4,13 @@ import 'package:uuid/uuid.dart';
 
 import '../governance/refusal_audit.dart';
 import '../task/channel_review_gate.dart';
+import '../task/channel_work_authority.dart';
 import '../task/review_resolvers.dart';
 import '../task/task_review_service.dart';
 import '../task/task_service.dart';
 import 'mcp_caller_origin.dart';
 import 'mcp_server.dart' show ContextualMcpTool, McpCallerContext;
+import 'mcp_work_scope.dart';
 import 'tool_schema.dart';
 
 /// Principal recorded as the creator of a task a model asked for.
@@ -70,17 +72,22 @@ class TaskCreateTool extends ContextualMcpTool {
       return toolError('invalid_request', 'The calling $channelType turn carries no recipient or session to record');
     }
 
-    final task = await _tasks.create(
-      id: const Uuid().v4(),
-      title: args['title'] as String,
-      description: args['description'] as String,
-      autoStart: args['auto_start'] as bool? ?? false,
-      acceptanceCriteria: args['acceptance_criteria'] as String?,
-      projectId: args['project_id'] as String?,
-      createdBy: taskToolPrincipal,
-      trigger: _taskToolTrigger,
-      origin: origin,
-    );
+    final Task task;
+    try {
+      task = await _tasks.create(
+        id: const Uuid().v4(),
+        title: args['title'] as String,
+        description: args['description'] as String,
+        autoStart: args['auto_start'] as bool? ?? false,
+        acceptanceCriteria: args['acceptance_criteria'] as String?,
+        projectId: args['project_id'] as String?,
+        createdBy: taskToolPrincipal,
+        trigger: _taskToolTrigger,
+        origin: origin,
+      );
+    } on WorkAdmissionRefused catch (error) {
+      return toolError('work_origin_refused', error.message);
+    }
     return toolJson({'task_id': task.id, 'title': task.title, 'status': task.status.name});
   }
 }
@@ -130,8 +137,10 @@ class TaskReviewTool extends ContextualMcpTool {
   McpToolAccess get access => McpToolAccess.write;
 
   @override
-  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) =>
-      _review(args, context.turn, authorityId: context.authorityId);
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
+    if (refusesUnattributedWorkControl(context)) return noWorkReadScope;
+    return _review(args, context.turn, authorityId: context.authorityId);
+  }
 
   Future<ToolResult> _review(Map<String, dynamic> args, TurnProvenance? turn, {required String authorityId}) async {
     final invalid = validateToolArguments(inputSchema, args);
@@ -175,6 +184,7 @@ class TaskReviewTool extends ContextualMcpTool {
       comment: feedback,
       trigger: _taskToolTrigger,
       resolver: toolReviewResolver(turn: turn, authorityId: authorityId),
+      channelCaller: turn?.channelType == null ? null : mcpCallerOrigin(turn),
     );
     return switch (result) {
       // push_back's feedback delivery is a best-effort callback the review
@@ -207,10 +217,13 @@ class TaskReviewTool extends ContextualMcpTool {
 }
 
 /// MCP tool that lists tasks with their full IDs.
-class TaskListTool implements McpTool {
-  new({required TaskService tasks}) : _tasks = tasks;
+class TaskListTool extends ContextualMcpTool {
+  new({required TaskService tasks, ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable()})
+    : _tasks = tasks,
+      _authority = authority;
 
   final TaskService _tasks;
+  final ChannelWorkAuthority _authority;
 
   @override
   String get name => 'task_list';
@@ -234,13 +247,17 @@ class TaskListTool implements McpTool {
   McpToolAccess get access => McpToolAccess.read;
 
   @override
-  Future<ToolResult> call(Map<String, dynamic> args) async {
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext caller) async {
     final invalid = validateToolArguments(inputSchema, args);
     if (invalid != null) return invalid;
+    final origin = channelWorkCaller(caller, _authority);
+    if (origin == null && !hasOwnerWorkScope(caller)) return noWorkReadScope;
 
     final statusName = args['status'] as String?;
     final limit = args['limit'] as int? ?? _taskListDefaultLimit;
-    final tasks = await _tasks.list(status: statusName == null ? null : TaskStatus.values.byName(statusName));
+    final candidates = await _tasks.list(status: statusName == null ? null : TaskStatus.values.byName(statusName));
+    final tasks = origin == null ? candidates : await visibleTasks(_tasks, candidates, _authority, origin);
+    if (origin != null && !_authority.isCurrent(origin)) return noWorkReadScope;
     return toolJson({
       'tasks': tasks.take(limit).map(_taskSummary).toList(growable: false),
       'truncated': tasks.length > limit,
@@ -249,10 +266,13 @@ class TaskListTool implements McpTool {
 }
 
 /// MCP tool that lists tasks awaiting review, oldest first.
-class ReviewListTool implements McpTool {
-  new({required TaskService tasks}) : _tasks = tasks;
+class ReviewListTool extends ContextualMcpTool {
+  new({required TaskService tasks, ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable()})
+    : _tasks = tasks,
+      _authority = authority;
 
   final TaskService _tasks;
+  final ChannelWorkAuthority _authority;
 
   @override
   String get name => 'review_list';
@@ -269,14 +289,19 @@ class ReviewListTool implements McpTool {
   McpToolAccess get access => McpToolAccess.read;
 
   @override
-  Future<ToolResult> call(Map<String, dynamic> args) async {
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext caller) async {
     final invalid = validateToolArguments(inputSchema, args);
     if (invalid != null) return invalid;
+    final origin = channelWorkCaller(caller, _authority);
+    if (origin == null && !hasOwnerWorkScope(caller)) return noWorkReadScope;
 
     // The shared repository query orders newest-first, so the ordering an
     // ordinal reference depends on is applied here rather than by changing a
     // query other callers read.
-    final pending = [...await _tasks.list(status: TaskStatus.review)]
+    final candidates = await _tasks.list(status: TaskStatus.review);
+    final tasks = origin == null ? candidates : await visibleTasks(_tasks, candidates, _authority, origin);
+    if (origin != null && !_authority.isCurrent(origin)) return noWorkReadScope;
+    final pending = [...tasks]
       ..sort((a, b) {
         final byCreation = a.createdAt.compareTo(b.createdAt);
         return byCreation != 0 ? byCreation : a.id.compareTo(b.id);
@@ -300,17 +325,20 @@ class TaskBindTool extends ContextualMcpTool {
     required ThreadBindingStore? bindings,
     required ChannelManager? channels,
     required bool Function(String senderId) isAdmin,
+    ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable(),
     GuardAuditLogger? auditLogger,
   }) : _tasks = tasks,
        _bindings = bindings,
        _channels = channels,
        _isAdmin = isAdmin,
+       _authority = authority,
        _auditLogger = auditLogger;
 
   final TaskService _tasks;
   final ThreadBindingStore? _bindings;
   final ChannelManager? _channels;
   final bool Function(String senderId) _isAdmin;
+  final ChannelWorkAuthority _authority;
   final GuardAuditLogger? _auditLogger;
 
   @override
@@ -347,7 +375,10 @@ class TaskBindTool extends ContextualMcpTool {
   McpToolAccess get access => McpToolAccess.write;
 
   @override
-  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) => _bind(args, context.turn);
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
+    if (refusesUnattributedWorkControl(context)) return noWorkReadScope;
+    return _bind(args, context.turn);
+  }
 
   Future<ToolResult> _bind(Map<String, dynamic> args, TurnProvenance? turn) async {
     final invalid = validateToolArguments(inputSchema, args);
@@ -374,35 +405,16 @@ class TaskBindTool extends ContextualMcpTool {
     }
 
     final task = await _tasks.get(taskId);
-    if (task == null) return toolError('not_found', 'No task with ID $taskId', {'task_id': taskId});
-    if (task.status.terminal) {
-      return toolError('terminal_task', 'Task $taskId is ${task.status.name} and can no longer be bound', {
-        'task_id': taskId,
-        'status': task.status.name,
-      });
+    final caller = turn?.channelType == null ? null : mcpCallerOrigin(turn);
+    if (task == null ||
+        (caller != null &&
+            (caller.channelType != channelType ||
+                caller.threadId != threadId ||
+                !await _authority.allowsTask(_tasks, task, caller)))) {
+      return _taskMissing(taskId);
     }
-
-    final existing = bindings.lookupByThread(channelType, threadId);
-    if (existing != null && existing.kind == ThreadBindingKind.run) {
-      return toolError('thread_conflict', 'Thread is held by workflow run ${existing.targetId}', {
-        'bound_run_id': existing.targetId,
-        'channel_type': channelType,
-        'thread_id': threadId,
-      });
-    }
-    if (existing != null && existing.targetId != taskId) {
-      return toolError('thread_conflict', 'Thread is already bound to task ${existing.targetId}', {
-        'bound_task_id': existing.targetId,
-        'channel_type': channelType,
-        'thread_id': threadId,
-      });
-    }
-    if (existing != null) {
-      return toolJson({'task_id': taskId, 'channel_type': channelType, 'thread_id': threadId, 'created': false});
-    }
-
     final now = DateTime.now();
-    await bindings.create(
+    final (:status, :existing) = await bindings.bindTask(
       ThreadBinding.task(
         channelType: channelType,
         threadId: threadId,
@@ -410,7 +422,35 @@ class TaskBindTool extends ContextualMcpTool {
         createdAt: now,
         lastActivity: now,
       ),
+      _tasks,
     );
+    if (status == null) return _taskMissing(taskId);
+    if (status.terminal) {
+      return toolError('terminal_task', 'Task $taskId is ${status.name} and can no longer be bound', {
+        'task_id': taskId,
+        'status': status.name,
+      });
+    }
+    if (existing != null) {
+      if (caller != null && (existing.kind != ThreadBindingKind.task || existing.targetId != taskId)) {
+        return toolError('thread_conflict', 'Thread is already bound');
+      }
+      if (existing.kind == ThreadBindingKind.run) {
+        return toolError('thread_conflict', 'Thread is held by workflow run ${existing.targetId}', {
+          'bound_run_id': existing.targetId,
+          'channel_type': channelType,
+          'thread_id': threadId,
+        });
+      }
+      if (existing.targetId != taskId) {
+        return toolError('thread_conflict', 'Thread is already bound to task ${existing.targetId}', {
+          'bound_task_id': existing.targetId,
+          'channel_type': channelType,
+          'thread_id': threadId,
+        });
+      }
+      return toolJson({'task_id': taskId, 'channel_type': channelType, 'thread_id': threadId, 'created': false});
+    }
     return toolJson({'task_id': taskId, 'channel_type': channelType, 'thread_id': threadId, 'created': true});
   }
 }
@@ -420,15 +460,21 @@ class TaskBindTool extends ContextualMcpTool {
 /// The twin of the admin-only `/unbind` command, gated as [TaskBindTool] is.
 class TaskUnbindTool extends ContextualMcpTool {
   new({
+    TaskService? tasks,
     required ThreadBindingStore? bindings,
     required bool Function(String senderId) isAdmin,
+    ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable(),
     GuardAuditLogger? auditLogger,
-  }) : _bindings = bindings,
+  }) : _tasks = tasks,
+       _bindings = bindings,
        _isAdmin = isAdmin,
+       _authority = authority,
        _auditLogger = auditLogger;
 
+  final TaskService? _tasks;
   final ThreadBindingStore? _bindings;
   final bool Function(String senderId) _isAdmin;
+  final ChannelWorkAuthority _authority;
   final GuardAuditLogger? _auditLogger;
 
   @override
@@ -449,8 +495,10 @@ class TaskUnbindTool extends ContextualMcpTool {
   McpToolAccess get access => McpToolAccess.write;
 
   @override
-  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) =>
-      _unbind(args, context.turn);
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
+    if (refusesUnattributedWorkControl(context)) return noWorkReadScope;
+    return _unbind(args, context.turn);
+  }
 
   Future<ToolResult> _unbind(Map<String, dynamic> args, TurnProvenance? turn) async {
     final invalid = validateToolArguments(inputSchema, args);
@@ -470,10 +518,26 @@ class TaskUnbindTool extends ContextualMcpTool {
     if (refusal != null) return refusal;
 
     final taskId = args['task_id'] as String;
-    final removed = await bindings.deleteByTaskId(taskId);
+    final List<ThreadBinding>? removed;
+    if (turn?.channelType != null) {
+      final tasks = _tasks;
+      if (tasks == null) return _taskMissing(taskId);
+      final task = await tasks.get(taskId);
+      final caller = mcpCallerOrigin(turn);
+      if (task == null || !await _authority.allowsTask(tasks, task, caller)) return _taskMissing(taskId);
+      removed = await bindings.deleteTaskBindingsIfAllowed(
+        taskId,
+        (binding) => binding.channelType == caller.channelType && binding.threadId == caller.threadId,
+      );
+      if (removed == null) return _taskMissing(taskId);
+    } else {
+      removed = await bindings.deleteByTaskId(taskId);
+    }
     return toolJson({'task_id': taskId, 'removed': removed.length});
   }
 }
+
+ToolResult _taskMissing(String id) => toolError('not_found', 'No task with ID $id', {'task_id': id});
 
 Map<String, Object?> _taskSummary(Task task) => {
   'task_id': task.id,
@@ -525,7 +589,7 @@ Future<bool> Function(String channel, String? senderId) _admitBindingCommand(
   required GuardAuditLogger? auditLogger,
 }) => (channel, senderId) async {
   // A chat turn naming no sender is an admin only where every sender is, as for the other gates.
-  if (isAdmin(senderId ?? '')) return true;
+  if (senderId?.isNotEmpty == true && isAdmin(senderId!)) return true;
   await auditRefusal(
     auditLogger,
     guard: reservedCommandGuard,

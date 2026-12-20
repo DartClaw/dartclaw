@@ -178,7 +178,7 @@
     <rect class="box" x="280" y="438" width="226" height="46" rx="9"/>
     <text class="name mono-name" x="292" y="457">dependency_direction</text>
     <text class="sub" x="292" y="473">tier order, no exceptions</text>
-    <g class="d"><text class="p1" x="36" y="782"><tspan class="b">dependency_direction</tspan> · an import points only at a strictly lower tier in dev/package_tiers.txt; same-tier edges fail</text><text class="p2" x="36" y="802">It also reconciles pubspec dependencies with real imports and fails a workspace member that has no tier.</text></g>
+    <g class="d"><text class="p1" x="36" y="782"><tspan class="b">dependency_direction</tspan> · an import points only at a strictly lower tier in dev/config/package_tiers.txt; same-tier edges fail</text><text class="p2" x="36" y="802">It also reconciles pubspec dependencies with real imports and fails a workspace member that has no tier.</text></g>
   </g></a>
   <a href="../architecture-governance.md#fitness-suite-gates"><g class="n line k-host" id="t2">
     <rect class="box" x="280" y="490" width="226" height="46" rx="9"/>

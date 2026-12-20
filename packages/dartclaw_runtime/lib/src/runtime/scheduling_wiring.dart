@@ -11,8 +11,8 @@ import 'package:path/path.dart' as p;
 
 import '../config/runtime_toggle_applier.dart';
 import '../config/scheduling_jobs_applier.dart';
-import '../concurrency/session_mutation_coordinator.dart';
 import '../conversation/inbox_service.dart';
+import '../scheduling/dreaming_job.dart';
 import 'channel_wiring.dart';
 import 'security_wiring.dart';
 import 'storage_wiring.dart';
@@ -152,6 +152,7 @@ class SchedulingWiring {
     final backgroundPolicy = policyResolver.deploymentDefault;
     final journalCron = validateMemoryJournalConfig(config);
     final curationCron = validateMemoryCurationConfig(config);
+    final dreamingCron = validateDreamingConfig(config);
     final sessions = _storage.sessions;
     final taskService = _storage.taskService;
     final kvService = _storage.kvService;
@@ -160,7 +161,7 @@ class SchedulingWiring {
     _inboxService = ConversationInboxService(
       sessions: sessions,
       messages: _storage.messages,
-      mutations: SessionMutationCoordinator(),
+      mutations: _channel.sessionMutations,
       updates: _sseBroadcast,
       projects: projects,
       isSessionRunning: turns.isActive,
@@ -175,7 +176,7 @@ class SchedulingWiring {
         .where((j) => (j['type'] as String?) != 'task')
         .map((j) => Map<String, dynamic>.of(j))
         .toList();
-    _systemJobNames = <String>[heartbeatJobId];
+    _systemJobNames = <String>[heartbeatJobId, dreamingJobId];
 
     // Config-declared jobs come from the one composer the live applier also
     // uses, so a boot load and a live application cannot answer differently.
@@ -188,17 +189,15 @@ class SchedulingWiring {
     _missedOneTimeJobIds = composed.missedOnceIds;
     _scheduledJobs = [...composed.jobs];
 
-    if (config.memory.journalEnabled) {
+    if (journalCron != null) {
       for (final context in _storage.memoryContexts.where((context) => context.allowsWrite)) {
         final id = workspaceMemoryJobId(MemoryJournal.jobId, context.workspace);
         _scheduledJobs.add(
-          ScheduledJob(
+          MemoryJournal.buildJob(
             id: id,
-            prompt: MemoryJournal.prompt,
-            scheduleType: ScheduleType.cron,
-            cronExpression: journalCron,
-            deliveryMode: DeliveryMode.none,
-            allowedTools: const ['file_read', 'memory_observe'],
+            schedule: journalCron,
+            corpus: context.corpus,
+            maxIndexBytes: config.memory.maxBytes,
             workspace: context.workspace,
           ),
         );
@@ -239,6 +238,19 @@ class SchedulingWiring {
         _systemJobNames.add(id);
         _log.info('$id scheduled (${config.memory.curationSchedule})');
       }
+    }
+
+    if (dreamingCron != null) {
+      final dreaming = DreamingJob(sessions, _channel.sessionFindings, turns, _channel.findingsProvenance, kvService);
+      _scheduledJobs.add(
+        ScheduledJob(
+          id: dreamingJobId,
+          scheduleType: ScheduleType.cron,
+          cronExpression: dreamingCron,
+          auditedFire: dreaming.run,
+        ),
+      );
+      _displayJobs.add({'name': dreamingJobId, 'schedule': dreamingCron.expression, 'status': 'active'});
     }
 
     // Register memory pruner as a built-in scheduled job.
@@ -504,6 +516,7 @@ class SchedulingWiring {
               recipientId,
               threadId,
               attachments = const [],
+              originals = const [],
             }) async => '',
           ),
           config: const ChannelConfig.defaults(),
@@ -553,6 +566,7 @@ class SchedulingWiring {
       workerPolicy: backgroundPolicy,
       onOneTimeComplete: (id) => jobsStore.removeJobs([id]),
       runRecords: promptJobRuns,
+      reservedJobIds: const {dreamingJobId},
     );
     if (!config.scheduling.heartbeatEnabled) scheduleService.pauseJob(heartbeatJobId);
     if (_gitSync != null && !config.workspace.gitSyncEnabled) {
@@ -690,6 +704,17 @@ CronExpression? validateMemoryJournalConfig(DartclawConfig config) => _validateB
   schedule: config.memory.journalSchedule,
 );
 
+CronExpression? validateDreamingConfig(DartclawConfig config) {
+  final cron = _validateBuiltInMemoryJob(
+    config,
+    enabled: true,
+    jobId: dreamingJobId,
+    configKey: 'memory.dreaming',
+    schedule: dreamingSchedule,
+  );
+  return config.memory.dreamingEnabled ? cron : null;
+}
+
 CronExpression? validateMemoryCurationConfig(DartclawConfig config) => _validateBuiltInMemoryJob(
   config,
   enabled: config.memory.curationEnabled,
@@ -706,7 +731,7 @@ CronExpression? _validateBuiltInMemoryJob(
   required String schedule,
 }) {
   if (!enabled) return null;
-  if (config.scheduling.jobs.any((job) => (job['id'] ?? job['name']) == jobId)) {
+  if (config.scheduling.jobs.any((job) => SchedulingConfig.configuredJobId(job) == jobId)) {
     throw FormatException('Duplicate scheduled job ID "$jobId": $configKey built-in conflicts with scheduling.jobs');
   }
   return CronExpression.parse(schedule);

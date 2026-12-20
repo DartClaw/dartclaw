@@ -314,7 +314,7 @@ Future<void> main(List<String> arguments) async {
     return arguments[index + 1];
   }
 
-  final manifest = value('--manifest') ?? 'dev/native_artifacts.json';
+  final manifest = value('--manifest') ?? 'dev/config/native_artifacts.json';
   final target = value('--target');
   final cache = value('--cache');
   final stageParent = value('--stage-parent');

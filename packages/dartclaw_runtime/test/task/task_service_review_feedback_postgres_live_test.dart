@@ -11,6 +11,118 @@ import '../../../dartclaw_core/test/storage/postgres_live_support.dart';
 const _admin = ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web');
 
 void main() {
+  test('a worktree edit paused across cancellation cannot reopen the execution', () async {
+    await _withTaskStore((store) async {
+      await store.tasks.create(id: 'task', title: 'work', description: 'do', autoStart: true);
+      await store.tasks.transition('task', TaskStatus.running);
+      final stale = (await store.tasks.get('task'))!;
+      final editor = stale.copyWith(worktreeJson: {'path': '/checkout'});
+      final other = await openPostgresTestConnection(store.backend.connectionPosture, namespace: store.namespace);
+      try {
+        await other.runTx((tx) async {
+          await tx.execute(
+            "UPDATE tasks SET status='cancelled', completed_at='2026-01-05T00:00:00Z', version=version+1 WHERE id='task'",
+          );
+          await tx.execute("UPDATE agent_executions SET completed_at='2026-01-05T00:00:00Z' WHERE id='ae-task'");
+        });
+      } finally {
+        await other.close();
+      }
+      final before = await store.snapshot('task');
+      expect(await store.repository.updateMutableFieldsIfStatus(editor, expectedStatus: stale.status), isFalse);
+      expect(await store.snapshot('task'), before);
+      await expectLater(store.repository.update(editor), throwsArgumentError);
+      expect(await store.snapshot('task'), before);
+    });
+  });
+
+  test('two edits from the same version commit one coherent task and execution', () async {
+    await _withTaskStore((store) async {
+      final original = await store.tasks.create(id: 'task', title: 'work', description: 'do');
+      final winners = await Future.wait([
+        for (final name in ['a', 'b'])
+          store.repository.updateMutableFieldsIfStatus(
+            original.copyWith(title: name, sessionId: name),
+            expectedStatus: TaskStatus.draft,
+          ),
+      ]);
+      expect(winners.where((won) => won), hasLength(1));
+      final task = (await store.tasks.get('task'))!;
+      expect(task.version, original.version + 1);
+      expect(task.title, winners.first ? 'a' : 'b');
+      expect(task.sessionId, task.title);
+      await store.tasks.mergeConfigJson('task', {'new': true});
+      expect(await store.repository.updateMutableFieldsIfStatus(task, expectedStatus: task.status), isFalse);
+      expect((await store.tasks.get('task'))!.configJson, {'new': true});
+    });
+  });
+
+  test('a rejected status event rolls back checkout and auto-start without publishing', () async {
+    await _withTaskStore((store) async {
+      await store.tasks.create(id: 'task', title: 'work', description: 'do', autoStart: true);
+      final before = await store.snapshot('task');
+      final announced = <DartclawEvent>[];
+      final listener = store.bus.on<DartclawEvent>().listen(announced.add);
+      try {
+        await store.backend.execute('ALTER TABLE task_events ADD CONSTRAINT fault CHECK (false) NOT VALID');
+        await expectLater(store.tasks.transition('task', TaskStatus.running), throwsA(isA<StorageException>()));
+        expect(await store.snapshot('task'), before);
+        await expectLater(
+          store.tasks.create(id: 'another', title: 'other', description: 'do', autoStart: true),
+          throwsA(isA<StorageException>()),
+        );
+        expect(await store.tasks.get('another'), isNull);
+        expect(await store.snapshot('task'), before);
+        expect(announced, isEmpty);
+      } finally {
+        await listener.cancel();
+      }
+    });
+  });
+
+  test('a rejected execution edit rolls back the task and version', () async {
+    await _withTaskStore((store) async {
+      final task = await store.tasks.create(id: 'task', title: 'work', description: 'do');
+      final before = await store.snapshot(task.id);
+      await store.backend.execute('ALTER TABLE agent_executions ADD CONSTRAINT fault CHECK (session_id IS NULL)');
+      await expectLater(
+        store.repository.updateMutableFieldsIfStatus(
+          task.copyWith(title: 'forbidden', sessionId: 'refused'),
+          expectedStatus: task.status,
+        ),
+        throwsA(isA<StorageException>()),
+      );
+      expect(await store.snapshot(task.id), before);
+    });
+  });
+
+  test('a rejected push-back event rolls back feedback and earlier status notifications', () async {
+    await _withTaskStore((store) async {
+      final ready = store.bus.on<TaskReviewReadyEvent>().first;
+      await store.inReview('task');
+      await ready;
+      final before = await store.snapshot('task');
+      await store.backend.execute("ALTER TABLE task_events ADD CONSTRAINT fault CHECK (kind <> 'pushBack')");
+      final announced = <DartclawEvent>[];
+      final listener = store.bus.on<DartclawEvent>().listen(announced.add);
+      try {
+        await expectLater(
+          store.tasks.transition(
+            'task',
+            TaskStatus.running,
+            feedback: _row('task', ReviewFeedbackResolution.pushBack, 'revise'),
+          ),
+          throwsA(isA<StorageException>()),
+        );
+        expect(await store.snapshot('task'), before);
+        expect(await store.feedback.list(const ReviewFeedbackFilter()), isEmpty);
+        expect(announced, isEmpty);
+      } finally {
+        await listener.cancel();
+      }
+    });
+  });
+
   test('a push-back and its feedback row commit together', () async {
     await _withTaskStore((store) async {
       await store.inReview('task-1');
@@ -130,19 +242,24 @@ Future<void> _withTaskStore(Future<void> Function(_TaskStore store) body) =>
     withPostgresBackend((backend, namespace) async {
       await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
       final events = TaskEventService(backend);
+      final bus = EventBus();
+      addTearDown(bus.dispose);
       final timing = _TimingBackend(backend);
       final repository = _StaleReadTaskRepository(backend);
       final store = _TaskStore(
         backend: backend,
+        namespace: namespace,
+        bus: bus,
         repository: repository,
         timing: timing,
         events: events,
         feedback: ReviewFeedbackRepository(backend),
         tasks: TaskService(
           repository,
-          agentExecutionRepository: DatabaseAgentExecutionRepository(backend),
+          eventBus: bus,
+          agentExecutionRepository: DatabaseAgentExecutionRepository(backend, eventBus: bus),
           executionTransactor: DatabaseExecutionRepositoryTransactor(backend),
-          eventRecorder: TaskEventRecorder(eventService: events),
+          eventRecorder: TaskEventRecorder(eventService: events, eventBus: bus),
           reviewFeedback: ReviewFeedbackRepository(timing),
         ),
       );
@@ -152,6 +269,8 @@ Future<void> _withTaskStore(Future<void> Function(_TaskStore store) body) =>
 final class _TaskStore {
   new({
     required this.backend,
+    required this.bus,
+    required this.namespace,
     required this.repository,
     required this.timing,
     required this.events,
@@ -160,6 +279,8 @@ final class _TaskStore {
   });
 
   final PostgresBackend backend;
+  final EventBus bus;
+  final String namespace;
   final _StaleReadTaskRepository repository;
   final _TimingBackend timing;
   final TaskEventService events;
@@ -173,9 +294,9 @@ final class _TaskStore {
   }
 
   Future<Object?> snapshot(String id) async => [
-    await backend.query('SELECT status, version, config_json, completed_at FROM tasks WHERE id = ?', [id]),
+    await backend.query('SELECT * FROM tasks WHERE id = ?', [id]),
     (await events.listForTask(id)).map((event) => event.toJson()).toList(),
-    await backend.query('SELECT completed_at FROM agent_executions'),
+    await backend.query('SELECT * FROM agent_executions'),
   ];
 }
 

@@ -9,38 +9,18 @@ Future<void> atomicWriteJson(File f, Object value, {bool restrictPermissions = f
     secureWriteFile(f, jsonEncode(value), restrictPermissions: restrictPermissions);
 
 /// Atomically writes binary [contents], preserving an existing regular target's POSIX permissions.
-Future<void> atomicWriteBytes(File target, List<int> contents, {bool restrictPermissions = false}) async {
-  final tempFile = File('${target.path}.${_tempSuffix()}.tmp');
-  RandomAccessFile? handle;
-  try {
-    handle = await tempFile.open(mode: FileMode.writeOnly);
-    final mode = _replacementMode(target, restrictPermissions);
-    final tempMode = Platform.isWindows ? mode : (await tempFile.stat()).mode & 0x1ff;
-    if (mode == 0x180 && tempMode != mode) await chmodOwnerOnly(tempFile.path);
-    if (mode != null && mode != 0x180 && tempMode != mode) await _chmodMode(tempFile.path, mode);
-    await handle.writeFrom(contents);
-    await handle.flush();
-    await handle.close();
-    handle = null;
-    await tempFile.rename(target.path);
-  } catch (_) {
-    try {
-      await handle?.close();
-    } catch (_) {}
-    _deleteTempSync(tempFile);
-    rethrow;
-  }
-}
+Future<void> atomicWriteBytes(File target, List<int> contents, {bool restrictPermissions = false}) =>
+    _secureWriteFile(target, contents, restrictPermissions: restrictPermissions, chmod: chmodOwnerOnly);
 
 String _tempSuffix() =>
     List.generate(4, (_) => _tempSuffixRand.nextInt(0x7fffffff).toRadixString(16).padLeft(8, '0')).join();
 
 /// Atomically writes [contents], preserving an existing regular target's POSIX permissions.
 Future<void> secureWriteFile(File target, String contents, {bool restrictPermissions = true}) =>
-    _secureWriteFile(target, contents, restrictPermissions: restrictPermissions, chmod: chmodOwnerOnly);
+    atomicWriteBytes(target, utf8.encode(contents), restrictPermissions: restrictPermissions);
 Future<void> _secureWriteFile(
   File target,
-  String contents, {
+  List<int> contents, {
   required bool restrictPermissions,
   required Future<void> Function(String path) chmod,
 }) async {
@@ -52,7 +32,7 @@ Future<void> _secureWriteFile(
     final tempMode = Platform.isWindows ? mode : (await tempFile.stat()).mode & 0x1ff;
     if (mode == 0x180 && tempMode != mode) await chmod(tempFile.path);
     if (mode != null && mode != 0x180 && tempMode != mode) await _chmodMode(tempFile.path, mode);
-    await handle.writeString(contents);
+    await handle.writeFrom(contents);
     await handle.flush();
     await handle.close();
     handle = null;
@@ -113,7 +93,7 @@ Future<void> secureWriteFileWithChmodForTesting(
   File target,
   String contents,
   Future<void> Function(String path) chmod,
-) => _secureWriteFile(target, contents, restrictPermissions: true, chmod: chmod);
+) => _secureWriteFile(target, utf8.encode(contents), restrictPermissions: true, chmod: chmod);
 void secureWriteFileSyncWithChmodForTesting(File target, String contents, void Function(String path) chmod) =>
     _secureWriteFileSync(target, contents, restrictPermissions: true, chmod: chmod);
 

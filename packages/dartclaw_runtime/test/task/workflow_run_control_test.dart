@@ -31,6 +31,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../guard_audit_test_support.dart';
+import 'channel_notification_test_support.dart';
 
 const _slackMessage = '1700.01';
 
@@ -78,6 +79,7 @@ void main() {
 
   WorkflowRunControl newControl() => WorkflowRunControl(
     workflows: workflows,
+    workAuthority: loadedNotificationOrigin,
     isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
     channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
       channelType: channelType,
@@ -101,6 +103,7 @@ void main() {
     await repository.insert(
       WorkflowRun(
         id: id,
+        origin: testWorkOrigin(ChannelType.slack, 'C1'),
         definitionName: definition.name,
         status: WorkflowRunStatus.awaitingApproval,
         startedAt: now,
@@ -142,6 +145,7 @@ void main() {
     senderId: sender,
     senderDisplayName: displayName,
     channelType: 'slack',
+    route: const (channelType: 'slack', recipientId: 'C1', threadId: null),
     postMessageId: messageId,
   );
 
@@ -153,6 +157,7 @@ void main() {
         channelType: channel,
         sessionKey: 'agent:main:group:${channel.name}:C1',
         recipientId: 'C1',
+        admittingRow: AllowlistRowRef(channel, AllowlistKind.group, 'C1'),
         senderId: sender,
         delegated: delegated,
       );
@@ -510,6 +515,7 @@ void main() {
 
     WorkflowRunControl fullControl() => WorkflowRunControl(
       workflows: full,
+      workAuthority: loadedNotificationOrigin,
       isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
       channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
         channelType: channelType,
@@ -548,6 +554,7 @@ void main() {
       await repository.insert(
         WorkflowRun(
           id: id,
+          origin: testWorkOrigin(ChannelType.values.byName(channelType), 'C1'),
           definitionName: definition.name,
           status: WorkflowRunStatus.awaitingApproval,
           startedAt: now,
@@ -581,6 +588,7 @@ void main() {
           senderId: 'U-A',
           senderDisplayName: 'Ada',
           channelType: 'slack',
+          route: const (channelType: 'slack', recipientId: 'C1', threadId: null),
           postMessageId: _slackMessage,
           feedback: feedback,
         );
@@ -593,6 +601,7 @@ void main() {
           nonce: interaction.nonce,
           senderId: sender,
           channelType: 'slack',
+          route: const (channelType: 'slack', recipientId: 'C1', threadId: null),
           postMessageId: _slackMessage,
         );
 
@@ -684,6 +693,7 @@ void main() {
           nonce: second.nonce,
           senderId: 'U-A',
           channelType: 'slack',
+          route: const (channelType: 'slack', recipientId: 'C1', threadId: null),
           postMessageId: '1700.02',
           feedback: 'again',
         ),
@@ -793,6 +803,7 @@ void main() {
         senderId: sender,
         senderDisplayName: 'Ada',
         channelType: channelType,
+        route: (channelType: channelType, recipientId: 'C1', threadId: null),
         postMessageId: _slackMessage,
         feedback: feedback,
       );
@@ -868,15 +879,14 @@ void main() {
         ]);
       });
 
-      test('a tool resolution from a chat turn with no sender records no id', () async {
+      test('a tool resolution needs a live sender even under an empty admin list', () async {
         await holdAtGate();
 
         final approved = await fullControl().resumeFromTool('run-1', chatTurn(sender: null));
 
-        expect(approved, isA<RunControlResolved>());
-        expect(rows(), [
-          ('run-1', ReviewFeedbackResolution.approved, '', ReviewResolverKind.agent, 'slack', null, null),
-        ]);
+        expect((approved as RunControlRefused).reason, RunControlRefusal.needsChatTurn);
+        expect(rows(), isEmpty);
+        expect((await repository.getById('run-1'))!.status, WorkflowRunStatus.awaitingApproval);
       });
 
       test('each web entry records admin on the web', () async {

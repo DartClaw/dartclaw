@@ -2,7 +2,7 @@
 
 How DartClaw drives provider binaries and runs a turn: the `AgentHarness` abstraction, the three subprocess protocols behind it (Claude Code JSONL, Codex app-server JSON-RPC, ACP stdio JSON-RPC), the execution coordinator and turn runner that wrap a harness, MCP tool exposure, and harness crash recovery. Package topology and service wiring live in [System Architecture](system-architecture.md). Guard semantics, credential mediation and container isolation live in [Security Architecture](security-architecture.md). Sessions, locks and the event bus live in [Session & State Architecture](session-state-architecture.md). Task and workflow orchestration on top of turns live in [Task Execution](task-execution-architecture.md) and [Workflow Architecture](workflow-architecture.md).
 
-**Current through**: 0.30.0
+**Current through**: 0.31.0
 
 ---
 
@@ -19,7 +19,7 @@ The host spawns each provider binary and talks to it over stdin/stdout. All thre
 | Turn start | `user` line on stdin | `turn/start` on a thread | `session/prompt` on a fresh `session/new` |
 | Streaming | `stream_event` text deltas, `assistant`/`user` tool blocks, terminal `result` | `item/agentMessage/delta`, `item/started`/`item/completed`, `turn/completed` | `session/update` notifications adapted by `AcpProtocolAdapter` |
 | Tool interception | `PreToolUse` hook callback (always), `can_use_tool` (only when native prompts are on) | `requestApproval` server requests, answered after the guard chain | `fs/*` reverse-calls routed through the guard chain; `terminal/*` refused |
-| Continuity | Host replays bounded history on a cold process; optional provider-session `--resume` | Host replays bounded history in the first prompt of a new thread; optional `thread/resume` | Host injects bounded history into each prompt; resume refused |
+| Continuity | Compatible live process, verified `--resume`, or eligible history on a fresh context | Compatible live thread, verified `thread/resume`, or eligible history on a fresh thread | Eligible history in each new session. Resume refused |
 | Code | `ClaudeCodeHarness` (`dartclaw_core/lib/src/harness/claude_code_harness*.dart`) | `CodexHarness` (`codex_harness.dart`) | `AcpHarness` (`dartclaw_acp/lib/src/acp_harness.dart`) |
 
 Stdio was chosen over HTTP/WebSocket (needs a listening port, which fights `--network none` containers), gRPC (schema and dependency weight for a single parent/child pair) and shared memory (breaks process isolation). The same transport works for a host process and for `docker exec -i` into a container. The Claude protocol is the published `claude` CLI interface ([headless docs](https://code.claude.com/docs/en/headless)); DartClaw speaks it directly with no SDK layer ([ADR-001](../adrs/001-sdk-integration-and-security-architecture.md) addendum). The multi-provider shape is in [ADR-016](../adrs/016-multi-provider-harness-architecture.md), ACP in [ADR-037](../adrs/037-universal-acp-harness.md).
@@ -48,7 +48,7 @@ Stdio was chosen over HTTP/WebSocket (needs a listening port, which fights `--ne
 
 `turn()` takes `sessionId`, `messages`, `systemPrompt`, and optional `agentId`, `mcpServers`, `providerSessionId`, `requestProviderSessionResume`, `directory`, `model`, `effort`, `maxTurns`, `outputSchema`. It returns a `TurnResult` (`stopReason`, `error`, `finalText`, additive `costUsd`, token counters, `tokenUsageComplete`, `providerSessionId`, `structuredOutput`, plus Claude's cumulative usage snapshot). The field set is the union every consumer reads, so a provider that cannot supply a value must still name it. `isError`/`isCancelled` are the only `stopReason` values the runtime interprets (`'error'`, `'cancelled'`).
 
-Events (`Stream<BridgeEvent>`, a broadcast stream that survives process restarts): `DeltaEvent`, `ToolUseEvent`, `ToolResultEvent`, `ToolApprovalWaitEvent`/`ToolApprovalResolvedEvent`, `ProviderProgressBridgeEvent`, `SystemInitEvent`, `CompactionStartingBridgeEvent`, `CompactionCompletedBridgeEvent` (`dartclaw_core/lib/src/bridge/bridge_events.dart`).
+Events (`Stream<BridgeEvent>`, a broadcast stream that survives process restarts): `DeltaEvent`, `ToolUseEvent`, `ToolResultEvent`, `ToolApprovalWaitEvent`/`ToolApprovalResolvedEvent`, `ProviderProgressBridgeEvent`, `SystemInitEvent`, `ProviderContextStartedEvent`, `ContextReadingBridgeEvent`, `CompactionStartingBridgeEvent`, `CompactionCompletedBridgeEvent` (`dartclaw_core/lib/src/bridge/bridge_events.dart`).
 
 Capabilities are getters that default to the safe answer. Callers read them; they never branch on provider identity.
 
@@ -60,7 +60,7 @@ Capabilities are getters that default to the safe answer. Callers read them; the
 | `supportsStructuredOutput` | yes | no | no | Typed readback of an enforced schema |
 | `supportsOutputSchemaConstraint` | no | yes | no | Reply text constrained to the schema, no typed readback |
 | `supportsNoWorkTools` | yes | no | no | Can enforce an explicitly empty work-tool policy |
-| `supportsPreCompactHook` | yes | no | no | Compaction signal arrives as a hook, so the host's heuristic flush is suppressed |
+| `supportsPreCompactHook` | yes | no | no | The native hook supplies the observation trigger |
 | `supportsCachedTokens` | yes | yes | yes | Reports cache token counts |
 | `supportsCostReporting` | yes | no | no | Reports cost |
 
@@ -68,9 +68,50 @@ Capabilities are getters that default to the safe answer. Callers read them; the
 
 ### 2.2 Provider-session resume
 
-By default DartClaw owns conversation continuity and replays bounded persisted history (`buildReplaySafeHistory`, `conversation_history.dart`: user/assistant pairs only, synthetic markers and guard-blocked exchanges filtered, oldest pairs dropped to a budget). `providerSessionId` or `requestProviderSessionResume` opts a turn into provider-owned continuity instead. A harness whose `supportsProviderSessionResume` is false refuses either input before provider work (`AgentHarness.requireProviderSessionResumeSupport`). `TurnResult.providerSessionId` is non-null only when the provider state outlives the process. Claude enables session persistence and passes `--resume`. Codex needs a system or DartClaw-dedicated `CODEX_HOME`; container and temporary auth-clean homes are non-durable (`CodexEnvironment.supportsProviderSessionResume`). A missing rollout fails the turn and never falls back to `thread/start`.
+Turn admission ties provider continuity to the session lifetime, configured provider, agent, workspace, effective
+instructions, current grants and ordered eligible original exchanges. Speaker attribution travels with each request.
+The adapter selects one input path at dispatch.
 
-Workflow work and finalizer turns keep one worker lease. Codex implements `HarnessLiveTurnOverrides`, so a new thread stays ephemeral when the finalizer supplies its output schema. A harness without durable resume can use `supportsSessionContinuity` on the same lease. A durable-capable harness that needs to restart, such as Claude, must return its requested provider ID. An explicit persisted ID requires durable-resume support.
+| Path | Provider input |
+|---|---|
+| Compatible live context | Active request and its attachments. Independent conversations retain separate coverage |
+| Explicit, verified durable resume | Active request and its attachments via Claude `--resume` or Codex `thread/resume`. The ID must match the current eligible prefix and scope. Missing or unsupported native state fails the turn before sending the request |
+| Fresh context | A recovered prefix when available, followed by bounded recent request and answer pairs and the active request with its attachments. The history formatter reports whether the whole prefix fit |
+
+The host consumes durable coverage before provider dispatch and records fresh coverage only after a linked,
+guard-approved completion in the same lifetime. A blocked or interrupted turn leaves its context ineligible for
+warm reuse or durable resume. Reset advances the lifetime and drops coverage. Returning to an earlier provider
+after a switch rebuilds from the current eligible exchanges.
+
+`ContextReadingSource.retainsContext` checks whether the worker still holds the session before the runner
+skips cold recovery or reports live occupancy. Codex can retain several threads. A Claude process carries one
+conversation, so switching from A to B and back to A on one worker requires cold recovery for A.
+
+When the transcript window omits its middle, live coverage follows the message store's process-local replay
+revision. Exactly one linked assistant append can advance the proof after admission. Rewrites or intervening
+assistant writes invalidate it, even for originals outside the window. Durable resume still requires the complete
+eligible prefix.
+
+Cold recovery reads at most 1 MiB of durable transcript data from its beginning and end. The runner joins the
+admitted originals, measures the framed history, and preserves available recent pairs. It identifies omitted
+history and shortened excerpts. The current request is outside the history budget. A retained, compatible summary
+can cover an earlier prefix. Its citations reopen exact sources through `conversation_lookup`. Query lookup
+keeps ranked hits first and fills remaining slots from eligible originals in its 8 MiB window. This also covers
+a missed index write followed by a successful read.
+
+When an omitted prefix has no usable summary, `TurnRunner` may allocate one recovery worker with the admitted provider,
+model, directory and execution policy. The worker must enforce an empty tool policy and return a typed payload. A
+durable attempt records the covered originals and read scope before dispatch. It supplies up to eight whole
+exchanges and the previous cited summary in at most 24 KiB. It receives one turn, a 15-second deadline, and a
+1,536-token Claude output limit. The result must fit 8 KiB and cite supplied original IDs. Recovery never consumes
+capacity held by the parent. Unsupported capabilities, budget, capacity and failed validation leave a visible gap
+in the supplied history. Compatible live input and verified native resume bypass synthesis.
+
+Workflow work and finalizer turns share a worker lease and the step's retained-input grant. The finalizer uses its
+own empty execution grant. Codex can apply the output schema to a live ephemeral thread through
+`HarnessLiveTurnOverrides`. Claude needs a durable handle when a finalizer changes its spawn flags. Codex durable
+resume needs a system or DartClaw-dedicated `CODEX_HOME`. A saved ID from an older deployment requires matching
+host coverage before it can resume.
 
 ### 2.3 Structured output
 
@@ -94,7 +135,7 @@ Workflow `format: json` steps run on this: the provider enforces where it can, a
 
 ### 2.5 Per-turn changes restart Claude
 
-Claude's inputs are spawn flags, so `ClaudeCodeHarness.turn()` compares desired state with the running process and runs one stop-and-start (`_restartForExecution`) when any of these differ: working directory, model, effort, append-system-prompt, max turns, provider-session id or persistence, output schema, or the logical DartClaw session (the last also resets the conversation, so pooled processes cannot leak one session's conversation into another). `TurnRunner` passes the composed behavior prompt as `systemPrompt` on every turn, so a persona, onboarding prompt, or prompt-scope change also restarts. Each restart kills the process's background subagents, which is why the turn boundary is held open (3.4), and each restart on a session with prior messages re-injects the bounded history replay. Alternating schema-bearing and schema-free turns therefore pays two restarts and two replays per pair.
+Claude's inputs are spawn flags, so `ClaudeCodeHarness.turn()` compares desired state with the running process and runs one stop-and-start (`_restartForExecution`) when any of these differ: working directory, model, effort, append-system-prompt, max turns, provider-session ID or persistence, output schema, or the logical DartClaw session. `TurnRunner` passes the composed behavior prompt as `systemPrompt` on every turn, so a persona, onboarding prompt, or prompt-scope change also restarts. Each restart kills the process's background subagents, which is why the turn boundary is held open (3.4). A fresh process replays eligible history after a restart. Starting a process with a verified `--resume` supplies only the active request.
 
 Codex applies persona, model and effort to its thread and reuses a thread only while its developer instructions are unchanged. ACP prepends the persona to the prompt and ignores model/effort overrides.
 
@@ -160,7 +201,7 @@ claude → Dart (stdout), parsed by `parseJsonlLine` (`claude_protocol.dart`) in
 | `type` | Parsed as |
 |---|---|
 | `system` / `init` | `SystemInit` (session id, tool count, context window). Emitted per turn; the id is stable within a process. The context window feeds `ContextMonitor` |
-| `system` / `compact_boundary` | `CompactBoundary` (trigger, pre-compaction tokens) |
+| `system` / `compact_boundary` | `CompactBoundary` (trigger and available pre/post token counts) |
 | `system` / `background_tasks_changed` | `BackgroundTasksChanged` (3.4) |
 | `stream_event` | Only `content_block_delta` with a `text_delta` becomes `StreamTextDelta`. Other lifecycle events are ignored |
 | `assistant` | `tool_use` blocks → `ToolUseBlock`. Text blocks are skipped; text comes from deltas to avoid double counting |
@@ -230,7 +271,7 @@ hook_callback(PreToolUse)
 
 Claude may first call the provider-native `ToolSearch` to load a deferred tool's schema. Under a non-empty closed allowlist DartClaw permits that metadata-only call after deny checks and evaluates the selected tool call against the same policy. An explicit deny, or a toolless policy, still blocks it. Likewise `Skill` stays available under a non-empty workflow tool policy so trusted skill instructions load; skill activation can run trusted plugin hooks and shell preprocessing, so the allowlist is not a sandbox for that native code. Empty policies and the knowledge-inbox no-tools sentinel deny both. For a turn with an active provider-enforced schema, `TurnRunner` adds a session-local `TaskToolFilterGuard` exception for raw `StructuredOutput` and canonical `claude:StructuredOutput`, cleared after the turn. It holds under the no-tools sentinel too, because that call returns the reply and does no work; a sentinel turn without a schema still blocks it.
 
-**Observer hooks.** `PostToolUse` is audit-only and always allows (`GuardAuditLogger.logPostToolUse`); it fires after the result is already in the model's context, which is why `web_fetch` is an MCP tool whose content scan runs before the model sees the text ([ADR-009](../adrs/009-internal-mcp-server.md)). `PermissionDenied` reports Claude's own refusals as `ToolPermissionDeniedEvent`; DartClaw cannot override them. `PreCompact` is a bounded capture boundary: `HarnessWiring._capturePreCompactObservation` stores a redacted, byte-capped tail of the persisted messages as an `observation` memory entry with host-bound provenance, then the harness answers `allow` exactly once and a `CompactionStartingEvent` fires. A capture failure is logged and compaction proceeds. Because the signal is deterministic, the host's heuristic pre-compaction flush is suppressed (`supportsPreCompactHook`).
+**Observer hooks.** `PostToolUse` is audit-only and always allows (`GuardAuditLogger.logPostToolUse`); it fires after the result is already in the model's context, which is why `web_fetch` is an MCP tool whose content scan runs before the model sees the text ([ADR-009](../adrs/009-internal-mcp-server.md)). `PermissionDenied` reports Claude's own refusals as `ToolPermissionDeniedEvent`; DartClaw cannot override them. `PreCompact` acknowledges the hook independently of observation storage. The active turn maps the hook and `compact_boundary` to the host session and context. The boundary accepts nested `compact_metadata` and the legacy flat form. `PostCompact` acknowledges the callback after discarding its input. Claude's summary text, preserved IDs and token counts do not prove which originals or tool results entered that summary. Codex's compaction item ID gives event identity only. See [Context Monitoring and Compaction](observability-operations-architecture.md#8-context-monitoring-and-compaction) for capture eligibility and status.
 
 Guard verdict semantics, audit records and the guard timeout (5 seconds per guard by default) are in [Security Architecture](security-architecture.md).
 
@@ -238,7 +279,7 @@ Guard verdict semantics, audit records and the guard timeout (5 seconds per guar
 
 ## 4. Codex Protocol
 
-`CodexHarness` drives `codex app-server`, a long-lived process speaking JSON-RPC 2.0-like messages as JSONL. `CodexProtocolAdapter` does all wire translation and also accepts the older `ClientResponse` envelope shapes. DartClaw never uses `--yolo`; the configured approval policy decides which operations reach the host. Protocol research: private repo `docs/research/codex-cli-harness/research.md`.
+`CodexHarness` drives `codex app-server`, a long-lived process speaking JSON-RPC 2.0-like messages as JSONL. `CodexProtocolAdapter` does all wire translation and also accepts the older `ClientResponse` envelope shapes. DartClaw never uses `--yolo`; the configured approval policy decides which operations reach the host. The Codex CLI harness study documents the protocol.
 
 ### 4.1 Spawn and handshake
 
@@ -275,7 +316,7 @@ Every new thread gets developer instructions stating that DartClaw cannot answer
 |---|---|
 | `item/agentMessage/delta` | `DeltaEvent`. Carries an `itemId`; a turn with several agent messages interleaves deltas, so accumulated deltas are a display artifact, not the answer. A completed agent message with no preceding delta is emitted as one delta |
 | `item/started` (tool item: `commandExecution`, `fileChange`, `mcpToolCall`, `webSearch`) | `ToolUseEvent` |
-| `item/started` / `item/completed` (`contextCompaction`) | `CompactionStartingBridgeEvent` / `CompactionCompletedBridgeEvent` |
+| `item/started` / `item/completed` (`contextCompaction`) | Start / completion for the active root thread and turn, keyed by item ID |
 | `item/completed` (tool item) | `ToolResultEvent` |
 | `thread/tokenUsage/updated` | `tokenUsage.last` is the turn's usage; `inputTokens` includes `cachedInputTokens` and is normalized to fresh input on arrival. Held until the `turn/completed` it precedes |
 | `turn/completed` | Completes the turn. Carries no usage (codex-cli 0.146.0). The response is read from `turn.items` (`phase: final_answer` agent messages), not from the deltas |
@@ -414,7 +455,7 @@ How the text reaches the provider depends on `promptStrategy`. For `append` harn
 
 | Layer | Mechanism |
 |---|---|
-| Process exit | `BaseHarness` exit watcher (guarded by `_spawnGeneration`, so a stale handler cannot affect a newer process): state `crashed`, `crashCount++`, pending turn completed with the error (or the recorded stream fault). The next `turn()` calls `recoverFromCrash`: delay `baseBackoff × 2^(crashCount-1)` (5, 10, 20, 40, 80 s with the defaults), restart, and throw `StateError('Harness unavailable: max retries exceeded')` once `crashCount > maxRetries` (5). A completed turn resets the counter. Claude re-injects bounded history on the cold process; Codex clears cached thread ids, repeats the handshake, opens a new thread and replays bounded history in its first prompt (an explicit durable session uses `thread/resume`). ACP has no in-place restart |
+| Process exit | `BaseHarness` exit watcher (guarded by `_spawnGeneration`, so a stale handler cannot affect a newer process) enters `crashed`, increments `crashCount` and fails the in-flight attempt. The next `turn()` calls `recoverFromCrash`, waits `baseBackoff × 2^(crashCount-1)` (5, 10, 20, 40, 80 s with the defaults) and restarts. It throws `StateError('Harness unavailable: max retries exceeded')` once `crashCount > maxRetries` (5). A completed turn resets the counter. The restart admits only a new request using § 2.2. ACP has no in-place restart |
 | Unconfirmed exit | Neither an in-place restart nor a coordinator replacement may start while the managed root's exit is unconfirmed; the coordinator quarantines the permit (6.2) |
 | Output floods | `BaseHarness` bounds each of stdout and stderr at 16 MiB held in an unterminated line; completed lines are consumed as they end, so a turn's total output is not capped. A breach, or undecodable bytes, is a stream fault: the process is torn down and the turn fails with a `ProcessOutputLimitException`/`ProcessStreamException` message |
 | Turn in flight at host crash | `TurnStateStore` (`turn_state.json` in the data dir, or the standalone dir) records `turnId` and `startedAt` per session at reservation, synchronously through `secureWriteFileSync`, and deletes it on settlement or cancel. On serving startup, storage wiring scans before the active-store gate and warns once per orphan without deleting; after `wire()`, `detectAndCleanOrphanedTurns()` removes the records, remembers the session ids and `consumeRecoveryNotice(sessionId)` returns `true` once per session so the web UI shows a recovery banner. Opening the store clears temp siblings and quarantines malformed content; failing to open it exits the process. Headless workflows do not scan or acknowledge serving orphans |

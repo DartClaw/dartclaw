@@ -17,10 +17,18 @@ void main() {
     test('sessions_spawn creates a new logical-agent session and returns its handle', () async {
       final calls = <({String sessionId, String message, String agentId, bool createSession})>[];
       final sessions = LogicalAgentSessionService(
-        dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-          calls.add((sessionId: sessionId, message: message, agentId: agentId, createSession: createSession));
-          return 'Search result for: $message';
-        },
+        dispatch:
+            ({
+              required sessionId,
+              required message,
+              required agentId,
+              required createSession,
+              required provenance,
+              required checkResponse,
+            }) async {
+              calls.add((sessionId: sessionId, message: message, agentId: agentId, createSession: createSession));
+              return _checked('Search result for: $message', checkResponse);
+            },
         agents: {'search': searchAgent},
       );
 
@@ -36,10 +44,18 @@ void main() {
     test('sessions_send resumes the logical-agent session returned by spawn', () async {
       final calls = <({String sessionId, String message, String agentId, bool createSession})>[];
       final sessions = LogicalAgentSessionService(
-        dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-          calls.add((sessionId: sessionId, message: message, agentId: agentId, createSession: createSession));
-          return 'reply: $message';
-        },
+        dispatch:
+            ({
+              required sessionId,
+              required message,
+              required agentId,
+              required createSession,
+              required provenance,
+              required checkResponse,
+            }) async {
+              calls.add((sessionId: sessionId, message: message, agentId: agentId, createSession: createSession));
+              return _checked('reply: $message', checkResponse);
+            },
         agents: {'search': searchAgent},
       );
       final spawned = await sessions.handleSessionsSpawn({'agent': 'search', 'message': 'first'});
@@ -59,10 +75,18 @@ void main() {
       const agent = AgentDefinition(id: 'review:security', description: 'Review', prompt: 'Review');
       String? dispatchedAgent;
       final sessions = LogicalAgentSessionService(
-        dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-          dispatchedAgent = agentId;
-          return 'ok';
-        },
+        dispatch:
+            ({
+              required sessionId,
+              required message,
+              required agentId,
+              required createSession,
+              required provenance,
+              required checkResponse,
+            }) async {
+              dispatchedAgent = agentId;
+              return _checked('ok', checkResponse);
+            },
         agents: {agent.id: agent},
       );
 
@@ -87,10 +111,18 @@ void main() {
       var dispatched = false;
       const emptyAgent = AgentDefinition(id: '', description: 'Invalid', prompt: 'Invalid');
       final sessions = LogicalAgentSessionService(
-        dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-          dispatched = true;
-          return 'unexpected';
-        },
+        dispatch:
+            ({
+              required sessionId,
+              required message,
+              required agentId,
+              required createSession,
+              required provenance,
+              required checkResponse,
+            }) async {
+              dispatched = true;
+              return _checked('unexpected', checkResponse);
+            },
         agents: const {'': emptyAgent},
       );
 
@@ -125,8 +157,14 @@ void main() {
         maxResponseBytes: 10,
       );
       final sessions = LogicalAgentSessionService(
-        dispatch: ({required sessionId, required message, required agentId, required createSession}) async =>
-            '12345678😀suffix',
+        dispatch: ({
+          required sessionId,
+          required message,
+          required agentId,
+          required createSession,
+          required provenance,
+          required checkResponse,
+        }) => _checked('12345678😀suffix', checkResponse),
         agents: {'search': smallAgent},
       );
 
@@ -140,9 +178,17 @@ void main() {
     test('failed spawn discards its newly created session', () async {
       String? discardedSessionId;
       final sessions = LogicalAgentSessionService(
-        dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-          throw StateError('provider unavailable');
-        },
+        dispatch:
+            ({
+              required sessionId,
+              required message,
+              required agentId,
+              required createSession,
+              required provenance,
+              required checkResponse,
+            }) async {
+              throw StateError('provider unavailable');
+            },
         discardSession: (sessionId) async => discardedSessionId = sessionId,
         agents: {'search': searchAgent},
       );
@@ -159,9 +205,21 @@ void main() {
 
 LogicalAgentSessionService _sessions(AgentDefinition searchAgent) {
   return LogicalAgentSessionService(
-    dispatch: ({required sessionId, required message, required agentId, required createSession}) async => 'ok',
+    dispatch: ({
+      required sessionId,
+      required message,
+      required agentId,
+      required createSession,
+      required provenance,
+      required checkResponse,
+    }) => _checked('ok', checkResponse),
     agents: {'search': searchAgent},
   );
+}
+
+Future<ToolResult> _checked(String response, LogicalAgentResponseCheck checkResponse) async {
+  final refusal = await checkResponse(response);
+  return refusal == null ? ToolResult.text(response) : ToolResult.error(refusal.error);
 }
 
 /// Agent bound to `{title: string}` with `title` required.
@@ -190,7 +248,14 @@ LogicalAgentSessionService _schemaSessions(
   GuardAuditLogger? auditLogger,
   Future<void> Function(String sessionId)? discardSession,
 }) => LogicalAgentSessionService(
-  dispatch: ({required sessionId, required message, required agentId, required createSession}) async => reply,
+  dispatch: ({
+    required sessionId,
+    required message,
+    required agentId,
+    required createSession,
+    required provenance,
+    required checkResponse,
+  }) => _checked(reply, checkResponse),
   agents: {agent.id: agent},
   contentGuard: contentGuard,
   auditLogger: auditLogger,
@@ -201,6 +266,29 @@ String _text(Map<String, dynamic> result) => (result['content'] as List).first['
 
 void _outputSchemaEnforcementTests() {
   group('LogicalAgentSessionService output_schema enforcement', () {
+    test('a one-shot turn cannot substitute another reply after validation', () async {
+      final discarded = <String>[];
+      final sessions = LogicalAgentSessionService(
+        dispatch:
+            ({
+              required sessionId,
+              required message,
+              required agentId,
+              required createSession,
+              required provenance,
+              required checkResponse,
+            }) async {
+              expect(await checkResponse('{"title":"checked"}'), isNull);
+              return const ToolResult.text('{"title":"different"}');
+            },
+        discardSession: (id) async => discarded.add(id),
+      );
+      final agent = _schemaAgent();
+      await expectLater(sessions.runOneShot(agent: agent, message: 'go'), throwsStateError);
+      expect(discarded, hasLength(1));
+      expect(sessions.agentDefinition(agent.id), isNull);
+    });
+
     test('conforming output is returned unmodified', () async {
       final sessions = _schemaSessions(_schemaAgent(), '{"title":"x"}');
 

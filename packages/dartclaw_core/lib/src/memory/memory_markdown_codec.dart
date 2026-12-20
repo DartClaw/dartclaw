@@ -195,6 +195,7 @@ final class MemoryMarkdownCodec {
     'Source-Event': source.sourceEvent == null ? '-' : jsonEncode(source.sourceEvent),
     'Caller': source.caller == null ? '-' : jsonEncode(source.caller),
     'Session-Ref': source.sessionRef == null ? '-' : jsonEncode(source.sessionRef),
+    if (source.audiencePrincipal case final principal?) 'Audience-Principal': jsonEncode(principal),
   };
 }
 
@@ -299,10 +300,20 @@ MemorySourceRef _parseSource(Map<String, String> fields) {
     sourceEvent: _optionalString(_required(fields, 'Source-Event'), 'Source-Event'),
     caller: _optionalString(_required(fields, 'Caller'), 'Caller'),
     sessionRef: _optionalString(_required(fields, 'Session-Ref'), 'Session-Ref'),
+    audiencePrincipal: fields['Audience-Principal'] == null
+        ? null
+        : _string(fields['Audience-Principal']!, 'Audience-Principal'),
   );
 }
 
-const _sourceFieldNames = {'Origin-Kind', 'Source-Locator', 'Source-Event', 'Caller', 'Session-Ref'};
+const _sourceFieldNames = {
+  'Origin-Kind',
+  'Source-Locator',
+  'Source-Event',
+  'Caller',
+  'Session-Ref',
+  'Audience-Principal',
+};
 
 void _requireExactFields(Map<String, String> fields, Set<String> allowed) {
   for (final field in fields.keys) {

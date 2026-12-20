@@ -42,16 +42,16 @@ abstract class TaskRepository {
   Future<void> update(Task task);
 
   /// Persists transition fields and transition-safe config fields only when the
-  /// current status matches [expectedStatus].
+  /// current status matches [expectedStatus] and the stored version matches the task.
   ///
   /// Returns `true` when the update was applied, or `false` when the row is
-  /// missing or its status changed before the write.
+  /// missing or its status or version changed before the write.
   Future<bool> updateIfStatus(Task task, {required TaskStatus expectedStatus});
 
-  /// Persists mutable task fields only when the current status matches [expectedStatus].
+  /// Writes the task and execution together if [expectedStatus] and the task version still match.
   ///
   /// Returns `true` when the update was applied, or `false` when the row is
-  /// missing or its status changed before the write.
+  /// missing or its status or version changed before the write.
   Future<bool> updateMutableFieldsIfStatus(Task task, {required TaskStatus expectedStatus});
 
   /// Atomically merges [patch] into the task's `configJson` when the current

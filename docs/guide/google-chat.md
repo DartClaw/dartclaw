@@ -26,7 +26,10 @@ Google Chat support is built for a **Chat app**, not a simple incoming webhook. 
 - `app-url`: use the externally reachable webhook URL, for example `https://assistant.example.com/integrations/googlechat`
 - `project-number`: use the numeric Google Cloud project number for the Chat app
 
-Pick one and keep it aligned with how the Chat app is configured in Google Cloud.
+Match the audience configured in Google Cloud. For a standalone Chat app, `app-url` requires the verified
+email `chat@system.gserviceaccount.com` on the Google ID token. With `project-number`, the Chat service
+account signs the JWT itself. A Workspace add-on uses a different identity.
+See [Google's request verification guide](https://developers.google.com/workspace/chat/verify-requests-from-chat).
 
 ## Service Account Setup
 
@@ -192,12 +195,49 @@ Save the configuration.
 
 ## Setup to First Message
 
-1. Configure `channels.google_chat.*` in `dartclaw.yaml`.
+1. Configure `channels.google_chat.*` in `dartclaw.yaml` and set the approved row's [development access or restricted chat agent](configuration.md#channel-development-access).
 2. Start DartClaw.
 3. Configure the Chat app in the Google Cloud Console (see above) with the same webhook path and audience mode.
 4. Add the app to a DM or a space.
 5. Send a test message.
 6. If `dm_access: pairing`, approve the pairing code in the DartClaw UI before retrying.
+
+## Conversations in threads
+
+Webhook and Workspace Events messages in a threaded Google Chat space use the native thread name for the conversation and
+the reply. Two threads in the same allowlisted space have separate histories, including after a server restart. If a
+thread is required and its name is missing or belongs to a different space, DartClaw refuses the message before
+starting a conversation. If Google rejects a reply to the original thread, DartClaw leaves the reply undelivered.
+
+In a DM with [Chat sessions](https://developers.google.com/workspace/chat/sessions) enabled, each session has
+its own thread. A command can identify it on the event even when there is no message. If the event and
+message name different threads, DartClaw refuses the reset. Ordinary DMs keep their configured DM scope.
+
+Run `/reset` in the thread you want to restart. It archives that thread's active session and creates a fresh session
+with the same configured execution and task binding. Other threads retain their histories. DartClaw refuses a reset
+while the thread is busy, when the thread cannot be resolved, or when its configured binding has changed. A direct
+message with an admitted conversation can also use `/reset`.
+
+On upgrade, existing space-wide messages stay in their original conversation. New threaded messages open a
+conversation keyed to their thread, so DartClaw never guesses which legacy messages belong there. When a channel
+conversation needs cold recovery, it supplies the successful exchanges it can link to their stored requests and
+speakers. Earlier messages with uncertain outcomes remain available in the transcript.
+
+Messages in either ingress path can include up to five files uploaded to Chat, with a 20 MB limit per file. DartClaw
+fetches admitted uploads through the Chat media API. Each file stays with the message and thread that supplied it.
+[Google Chat media downloads](https://developers.google.com/workspace/chat/api/reference/rest/v1/media/download)
+
+Typing and replies stay in the original thread, including when a failed edit requires a replacement post. Removing a
+group or DM sender through DartClaw’s channel access controls withholds subsequent direct replies to that route.
+
+### Session summary
+
+Mention the bot with `/session-summary` in an existing conversation on an admitted Google Chat row.
+In a threaded space, reply within the original thread. The response includes source-only notes and
+`/session-source …` commands to reopen exact originals in that conversation. A missing thread, revoked
+row or narrower per-member history withholds the handoff. If the requesting thread is known, Google Chat
+can show the unavailable notice privately to you. The selected provider must support schema-bound output
+and an empty tool grant.
 
 ## Slash Commands
 
@@ -212,7 +252,7 @@ Use **Slash command** entries for all DartClaw commands. Do not replace these wi
 | Command ID | Command | Description |
 |------|------|------|
 | `1` | `/new` | Create a task. Usage: `/new description` |
-| `2` | `/reset` | Archive the current Google Chat session |
+| `2` | `/reset` | Restart the current thread or direct message conversation |
 | `3` | `/status` | Show active tasks and session counts |
 | `4` | `/stop` | Emergency stop all in-flight tasks |
 | `5` | `/pause` | Pause message processing |
@@ -239,25 +279,23 @@ Binding is thread-scoped and opt-in through `features.thread_binding.enabled`. I
 per-message thread identity, which is what a binding is keyed by: Google Chat (the thread resource name, such as
 `spaces/AAAA/threads/CCCC`) and Slack. A message with no thread, or on a channel with none (WhatsApp and Signal),
 answers `Cannot bind — this message is not in a thread.` rather than binding the group. Slack registers no `/bind` or
-`/unbind`, because its slash payload carries no thread. A thread that a workflow run posts into cannot be bound to a
-task; the reply names the run.
+`/unbind`, because its slash payload carries no thread. A thread opened at the configured notification destination is reserved for its run until the run ends.
 
 A reply continues the channel conversation and gives the channel agent the bound task ID. It uses the channel's
 history and permissions even when the task has yet to start or is already in review. Existing bindings work
 without rebinding.
 
-With the flag on, the first notification of a task started from a Google Chat space (queued to running) opens a thread
-in that space and binds it, so later status changes and review requests post into the same thread.
-With it off, Google Chat still shows task notifications as cards, but each one is a separate
-message. The card layout is the same either way.
+Task status and review notices post back to the original thread, or to the original conversation when the request
+was unthreaded. The binding flag controls which threads carry task context on replies. DartClaw drops notices when
+the original route or Reader is no longer authorized. Cards already delivered remain visible.
 
 Workflow runs post to Google Chat too: a run started from a Chat thread posts its started, awaiting-approval and
 finished or failed messages into that thread. A run started elsewhere can post to a Chat space through
 `workflow.chat_notifications` (one thread per run); see
 [Workflow run notifications](configuration.md#workflow-run-notifications).
 
-A task's review card has **Accept** and **Reject** buttons, and a click is accepted only from a sender in
-`governance.admin_senders` (the `users/<id>` form). Anyone else is answered in the click response and the task stays in
+A task's review card has **Accept** and **Reject** buttons. A click requires the task's original authorized
+conversation and an authenticated sender in `governance.admin_senders` (the `users/<id>` form). Anyone else is answered in the click response and the task stays in
 review. Every click, allowed or refused, is written to the audit log (guard `TaskReviewGate`, with the sender and task).
 An empty list makes every member of the space an admin, as for run approvals, but such a review is recorded as
 `channel`, not `admin`, so it is not read as admin feedback ([Review feedback](tasks.md#review-feedback)). A task
@@ -265,19 +303,20 @@ started from a Chat message by the agent's `task_create` tool posts its review c
 reviewers before relying on the card in a shared space. The agent's `task_review` tool applies the same rule to a chat turn, so asking the agent to
 accept a task does not get around the card.
 
-The awaiting-approval card has **Approve** and **Reject** buttons. A click is accepted only from a sender listed in
+The awaiting-approval card has **Approve** and **Reject** buttons. A click must match the original post and route and come from a sender listed in
 `governance.admin_senders` (the sender ID is the `users/<id>` form), and an empty list makes every member of the space an
 admin (such an approval is recorded as `channel`, not `admin`, so it is not read as admin feedback), so list your
-approvers before using buttons in a shared space. A refused click is answered in the click response;
-whether Google Chat shows that text only to the person who clicked is not yet confirmed, so treat it as visible to the
-space. After a resolution the card is edited to say who resolved it and loses its buttons. See
+approvers before using buttons in a shared space. DartClaw addresses task review errors and refused approvals
+only to the person who clicked, using `privateMessageViewer`. It sends no public fallback if it cannot identify
+that person. The request has been tested with simulated participants. Visibility in a live space remains unverified.
+After a resolution the card is edited to say who resolved it and loses its buttons. See
 [Approving from chat](workflows.md#approving-from-chat).
 
 When the gate names a revise step, the card also has a **Request changes** button. It opens a dialog with a feedback
 field, and submitting it sends the run back to that step with the text. The same senders as Approve and Reject may use
-it. Anyone else who clicks gets a dialog holding only the refusal, with no form, and only they see it. A refused
-submission (blank feedback, a gate already resolved, no revisions left) keeps the dialog open with the reason shown
-under it; whether Google Chat keeps the dialog open on that error has not yet been confirmed in a live space.
+it. Anyone else who clicks gets a dialog holding only the refusal. If feedback is blank, the gate is already
+resolved or no revisions remain, DartClaw returns the reason as a dialog error. Whether the client keeps the
+dialog open on that error remains unverified in a live space.
 
 ## Message Formatting
 

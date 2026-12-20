@@ -17,5 +17,5 @@ An in-process event model keeps the runtime small while preserving clear lifecyc
 Task orchestrator research identified lifecycle events as the shared substrate for channels, audit, state updates, and future observability.
 
 ## Sources (private)
-- `docs/research/event-driven-architecture/research.md`
-- `docs/research/task-orchestrator/research.md`
+
+Event-driven architecture and task orchestration studies.

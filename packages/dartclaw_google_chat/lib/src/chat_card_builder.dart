@@ -9,6 +9,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         runApproveActionId,
         runRequestChangesActionId,
         runRequestChangesSubmitActionId;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show ThreadPublicationAction;
 
 /// Maximum task description length before a card body is truncated.
 const cardDescriptionMaxLength = 2000;
@@ -18,6 +19,9 @@ const requestChangesFeedbackInputName = 'feedback';
 
 /// Parameter key under which the dialog's submit button echoes the post the dialog was opened from.
 const requestChangesPostParameter = 'postMessageId';
+
+/// The bound thread of the approval post that opened the dialog.
+const requestChangesThreadParameter = 'postThreadId';
 
 const _approveColor = {'red': 0.13, 'green': 0.59, 'blue': 0.33, 'alpha': 1.0};
 const _rejectColor = {'red': 0.84, 'green': 0.18, 'blue': 0.18, 'alpha': 1.0};
@@ -250,6 +254,7 @@ class ChatCardBuilder {
     required String stepId,
     required String nonce,
     required String postMessageId,
+    String? threadId,
   }) {
     return {
       'header': {'title': 'Request changes'},
@@ -274,6 +279,7 @@ class ChatCardBuilder {
                       runActionStepIdKey: stepId,
                       runActionNonceKey: nonce,
                       requestChangesPostParameter: postMessageId,
+                      requestChangesThreadParameter: ?threadId,
                     },
                     color: _changesColor,
                   ),
@@ -293,6 +299,35 @@ class ChatCardBuilder {
       'sections': [_paragraphSection(_escapeText(message.trim()))],
     };
   }
+
+  Map<String, dynamic> publicationCard({
+    required String text,
+    required String lookup,
+    required List<ThreadPublicationAction> actions,
+  }) => _wrapCard(
+    cardId: 'thread-publication',
+    header: {'title': 'Conversation handoff'},
+    sections: [
+      _paragraphSection(_escapeText(text)),
+      {
+        'widgets': [
+          {
+            'buttonList': {
+              'buttons': [
+                for (final action in actions)
+                  _actionButton(
+                    text: action.label,
+                    function: action.id,
+                    parameters: {'lookup': lookup},
+                    color: action == ThreadPublicationAction.confirm ? _approveColor : _changesColor,
+                  ),
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  );
 
   Map<String, dynamic> _paragraphSection(String escapedText) {
     return {

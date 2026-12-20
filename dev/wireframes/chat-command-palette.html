@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DartClaw - Chat Command Palette</title>
+  <!-- Superseded for layout and density by chat-shell-target.html (0.27 chat UI rebuild, 2026-09-20). The behaviour this page specifies still holds; its chrome does not. -->
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../design-system/tokens.css">
+  <link rel="stylesheet" href="../design-system/components.css">
+  <link rel="stylesheet" href="../design-system/icons.css">
+  <!-- 0.26 Phase A command surface — composer `/` renderer of the one command
+       catalog (GET /api/sessions/<id>/commands). The Cmd+K renderer of the same
+       catalog is command-palette-global.html. Hi-fi on canonical CSS. -->
+  <style>
+    /* ================================================================
+       PAGE-LOCAL LAYOUT GLUE — composer slash-command palette.
+       The popover is canonical .card-glass with canonical .palette-section /
+       .palette-item rows over the canonical .composer; page-local pieces are
+       only the anchoring, scroll body, hint footer, mono command token,
+       gated/overflow markers, and wireframe state-divider scaffolding.
+       ================================================================ */
+
+    .input-area { position: relative; }
+
+    /* Anchored above the composer, floating over live messages. */
+    .slash-palette {
+      position: absolute;
+      left: var(--sp-4);
+      right: var(--sp-4);
+      bottom: calc(100% + var(--sp-1));
+      z-index: var(--z-dropdown);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      padding: 0;
+      max-height: min(620px, calc(100dvh - 220px));
+    }
+
+    .palette-scroll { overflow-y: auto; padding: var(--sp-2) var(--sp-2) var(--sp-1); }
+
+    /* Bottom hint row — same recipe as command-palette-global.html. */
+    .palette-hint {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--sp-3);
+      padding: var(--sp-2) var(--sp-4);
+      border-top: 1px solid var(--border-highlight);
+      font-size: var(--text-xs);
+      color: var(--fg-overlay);
+    }
+    .palette-hint span { display: inline-flex; align-items: center; gap: var(--sp-1); }
+
+    /* The literal command token is technical content — mono. */
+    .palette-cmd { font-family: var(--font-mono); }
+
+    /* Admin-gated marker in the trailing grid slot (admin view only —
+       non-admin catalogs simply omit gated entries server-side). */
+    .palette-gated { color: var(--fg-overlay); font-size: var(--text-xs); }
+
+    /* Overflow count under a truncated section. */
+    .palette-more {
+      padding: var(--sp-1) var(--sp-3) var(--sp-2) calc(var(--sp-3) + 1em + var(--sp-2));
+      font-size: var(--text-xs);
+      color: var(--fg-overlay);
+    }
+
+    /* --- State section dividers (wireframe annotation) --- */
+    /* Canon bottom-pins the first message; annotations must read above the
+       anchored palette, so the divider re-pins the thread to the top. */
+    .messages > .state-divider { margin-top: var(--sp-6); }
+    .state-divider {
+      max-width: var(--container-max);
+      margin: var(--sp-6) auto var(--sp-4);
+      padding: var(--sp-2) var(--sp-4);
+      font-size: var(--text-xs);
+      font-weight: var(--weight-bold);
+      text-transform: uppercase;
+      letter-spacing: var(--tracking-caps);
+      color: var(--accent);
+      border-bottom: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    }
+    .state-divider .state-note {
+      font-weight: var(--weight-normal);
+      text-transform: none;
+      letter-spacing: normal;
+      color: var(--fg-sub0);
+      margin-left: var(--sp-2);
+    }
+
+    /* Showcase: secondary shells sized to their state, no sidebar. */
+    .shell--showcase {
+      height: auto;
+      grid-template-columns: minmax(0, 1fr);
+      min-height: 560px;
+    }
+    .shell--showcase-tall { min-height: 820px; }
+
+    @media (max-width: 768px) {
+      .slash-palette { left: var(--sp-3); right: var(--sp-3); }
+    }
+  </style>
+</head>
+<body>
+
+<!-- =============================================
+     STATE A: Full catalog (admin capabilities)
+     ============================================= -->
+<div class="shell">
+
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <span class="logo">&#10095; DartClaw</span>
+    </div>
+    <div class="session-list">
+      <div class="sidebar-section-label">Workspace</div>
+      <div class="session-item" data-icon="terminal">Agent</div>
+      <div class="sidebar-section-label">Channels</div>
+      <div class="session-item" data-icon="hash">WhatsApp Alice</div>
+      <div class="sidebar-section-label">Chats</div>
+      <button type="button" class="btn-new-session">
+        <span class="btn-new-session-icon" data-icon="new-session" aria-hidden="true"></span>
+        <span class="btn-new-session-label">New Chat</span>
+      </button>
+      <hr class="sidebar-chat-divider">
+      <div class="session-item active" data-icon="message-circle">
+        Refactor auth module
+        <button class="delete-btn" data-icon="x" aria-label="Delete session"></button>
+      </div>
+      <div class="session-item" data-icon="message-circle">
+        Debug API endpoints
+        <button class="delete-btn" data-icon="x" aria-label="Delete session"></button>
+      </div>
+    </div>
+    <div class="sidebar-section">
+      <div class="sidebar-section-label">System</div>
+      <a href="health-dashboard.html" class="sidebar-nav-item" data-icon="health">Health</a>
+      <a href="settings-page.html" class="sidebar-nav-item" data-icon="settings">Settings</a>
+      <a href="memory-dashboard.html" class="sidebar-nav-item" data-icon="memory">Memory</a>
+      <a href="scheduling-status.html" class="sidebar-nav-item" data-icon="scheduling">Scheduling</a>
+    </div>
+  </aside>
+
+  <!-- Topbar -->
+  <header class="topbar">
+    <button class="btn btn-icon btn-ghost menu-toggle" data-icon="menu" onclick="document.querySelector('.sidebar').classList.toggle('open')"></button>
+    <input class="session-title" type="text" name="session-title" value="Refactor auth module" aria-label="Session title">
+    <div class="topbar-actions">
+      <button class="btn btn-icon btn-ghost" data-icon="info" aria-label="Session info" title="Session info"></button>
+      <button class="btn btn-icon btn-ghost" data-icon="bell" aria-label="Notifications"></button>
+      <button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle theme"></button>
+    </div>
+  </header>
+
+  <!-- Chat area -->
+  <div class="chat-area">
+    <div class="messages">
+      <div class="state-divider">State A: Full Catalog<span class="state-note">Type "/" &middot; one sectioned catalog from <code>GET /api/sessions/&lt;id&gt;/commands</code>, admin capabilities on; gated rows carry a shield</span></div>
+
+      <div class="msg msg-user">
+        <div class="msg-role">You</div>
+        <div class="msg-content"><p>Can you refactor the auth module to use JWT?</p></div>
+      </div>
+
+      <div class="msg msg-assistant">
+        <div class="msg-role">Assistant</div>
+        <div class="msg-content"><p>Done. Created JWT middleware with token validation, expiry, and role-based access.</p></div>
+      </div>
+    </div>
+
+    <!-- Composer with slash palette open -->
+    <div class="input-area">
+
+      <div class="card card-glass slash-palette" role="listbox" aria-label="Commands">
+        <div class="palette-scroll">
+
+          <div class="palette-section">Session</div>
+          <button type="button" class="palette-item palette-item--active" role="option" aria-selected="true">
+            <span class="icon icon-square-pen" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/new</span>
+            <span class="palette-item-context">start a fresh session</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-circle-x" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/reset</span>
+            <span class="palette-item-context">clear context, keep the session</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-square" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/stop</span>
+            <span class="palette-item-context">stop the running turn</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-activity" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/status</span>
+            <span class="palette-item-context">model, tokens, guards, turn state</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-git-branch" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/fork</span>
+            <span class="palette-item-context">branch a new session from here</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-check" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/settle</span>
+            <span class="palette-item-context">move to the settled tail</span>
+          </button>
+
+          <div class="palette-section">Model</div>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-layers" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/model</span>
+            <span class="palette-item-context">switch model &middot; now claude</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-gauge" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/effort</span>
+            <span class="palette-item-context">set reasoning effort &middot; now high</span>
+          </button>
+
+          <div class="palette-section">Skills</div>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-wrench" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/dartclaw-prd</span>
+            <span class="palette-item-context">create a PRD from requirements</span>
+            <span class="icon icon-shield-alert palette-gated" title="Admin only" aria-label="Admin only"></span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-wrench" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/dartclaw-plan</span>
+            <span class="palette-item-context">break a PRD into stories and specs</span>
+            <span class="icon icon-shield-alert palette-gated" title="Admin only" aria-label="Admin only"></span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-wrench" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/dartclaw-review</span>
+            <span class="palette-item-context">review recent changes</span>
+            <span class="icon icon-shield-alert palette-gated" title="Admin only" aria-label="Admin only"></span>
+          </button>
+          <div class="palette-more">+ 8 more skills &mdash; keep typing to filter</div>
+
+          <div class="palette-section">Workflows</div>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-workflow" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/workflow list</span>
+            <span class="palette-item-context">definitions and recent runs</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-workflow" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/workflow run</span>
+            <span class="palette-item-context">run a workflow with variables</span>
+            <span class="icon icon-shield-alert palette-gated" title="Admin only" aria-label="Admin only"></span>
+          </button>
+
+          <div class="palette-section">Help</div>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-info" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/help</span>
+            <span class="palette-item-context">all commands and keyboard shortcuts</span>
+          </button>
+
+        </div>
+        <div class="palette-hint" aria-hidden="true">
+          <span><kbd>&uarr;</kbd><kbd>&darr;</kbd> navigate</span>
+          <span><kbd>&#8629;</kbd> run</span>
+          <span><kbd>Esc</kbd> dismiss</span>
+          <span><kbd>&#8984;K</kbd> everywhere</span>
+          <span>other /-commands go to the agent</span>
+        </div>
+      </div>
+
+      <div class="composer">
+        <label class="sr-only" for="msg-full">Message</label>
+        <textarea id="msg-full" name="message" rows="1" aria-label="Message">/</textarea>
+        <div class="composer-toolbar">
+          <button type="button" class="btn btn-ghost btn-icon" data-icon="plus" aria-label="Attach"></button>
+          <span class="status-badge"><span class="icon icon-shield-alert" aria-hidden="true"></span> guards: standard</span>
+          <div class="composer-meta">
+            <button type="button" class="composer-model">claude &middot; high</button>
+            <button type="submit" class="btn btn-primary btn-icon composer-send" data-icon="arrow-up" aria-label="Send"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- =============================================
+     STATE B: Filtered as-you-type + keyboard cursor
+     ============================================= -->
+<div class="shell shell--showcase" style="margin-top: var(--sp-8);">
+
+  <header class="topbar">
+    <button class="btn btn-icon btn-ghost menu-toggle" data-icon="menu" aria-label="Menu"></button>
+    <input class="session-title" type="text" name="session-title-b" value="Refactor auth module" aria-label="Session title">
+    <div class="topbar-actions">
+      <button class="btn btn-icon btn-ghost" data-icon="info" aria-label="Session info"></button>
+      <button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle theme"></button>
+    </div>
+  </header>
+
+  <div class="chat-area">
+    <div class="messages">
+      <div class="state-divider">State B: Filtered As-You-Type<span class="state-note">"/s" narrows the catalog &middot; sections with no matches collapse &middot; <kbd>&darr;</kbd> moved the cursor to the second row</span></div>
+
+      <div class="msg msg-assistant">
+        <div class="msg-role">Assistant</div>
+        <div class="msg-content"><p>JWT module and tests are complete. What would you like to do next?</p></div>
+      </div>
+    </div>
+
+    <div class="input-area">
+      <div class="card card-glass slash-palette" role="listbox" aria-label="Commands">
+        <div class="palette-scroll">
+          <div class="palette-section">Session</div>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-square" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/stop</span>
+            <span class="palette-item-context">stop the running turn</span>
+          </button>
+          <button type="button" class="palette-item palette-item--active" role="option" aria-selected="true">
+            <span class="icon icon-activity" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/status</span>
+            <span class="palette-item-context">model, tokens, guards, turn state</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-check" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/settle</span>
+            <span class="palette-item-context">move to the settled tail</span>
+          </button>
+        </div>
+        <div class="palette-hint" aria-hidden="true">
+          <span><kbd>&uarr;</kbd><kbd>&darr;</kbd> navigate</span>
+          <span><kbd>&#8629;</kbd> run</span>
+          <span><kbd>Esc</kbd> dismiss</span>
+          <span>other /-commands go to the agent</span>
+        </div>
+      </div>
+
+      <div class="composer">
+        <label class="sr-only" for="msg-filtered">Message</label>
+        <textarea id="msg-filtered" name="message" rows="1" aria-label="Message">/s</textarea>
+        <div class="composer-toolbar">
+          <button type="button" class="btn btn-ghost btn-icon" data-icon="plus" aria-label="Attach"></button>
+          <span class="status-badge"><span class="icon icon-shield-alert" aria-hidden="true"></span> guards: standard</span>
+          <div class="composer-meta">
+            <button type="button" class="composer-model">claude &middot; high</button>
+            <button type="submit" class="btn btn-primary btn-icon composer-send" data-icon="arrow-up" aria-label="Send"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- =============================================
+     STATE C: Non-admin catalog — gated entries are absent
+     ============================================= -->
+<div class="shell shell--showcase shell--showcase-tall" style="margin-top: var(--sp-8);">
+
+  <header class="topbar">
+    <button class="btn btn-icon btn-ghost menu-toggle" data-icon="menu" aria-label="Menu"></button>
+    <input class="session-title" type="text" name="session-title-c" value="Refactor auth module" aria-label="Session title">
+    <div class="topbar-actions">
+      <button class="btn btn-icon btn-ghost" data-icon="info" aria-label="Session info"></button>
+      <button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle theme"></button>
+    </div>
+  </header>
+
+  <div class="chat-area">
+    <div class="messages">
+      <div class="state-divider">State C: Non-Admin Catalog<span class="state-note">Capability filtering is server-side: the catalog endpoint omits gated entries (skills, /workflow run) &mdash; nothing renders disabled, absence is the state</span></div>
+    </div>
+
+    <div class="input-area">
+      <div class="card card-glass slash-palette" role="listbox" aria-label="Commands">
+        <div class="palette-scroll">
+
+          <div class="palette-section">Session</div>
+          <button type="button" class="palette-item palette-item--active" role="option" aria-selected="true">
+            <span class="icon icon-square-pen" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/new</span>
+            <span class="palette-item-context">start a fresh session</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-circle-x" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/reset</span>
+            <span class="palette-item-context">clear context, keep the session</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-square" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/stop</span>
+            <span class="palette-item-context">stop the running turn</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-activity" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/status</span>
+            <span class="palette-item-context">model, tokens, guards, turn state</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-git-branch" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/fork</span>
+            <span class="palette-item-context">branch a new session from here</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-check" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/settle</span>
+            <span class="palette-item-context">move to the settled tail</span>
+          </button>
+
+          <div class="palette-section">Model</div>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-layers" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/model</span>
+            <span class="palette-item-context">switch model &middot; now claude</span>
+          </button>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-gauge" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/effort</span>
+            <span class="palette-item-context">set reasoning effort &middot; now high</span>
+          </button>
+
+          <div class="palette-section">Workflows</div>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-workflow" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/workflow list</span>
+            <span class="palette-item-context">definitions and recent runs</span>
+          </button>
+
+          <div class="palette-section">Help</div>
+          <button type="button" class="palette-item" role="option">
+            <span class="icon icon-info" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/help</span>
+            <span class="palette-item-context">all commands and keyboard shortcuts</span>
+          </button>
+
+        </div>
+        <div class="palette-hint" aria-hidden="true">
+          <span><kbd>&uarr;</kbd><kbd>&darr;</kbd> navigate</span>
+          <span><kbd>&#8629;</kbd> run</span>
+          <span><kbd>Esc</kbd> dismiss</span>
+          <span>other /-commands go to the agent</span>
+        </div>
+      </div>
+
+      <div class="composer">
+        <label class="sr-only" for="msg-nonadmin">Message</label>
+        <textarea id="msg-nonadmin" name="message" rows="1" aria-label="Message">/</textarea>
+        <div class="composer-toolbar">
+          <button type="button" class="btn btn-ghost btn-icon" data-icon="plus" aria-label="Attach"></button>
+          <span class="status-badge"><span class="icon icon-shield-alert" aria-hidden="true"></span> guards: standard</span>
+          <div class="composer-meta">
+            <button type="button" class="composer-model">claude &middot; high</button>
+            <button type="submit" class="btn btn-primary btn-icon composer-send" data-icon="arrow-up" aria-label="Send"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- =============================================
+     STATE D: Harness passthrough — /compact is not DartClaw's
+     ============================================= -->
+<div class="shell shell--showcase" style="margin-top: var(--sp-8);">
+
+  <header class="topbar">
+    <button class="btn btn-icon btn-ghost menu-toggle" data-icon="menu" aria-label="Menu"></button>
+    <input class="session-title" type="text" name="session-title-d" value="Refactor auth module" aria-label="Session title">
+    <div class="topbar-actions">
+      <button class="btn btn-icon btn-ghost" data-icon="info" aria-label="Session info"></button>
+      <button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle theme"></button>
+    </div>
+  </header>
+
+  <div class="chat-area">
+    <div class="messages">
+      <div class="state-divider">State D: Harness Passthrough<span class="state-note">The host-intercepted set is closed and explicit; anything else (e.g. /compact &mdash; compaction is harness-driven) is sent to the harness unchanged</span></div>
+
+      <div class="msg msg-assistant">
+        <div class="msg-role">Assistant</div>
+        <div class="msg-content"><p>JWT module and tests are complete. What would you like to do next?</p></div>
+      </div>
+    </div>
+
+    <div class="input-area">
+      <div class="card card-glass slash-palette" role="listbox" aria-label="Commands">
+        <div class="palette-scroll">
+          <div class="palette-section">Agent &mdash; Claude Code</div>
+          <button type="button" class="palette-item palette-item--active" role="option" aria-selected="true">
+            <span class="icon icon-corner-down-right" aria-hidden="true"></span>
+            <span class="palette-item-label palette-cmd">/compact</span>
+            <span class="palette-item-context">not a DartClaw command &mdash; sent to the agent unchanged</span>
+            <kbd>&#8629;</kbd>
+          </button>
+        </div>
+        <div class="palette-hint" aria-hidden="true">
+          <span><kbd>&#8629;</kbd> send to agent</span>
+          <span><kbd>Esc</kbd> dismiss</span>
+          <span><span class="palette-cmd">/help</span> lists what DartClaw intercepts</span>
+        </div>
+      </div>
+
+      <div class="composer">
+        <label class="sr-only" for="msg-passthrough">Message</label>
+        <textarea id="msg-passthrough" name="message" rows="1" aria-label="Message">/compact</textarea>
+        <div class="composer-toolbar">
+          <button type="button" class="btn btn-ghost btn-icon" data-icon="plus" aria-label="Attach"></button>
+          <span class="status-badge"><span class="icon icon-shield-alert" aria-hidden="true"></span> guards: standard</span>
+          <div class="composer-meta">
+            <button type="button" class="composer-model">claude &middot; high</button>
+            <button type="submit" class="btn btn-primary btn-icon composer-send" data-icon="arrow-up" aria-label="Send"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+function toggleTheme() {
+  const html = document.documentElement;
+  html.dataset.theme = html.dataset.theme === 'light' ? '' : 'light';
+  localStorage.setItem('dartclaw-theme', html.dataset.theme || 'dark');
+}
+const saved = localStorage.getItem('dartclaw-theme');
+if (saved === 'light') document.documentElement.dataset.theme = 'light';
+</script>
+
+</body>
+</html>

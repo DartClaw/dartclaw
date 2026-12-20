@@ -5,6 +5,8 @@ import 'dart:async';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:logging/logging.dart';
 
+import '../runtime/channel_agent_binding.dart';
+
 /// Lightweight config describing a channel's group access settings.
 ///
 /// Decouples [GroupSessionInitializer] from WhatsApp/Signal-specific config types.
@@ -32,6 +34,8 @@ class GroupSessionInitializer {
   final EventBus? _eventBus;
   final List<ChannelGroupConfig> _channelConfigs;
   final Future<String?> Function(String channelType, String groupId)? _displayNameResolver;
+  final ChannelAgentBinding? Function(GroupEntry row)? _bind;
+  final SessionScopeConfig Function()? _scope;
   StreamSubscription<ConfigChangedEvent>? _subscription;
 
   new({
@@ -39,10 +43,14 @@ class GroupSessionInitializer {
     EventBus? eventBus,
     required List<ChannelGroupConfig> channelConfigs,
     Future<String?> Function(String channelType, String groupId)? displayNameResolver,
+    ChannelAgentBinding? Function(GroupEntry row)? bind,
+    SessionScopeConfig Function()? scope,
   }) : _sessions = sessions,
        _eventBus = eventBus,
        _channelConfigs = channelConfigs,
-       _displayNameResolver = displayNameResolver;
+       _displayNameResolver = displayNameResolver,
+       _bind = bind,
+       _scope = scope;
 
   /// Pre-create sessions for all configured groups and subscribe to config changes.
   Future<void> initialize() async {
@@ -55,13 +63,18 @@ class GroupSessionInitializer {
   }
 
   Future<void> _ensureGroupSessions(String channelType, List<GroupEntry> entries) async {
+    if (_scope?.call().forChannel(channelType).groupScope == GroupScope.perMember) return;
     for (final entry in entries) {
       final groupId = entry.id;
       try {
         // The row's agent is the key's agent component, as it is for the
         // messages the group sends; a `main` key here would be a titled twin.
         final key = SessionKey.groupShared(agentId: entry.agent ?? 'main', channelType: channelType, groupId: groupId);
-        final session = await _sessions.getOrCreateByKey(key, type: SessionType.channel);
+        final binding = _bind?.call(entry);
+        if (entry.agent != null && binding == null) {
+          throw StateError('The configured agent could not be resolved');
+        }
+        final session = await getOrCreateChannelSession(_sessions, key, binding, dmRoute: null);
         // Set title only if null (newly created) — don't overwrite user-set titles.
         if (session.title == null) {
           // Display name resolution chain:
@@ -99,7 +112,8 @@ class GroupSessionInitializer {
       final match = RegExp(r'^channels\.(\w+)\.group_allowlist$').firstMatch(key);
       if (match == null) continue;
 
-      final channelType = match.group(1)!;
+      final channelType = GroupConfigResolver.normalizeConfigKey(match.group(1)!)?.name;
+      if (channelType == null) continue;
 
       // Only auto-create if group access is enabled for this channel
       final channelConfig = _channelConfigs.where((c) => c.channelType == channelType).firstOrNull;

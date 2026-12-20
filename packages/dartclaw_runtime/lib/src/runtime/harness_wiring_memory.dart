@@ -6,16 +6,14 @@ extension _HarnessWiringMemory on HarnessWiring {
     Map<String, dynamic> arguments,
     McpCallerContext caller,
   ) async {
-    await _refuseTemporaryMemoryWrite(toolName, caller.sessionId);
     final access = _memoryAccessFor(toolName);
     final memory = await memoryContextFor(caller, access: access);
     final authority = _knowledgeReadAuthority;
-    final refusedReader = authority == null
-        ? refusesOwnerMemory(caller.turn, memoryPrincipal: memory.principal)
-              ? caller.turn?.admittingRow?.id
-              : null
-        : (await authority.refuseOwnerMemory(caller, memoryPrincipal: memory.principal, tool: toolName))?.id;
-    if (refusedReader != null) throw StateError('Owner memory is refused for reader $refusedReader');
+    if (memory == null) {
+      await authority?.auditPrivateMemoryRefusal(caller, tool: toolName);
+      final reader = caller.turn?.admittingRow?.id ?? caller.authorityId;
+      throw StateError('Private memory is refused for reader $reader');
+    }
     final handlers =
         _workspaceMemoryHandlers[memory.principal] ??
         (throw StateError('Memory workspace is unavailable: ${memory.principal}'));
@@ -37,6 +35,7 @@ extension _HarnessWiringMemory on HarnessWiring {
     };
     final context = MemoryCaptureContext(
       userId: memory.principal,
+      audiencePrincipal: memory.principal,
       originKind: originKind,
       sourceLocator: originKind != MemoryOriginKind.turn
           ? jobId!
@@ -59,65 +58,42 @@ extension _HarnessWiringMemory on HarnessWiring {
   MemoryAccess _memoryAccessFor(String toolName) =>
       toolName == 'memory_apply' || toolName == 'memory_observe' ? MemoryAccess.write : MemoryAccess.read;
 
-  /// Wires compaction EventBus callbacks onto a [ClaudeCodeHarness] instance.
-  ///
-  /// No-op for other harness types — only [ClaudeCodeHarness] exposes the
-  /// compaction callback fields.
-  void _wireCompactionCallbacks(AgentHarness harness) {
-    if (harness is! ClaudeCodeHarness || _memoryHandlers == null) return;
-    harness.onCompactionStarting = (sessionId, trigger) async {
-      try {
-        await _capturePreCompactObservation(sessionId, trigger, harness.activeTurnContext);
-      } finally {
-        _eventBus.fire(CompactionStartingEvent(sessionId: sessionId, trigger: trigger, timestamp: DateTime.now()));
-      }
-    };
-    harness.onCompactionCompleted = (trigger, preTokens) {
-      final sessionId = harness.sessionId ?? '';
-      _eventBus.fire(
-        CompactionCompletedEvent(
-          sessionId: sessionId,
-          trigger: trigger,
-          preTokens: preTokens,
-          timestamp: DateTime.now(),
-        ),
+  Future<CompactionCaptureStatus> _writeCompactionObservation(
+    Session session,
+    TurnContext? turn,
+    String text,
+    String sourceEvent,
+    bool Function() stillAllowed,
+  ) async {
+    if (!_storage.personalMemoryEnabled) return CompactionCaptureStatus.unavailable;
+    final agentName = turn?.agentName;
+    final WorkspaceMemoryContext memory;
+    try {
+      memory = await _storage.memoryContextForCaller(
+        sessionId: session.id,
+        agentId: agentName,
+        callerKind: turn?.provenance?.jobId != null ? MemoryCallerKind.scheduled : MemoryCallerKind.ordinary,
+        access: MemoryAccess.write,
       );
-    };
-  }
-
-  Future<void> _capturePreCompactObservation(String sessionId, String trigger, HarnessTurnContext? turnContext) async {
-    final session = await _storage.sessions.getSession(sessionId);
-    if (session == null) return;
-    if (refusesOwnerMemory(turnContext?.provenance, memoryPrincipal: session.workspace?.storagePrincipal ?? 'owner')) {
-      return;
+    } on MemoryAccessRefused {
+      return CompactionCaptureStatus.skipped;
     }
-    final agentName = turnContext?.agentName;
-    final memory = await _storage.memoryContextForCaller(
-      sessionId: sessionId,
-      agentId: agentName,
-      callerKind: turnContext?.source == 'cron' ? MemoryCallerKind.scheduled : MemoryCallerKind.ordinary,
-      access: MemoryAccess.write,
-    );
     final memoryHandlers = _workspaceMemoryHandlers[memory.principal];
-    if (memoryHandlers == null) return;
-    final messages = await _storage.messages.getMessagesTail(sessionId, count: HarnessWiring._preCompactMessageCount);
-    if (messages.isEmpty) return;
-    final triggerLabel = trigger == 'manual' ? 'manual' : 'auto';
-    final tail = messages.map((message) => '[${message.role}] ${_messageRedactor.redact(message.content)}').join('\n');
-    final text = truncateUtf8Bytes(
-      'Pre-compaction conversation context ($triggerLabel):\n$tail',
-      HarnessWiring._preCompactObservationMaxBytes,
-    );
-    await memoryHandlers.observe(
-      {'text': text, 'role': 'observation'},
+    if (!stillAllowed()) return CompactionCaptureStatus.skipped;
+    if (memoryHandlers == null) return CompactionCaptureStatus.unavailable;
+    final saved = await memoryHandlers.recordObservation(
+      text,
       MemoryCaptureContext(
         userId: memory.principal,
+        audiencePrincipal: memory.principal,
         originKind: MemoryOriginKind.turn,
-        sourceLocator: 'session:$sessionId',
-        sourceEvent: 'pre-compact:${messages.last.id}',
-        caller: agentName == null || agentName == 'main' ? 'claude:PreCompact' : agentName,
-        sessionRef: sessionId,
+        sourceLocator: 'session:${session.id}',
+        sourceEvent: sourceEvent,
+        caller: agentName == null || agentName == 'main' ? 'context:capture' : agentName,
+        sessionRef: session.id,
       ),
+      stillAllowed,
     );
+    return saved ? CompactionCaptureStatus.saved : CompactionCaptureStatus.skipped;
   }
 }

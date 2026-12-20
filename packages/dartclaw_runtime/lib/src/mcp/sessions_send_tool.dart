@@ -42,7 +42,7 @@ class SessionsSendTool extends ContextualMcpTool {
     if (_restrictedReaderFor(context.turn) case final reader?) {
       return ToolResult.error('$name is refused for reader ${reader.id}');
     }
-    final result = await _sessions.handleSessionsSend(args);
+    final result = await _sessions.handleSessionsSend(args, provenance: context.turn);
     final text = extractMcpText(result);
     return result['isError'] == true ? ToolResult.error(text) : ToolResult.text(text);
   }

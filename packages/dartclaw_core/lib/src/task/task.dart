@@ -44,6 +44,9 @@ class Task {
     }
   }
 
+  /// Follow-up drafts retain execution authority without notifying their parent run's channel.
+  RunOrigin get deliveryOrigin => configJson['followUpOfRunId'] is String ? RunOrigin.unknown : origin;
+
   /// Reads the stored origin for delegated execution. A malformed record throws [FormatException].
   RunOrigin decodeOrigin() {
     final raw = configJson['origin'];
@@ -82,7 +85,7 @@ class Task {
   /// Timestamp when the task reached a terminal state.
   final DateTime? completedAt;
 
-  /// Optimistic locking version, incremented on each status transition.
+  /// Optimistic locking version, incremented on each edit or status transition.
   ///
   /// Starts at 1 for all new tasks. Existing tasks without a persisted version
   /// default to 1 for backward compatibility.
@@ -273,7 +276,7 @@ class Task {
 
     final timestamp = now ?? DateTime.now();
     final nextConfigJson = _mutableJsonMap(configJson);
-    if (status == TaskStatus.review && newStatus == TaskStatus.queued) {
+    if (status == TaskStatus.review && (newStatus == TaskStatus.queued || newStatus == TaskStatus.running)) {
       final currentCount = nextConfigJson['pushBackCount'];
       nextConfigJson['pushBackCount'] = (currentCount is num ? currentCount.toInt() : 0) + 1;
     }

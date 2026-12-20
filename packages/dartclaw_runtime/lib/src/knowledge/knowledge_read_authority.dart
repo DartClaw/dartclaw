@@ -11,11 +11,13 @@ import 'knowledge_inbox_read_service.dart';
 import 'knowledge_reader.dart';
 import 'wiki_source_read.dart';
 
+typedef KnowledgeResearchEvidence = ({MemorySearchResult result, DateTime sourceTime});
+
 typedef KnowledgeResearchCandidates = ({
   WikiSearchScan wiki,
   List<KnowledgeFact> facts,
   bool graphDegraded,
-  List<MemorySearchResult> evidence,
+  List<KnowledgeResearchEvidence> evidence,
   bool evidenceDegraded,
   bool restricted,
   KnowledgeReader? reader,
@@ -35,6 +37,7 @@ final class KnowledgeReadAuthority {
     required Iterable<McpClientConfig> mcpClients,
     GuardAuditLogger? auditLogger,
     GroupConfigResolver? allowlistRows,
+    bool Function(AllowlistRowRef)? readerRowAllowed,
     WikiSearchSource? wiki,
     KnowledgeInboxReadService? inbox,
     EvidenceStore? evidence,
@@ -46,6 +49,7 @@ final class KnowledgeReadAuthority {
        },
        _auditLogger = auditLogger,
        _allowlistRows = allowlistRows,
+       _readerRowAllowed = readerRowAllowed,
        _wiki = wiki,
        _inbox = inbox,
        _evidence = evidence,
@@ -58,6 +62,7 @@ final class KnowledgeReadAuthority {
   final Map<String, McpClientKnowledgeReader> _clients;
   final GuardAuditLogger? _auditLogger;
   final GroupConfigResolver? _allowlistRows;
+  final bool Function(AllowlistRowRef)? _readerRowAllowed;
   final WikiSearchSource? _wiki;
   final KnowledgeInboxReadService? _inbox;
   final EvidenceStore? _evidence;
@@ -73,10 +78,11 @@ final class KnowledgeReadAuthority {
 
   KnowledgeReader? readerForTurn(TurnProvenance? turn) {
     final ref = turn?.admittingRow;
-    return ref == null ? const OwnerKnowledgeReader() : _readerForRow(ref);
+    return ref == null ? (turn?.channelType == null ? const OwnerKnowledgeReader() : null) : _readerForRow(ref);
   }
 
   KnowledgeReader? _readerForRow(AllowlistRowRef ref) {
+    if (_readerRowAllowed?.call(ref) == false) return null;
     final row = _allowlistRows?.rowFor(ref);
     return row == null ? null : ChannelKnowledgeReader(ref, row.domains);
   }
@@ -105,7 +111,12 @@ final class KnowledgeReadAuthority {
         case 'kg':
           final id = int.tryParse(target.locator);
           final fact = id == null ? null : await _kg.factById(id, anyLabelOf: labels);
-          if (fact != null) record = FactSourceLinkRecord(fact);
+          if (fact != null) {
+            final current = readerId == null ? null : _readerForLink(readerId);
+            if (readerId == null || (current != null && current.domains == reader?.domains)) {
+              record = FactSourceLinkRecord(fact);
+            }
+          }
       }
     } finally {
       await _auditRead(
@@ -138,25 +149,13 @@ final class KnowledgeReadAuthority {
     return ChannelKnowledgeReader(ref, row?.domains);
   }
 
-  KnowledgeReader? restrictedOwnerMemoryReader(TurnProvenance? turn, {required String memoryPrincipal}) =>
-      memoryPrincipal == 'owner' ? restrictedReaderFor(turn) : null;
-
-  Future<KnowledgeReader?> refuseOwnerMemory(
-    McpCallerContext caller, {
-    required String memoryPrincipal,
-    required String tool,
-  }) async {
-    final reader = restrictedOwnerMemoryReader(caller.turn, memoryPrincipal: memoryPrincipal);
-    if (reader != null) {
-      await _auditRead(
-        tool,
-        caller: caller,
-        reader: reader.id,
-        reason: 'owner memory is refused for this knowledge reader',
-      );
-    }
-    return reader;
-  }
+  /// Audits a private corpus refusal made by the conversation audience.
+  Future<void> auditPrivateMemoryRefusal(McpCallerContext caller, {required String tool}) => _auditRead(
+    tool,
+    caller: caller,
+    reader: caller.turn?.admittingRow?.id ?? caller.authorityId,
+    reason: 'private memory is refused for this conversation audience',
+  );
 
   static bool _isMcpClient(McpCallerContext caller) => caller.authorityId.startsWith(mcpClientPrincipal(''));
 
@@ -255,7 +254,7 @@ final class KnowledgeReadAuthority {
     McpCallerContext caller,
     String path, {
     required String query,
-    required Iterable<String> entities,
+    required int graphLimit,
     required int excerptRunes,
     required int evidenceLimit,
   }) => _read(
@@ -265,7 +264,7 @@ final class KnowledgeReadAuthority {
       wiki: const WikiSearchScan(results: []),
       facts: const <KnowledgeFact>[],
       graphDegraded: false,
-      evidence: const <MemorySearchResult>[],
+      evidence: const <KnowledgeResearchEvidence>[],
       evidenceDegraded: false,
       restricted: true,
       reader: null,
@@ -273,7 +272,7 @@ final class KnowledgeReadAuthority {
     (reader, labels) async {
       final (wiki, graph, evidence) = await (
         _researchWiki(query, excerptRunes, labels),
-        _researchFacts(entities, labels),
+        _researchFacts(query, graphLimit, labels),
         _researchEvidence(query, evidenceLimit, labels),
       ).wait;
       return (
@@ -288,13 +287,13 @@ final class KnowledgeReadAuthority {
     },
   );
 
-  Future<({List<MemorySearchResult> results, bool degraded})> _researchEvidence(
+  Future<({List<KnowledgeResearchEvidence> results, bool degraded})> _researchEvidence(
     String query,
     int limit,
     DomainLabels? labels,
   ) async {
     final search = _evidenceSearch;
-    if (search == null) return (results: const <MemorySearchResult>[], degraded: false);
+    if (search == null) return (results: const <KnowledgeResearchEvidence>[], degraded: false);
     try {
       var degraded = false;
       final results = await search(
@@ -303,9 +302,14 @@ final class KnowledgeReadAuthority {
         anyLabelOf: labels,
         diagnostics: (diagnostics) => degraded = diagnostics.degradations.isNotEmpty,
       );
-      return (results: results.map(EvidenceProjection.toSearchResult).toList(growable: false), degraded: degraded);
+      return (
+        results: [
+          for (final hit in results) (result: EvidenceProjection.toSearchResult(hit), sourceTime: hit.timestamp),
+        ],
+        degraded: degraded,
+      );
     } on Object {
-      return (results: const <MemorySearchResult>[], degraded: true);
+      return (results: const <KnowledgeResearchEvidence>[], degraded: true);
     }
   }
 
@@ -319,16 +323,12 @@ final class KnowledgeReadAuthority {
   }
 
   Future<({List<KnowledgeFact> facts, bool degraded})> _researchFacts(
-    Iterable<String> entities,
+    String query,
+    int limit,
     DomainLabels? labels,
   ) async {
     try {
-      final facts = <KnowledgeFact>[];
-      for (final entity in entities) {
-        facts.addAll(await _kg.query(entity: entity, anyLabelOf: labels));
-        facts.addAll(await _kg.timeline(entity: entity, anyLabelOf: labels));
-      }
-      return (facts: facts, degraded: false);
+      return (facts: await _kg.researchFacts(query, limit: limit, anyLabelOf: labels), degraded: false);
     } catch (_) {
       return (facts: const <KnowledgeFact>[], degraded: true);
     }

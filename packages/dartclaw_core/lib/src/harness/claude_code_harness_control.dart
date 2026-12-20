@@ -92,16 +92,23 @@ extension _ClaudeCodeHarnessControl on ClaudeCodeHarness {
     switch (subtype) {
       case 'can_use_tool':
         final skipNativePermissions = _nativePermissionsSkipped;
-        if (skipNativePermissions) {
-          // Defensive dead code: --dangerously-skip-permissions suppresses
-          // can_use_tool requests, and guard evaluation runs via PreToolUse hooks.
-          ClaudeCodeHarness._log.warning('Unexpected can_use_tool request while permissions are skipped');
-          final toolUseId = data['tool_use_id'] as String?;
-          _writeControlLine(_adapter.buildApprovalResponse(requestId, allow: false, toolUseId: toolUseId));
+        final toolUseId = stringValue(data['tool_use_id']);
+        if (skipNativePermissions || declaredCanonicalTools?.isEmpty == true) {
+          final name = stringValue(data['tool_name']);
+          final allow =
+              !skipNativePermissions &&
+              name == 'StructuredOutput' &&
+              (await guardChain?.evaluateBeforeToolCall(
+                    'claude:$name',
+                    const {},
+                    sessionId: _activeTurnSessionId,
+                    rawProviderToolName: name,
+                  ))?.isBlock ==
+                  false;
+          _writeControlLine(_adapter.buildApprovalResponse(requestId, allow: allow, toolUseId: toolUseId));
           return;
         }
 
-        final toolUseId = data['tool_use_id'] as String?;
         final context = activeTurnContext;
         if (context?.allowOperatorApproval ?? false) {
           if (_pendingOperatorApprovals.containsKey(requestId)) {

@@ -23,6 +23,10 @@ enum MemoryCallerKind { ordinary, scheduled, deployment }
 
 enum MemoryAccess { read, write }
 
+final class MemoryAccessRefused extends StateError {
+  new(super.message);
+}
+
 typedef SearchIndexFactory = FullTextIndex Function(
   DatabaseBackend backend,
   PostgresFtsTable table, {
@@ -86,6 +90,7 @@ class StorageWiring {
     CanonicalIndexReconciler? indexReconciler,
     CredentialRegistry? credentialRegistry,
     GuardAuditLogger? auditLogger,
+    String? Function(RunOrigin origin)? workRefusal,
   }) : _eventBus = eventBus,
        _taskBackendFactory = taskBackendFactory,
        _taskBackendIsPrepared = taskBackendIsPrepared,
@@ -101,7 +106,8 @@ class StorageWiring {
        _exitFn = exitFn,
        _injectedIndexReconciler = indexReconciler,
        _credentialRegistry = credentialRegistry ?? CredentialRegistry(credentials: config.credentials),
-       _auditLogger = auditLogger;
+       _auditLogger = auditLogger,
+       _workRefusal = workRefusal;
 
   final DartclawConfig config;
   final EventBus _eventBus;
@@ -125,6 +131,7 @@ class StorageWiring {
   final CanonicalIndexReconciler? _injectedIndexReconciler;
   final CredentialRegistry _credentialRegistry;
   final GuardAuditLogger? _auditLogger;
+  final String? Function(RunOrigin origin)? _workRefusal;
 
   static final _log = Logger('StorageWiring');
 
@@ -232,29 +239,31 @@ class StorageWiring {
   }) async {
     if (callerKind == MemoryCallerKind.deployment) return ownerMemoryContext;
     if (sessionId == null || sessionId.isEmpty) {
-      throw StateError('Memory access requires a pinned session workspace');
+      throw MemoryAccessRefused('Memory access requires a pinned session workspace');
     }
     final session = await _sessions.getSession(sessionId);
-    if (session == null) throw StateError('Memory access session is unavailable: $sessionId');
+    if (session == null) throw MemoryAccessRefused('Memory access session is unavailable: $sessionId');
     final workspace = session.workspace;
     if (workspace == null) {
       if (callerKind == MemoryCallerKind.ordinary && agentId != null && agentId != 'main') {
-        throw StateError('Agent "$agentId" has no pinned memory workspace');
+        throw MemoryAccessRefused('Agent "$agentId" has no pinned memory workspace');
       }
       return ownerMemoryContext;
     }
     if (callerKind == MemoryCallerKind.ordinary && agentId != workspace.agentId) {
-      throw StateError('Memory caller does not match the pinned session workspace');
+      throw MemoryAccessRefused('Memory caller does not match the pinned session workspace');
     }
     final context =
         memoryContextForWorkspace(workspace) ??
-        (throw StateError('Pinned memory workspace is unavailable: ${workspace.storagePrincipal}'));
+        (throw MemoryAccessRefused('Pinned memory workspace is unavailable: ${workspace.storagePrincipal}'));
     final allowed = switch (access) {
       MemoryAccess.read => context.allowsRead,
       MemoryAccess.write => context.allowsWrite,
     };
     if (!allowed) {
-      throw StateError('Agent "${workspace.agentId}" has no ${access.name} grant for its pinned memory workspace');
+      throw MemoryAccessRefused(
+        'Agent "${workspace.agentId}" has no ${access.name} grant for its pinned memory workspace',
+      );
     }
     return context;
   }
@@ -362,6 +371,7 @@ class StorageWiring {
           eventRecorder: _taskEventRecorder,
           reviewFeedback: reviewFeedback,
           workflowRuns: _workflowRunRepository,
+          workRefusal: _workRefusal,
         );
 
         _promptJobRuns = PromptJobRunRepository(backend);
@@ -387,12 +397,12 @@ class StorageWiring {
       _exitFn(1);
     }
 
+    _kvService = KvService(filePath: _standaloneMode ? p.join(config.standaloneDir, 'kv.json') : config.kvPath);
+
     if (personalMemoryEnabled) {
       await _wirePersonalMemoryAfterTaskStorage();
       await _sessions.getOrCreateMainSession();
     }
-
-    _kvService = KvService(filePath: _standaloneMode ? p.join(config.standaloneDir, 'kv.json') : config.kvPath);
 
     if (personalMemoryEnabled) {
       try {
@@ -446,6 +456,7 @@ class StorageWiring {
       eventBus: _eventBus,
       eventRecorder: _taskEventRecorder,
       workflowRuns: _workflowRunRepository,
+      workRefusal: _workRefusal,
     );
   }
 
@@ -629,13 +640,27 @@ class StorageWiring {
     );
 
     var conversationIndexCurrent = false;
-    if (_memoryIndexRebuilt || _hybridEnabled) {
-      try {
+    PostgresVectorIndex? installedConversationVectors;
+    const projectionKey = 'search:conversation-projection';
+    const projectionVersion = 'lifetime-originals';
+    final needsProjection = await _kvService.get(projectionKey) != projectionVersion;
+    try {
+      if (_memoryIndexRebuilt || _hybridEnabled || needsProjection) {
         await _conversationProjection!.rebuild(conversationIndex);
         conversationIndexCurrent = await _conversationProjection!.authenticateComplete();
-      } on Object catch (error, stackTrace) {
-        _log.severe('Conversation index re-projection failed after memory rebuild', error, stackTrace);
+        if (conversationIndexCurrent && needsProjection) await _kvService.set(projectionKey, projectionVersion);
+      } else {
+        await _conversationProjection!.reconcileRetired(conversationIndex);
       }
+      if (_taskBackend case final PostgresBackend backend) {
+        final vectors = PostgresVectorIndex(backend, table: VectorTable.conversationChunks);
+        if (await vectors.isInstalled()) {
+          installedConversationVectors = vectors;
+          await vectors.deleteUnlinked();
+        }
+      }
+    } on Object catch (error, stackTrace) {
+      _log.severe('Conversation index reconciliation failed', error, stackTrace);
     }
     await _activateHybrid(
       memoryIndex: memoryIndex,
@@ -647,20 +672,22 @@ class StorageWiring {
       index: conversationIndex,
       sessions: _sessions,
       messages: _messages,
-      synchronizeVectors: _conversationVectorSynchronizer == null
-          ? null
-          : (documentIds, {required userId}) async {
-              try {
-                final result = await _conversationVectorSynchronizer!.synchronize(documentIds, userId: userId);
-                _logVectorDegradations(result);
-              } on Object catch (error, stackTrace) {
-                _log.warning(
-                  'Conversation vector reconciliation failed; the lexical mutation remains current',
-                  error,
-                  stackTrace,
-                );
-              }
-            },
+      synchronizeVectors: (documentIds, {required userId, required retiring}) async {
+        try {
+          if (retiring && installedConversationVectors != null) {
+            await installedConversationVectors.deleteUnlinked(userId: userId);
+          } else if (_conversationVectorSynchronizer != null && documentIds.isNotEmpty) {
+            final result = await _conversationVectorSynchronizer!.synchronize(documentIds, userId: userId);
+            _logVectorDegradations(result);
+          }
+        } on Object catch (error, stackTrace) {
+          _log.warning(
+            'Conversation vector reconciliation failed; the lexical mutation remains current',
+            error,
+            stackTrace,
+          );
+        }
+      },
     );
     _messages.registerObserver(indexer);
     _sessions.registerObserver(indexer);
@@ -675,6 +702,7 @@ class StorageWiring {
       index: conversationIndex,
       query: _conversationHybridSearch?.search,
       userIds: conversationPrincipals,
+      projection: _conversationProjection,
     );
 
     final searchBackend = _searchService = createSearchBackend(
@@ -768,7 +796,7 @@ class StorageWiring {
             throw StateError('incremental projection requires a healthy base index');
           }
         }
-        final documents = MemoryIndexProjection.documents(projection.corpus);
+        final documents = MemoryIndexProjection.documents(projection.corpus, principal: context.principal);
         if (projection.isComplete) {
           await memoryIndex.replaceAll(documents, userId: context.principal);
         } else {
@@ -1016,7 +1044,7 @@ class StorageWiring {
           selection.fingerprint != manifest.fingerprint) {
         throw StateError('Canonical memory changed during index reconciliation');
       }
-      yield MemoryIndexProjection.documents(selection.corpus);
+      yield MemoryIndexProjection.documents(selection.corpus, principal: context.principal);
     }
   }
 

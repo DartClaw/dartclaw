@@ -200,7 +200,7 @@ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert not d["data"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert not [m for m in d["data"]["messages"] if str(m.get("type") or m.get("level") or "").lower() in {"error","severe"}], d["data"]["messages"]' "${EVIDENCE_ROOT}/console.json"
 
 if [ "${COMPARE_WIREFRAMES}" -eq 1 ]; then
-  WIREFRAME="${REPO_ROOT}/../dartclaw-private/docs/wireframes/memory-dashboard.html"
+  WIREFRAME="${REPO_ROOT}/dev/wireframes/memory-dashboard.html"
   test -f "${WIREFRAME}"
   agent-browser --session w7-wireframe open "file://${WIREFRAME}" >"${EVIDENCE_ROOT}/wireframe-open.log"
   for width in 375 390 768 1440; do

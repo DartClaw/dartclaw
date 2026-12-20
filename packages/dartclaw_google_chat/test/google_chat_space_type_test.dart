@@ -3,7 +3,12 @@ import 'package:test/test.dart';
 
 void main() {
   group('resolveSpaceType', () {
-    test('the deprecated type key wins when both are present', () {
+    test('the current key distinguishes the two kinds of legacy rooms', () {
+      expect(resolveSpaceType({'type': 'ROOM', 'spaceType': 'SPACE'}), 'SPACE');
+      expect(resolveSpaceType({'type': 'ROOM', 'spaceType': 'GROUP_CHAT'}), 'GROUP_CHAT');
+    });
+
+    test('the deprecated type key wins when the kinds conflict', () {
       expect(resolveSpaceType({'type': 'DM', 'spaceType': 'SPACE'}), 'DM');
       expect(resolveSpaceType({'type': 'ROOM', 'spaceType': 'DIRECT_MESSAGE'}), 'ROOM');
     });

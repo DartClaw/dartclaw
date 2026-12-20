@@ -158,8 +158,9 @@ void main() {
       final contextB = await wiring.memoryContextForCaller(sessionId: b.id, agentId: 'b');
       expect(wiring.memoryContextForWorkspace(agentA.workspace), same(contextA));
       expect(wiring.memoryContextForWorkspace(agentB.workspace), same(contextB));
-      await contextA.file.appendDailyLog('agentdailyalpha marker');
-      expect(await wiring.memoryIndex.search('agentdailyalpha', userId: 'agent:a'), isNotEmpty);
+      expect((await wiring.memoryIndex.search('agentdailyalpha', userId: 'agent:a')).map((hit) => hit.chunk), [
+        'agentdailyalpha marker',
+      ]);
       expect(await wiring.memoryIndex.search('agentdailyalpha', userId: 'owner'), isEmpty);
       expect(await wiring.memoryIndex.search('agentdailyalpha', userId: 'agent:b'), isEmpty);
       await expectLater(
@@ -180,6 +181,18 @@ void main() {
     final first = _wiring(config);
     try {
       await first.wire();
+      final contextA = await first.memoryContextForCaller(sessionId: a.id, agentId: 'a');
+      await contextA.file.appendDailyLog(
+        'agentdailyalpha marker',
+        source: MemorySourceRef(
+          originKind: MemoryOriginKind.dailyLog,
+          sourceLocator: 'test/agentdailyalpha',
+          sourceEvent: 'turn:fixture',
+          caller: 'agent:a',
+          sessionRef: a.id,
+          audiencePrincipal: contextA.principal,
+        ),
+      );
       await verify(first);
     } finally {
       await first.messages.dispose();

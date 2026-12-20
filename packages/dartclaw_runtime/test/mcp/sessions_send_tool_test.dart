@@ -4,6 +4,8 @@ import 'package:dartclaw_runtime/src/mcp/mcp_server.dart' show McpCallerContext;
 import 'package:dartclaw_runtime/src/mcp/sessions_send_tool.dart';
 import 'package:test/test.dart';
 
+import 'mcp_test_support.dart' show checkedLogicalAgentReply;
+
 const _owner = McpCallerContext(authorityId: 'owner', sourceEvent: 'test');
 
 void main() {
@@ -27,11 +29,19 @@ void main() {
       String? dispatchedSession;
       var created = true;
       final sessions = LogicalAgentSessionService(
-        dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-          dispatchedSession = sessionId;
-          created = createSession;
-          return 'Search result for: $message';
-        },
+        dispatch:
+            ({
+              required sessionId,
+              required message,
+              required agentId,
+              required createSession,
+              required provenance,
+              required checkResponse,
+            }) async {
+              dispatchedSession = sessionId;
+              created = createSession;
+              return checkedLogicalAgentReply('Search result for: $message', checkResponse);
+            },
         agents: {'search': searchAgent},
       );
       final tool = SessionsSendTool(sessions: sessions, restrictedReaderFor: (_) => null);
@@ -56,9 +66,17 @@ void main() {
 
     test('logical-agent session failure returns ToolResultError', () async {
       final sessions = LogicalAgentSessionService(
-        dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-          throw StateError('Provider "claude" worker capacity unavailable; increase providers.claude.pool_size');
-        },
+        dispatch:
+            ({
+              required sessionId,
+              required message,
+              required agentId,
+              required createSession,
+              required provenance,
+              required checkResponse,
+            }) async {
+              throw StateError('Provider "claude" worker capacity unavailable; increase providers.claude.pool_size');
+            },
         agents: {'search': searchAgent},
       );
       final tool = SessionsSendTool(sessions: sessions, restrictedReaderFor: (_) => null);
@@ -76,7 +94,14 @@ void main() {
 
 LogicalAgentSessionService _sessions(AgentDefinition searchAgent) {
   return LogicalAgentSessionService(
-    dispatch: ({required sessionId, required message, required agentId, required createSession}) async => 'ok',
+    dispatch: ({
+      required sessionId,
+      required message,
+      required agentId,
+      required createSession,
+      required provenance,
+      required checkResponse,
+    }) => checkedLogicalAgentReply('ok', checkResponse),
     agents: {'search': searchAgent},
   );
 }

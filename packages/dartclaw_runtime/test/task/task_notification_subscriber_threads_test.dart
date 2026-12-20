@@ -6,6 +6,9 @@ import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
 import 'package:dartclaw_google_chat/testing.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+
+import 'channel_notification_test_support.dart';
+
 import 'package:dartclaw_slack/dartclaw_slack.dart';
 import 'package:dartclaw_slack/testing.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
@@ -46,24 +49,32 @@ void main() {
     return manager;
   }
 
-  TaskNotificationSubscriber subscribeWith(ChannelManager manager, {bool threads = true}) {
+  TaskNotificationSubscriber subscribeWith(ChannelManager manager) {
     final subscriber = TaskNotificationSubscriber(
       tasks: tasks,
       channelManager: manager,
-      threadBindings: threads ? store : null,
+      authority: loadedNotificationOrigin,
     );
     subscriber.subscribe(eventBus);
     addTearDown(subscriber.dispose);
     return subscriber;
   }
 
-  Future<Task> channelTask(ChannelType type, String recipientId) {
+  Future<Task> channelTask(ChannelType type, String recipientId, {String? threadId}) {
     return tasks.create(
       id: 'task-1',
       title: 'Fix login',
       description: 'Fix the login flow',
       autoStart: true,
-      origin: channelOrigin(channelType: type, recipientId: recipientId),
+      origin: RunOrigin(
+        surface: type.name,
+        channelType: type.name,
+        recipientId: recipientId,
+        sessionKey: SessionKey.groupShared(channelType: type.name, groupId: recipientId),
+        threadId: threadId,
+        senderId: 'U1',
+        admittingRow: AllowlistRowRef(type, AllowlistKind.group, recipientId),
+      ),
       now: DateTime.parse('2026-03-13T10:00:00Z'),
     );
   }
@@ -91,29 +102,25 @@ void main() {
       channel = FakeChannel(type: ChannelType.slack, ownsAllJids: true, threadedNotifications: declared);
     });
 
-    test('the first notification opens a keyed thread and binds it, later ones reuse the bound thread', () async {
+    test('both notifications use the admitted thread without creating a binding', () async {
       subscribeWith(managerOf([channel]));
-      final task = await channelTask(ChannelType.slack, 'C1');
+      final task = await channelTask(ChannelType.slack, 'C1', threadId: 'C1:1.0');
 
       await fire(task, TaskStatus.queued, TaskStatus.running);
       await fire(task, TaskStatus.running, TaskStatus.review);
 
-      expect(declared.sends, hasLength(2));
-      final opened = declared.sends.first;
-      expect((opened.recipientId, opened.threadKey, opened.threadId), ('C1', 'task-task-1', null));
-      final binding = store.lookupByTask(task.id).single;
-      expect(binding.channelType, 'slack');
-      expect(binding.threadId, opened.post!.threadId);
-      expect(binding.targetId, task.id);
-      final reused = declared.sends.last;
-      expect((reused.recipientId, reused.threadKey, reused.threadId), ('C1', null, binding.threadId));
-      expect(channel.sentMessages, isEmpty, reason: 'a threaded notification is not also sent plain');
+      expect(declared.sends.map((s) => (s.recipientId, s.threadKey, s.threadId)), [
+        ('C1', null, 'C1:1.0'),
+        ('C1', null, 'C1:1.0'),
+      ]);
+      expect(store.lookupByTask(task.id), isEmpty);
+      expect(channel.sentMessages, isEmpty);
       expect(declared.rendered.map((n) => n.status), ['running', 'review']);
       expect(declared.rendered.last.reviewActions, isTrue);
     });
 
-    test('with thread binding off the rendered notification goes out in no thread and binds nothing', () async {
-      subscribeWith(managerOf([channel]), threads: false);
+    test('an unthreaded origin receives the rendered notification in its conversation', () async {
+      subscribeWith(managerOf([channel]));
       final task = await channelTask(ChannelType.slack, 'C1');
 
       await fire(task, TaskStatus.queued, TaskStatus.running);
@@ -135,24 +142,23 @@ void main() {
       expect(channel.sentMessages, hasLength(1));
     });
 
-    test('a new-thread send that returns no thread identity falls back to one plain send and warns once', () async {
-      declared.newThreadReturnsNull = true;
-      subscribeWith(managerOf([channel]));
-      final task = await channelTask(ChannelType.slack, 'C1');
+    test('a recorded thread without a transport capability is refused', () async {
+      final plain = FakeChannel(type: ChannelType.slack, ownsAllJids: true);
+      subscribeWith(managerOf([plain]));
+      final task = await channelTask(ChannelType.slack, 'C1', threadId: 'C1:1.0');
 
       await fire(task, TaskStatus.queued, TaskStatus.running);
 
-      expect(channel.sentMessages.single.$2.text, "Task 'Fix login' is now running.");
-      expect(channel.sentMessages.single.$2.structuredPayload, isNull);
+      expect(plain.sentMessages, isEmpty);
       expect(store.lookupByTask(task.id), isEmpty);
       expect(logs.where((r) => r.level == Level.WARNING && r.message.contains('task task-1')), hasLength(1));
     });
 
     test(
-      'a failed send into the bound thread is dropped with a warning and never repeated as a plain message',
+      'a failed send into the original thread is dropped with a warning and never repeated as a plain message',
       () async {
         subscribeWith(managerOf([channel]));
-        final task = await channelTask(ChannelType.slack, 'C1');
+        final task = await channelTask(ChannelType.slack, 'C1', threadId: 'C1:1.0');
         await fire(task, TaskStatus.queued, TaskStatus.running);
         declared.existingThreadReturnsNull = true;
 
@@ -166,7 +172,7 @@ void main() {
     test('a throwing channel never fails the handler and leaves the task untouched', () async {
       declared.sendError = StateError('disconnected');
       subscribeWith(managerOf([channel]));
-      final task = await channelTask(ChannelType.slack, 'C1');
+      final task = await channelTask(ChannelType.slack, 'C1', threadId: 'C1:1.0');
 
       await fire(task, TaskStatus.queued, TaskStatus.running);
 
@@ -189,48 +195,44 @@ void main() {
     expect(store.lookupByTask(task.id), isEmpty);
   });
 
-  test(
-    'Google Chat opens a thread keyed task-<id>, binds its server name, and later cards go to that thread',
-    () async {
-      final sends = <({String? threadKey, String? threadName, bool card})>[];
-      final restClient = FakeGoogleChatRestClient(
-        onSend:
-            ({
-              required spaceName,
-              text,
-              card,
-              threadKey,
-              threadName,
-              quotedMessageName,
-              quotedMessageLastUpdateTime,
-              textWithoutQuote,
-              fallbackOnQuoteFailure = true,
-            }) async {
-              sends.add((threadKey: threadKey, threadName: threadName, card: card != null));
-              return (
-                messageName: '$spaceName/messages/m${sends.length}',
-                threadName: threadName ?? '$spaceName/threads/server-assigned',
-                usedQuotedMessageMetadata: false,
-              );
-            },
-      );
-      final channel = GoogleChatChannel(config: const GoogleChatConfig(enabled: true), restClient: restClient);
-      subscribeWith(managerOf([channel]));
-      final task = await channelTask(ChannelType.googlechat, 'spaces/AAA');
+  test('Google Chat posts both cards in the admitted native thread', () async {
+    final sends = <({String? threadKey, String? threadName, bool card})>[];
+    final restClient = FakeGoogleChatRestClient(
+      onSend:
+          ({
+            required spaceName,
+            text,
+            card,
+            threadKey,
+            threadName,
+            quotedMessageName,
+            quotedMessageLastUpdateTime,
+            textWithoutQuote,
+            fallbackOnQuoteFailure = true,
+          }) async {
+            sends.add((threadKey: threadKey, threadName: threadName, card: card != null));
+            return (
+              messageName: '$spaceName/messages/m${sends.length}',
+              threadName: threadName ?? '$spaceName/threads/server-assigned',
+              usedQuotedMessageMetadata: false,
+            );
+          },
+    );
+    final channel = GoogleChatChannel(config: const GoogleChatConfig(enabled: true), restClient: restClient);
+    subscribeWith(managerOf([channel]));
+    final task = await channelTask(ChannelType.googlechat, 'spaces/AAA', threadId: 'spaces/AAA/threads/original');
 
-      await fire(task, TaskStatus.queued, TaskStatus.running);
-      await fire(task, TaskStatus.running, TaskStatus.review);
+    await fire(task, TaskStatus.queued, TaskStatus.running);
+    await fire(task, TaskStatus.running, TaskStatus.review);
 
-      expect(sends, [
-        (threadKey: 'task-task-1', threadName: null, card: true),
-        (threadKey: null, threadName: 'spaces/AAA/threads/server-assigned', card: true),
-      ]);
-      final binding = store.lookupByTask(task.id).single;
-      expect((binding.channelType, binding.threadId), ('googlechat', 'spaces/AAA/threads/server-assigned'));
-    },
-  );
+    expect(sends, [
+      (threadKey: null, threadName: 'spaces/AAA/threads/original', card: true),
+      (threadKey: null, threadName: 'spaces/AAA/threads/original', card: true),
+    ]);
+    expect(store.lookupByTask(task.id), isEmpty);
+  });
 
-  test('a Slack task opens a thread in its conversation and a reply is admitted without a mention', () async {
+  test('a Slack task posts in the original thread and a reply is admitted without a mention', () async {
     final api = FakeSlackWebApi();
     final queue = RecordingMessageQueue();
     final manager = ChannelManager(queue: queue, config: const ChannelConfig.defaults());
@@ -249,18 +251,16 @@ void main() {
     );
     manager.registerChannel(slackChannel);
     subscribeWith(manager);
-    final task = await channelTask(ChannelType.slack, 'C1');
+    const threadTs = '1700000000.000000';
+    final task = await channelTask(ChannelType.slack, 'C1', threadId: 'C1:$threadTs');
 
     await fire(task, TaskStatus.queued, TaskStatus.running);
     await fire(task, TaskStatus.running, TaskStatus.review);
 
     expect(api.posts, hasLength(2));
-    final first = api.posts.first;
-    expect((first.channel, first.threadTs), ('C1', null), reason: 'the first notification opens the thread');
-    expect(first.blocks, isNotEmpty);
-    final threadTs = '1700000000.000000';
-    expect(store.lookupByTask(task.id).single.threadId, 'C1:$threadTs');
-    expect(api.posts.last.threadTs, threadTs, reason: 'the review notification lands in the same thread');
+    expect(api.posts.map((post) => (post.channel, post.threadTs)), [('C1', threadTs), ('C1', threadTs)]);
+    expect(api.posts.first.blocks, isNotEmpty);
+    expect(store.lookupByTask(task.id), isEmpty);
 
     await slackChannel.dispatch.dispatch(
       SlackEnvelope(
@@ -278,7 +278,7 @@ void main() {
         },
       ),
     );
-    expect(queue.enqueued, hasLength(1), reason: 'a reply with no mention is admitted into the opened thread');
+    expect(queue.enqueued, hasLength(1), reason: 'a reply with no mention is admitted into the notified thread');
     expect(
       queue.enqueued.single.sessionKey,
       SessionKey.groupShared(channelType: 'slack', groupId: 'C1', threadId: threadTs),

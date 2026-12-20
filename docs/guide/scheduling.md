@@ -84,11 +84,11 @@ write under `scheduling.mutation.approval: operator`, which is parked until you 
 `dartclaw.yaml` still needs a restart: file reloads treat the whole `scheduling` section as restart-tier. On a lane
 that reads untrusted channel content, turn approval on — or withhold `schedule_upsert` outright via
 `agent.disallowed_tools` — see
-[Hardening the primary agent for untrusted channels](security.md#hardening-the-primary-agent-for-untrusted-channels).
+[Hardening the primary agent for channel work](security.md#hardening-the-primary-agent-for-channel-work).
 
-A turn from a filtered or unloaded channel reader cannot use `schedule_upsert`. A container must have a live
-harness turn to call the tool. Operators can also schedule through the deployment-authenticated MCP endpoint,
-the Scheduling page or the jobs API.
+Channel turns cannot use `schedule_upsert` because jobs do not retain the originating conversation's authority.
+A container must have a live harness turn to call the tool. Operators can schedule through the
+deployment-authenticated MCP endpoint, the Scheduling page or the jobs API.
 
 ### Operator approval for tool writes
 
@@ -195,6 +195,45 @@ records. Standalone runs keep none.
 Each fire shows on the runs list (`/runs`) as kind **Scheduled run** once **Show background runs** is on, linking back
 to Scheduling. It also has a row on the runs list's Metrics tab (`/runs/metrics`) and in `dartclaw metrics`, with its
 tokens only: its human interventions and its time read n/a. See [Run outcome metrics](tasks.md#run-outcome-metrics).
+
+### Dreaming
+
+Turn on Dreaming in **Settings → Memory** and restart DartClaw. Scheduling distinguishes the saved setting from
+the loaded job. One `dreaming` job runs daily at 03:00 in the server's local time zone. Scheduling shows the actual
+next fire with its zone and the last outcome. Pause stops the timer. **Run now** and `dartclaw jobs run dreaming`
+work while paused, and only **Resume** re-enables timer fires. An overlapping request starts no duplicate fire.
+`GET /api/settings/runtime` reports the loaded job as `paused` or `active` after either web or API controls.
+
+Dreaming reviews newly completed exchanges in eligible active conversations, including tool-free discussions. Each
+completed range becomes progress for that conversation and audience only when its private review or validated empty
+result commits. Earlier originals may resolve references and do not count as new progress. A new completion can make
+an earlier preview stale. Results stay private. Use **Memory → Reviews** to inspect and decide on proposed changes.
+For retained notes without a proposal, see **Handoff notes** in Reviews. In Slack or Google Chat,
+use [`/session-summary saved`](context-engine.md#publish-a-decision-from-its-thread) in the original conversation.
+
+Journal makes observations from daily logs. Separately enabled curation can change canonical memory within its own
+scope. Both can stay off when running Dreaming.
+
+One fire may consider 24 sources, dispatch four model calls, supply 96 KiB of input and reserve 6,144 output tokens,
+with a one-minute deadline. If the remaining budget cannot cover the next call, the next fire resumes with that conversation. A call reviews at most 12 new exchanges and may consult four earlier exchanges from that
+conversation. Disk scans can read up to the first 8 MiB of each transcript. Work requiring originals beyond that
+window remains deferred with the count unavailable. The background worker yields to foreground work when they need
+the same worker capacity. Automatic extraction requires a tool-denied Claude worker and uses pinned Haiku 4.5.
+Before each call the fire reserves
+US$0.45 against its US$1.80 ceiling. The [provider's native cap](https://code.claude.com/docs/en/cli-reference) backs
+the reservation at the process boundary. Run history reports only provider-supplied costs and usage and says
+`unavailable` for amounts it cannot establish.
+
+An empty fire makes zero model calls. A scan that finds nothing still records the covered exchanges. Other outcomes
+show refused, deferred or interrupted work. An interrupted or invalid range leaves its cursor unchanged. The next fire
+can continue after the most recent committed range. The [Runs](#run-records) page includes Dreaming fires under
+**Show background runs** and links back to Scheduling. History stores counts, usage, reported cost and status.
+Originals, source IDs, findings and proposal values stay out of the record.
+
+### Memory journal
+
+The opt-in journal supplies today’s admitted daily-log records from the selected private corpus in a bounded prompt.
+Its only DartClaw tool is `memory_observe`. Ambiguous legacy records remain available for operator inspection.
 
 ### Memory curation
 
@@ -328,7 +367,7 @@ Maintenance runs four stages in order:
 1. **Prune stale** — archive sessions with no activity for `prune_after_days`
 2. **Count cap** — archive the oldest sessions when count exceeds `max_sessions`
 3. **Cron retention** — delete cron sessions whose job is no longer configured and older than `cron_retention_hours`
-4. **Disk budget** — delete archived sessions to stay within `max_disk_mb`
+4. **Disk budget** — above 80% of `max_disk_mb`, delete the oldest eligible archives first until usage is at or below 80% or no eligible archive remains
 
 Protected sessions (main, active channel, active cron) are never pruned.
 
@@ -351,4 +390,5 @@ dartclaw sessions cleanup --dry-run # force warn mode
 dartclaw sessions cleanup --enforce # force enforce mode
 ```
 
-The CLI derives protected sessions from config (enabled channels and configured jobs) so it can run safely offline.
+Offline cleanup protects sessions for enabled channels and configured jobs. It uses the job's `id`, or `name`
+when `id` is absent. Use `--dry-run` to check the proposed changes before applying them.

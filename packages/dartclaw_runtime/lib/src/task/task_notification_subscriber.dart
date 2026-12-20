@@ -1,24 +1,22 @@
 import 'dart:async';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:logging/logging.dart';
 
+import '../knowledge/source_link_sharing.dart';
 import 'channel_notification_delivery.dart';
+import 'channel_work_authority.dart';
 import 'task_service.dart';
 
 /// Sends channel notifications for channel-originated task status changes.
 ///
-/// A channel that declares [Channel.threadedNotifications] renders the
-/// notification natively and, given [threadBindings], threads a task's
-/// notifications; every other channel gets one plain send.
+/// Uses the task's original route and renders native notifications on capable channels.
 class TaskNotificationSubscriber {
   static final _log = Logger('TaskNotificationSubscriber');
 
   final TaskService _tasks;
   final ChannelManager _channelManager;
-  final ChannelNotificationDelivery _delivery = ChannelNotificationDelivery();
-  final ThreadBindingStore? _threadBindings;
+  final ChannelNotificationDelivery _delivery;
 
   /// Public base URL used to link a review-ready task, or `null` when the
   /// deployment declares none and the notification can only name the
@@ -26,16 +24,17 @@ class TaskNotificationSubscriber {
   final String? _baseUrl;
   StreamSubscription<TaskStatusChangedEvent>? _subscription;
 
-  /// [threadBindings] is the store task binding is enabled with, `null` while it is off.
+  /// Posts to the current original conversation. Bindings supply context independently.
   new({
     required TaskService tasks,
     required ChannelManager channelManager,
-    ThreadBindingStore? threadBindings,
+    ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable(),
     String? baseUrl,
+    SourceLinkSharing? sourceLinks,
   }) : _baseUrl = baseUrl,
        _tasks = tasks,
        _channelManager = channelManager,
-       _threadBindings = threadBindings;
+       _delivery = ChannelNotificationDelivery(authority: authority, sourceLinks: sourceLinks);
 
   void subscribe(EventBus eventBus) {
     _subscription ??= eventBus.on<TaskStatusChangedEvent>().listen((event) {
@@ -66,23 +65,12 @@ class TaskNotificationSubscriber {
       return;
     }
 
-    final origin = task.origin.chat;
-    if (origin == null) {
-      return;
-    }
-
-    final channelType = ChannelType.values.asNameMap()[origin.channelType];
-    if (channelType == null) {
-      _log.warning('Unknown channel type "${origin.channelType}" on task ${task.id}');
-      return;
-    }
-
-    final channel = _channelManager.channels.where((candidate) => candidate.type == channelType).firstOrNull;
-    if (channel == null) {
-      _log.warning('No registered channel found for ${origin.channelType} while notifying task ${task.id}');
-      return;
-    }
-
+    final origin = task.deliveryOrigin;
+    if (!origin.isChannelOrigin) return;
+    final subject = 'task ${task.id}';
+    final destination = _delivery.originRoute(_channelManager, origin, subject);
+    if (destination == null) return;
+    final (:channel, :route, :canDeliver) = destination;
     final text = _notificationText(task, event);
     if (text == null) {
       return;
@@ -101,74 +89,27 @@ class TaskNotificationSubscriber {
       updatedAt: event.timestamp,
       reviewActions: event.newStatus == TaskStatus.review,
     );
-    final subject = 'task ${task.id}';
     final threads = channel.threadedNotifications;
-    if (threads == null) {
-      await _delivery.sendPlain(channel, origin.recipientId, notification, subject: subject);
-      return;
-    }
-
-    final response = threads.render(notification);
-    final threadBindings = _threadBindings;
-    if (threadBindings == null) {
-      await _delivery.sendRendered(channel, origin.recipientId, response, notification: notification, subject: subject);
-      return;
-    }
-
-    if (_isInitialNotification(event)) {
-      final post = await _delivery.sendInNewThread(
+    final response = _delivery.guard(
+      threads?.render(notification) ?? ChannelResponse(text: text),
+      canDeliver,
+      recipient: origin.admittingRow,
+    );
+    final threadId = route.threadId;
+    if (threads != null && threadId != null) {
+      await _delivery.sendInThread(
         channel,
         threads,
-        origin.recipientId,
+        route.recipientId,
         response,
         notification: notification,
-        threadKey: 'task-${task.id}',
+        threadId: threadId,
         subject: subject,
       );
-      if (post != null) await _bindTaskThread(threadBindings, origin, task, post);
-      return;
-    }
-
-    final binding = threadBindings.lookupByTask(task.id).where((b) => b.channelType == origin.channelType).firstOrNull;
-    if (binding == null) {
-      await _delivery.sendRendered(channel, origin.recipientId, response, notification: notification, subject: subject);
-      return;
-    }
-    await _delivery.sendInThread(
-      channel,
-      threads,
-      origin.recipientId,
-      response,
-      notification: notification,
-      threadId: binding.threadId,
-      subject: subject,
-    );
-  }
-
-  Future<void> _bindTaskThread(
-    ThreadBindingStore threadBindings,
-    ({String channelType, String recipientId, String sessionKey}) origin,
-    Task task,
-    ThreadedPost post,
-  ) async {
-    final now = DateTime.now();
-    try {
-      await threadBindings.create(
-        ThreadBinding.task(
-          channelType: origin.channelType,
-          threadId: post.threadId,
-          taskId: task.id,
-          createdAt: now,
-          lastActivity: now,
-        ),
-      );
-    } catch (error, stackTrace) {
-      _log.warning('Failed to create thread binding for task ${task.id} thread ${post.threadId}', error, stackTrace);
+    } else {
+      await _delivery.sendRendered(channel, route.recipientId, response, notification: notification, subject: subject);
     }
   }
-
-  bool _isInitialNotification(TaskStatusChangedEvent event) =>
-      event.oldStatus == TaskStatus.queued && event.newStatus == TaskStatus.running;
 
   bool _isNotifiable(TaskStatusChangedEvent event) => switch ((event.oldStatus, event.newStatus)) {
     (TaskStatus.queued, TaskStatus.running) => true,

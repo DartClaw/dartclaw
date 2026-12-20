@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show WorkspaceService;
+import 'package:dartclaw_runtime/src/api/search_inspection_routes.dart';
 import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart' show McpCallerContext;
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
@@ -14,8 +15,157 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../../../dartclaw_core/test/storage/postgres_live_support.dart';
+import '../api/api_test_helpers.dart';
 
 void main() {
+  test('ranks semantic-only originals within the admitted PostgreSQL lifetime', () async {
+    await withPostgresBackend((backend, _) async {
+      final root = Directory.systemTemp.createTempSync('scoped_postgres_conversation_');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final config = DartclawConfig(
+        server: ServerConfig(dataDir: root.path),
+        search: const SearchConfig(backend: 'hybrid'),
+      );
+      await seedCanonicalMemory(config.workspaceDir);
+      final sessions = SessionService(baseDir: config.sessionsDir);
+      final messages = MessageService(baseDir: config.sessionsDir);
+      final eligible = await sessions.createSession();
+      final excluded = await sessions.createSession();
+      final original = await messages.insertMessage(
+        sessionId: eligible.id,
+        role: 'user',
+        content: 'Thursday is approved',
+      );
+      for (var index = 0; index < 30; index++) {
+        await messages.insertMessage(sessionId: excluded.id, role: 'user', content: 'excluded decision $index');
+      }
+      await messages.dispose();
+
+      final wiring = StorageWiring(
+        config: config,
+        eventBus: EventBus(),
+        taskBackendFactory: (_) async => backend,
+        embeddingProviderFactory: () => CallbackEmbeddingProvider(
+          embedQuery: (_) async => [1, 0],
+          embedDocuments: (texts) async => [
+            for (final text in texts)
+              if (text.startsWith('excluded')) [1, 0] else [0.8, 0.6],
+          ],
+        ),
+        exitFn: (code) => throw StateError('Unexpected exit $code'),
+      );
+      try {
+        await wiring.wire();
+        const query = 'launchdate';
+        expect(await wiring.conversationIndex.search(query, userId: 'owner'), isEmpty);
+        final observed = <SearchDiagnostics>[];
+        final result = await wiring.conversationSearch.searchAdministrative(
+          query,
+          conversationLifetimes: {eligible.id: 0},
+          limit: 1,
+          diagnostics: observed.add,
+        );
+        expect(result.succeeded, isTrue);
+        expect(result.total, 1);
+        expect(result.hits.single.sessionId, eligible.id);
+        expect(result.hits.single.messageId, original.id);
+        expect(result.hits.single.text, 'Thursday is approved');
+        expect(
+          observed.single.candidates.single.documentId,
+          ConversationIndexProjection.documentId(eligible.id, original.id),
+        );
+        expect(observed.single.candidates.single.keywordRank, isNull);
+        expect(observed.single.candidates.single.vectorRank, 1);
+        expect(observed.single.degradations, isEmpty);
+
+        final firstPage = await wiring.conversationSearch.searchAdministrative(query, limit: 1);
+        final largerPage = await wiring.conversationSearch.searchAdministrative(query, limit: 20);
+        expect(firstPage.hits, hasLength(1));
+        expect(largerPage.hits, hasLength(20));
+        expect(firstPage.total, largerPage.total);
+        expect(firstPage.total, 31);
+
+        // Delete through the canonical store without the runtime observer to keep stale rows available.
+        expect(await sessions.deleteSession(excluded.id), 1);
+        expect(await wiring.conversationIndex.count(userId: 'owner'), 31);
+        final inspection = ApiRouteTestClient(searchInspectionRoutes(conversations: wiring.conversationSearch).call);
+        final inspected = await inspection.expectJsonObject(
+          'POST',
+          '/api/search/inspect',
+          json: {'corpus': 'conversation', 'query': query, 'limit': 1},
+        );
+        expect((inspected['results'] as List).single, containsPair('messageId', original.id));
+        final diagnostics = inspected['diagnostics'] as Map;
+        expect((diagnostics['candidates'] as List).single, containsPair('vectorRank', 1));
+        expect(diagnostics['unembeddedCount'], 0);
+        expect(inspected.toString(), isNot(contains(excluded.id)));
+        expect(inspected.toString(), isNot(contains('excluded decision')));
+      } finally {
+        await wiring.dispose();
+      }
+    });
+  });
+
+  test('lexical restart retires orphaned vectors without an embedding provider', () async {
+    await withPostgresBackend((backend, _) async {
+      final root = Directory.systemTemp.createTempSync('conversation_vector_retirement_');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final config = DartclawConfig(server: ServerConfig(dataDir: root.path));
+      await seedCanonicalMemory(config.workspaceDir);
+      final sessions = SessionService(baseDir: config.sessionsDir);
+      final messages = MessageService(baseDir: config.sessionsDir);
+      final retained = await sessions.createSession();
+      final deleted = await sessions.createSession();
+      final documents = <String>[];
+      for (final session in [retained, deleted]) {
+        final message = await messages.insertMessage(sessionId: session.id, role: 'user', content: 'retirement target');
+        documents.add(ConversationIndexProjection.documentId(session.id, message.id));
+      }
+      await messages.dispose();
+
+      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+      await PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: backend.databaseIdentity);
+      final lexical = PostgresFtsIndex(backend, table: PostgresFtsTable.conversationChunks, language: 'english');
+      final vectors = PostgresVectorIndex(backend, table: VectorTable.conversationChunks);
+      await lexical.upsert([
+        for (final id in documents)
+          SearchDocument(
+            id: id,
+            chunks: ['retirement target'],
+            metadata: {'session_id': id.substring(0, id.lastIndexOf('/')), 'role': 'user'},
+            timestamp: DateTime.utc(2026),
+          ),
+      ], userId: 'owner');
+      await vectors.upsert([
+        for (final id in documents)
+          VectorRecord(
+            documentId: id,
+            chunkIndex: 0,
+            contentHash: 'a' * 64,
+            modelFingerprint: 'fixture',
+            vector: const [1, 0],
+          ),
+      ], userId: 'owner');
+
+      // Interruption after the canonical and lexical deletes leaves just the vector behind.
+      await sessions.deleteSession(deleted.id);
+      await lexical.delete([documents.last], userId: 'owner');
+      final wiring = StorageWiring(
+        config: config,
+        eventBus: EventBus(),
+        taskBackendFactory: (_) async => backend,
+        embeddingProviderFactory: () => throw StateError('Lexical startup must not start an embedding provider'),
+        exitFn: (code) => throw StateError('Unexpected exit $code'),
+      );
+      try {
+        await wiring.wire();
+        expect((await vectors.list(userId: 'owner')).map((record) => record.documentId), [documents.first]);
+      } finally {
+        await wiring.dispose();
+      }
+    });
+  });
+
   test('hybrid evidence starts from projected records and follows changes without re-embedding labels', () async {
     await withPostgresBackend((backend, _) async {
       final dataDir = Directory.systemTemp.createTempSync('postgres_evidence_hybrid_');
@@ -231,7 +381,9 @@ void main() {
           table: VectorTable.conversationChunks,
         ).list(userId: 'owner');
         expect(memoryRows.map((row) => row.documentId), [memoryHits.single.id]);
-        expect(conversationRows.map((row) => row.documentId), [message.id]);
+        expect(conversationRows.map((row) => row.documentId), [
+          ConversationIndexProjection.documentId(message.sessionId, message.id),
+        ]);
         expect(File(config.dartclawDbPath).existsSync(), isFalse);
         expect(File(p.join(config.server.dataDir, 'search.db')).existsSync(), isFalse);
         expect(File(config.vectorsDbPath).existsSync(), isFalse);

@@ -16,7 +16,10 @@ final class TurnProvenance {
     this.recipientId,
     this.threadId,
     this.senderId,
+    this.initiatingSenderId,
     this.admittingRow,
+    this.requestId,
+    this.workBindingProof,
     this.delegated = false,
   }) : surface = channelType.name,
        channelType = channelType.name,
@@ -29,7 +32,10 @@ final class TurnProvenance {
       recipientId = null,
       threadId = null,
       senderId = null,
+      initiatingSenderId = null,
       admittingRow = null,
+      requestId = null,
+      workBindingProof = null,
       delegated = false,
       jobId = null;
 
@@ -41,7 +47,10 @@ final class TurnProvenance {
       threadId = null,
       sessionKey = null,
       senderId = null,
+      initiatingSenderId = null,
       admittingRow = null,
+      requestId = null,
+      workBindingProof = null,
       delegated = false;
 
   /// A [ChannelType] name, or `cron`.
@@ -62,8 +71,17 @@ final class TurnProvenance {
   /// Sender of the inbound chat message.
   final String? senderId;
 
+  /// Original requester of a continuation whose feedback has no live channel sender.
+  final String? initiatingSenderId;
+
   /// Loaded allowlist row that admitted the turn, if one matched.
   final AllowlistRowRef? admittingRow;
+
+  /// Host-captured identity of the initiating channel message.
+  final String? requestId;
+
+  /// Host proof of the effective execution binding of the admitting channel.
+  final String? workBindingProof;
 
   /// Whether a task or workflow step runs this turn on behalf of the requester [senderId] names, rather than
   /// the requester writing it live. Set only where the host builds a delegated turn's provenance.
@@ -81,13 +99,28 @@ final class TurnProvenance {
       other.threadId == threadId &&
       other.sessionKey == sessionKey &&
       other.senderId == senderId &&
+      other.initiatingSenderId == initiatingSenderId &&
       other.admittingRow == admittingRow &&
+      other.requestId == requestId &&
+      other.workBindingProof == workBindingProof &&
       other.delegated == delegated &&
       other.jobId == jobId;
 
   @override
-  int get hashCode =>
-      Object.hash(surface, channelType, recipientId, threadId, sessionKey, senderId, admittingRow, delegated, jobId);
+  int get hashCode => Object.hash(
+    surface,
+    channelType,
+    recipientId,
+    threadId,
+    sessionKey,
+    senderId,
+    initiatingSenderId,
+    admittingRow,
+    requestId,
+    workBindingProof,
+    delegated,
+    jobId,
+  );
 
   @override
   String toString() =>

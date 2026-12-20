@@ -1,5 +1,8 @@
+import 'package:collection/collection.dart' show MapEquality;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:logging/logging.dart';
+
+import 'conversation_index_projection.dart';
 
 /// Searches one owner's conversation corpus.
 typedef ConversationSearchQuery = Future<List<SearchResult>> Function(
@@ -21,7 +24,7 @@ final class ConversationSearchOutcome {
   /// Ranked hits after scope filtering and pagination.
   final List<ConversationHit> hits;
 
-  /// Complete match count after scope filtering and before [hits] is limited.
+  /// Scoped match count before pagination. Hybrid totals use a fixed semantic candidate budget.
   final int total;
 
   /// Stable failure code, or `null` on success.
@@ -32,49 +35,38 @@ final class ConversationSearchOutcome {
 }
 
 /// One scored conversation-message search hit with persisted provenance.
-final class ConversationHit {
-  /// Creates a conversation hit.
-  const new({
-    required this.messageId,
-    this.chunkIndex = 0,
-    required this.sessionId,
-    required this.role,
-    required this.createdAt,
-    required this.text,
-    required this.score,
-  });
+final class const ConversationHit({
+  required final String messageId,
 
-  /// Persisted message identity.
-  final String messageId;
+  /// Derived identity for correlating the result with rank evidence.
+  required final String documentId,
 
-  /// Zero-based chunk identity retained from the index.
-  final int chunkIndex;
+  /// Zero-based index of the chunk within the document.
+  final int chunkIndex = 0,
+  required final String sessionId,
+  required final String role,
 
-  /// Parent session identity.
-  final String sessionId;
-
-  /// Persisted message role.
-  final String role;
-
-  /// Persisted message timestamp in UTC.
-  final DateTime createdAt;
-
-  /// Persisted message content.
-  final String text;
+  /// Timestamp of the original message in UTC.
+  required final DateTime createdAt,
+  required final String text,
 
   /// Backend-native relevance score.
-  final double score;
-}
+  required final double score,
+});
 
 /// Searches the instance owner's derived conversation corpus.
 final class ConversationSearchService {
   static final _log = Logger('ConversationSearchService');
+  static const _semanticResultBudget = 100;
 
   /// Creates a service over one conversation index instance.
-  const new({required this.index, this.query, this.userId = 'owner', this.userIds});
+  const new({required this.index, this.query, this.userId = 'owner', this.userIds, this.projection});
 
   /// Derived conversation index.
   final FullTextIndex index;
+
+  /// The source authority for production reads.
+  final ConversationIndexProjection? projection;
 
   /// Optional query implementation used instead of the lexical index.
   final ConversationSearchQuery? query;
@@ -101,53 +93,75 @@ final class ConversationSearchService {
   Future<ConversationSearchOutcome> searchAdministrative(
     String query, {
     Set<String>? principals,
-    Set<String>? sessionIds,
+    Map<String, int>? conversationLifetimes,
     int? limit = 20,
     SearchDiagnosticsSink? diagnostics,
   }) {
     final configured = userIds ?? {userId};
     final selected = principals == null ? configured : configured.intersection(principals);
-    return _search(query, principals: selected, sessionIds: sessionIds, limit: limit, diagnostics: diagnostics);
+    return _search(
+      query,
+      principals: selected,
+      conversationLifetimes: conversationLifetimes,
+      limit: limit,
+      semanticResultBudget: _semanticResultBudget,
+      diagnostics: diagnostics,
+    );
   }
+
+  /// Searches the exact documents admitted by the conversation's source authority.
+  Future<ConversationSearchOutcome> searchOriginals(
+    String query, {
+    required String principal,
+    required Set<String> documentIds,
+    required int limit,
+  }) => _search(query, principals: {principal}, sourceScope: FullTextSearchScope.documents(documentIds), limit: limit);
 
   Future<ConversationSearchOutcome> _search(
     String naturalLanguageQuery, {
     required Set<String> principals,
-    Set<String>? sessionIds,
+    Map<String, int>? conversationLifetimes,
+    FullTextSearchScope? sourceScope,
+    int? semanticResultBudget,
     required int? limit,
     SearchDiagnosticsSink? diagnostics,
   }) async {
     if (limit != null && limit < 1) throw ArgumentError.value(limit, 'limit', 'must be positive');
-    if (sessionIds?.isEmpty ?? false) return const ConversationSearchOutcome.success(hits: [], total: 0);
+    if (conversationLifetimes?.isEmpty ?? false) return const ConversationSearchOutcome.success(hits: [], total: 0);
     try {
       final scopedIndex = index as ScopedFullTextIndex;
-      final scope = sessionIds == null
-          ? null
-          : FullTextSearchScope(metadataKey: 'session_id', acceptedValues: sessionIds);
+      final source = projection;
+      final derivedLifetimes = conversationLifetimes == null && sourceScope == null
+          ? await source?.searchableLifetimes(principals)
+          : null;
+      final lifetimes = conversationLifetimes ?? derivedLifetimes;
+      final scope =
+          sourceScope ??
+          (lifetimes == null
+              ? null
+              : FullTextSearchScope(
+                  metadataKey: 'session_id',
+                  acceptedValues: lifetimes.entries.map(
+                    (entry) => ConversationIndexProjection.scopeId(entry.key, entry.value),
+                  ),
+                ));
+      if (scope?.acceptedValues.isEmpty == true) {
+        if (query != null) diagnostics?.call(SearchDiagnostics(candidates: const [], unembeddedCount: 0));
+        return const ConversationSearchOutcome.success(hits: [], total: 0);
+      }
       final buffered = <SearchDiagnostics>[];
       final ranked = <_PrincipalResult>[];
       var total = 0;
       final orderedPrincipals = principals.toList(growable: false)..sort();
       for (final principal in orderedPrincipals) {
         final injectedQuery = query;
-        if (injectedQuery != null && scope == null) {
-          final results = await injectedQuery(
-            naturalLanguageQuery,
-            userId: principal,
-            limit: limit ?? await scopedIndex.countMatches(naturalLanguageQuery, userId: principal),
-            diagnostics: diagnostics == null ? null : buffered.add,
-          );
-          total += results.length;
-          ranked.addAll([
-            for (final (rank, result) in results.indexed)
-              _PrincipalResult(principal: principal, rank: rank, result: result),
-          ]);
-          continue;
-        }
-        final principalTotal = await scopedIndex.countMatches(naturalLanguageQuery, userId: principal, scope: scope);
-        total += principalTotal;
-        if (principalTotal == 0) continue;
-        final candidateLimit = limit ?? principalTotal;
+        final principalTotal = injectedQuery == null || semanticResultBudget != null
+            ? await scopedIndex.countMatches(naturalLanguageQuery, userId: principal, scope: scope)
+            : 0;
+        if (injectedQuery == null && principalTotal == 0) continue;
+        final candidateLimit = injectedQuery != null && semanticResultBudget != null
+            ? principalTotal + semanticResultBudget
+            : limit ?? principalTotal;
         final results =
             await (injectedQuery?.call(
                   naturalLanguageQuery,
@@ -164,27 +178,49 @@ final class ConversationSearchService {
                         scope: scope,
                         limit: candidateLimit,
                       )));
+        total += injectedQuery == null ? principalTotal : results.length;
         ranked.addAll([
           for (final (rank, result) in results.indexed)
             _PrincipalResult(principal: principal, rank: rank, result: result),
         ]);
       }
       if (orderedPrincipals.length > 1) ranked.sort(_comparePrincipalResults);
-      final mapped = ranked.map((ranked) {
+      final page = limit == null ? ranked : ranked.take(limit).toList(growable: false);
+      if (source != null) {
+        final hits = page.map((candidate) => (principal: candidate.principal, result: candidate.result));
+        if (!await source.areCurrentResults(hits, scopedLookup: sourceScope != null)) {
+          return const ConversationSearchOutcome.failed('SEARCH_RESULTS_CHANGED');
+        }
+        if (derivedLifetimes != null &&
+            !const MapEquality<String, int>().equals(derivedLifetimes, await source.searchableLifetimes(principals))) {
+          return const ConversationSearchOutcome.failed('SEARCH_RESULTS_CHANGED');
+        }
+      }
+      final mapped = page.map((ranked) {
         final result = ranked.result;
         return ConversationHit(
-          messageId: result.id,
+          documentId: result.id,
+          messageId: ConversationIndexProjection.messageIdOf(result),
           chunkIndex: result.chunkIndex,
-          sessionId: result.metadata['session_id']!,
+          sessionId: ConversationIndexProjection.sessionIdOf(result),
           role: result.metadata['role']!,
           createdAt: result.timestamp.toUtc(),
           text: result.chunk,
           score: result.score,
         );
       });
-      final hits = (limit == null ? mapped : mapped.take(limit)).toList(growable: false);
+      final hits = mapped.toList(growable: false);
+      final returned = {for (final hit in hits) (hit.documentId, hit.chunkIndex)};
       for (final evidence in buffered) {
-        diagnostics?.call(evidence);
+        diagnostics?.call(
+          SearchDiagnostics(
+            candidates: evidence.candidates.where(
+              (candidate) => returned.contains((candidate.documentId, candidate.chunkIndex)),
+            ),
+            unembeddedCount: evidence.unembeddedCount,
+            degradations: evidence.degradations,
+          ),
+        );
       }
       return ConversationSearchOutcome.success(hits: hits, total: total);
     } catch (error, stackTrace) {
@@ -194,13 +230,11 @@ final class ConversationSearchService {
   }
 }
 
-final class _PrincipalResult {
-  const new({required this.principal, required this.rank, required this.result});
-
-  final String principal;
-  final int rank;
-  final SearchResult result;
-}
+final class const _PrincipalResult({
+  required final String principal,
+  required final int rank,
+  required final SearchResult result,
+});
 
 int _comparePrincipalResults(_PrincipalResult left, _PrincipalResult right) {
   final byNormalizedRank = left.rank.compareTo(right.rank);

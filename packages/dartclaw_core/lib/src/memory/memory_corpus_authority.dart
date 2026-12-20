@@ -38,7 +38,7 @@ extension _MemoryCorpusAuthority on MemoryCorpusService {
           return _reconcileScannedLocked(root, state, scanned);
         }
         _requireManifestMetadataMatch(state, scanned);
-        _authenticatedState = scanned;
+        _authenticatedState = state;
       }
       _manifestAuthenticated = true;
       _authenticatedState ??= state;
@@ -82,10 +82,9 @@ extension _MemoryCorpusAuthority on MemoryCorpusService {
       adopted.revision,
       adopted.fingerprint,
       adopted.members,
+      commitWitnesses: state?.commitWitnesses ?? const {},
     );
-    _manifestAuthenticated = true;
-    _authenticatedState = adopted;
-    return _PreparedManifest(root: root, state: adopted);
+    return _PreparedManifest(root: root, state: _authenticatedState!);
   }
 
   Future<_PreparedManifest> _reconcileScannedLocked(String root, _CorpusState prior, _CorpusState scanned) async {
@@ -115,9 +114,10 @@ extension _MemoryCorpusAuthority on MemoryCorpusService {
       scanned.revision,
       scanned.fingerprint,
       scanned.members,
+      commitWitnesses: prior.commitWitnesses,
     );
     await _commitSelectedLocked(
-      manifest: _PreparedManifest(root: root, state: scanned),
+      manifest: _PreparedManifest(root: root, state: _authenticatedState!),
       targetRevision: scanned.revision + 1,
       baseSelection: {'MEMORY.md': indexBytes},
       targetSelection: {'MEMORY.md': targetBytes},
@@ -285,6 +285,8 @@ extension _MemoryCorpusAuthority on MemoryCorpusService {
         targetSelection: targetSelection,
         targetMembers: targetMembers,
         targetFingerprint: targetFingerprint,
+        commitWitness: change.commitWitness,
+        beforeMarker: change.beforeMarker,
       );
     } on MemoryCorpusSimulatedCrash {
       rethrow;
@@ -370,6 +372,8 @@ extension _MemoryCorpusAuthority on MemoryCorpusService {
     required Map<String, Uint8List> targetSelection,
     required Map<String, _CorpusMemberState> targetMembers,
     required String targetFingerprint,
+    String? commitWitness,
+    Future<void> Function()? beforeMarker,
   }) async {
     final changedPaths = <String>{
       ...baseSelection.keys,
@@ -414,10 +418,14 @@ extension _MemoryCorpusAuthority on MemoryCorpusService {
         baseFingerprint: manifest.state.fingerprint,
         targetFingerprint: targetFingerprint,
         entries: entries,
+        commitWitness: commitWitness,
       );
       await atomicWriteJson(File(p.join(root, MemoryCorpusService._journalName)), journal.toJson());
       for (final entry in entries) {
-        if (entry.path == 'MEMORY.md') await _transition(MemoryCorpusTransition.beforeCommitMarker, entry.path);
+        if (entry.path == 'MEMORY.md') {
+          await _transition(MemoryCorpusTransition.beforeCommitMarker, entry.path);
+          if (beforeMarker != null) await beforeMarker();
+        }
         _replaceFromTransaction(root, transactionDir.path, entry);
         await _transition(MemoryCorpusTransition.targetReplaced, entry.path);
         if (entry.path == 'MEMORY.md') await _transition(MemoryCorpusTransition.commitMarkerReplaced, entry.path);
@@ -444,6 +452,7 @@ extension _MemoryCorpusAuthority on MemoryCorpusService {
         targetRevision,
         targetFingerprint,
         targetMembers,
+        commitWitnesses: {...manifest.state.commitWitnesses, ?commitWitness},
       );
       await _transition(MemoryCorpusTransition.fingerprintRecorded, MemoryCorpusService._stateName);
       await _transition(MemoryCorpusTransition.beforeCleanup, MemoryCorpusService._journalName);
@@ -528,6 +537,7 @@ extension _MemoryCorpusAuthority on MemoryCorpusService {
       revision,
       fingerprint,
       members,
+      commitWitnesses: {...?priorState?.commitWitnesses, if (committed) ?journal.commitWitness},
     );
     _cleanupTransaction(root);
   }
@@ -924,11 +934,13 @@ _CorpusState? _readState(File file) {
   final collectionId = json['observedCollectionId'];
   final fingerprint = json['fingerprint'];
   final members = json['members'];
+  final witnesses = json['commitWitnesses'];
   if (revision is! int ||
       revision < 1 ||
       collectionId is! String ||
       fingerprint is! String ||
-      members is! Map<String, dynamic>) {
+      members is! Map<String, dynamic> ||
+      witnesses != null && (witnesses is! List || witnesses.any((witness) => witness is! String))) {
     throw const MemoryCorpusRecoveryRequired('committed fingerprint state is malformed');
   }
   final parsedMembers = <String, _CorpusMemberState>{};
@@ -977,6 +989,7 @@ _CorpusState? _readState(File file) {
     revision: revision,
     fingerprint: fingerprint,
     members: Map.unmodifiable(parsedMembers),
+    commitWitnesses: (witnesses as List?)?.cast<String>().toSet() ?? const {},
     status: switch (json['status']) {
       final Map<String, dynamic> value => _parseStatus(value),
       null => null,
@@ -1067,8 +1080,9 @@ void _writeManifestState(
   String collectionId,
   int revision,
   String fingerprint,
-  Map<String, _CorpusMemberState> members,
-) {
+  Map<String, _CorpusMemberState> members, {
+  Set<String> commitWitnesses = const {},
+}) {
   final root = file.parent.path;
   final status = _statusFromMembers(root, revision, fingerprint, members);
   secureWriteFileSync(
@@ -1079,6 +1093,7 @@ void _writeManifestState(
       'fingerprint': fingerprint,
       'members': {for (final entry in members.entries) entry.key: entry.value.toJson()},
       'status': status.toJson(),
+      if (commitWitnesses.isNotEmpty) 'commitWitnesses': commitWitnesses.toList(),
     }),
     restrictPermissions: false,
   );
@@ -1088,6 +1103,7 @@ void _writeManifestState(
     fingerprint: fingerprint,
     members: Map.unmodifiable(members),
     status: status,
+    commitWitnesses: Set.unmodifiable(commitWitnesses),
   );
   service._authenticatedState = state;
   service._manifestAuthenticated = true;

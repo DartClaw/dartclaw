@@ -56,7 +56,7 @@ The agent image is `debian:bookworm-slim` with no Dart runtime and no DartClaw a
 
 - Add the two cross-compile invocations to `dev/tools/build.sh` and the release workflow next to the existing embed/build steps; local source-tree development compiles the bridge on demand (Linux dev hosts natively; macOS via the same cross-compile flag).
 - Handshake carries protocol version and surface identity; the host codec owns the version constant.
-- The mount/tmpfs delivery path, the exec-permission trap, and the inspection-surface entry are specified in the 0.24 execution-isolation gateway spec (`dev/bundle/docs/specs/0.24-execution-isolation/`, transient) and land in `dev/architecture/security-architecture.md` with that work.
+- The mount/tmpfs delivery path, the exec-permission trap, and the inspection-surface entry are specified in the 0.24 execution-isolation gateway spec and land in `dev/architecture/security-architecture.md` with that work.
 - Multi-arch: host materializes the variant matching the container platform (amd64/arm64), not the host platform.
 
 ## Project Compliance

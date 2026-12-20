@@ -97,7 +97,7 @@ for manifest in "$REPO_ROOT/package/scoop/dartclaw.json" "$REPO_ROOT/package/sco
 done
 
 # The CHANGELOG's top section names the pinned version and actual date from
-# the version-pin commit onward (dev/state/DECISIONS.md § Still Current).
+# the version-pin commit onward (dev/DECISIONS.md § Still Current).
 # This gate checks the version portion of that heading.
 changelog="$REPO_ROOT/CHANGELOG.md"
 top_section="$(grep -m1 '^## \[' "$changelog" | sed -n 's/^## \[\([^]]*\)\].*/\1/p')"

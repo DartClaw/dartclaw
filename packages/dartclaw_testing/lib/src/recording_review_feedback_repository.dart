@@ -17,6 +17,6 @@ final class RecordingReviewFeedbackRepository implements ReviewFeedbackRepositor
   @override
   Future<List<ReviewFeedback>> list(ReviewFeedbackFilter filter, {int limit = 50, int offset = 0}) async {
     listed.add((filter: filter, limit: limit, offset: offset));
-    return rows.skip(offset).take(limit).toList();
+    return rows.where(filter.includesWork).skip(offset).take(limit).toList();
   }
 }

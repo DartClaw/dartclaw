@@ -2,6 +2,30 @@ export default class DcSchedulingController extends Stimulus.Controller {
   connect() {
     this.updateJobCronPreview();
     this.updateTaskCronPreview();
+    this.rememberDreamingFocus = (event) => {
+      if (event.detail?.ctx?.target?.id !== 'dreaming') return;
+      const active = document.activeElement;
+      this.dreamingFocus = active?.closest('#dreaming') ? active.id : null;
+    };
+    this.restoreDreamingFocus = (event) => {
+      if (event.detail?.ctx?.target?.id !== 'dreaming') return;
+      const outcome = this.element.querySelector('#dreaming-outcome');
+      const message = this.element.querySelector('#dreaming-current-outcome')?.textContent;
+      const announcement = this.element.querySelector('#dreaming-announcement');
+      if (message && announcement && message !== announcement.textContent) announcement.textContent = message;
+      if (!this.dreamingFocus) return;
+      const id = this.dreamingFocus === 'dreaming-outcome' ? 'dreaming-run' : this.dreamingFocus;
+      const control = document.getElementById(id);
+      (control && !control.disabled ? control : outcome)?.focus({ preventScroll: true });
+      this.dreamingFocus = null;
+    };
+    document.addEventListener('htmx:before:swap', this.rememberDreamingFocus);
+    this.element.addEventListener('htmx:after:swap', this.restoreDreamingFocus);
+  }
+
+  disconnect() {
+    document.removeEventListener('htmx:before:swap', this.rememberDreamingFocus);
+    this.element.removeEventListener('htmx:after:swap', this.restoreDreamingFocus);
   }
 
   updateJobCronPreview(event) {

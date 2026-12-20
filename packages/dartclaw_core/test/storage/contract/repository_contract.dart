@@ -134,6 +134,33 @@ void repositoryContractGroups(ContractBackend Function() current) {
   });
 
   group('[contract:repository.workflow_run] production repository', () {
+    test('parallel worktree upserts survive a stale nonempty checkpoint and reopen', () async {
+      final repository = DatabaseWorkflowRunRepository(current().backend);
+      const id = 'parallel';
+      WorkflowWorktreeBinding binding(String key, String path) =>
+          WorkflowWorktreeBinding(key: key, path: path, branch: key, workflowRunId: id);
+      final stale = WorkflowRun(
+        id: id,
+        definitionName: 'contract',
+        status: WorkflowRunStatus.running,
+        startedAt: _instant,
+        updatedAt: _instant,
+        workflowWorktrees: [binding('a', '/old')],
+      );
+      await repository.insert(stale);
+      await Future.wait([
+        repository.setWorktreeBinding(id, binding('a', '/replaced')),
+        repository.setWorktreeBinding(id, binding('b', '/new')),
+      ]);
+      final expected = unorderedEquals(['/replaced', '/new']);
+      expect((await repository.getWorktreeBindings(id)).map((item) => item.path), expected);
+      expect(await repository.update(stale.copyWith(currentStepIndex: 2)), isTrue);
+      final reopened = DatabaseWorkflowRunRepository(current().backend);
+      final saved = (await reopened.getById(id))!;
+      expect(saved.currentStepIndex, 2);
+      expect(saved.workflowWorktrees.map((item) => item.path), expected);
+    });
+
     test('control transitions preserve progress and reject stale executor completion', () async {
       final repository = DatabaseWorkflowRunRepository(current().backend);
       final run = WorkflowRun(
@@ -554,6 +581,14 @@ void repositoryContractGroups(ContractBackend Function() current) {
         await ids(repository, const ReviewFeedbackFilter(projectId: 'p2', resolution: ReviewFeedbackResolution.accept)),
         isEmpty,
       );
+    });
+
+    test('work scope filters both references before paging', () async {
+      final repository = await seeded();
+      const scope = ReviewFeedbackFilter(workScope: (taskIds: {'t1'}, runIds: {'r1'}));
+      expect((await repository.list(scope, limit: 3)).map((row) => row.id), ['f5', 'f2', 'f1']);
+      expect((await repository.list(scope, limit: 2, offset: 1)).map((row) => row.id), ['f2', 'f1']);
+      expect(await ids(repository, const ReviewFeedbackFilter(workScope: (taskIds: {}, runIds: {}))), isEmpty);
     });
 
     test('limit and offset page the newest-first order', () async {

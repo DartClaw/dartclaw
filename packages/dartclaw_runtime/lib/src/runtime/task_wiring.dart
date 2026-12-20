@@ -8,6 +8,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkspaceSkillInv
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
+import '../task/channel_work_authority.dart';
 import 'project_wiring.dart';
 import 'storage_wiring.dart';
 
@@ -275,15 +276,22 @@ class TaskWiring {
   /// Rebuilds the review service and the [reviewHandler] with it. This must run
   /// before `ChannelWiring.wire` captures the handler for Google Chat cards and
   /// before MCP registration reads [taskReviewService].
-  void setPushBackFeedbackDelivery(PushBackFeedbackDelivery? delivery) {
-    _taskReviewService = _buildTaskReviewService(pushBackFeedbackDelivery: delivery);
+  void setPushBackFeedbackDelivery(
+    PushBackFeedbackDelivery? delivery, {
+    ChannelWorkAuthority workAuthority = const ChannelWorkAuthority.unavailable(),
+  }) {
+    _taskReviewService = _buildTaskReviewService(pushBackFeedbackDelivery: delivery, workAuthority: workAuthority);
     _reviewHandler = _taskReviewService.channelReviewHandler(adminSenders: config.governance.adminSenders);
     _log.fine('TaskReviewService updated with push-back feedback delivery');
   }
 
-  TaskReviewService _buildTaskReviewService({PushBackFeedbackDelivery? pushBackFeedbackDelivery}) {
+  TaskReviewService _buildTaskReviewService({
+    PushBackFeedbackDelivery? pushBackFeedbackDelivery,
+    ChannelWorkAuthority workAuthority = const ChannelWorkAuthority.unavailable(),
+  }) {
     return TaskReviewService(
       tasks: _storage.taskService,
+      workAuthority: workAuthority,
       worktreeManager: _worktreeManager,
       taskFileGuard: _taskFileGuard,
       mergeExecutor: _mergeExecutor,
@@ -294,7 +302,6 @@ class TaskWiring {
       mergeStrategy: config.tasks.worktreeMergeStrategy,
       baseRef: config.tasks.worktreeBaseRef,
       pushBackFeedbackDelivery: pushBackFeedbackDelivery,
-      eventRecorder: _storage.taskEventRecorder,
     );
   }
 

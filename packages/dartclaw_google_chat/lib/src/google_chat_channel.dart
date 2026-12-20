@@ -1,20 +1,27 @@
+import 'dart:convert';
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
         Channel,
         ChannelManager,
+        ChannelAttachment,
+        ChannelMessage,
         ChannelResponse,
         DmAccessController,
         MentionGating,
         ThreadedNotifications,
         chunkNativeChatMarkup,
-        sourceMessageIdMetadataKey;
+        resolveRecipientId,
+        sourceMessageIdMetadataKey,
+        threadIdMetadataKey;
 import 'package:logging/logging.dart';
 
+import 'chat_card_builder.dart';
 import 'google_chat_config.dart';
 import 'google_chat_rest_client.dart' show GoogleChatRestClient, messageNamePattern, typingIndicatorEmoji;
 import 'google_chat_threaded_notifications.dart';
-import 'google_chat_utils.dart' show outboundFallbackText;
+import 'google_chat_utils.dart' show asMap, attachmentMetadataKey, outboundFallbackText;
 import 'markdown_converter.dart';
 
 const _firstChunkMetadataKey = 'isFirstChunk';
@@ -69,12 +76,26 @@ class GoogleChatChannel extends Channel {
     _log.info('Google Chat channel connected');
   }
 
+  /// Replies privately to the sender of an authenticated inbound message.
+  Future<void> replyPrivately(ChannelMessage message, String text, {bool Function()? canDeliver}) async {
+    final threadName = message.threadId;
+    if (threadName == null) return;
+    await restClient.send(
+      spaceName: resolveRecipientId(message),
+      threadName: threadName,
+      text: const HtmlEscape(HtmlEscapeMode.element).convert(text),
+      privateViewer: message.senderJid,
+      canDeliver: canDeliver,
+    );
+  }
+
   @override
   Future<void> sendMessage(String recipientJid, ChannelResponse response) async {
     if (response.mediaAttachments.isNotEmpty) {
       _log.warning('Outbound Google Chat media attachments are not yet supported');
     }
 
+    final threadName = response.metadata[threadIdMetadataKey] as String?;
     final sourceId = response.metadata[sourceMessageIdMetadataKey] as String?;
     final nativeQuoteName = _nativeQuotedMessageName(response);
     final nativeQuoteLastUpdateTime = _quotedMessageLastUpdateTime(response, nativeQuoteName);
@@ -85,6 +106,7 @@ class GoogleChatChannel extends Channel {
       await restClient.removeReaction(pendingReaction);
     }
 
+    bool canDeliver() => response.mayDeliver;
     final structuredPayload = response.structuredPayload;
     final fallbackText = outboundFallbackText(response);
     final isFirstChunk = response.metadata[_firstChunkMetadataKey] as bool? ?? true;
@@ -93,6 +115,8 @@ class GoogleChatChannel extends Channel {
     if (structuredPayload != null) {
       final sent = await restClient.send(
         spaceName: recipientJid,
+        canDeliver: canDeliver,
+        threadName: threadName,
         card: structuredPayload,
         quotedMessageName: nativeQuoteName,
         quotedMessageLastUpdateTime: nativeQuoteLastUpdateTime,
@@ -122,6 +146,8 @@ class GoogleChatChannel extends Channel {
         // author" artifact that Google Chat shows for deleted bot messages.
         final sent = await restClient.send(
           spaceName: recipientJid,
+          canDeliver: canDeliver,
+          threadName: threadName,
           text: fallbackText,
           quotedMessageName: nativeQuoteName,
           quotedMessageLastUpdateTime: nativeQuoteLastUpdateTime,
@@ -133,7 +159,7 @@ class GoogleChatChannel extends Channel {
         }
         _log.info('Native quote send failed for $recipientJid, editing placeholder instead');
       }
-      final updated = await restClient.editMessage(placeholder, displayText);
+      final updated = await restClient.editMessage(placeholder, displayText, canDeliver: canDeliver);
       if (updated) {
         return;
       }
@@ -143,6 +169,8 @@ class GoogleChatChannel extends Channel {
     if (nativeQuoteName != null) {
       await restClient.send(
         spaceName: recipientJid,
+        canDeliver: canDeliver,
+        threadName: threadName,
         text: fallbackText,
         quotedMessageName: nativeQuoteName,
         quotedMessageLastUpdateTime: nativeQuoteLastUpdateTime,
@@ -151,7 +179,25 @@ class GoogleChatChannel extends Channel {
       return;
     }
 
-    await restClient.send(spaceName: recipientJid, text: displayText);
+    await restClient.send(spaceName: recipientJid, threadName: threadName, text: displayText, canDeliver: canDeliver);
+  }
+
+  /// Posts controls into the admitted thread and returns the post identity.
+  Future<String?> postPublicationControls({
+    required String recipient,
+    required String thread,
+    required String text,
+    required String lookup,
+    required List<ThreadPublicationAction> actions,
+    required bool Function() canDeliver,
+  }) async {
+    final sent = await restClient.send(
+      spaceName: recipient,
+      threadName: thread,
+      card: const ChatCardBuilder().publicationCard(text: text, lookup: lookup, actions: actions),
+      canDeliver: canDeliver,
+    );
+    return sent.threadName == thread ? sent.messageName : null;
   }
 
   /// Associates a pending typing placeholder with an outbound turn id.
@@ -177,34 +223,70 @@ class GoogleChatChannel extends Channel {
   /// Typing indicator placeholder text shown while DartClaw processes a message.
   static const typingMessage = '_DartClaw is typing..._';
 
-  /// Sends a typing indicator based on [config.typingIndicatorMode].
-  ///
-  /// For [TypingIndicatorMode.message], sends a placeholder message and tracks
-  /// it for later replacement. For [TypingIndicatorMode.emoji], adds a reaction
-  /// to [reactionTargetMessageName] (the inbound message resource name).
-  Future<void> sendTypingIndicator({
-    required String spaceName,
-    required String turnId,
-    String? reactionTargetMessageName,
-  }) async {
+  @override
+  Future<void> startReplyTyping(String recipientJid, ChannelMessage message) async {
+    final turnId = message.id;
+    final threadName = message.threadId;
     switch (config.typingIndicatorMode) {
       case TypingIndicatorMode.message:
-        final placeholder = await restClient.send(spaceName: spaceName, text: typingMessage);
+        if (peekPlaceholderMessageId(spaceName: recipientJid, turnId: turnId) != null) return;
+        final placeholder = await restClient.send(spaceName: recipientJid, threadName: threadName, text: typingMessage);
         final placeholderName = placeholder.messageName;
         if (placeholderName != null) {
-          setPlaceholder(spaceName: spaceName, turnId: turnId, messageName: placeholderName);
+          setPlaceholder(spaceName: recipientJid, turnId: turnId, messageName: placeholderName);
         }
       case TypingIndicatorMode.emoji:
-        final target = reactionTargetMessageName;
-        if (target != null && target.isNotEmpty) {
+        if (_pendingReactions.containsKey(_placeholderKey(recipientJid, turnId))) return;
+        final target = message.metadata['messageName'] as String? ?? message.id;
+        if (target.isNotEmpty) {
           final reactionName = await restClient.addReaction(target, typingIndicatorEmoji);
           if (reactionName != null) {
-            setReaction(spaceName: spaceName, turnId: turnId, reactionName: reactionName);
+            setReaction(spaceName: recipientJid, turnId: turnId, reactionName: reactionName);
           }
         }
       case TypingIndicatorMode.disabled:
         break;
     }
+  }
+
+  /// Fetches uploaded files after both ingress paths admit and deduplicate the message.
+  Future<ChannelMessage> fetchInboundAttachments(ChannelMessage message) async {
+    final refs = message.metadata[attachmentMetadataKey];
+    final messageName = message.metadata['messageName'];
+    if (refs is! List<Object?> || refs.isEmpty || messageName is! String) return message;
+
+    final attachments = [...message.attachments];
+    for (final raw in refs.take(5)) {
+      final ref = asMap(raw);
+      final resource = asMap(ref?['attachmentDataRef'])?['resourceName'];
+      if (resource is! String || !resource.startsWith('$messageName/attachments/')) continue;
+      final bytes = await restClient.downloadMedia(resource);
+      if (bytes == null || bytes.isEmpty) continue;
+      attachments.add(
+        ChannelAttachment(
+          filename: switch (ref?['contentName']) {
+            final String name when name.isNotEmpty => name,
+            _ => 'attachment',
+          },
+          mediaType: switch (ref?['contentType']) {
+            final String type when type.isNotEmpty => type,
+            _ => 'application/octet-stream',
+          },
+          bytes: bytes,
+        ),
+      );
+    }
+    return ChannelMessage(
+      id: message.id,
+      channelType: message.channelType,
+      senderJid: message.senderJid,
+      groupJid: message.groupJid,
+      text: message.text,
+      timestamp: message.timestamp,
+      mentionedJids: message.mentionedJids,
+      metadata: message.metadata,
+      attachments: attachments,
+    );
   }
 
   @override

@@ -281,6 +281,70 @@ void main() {
       expect(await sessions.getByKey(expected.channelKey!), isNull);
     });
 
+    test('a misdirected group key cannot adopt a private conversation', () async {
+      final owner = await sessions.createSession();
+      final messages = MessageService(baseDir: tempDir.path);
+      await messages.insertMessage(sessionId: owner.id, role: 'user', content: 'private');
+      final meta = File('${tempDir.path}/${owner.id}/meta.json');
+      final before = await meta.readAsString();
+      final key = SessionKey.groupShared(channelType: 'slack', groupId: 'group');
+      await File('${tempDir.path}/.session_keys.json').writeAsString(jsonEncode({key: owner.id}));
+
+      expect(await sessions.getByKey(key), isNull);
+      await expectLater(sessions.getOrCreateByKey(key, type: SessionType.channel), throwsFormatException);
+      expect(await meta.readAsString(), before);
+      expect((await messages.getMessages(owner.id)).single.content, 'private');
+    });
+
+    test('a key cannot resolve metadata that names another directory', () async {
+      final session = await sessions.getOrCreateByKey('thread', type: SessionType.channel);
+      final other = await sessions.createSession();
+      final meta = File('${tempDir.path}/${session.id}/meta.json');
+      await meta.writeAsString(jsonEncode({...session.toJson(), 'id': other.id}));
+
+      expect(await sessions.getByKey('thread'), isNull);
+      await expectLater(sessions.getOrCreateByKey('thread', type: SessionType.channel), throwsFormatException);
+    });
+
+    for (final invalid in ['{"cut":', '[]', '{"key":1}', '{"key":"bad-id"}']) {
+      test('refuses keyed mutations and deletion on unreadable index $invalid', () async {
+        final existing = await sessions.getOrCreateByKey('original');
+        final index = File('${tempDir.path}/.session_keys.json');
+        await index.writeAsString(invalid);
+        await expectLater(sessions.getOrCreateByKey('other'), throwsFormatException);
+        await expectLater(sessions.removeKeyMapping('key'), throwsFormatException);
+        await expectLater(sessions.deleteSession(existing.id), throwsFormatException);
+        expect(await index.readAsString(), invalid);
+        expect((await sessions.listSessions()).single.id, existing.id);
+      });
+    }
+
+    test('recovers only unique active keys from a missing register without reviving discarded handles', () async {
+      final old = await sessions.getOrCreateByKey('thread', type: SessionType.channel);
+      await sessions.updateSessionType(old.id, SessionType.archive);
+      final active = await sessions.getOrCreateByKey('thread', type: SessionType.channel);
+      await sessions.getOrCreateByKey('discarded', type: SessionType.logicalAgent);
+      await sessions.removeKeyMapping('discarded');
+      final index = File('${tempDir.path}/.session_keys.json');
+      await index.delete();
+      final reopened = SessionService(baseDir: tempDir.path);
+      await reopened.getOrCreateByKey('new');
+      expect((await reopened.getByKey('thread'))?.id, active.id);
+      expect(await reopened.getByKey('discarded'), isNull);
+      await sessions.createSession(channelKey: 'thread', type: SessionType.channel);
+      await index.delete();
+      await expectLater(reopened.getOrCreateByKey('thread', type: SessionType.channel), throwsFormatException);
+      expect(await index.exists(), isFalse);
+    });
+
+    test('never changes the key of a different live session to repair a misdirected mapping', () async {
+      final other = await sessions.getOrCreateByKey('other', type: SessionType.channel);
+      final index = File('${tempDir.path}/.session_keys.json');
+      await index.writeAsString(jsonEncode({'thread': other.id}));
+      await expectLater(sessions.getOrCreateByKey('thread', type: SessionType.channel), throwsFormatException);
+      expect((await sessions.getSession(other.id))?.channelKey, 'other');
+    });
+
     test('returns different sessions for different keys', () async {
       final a = await sessions.getOrCreateByKey('cron:job-a');
       final b = await sessions.getOrCreateByKey('cron:job-b');

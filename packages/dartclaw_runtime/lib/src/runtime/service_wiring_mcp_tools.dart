@@ -19,6 +19,10 @@ Future<OutboundMcpPool?> _registerMcpTools(
   config_tools.ConfigWriter configWriter, {
   required HarnessFactory harnessFactory,
   GroupConfigResolver? allowlistRows,
+  bool Function(AllowlistRowRef)? readerRowAllowed,
+  required ChannelWorkAuthority workAuthority,
+  required GroupEntry? Function(RunOrigin) currentChannelRow,
+  required void Function(KgAddTool, PublicationGraphStore) bindPublicationWriter,
   OutboundMcpTransportFactory? outboundMcpTransportFactory,
 }) async {
   // The chat actions the admin rule gates, in their tool form: the same rule and audit writers as the chat twins.
@@ -27,8 +31,17 @@ Future<OutboundMcpPool?> _registerMcpTools(
   server.registerTool(
     TaskReviewTool(reviews: task.taskReviewService, isAdmin: config.governance.isAdmin, auditLogger: auditLogger),
   );
-  server.registerTool(TaskListTool(tasks: storage.taskService));
-  server.registerTool(ReviewListTool(tasks: storage.taskService));
+  server.registerTool(TaskListTool(tasks: storage.taskService, authority: workAuthority));
+  server.registerTool(
+    ConversationLookupTool(
+      sessions: storage.sessions,
+      messages: storage.messages,
+      search: storage.conversationSearch,
+      currentChannelRow: currentChannelRow,
+    ),
+  );
+
+  server.registerTool(ReviewListTool(tasks: storage.taskService, authority: workAuthority));
   // The binding tools register unconditionally: an absent store is reported at
   // call time, so their availability does not change with an operator toggle.
   server.registerTool(
@@ -36,16 +49,30 @@ Future<OutboundMcpPool?> _registerMcpTools(
       tasks: storage.taskService,
       bindings: threadBindingStore,
       channels: channelManager,
+      authority: workAuthority,
       isAdmin: config.governance.isAdmin,
       auditLogger: auditLogger,
     ),
   );
   server.registerTool(
-    TaskUnbindTool(bindings: threadBindingStore, isAdmin: config.governance.isAdmin, auditLogger: auditLogger),
+    TaskUnbindTool(
+      tasks: storage.taskService,
+      bindings: threadBindingStore,
+      authority: workAuthority,
+      isAdmin: config.governance.isAdmin,
+      auditLogger: auditLogger,
+    ),
   );
   // Registered whatever the store, as the binding tools are: the standalone file store has no feedback record, and
   // the tool reports that at call time.
-  server.registerTool(FeedbackListTool(feedback: storage.reviewFeedbackRepository));
+  server.registerTool(
+    FeedbackListTool(
+      feedback: storage.reviewFeedbackRepository,
+      tasks: storage.taskService,
+      workflows: workflowService,
+      authority: workAuthority,
+    ),
+  );
   // Registered whatever the store, like feedback_list: without the PostgreSQL proposal record it answers
   // improvement_not_enabled at call time.
   final improvement = ImprovementWiring.of(storage);
@@ -66,7 +93,7 @@ Future<OutboundMcpPool?> _registerMcpTools(
   server.registerTool(WorkflowResumeTool(control: workflowRunControl));
   server.registerTool(WorkflowCancelTool(control: workflowRunControl));
   server.registerTool(WorkflowRequestChangesTool(control: workflowRunControl));
-  server.registerTool(WorkflowStatusTool(workflows: workflowService));
+  server.registerTool(WorkflowStatusTool(workflows: workflowService, authority: workAuthority));
   server.registerTool(ScheduleListTool(mutations: scheduleMutations, schedules: scheduling.scheduleService));
   server.registerTool(
     AttachMediaTool(workspace: WorkspacePathGuard(config.workspaceDir), delivery: scheduling.deliveryService),
@@ -108,6 +135,7 @@ Future<OutboundMcpPool?> _registerMcpTools(
     evidence: storage.evidence,
     evidenceSearch: storage.evidenceSearch,
     allowlistRows: allowlistRows,
+    readerRowAllowed: readerRowAllowed,
     auditLogger: auditLogger,
   );
   harness.knowledgeReadAuthority = knowledgeReads;
@@ -139,14 +167,16 @@ Future<OutboundMcpPool?> _registerMcpTools(
   // deployment rather than a person, so an owner write has no narrower principal
   // to carry. A named MCP client does carry one, but no write tool is in its
   // profile, so it can never reach these.
-  server.registerTool(
-    KgAddTool(
-      kg: storage.kg,
-      authority: knowledgeReads,
-      auditLogger: auditLogger,
-      contextualWriteGuard: knowledgeWriteGate.guardFor('kg_add'),
-    ),
+  final graphWriter = KgAddTool(
+    kg: storage.kg,
+    authority: knowledgeReads,
+    auditLogger: auditLogger,
+    contextualWriteGuard: knowledgeWriteGate.guardFor('kg_add'),
   );
+  server.registerTool(graphWriter);
+  if (storage.hostedTaskBackend case final backend?) {
+    bindPublicationWriter(graphWriter, PostgresPublicationGraphStore(backend));
+  }
   server.registerTool(KgQueryTool(authority: knowledgeReads));
   server.registerTool(KgTimelineTool(authority: knowledgeReads));
   server.registerTool(
@@ -170,7 +200,7 @@ Future<OutboundMcpPool?> _registerMcpTools(
         }
         if (clientPrincipal) throw StateError('Named clients cannot acquire private research scope');
         final memory = await harness.memoryContextFor(caller);
-        if (harness.refusesOwnerMemory(caller.turn, memoryPrincipal: memory.principal)) {
+        if (memory == null) {
           return const ContextResearchScope.sharedOnly();
         }
         return ContextResearchScope.private(

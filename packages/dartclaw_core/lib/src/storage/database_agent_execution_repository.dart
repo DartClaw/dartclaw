@@ -111,7 +111,7 @@ class DatabaseAgentExecutionRepository implements AgentExecutionRepository {
       final oldStatus = _statusOf(previous);
       final newStatus = _statusOf(execution);
       if (oldStatus != newStatus) {
-        _eventBus?.fire(
+        _eventBus?.fireAfterCommit(
           AgentExecutionStatusChangedEvent(
             agentExecutionId: execution.id,
             oldStatus: oldStatus,

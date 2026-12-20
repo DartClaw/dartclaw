@@ -44,7 +44,8 @@ export 'src/storage/turn_state_store.dart' show TurnStateStore, openTurnStateSto
 export 'src/storage/webhook_delivery_store.dart'
     show WebhookDeliveryReservation, WebhookDeliveryStore, openWebhookDeliveryStore;
 export 'src/storage/review_feedback_repository.dart' show ReviewFeedbackFilter, ReviewFeedbackRepository;
-export 'src/storage/prompt_job_run.dart' show PromptJobRun, PromptJobRunFilter, PromptJobRunStatus;
+export 'src/storage/prompt_job_run.dart'
+    show PromptJobRun, PromptJobRunDetails, PromptJobOutcome, PromptJobRunFilter, PromptJobRunStatus;
 export 'src/storage/prompt_job_run_repository.dart' show PromptJobRunRepository;
 export 'src/improvement/improvement_proposal.dart'
     show
@@ -63,7 +64,8 @@ export 'src/improvement/improvement_proposal.dart'
 export 'src/storage/improvement_proposal_repository.dart' show ImprovementProposalRepository;
 export 'src/storage/task_event_service.dart' show TaskEventService;
 export 'src/storage/turn_trace_service.dart' show TaskSessionTokens, TurnTraceService, TraceQueryResult;
-export 'src/storage/session_service.dart' show SessionService, SessionServiceObserver, ConversationRevisionMismatch;
+export 'src/storage/session_service.dart'
+    show ChannelDmRoute, ConversationArtifact, ConversationRevisionMismatch, SessionService, SessionServiceObserver;
 export 'src/storage/uuid_validation.dart' show isValidUuid;
 export 'src/storage/message_service.dart' show MessageService, MessageServiceObserver, MessageIdentityConflict;
 export 'src/storage/conversation_state.dart'
@@ -135,6 +137,8 @@ export 'src/bridge/bridge_events.dart'
         ToolApprovalResolvedEvent,
         ProviderProgressBridgeEvent,
         BackgroundTasksOutstandingEvent,
+        ProviderContextStartedEvent,
+        ContextReadingBridgeEvent,
         SystemInitEvent,
         CompactionStartingBridgeEvent,
         CompactionCompletedBridgeEvent;
@@ -148,14 +152,16 @@ export 'src/channel/channel_manager.dart' show ChannelManager;
 export 'src/channel/channel_task_bridge.dart' show ChannelTaskBridge, ReservedCommandDispatch;
 export 'src/channel/recipient_resolver.dart' show resolveRecipientId;
 export 'src/channel/inbound_gate.dart' show ChannelInboundDecision, ChannelInboundGate, MentionGating;
-export 'src/channel/message_queue.dart' show BudgetExhaustedError, MessageQueue, TurnDispatcher, TurnObserver;
+export 'src/channel/message_queue.dart'
+    show BudgetExhaustedError, ChannelDeliveryCheck, MessageQueue, TurnDispatcher, TurnObserver;
 export 'src/channel/channel_review.dart'
     show
         ChannelReviewResult,
         ChannelReviewSuccess,
         ChannelReviewMergeConflict,
         ChannelReviewError,
-        ChannelReviewHandler;
+        ChannelReviewHandler,
+        ChannelActionRoute;
 export 'src/channel/text_chunking.dart' show TextChunkSlice, chunkNativeChatMarkup, chunkText, chunkTextSlices;
 export 'src/channel/standard_markdown_converter.dart' show convertStandardMarkdownToNativeChatMarkup;
 export 'src/channel/typing_lease_tracker.dart' show TypingLeaseTracker, TypingTransport;
@@ -200,6 +206,7 @@ export 'src/channel/dm_access.dart' show DmAccessMode, DmAccessController, Pairi
 export 'src/harness/agent_harness.dart'
     show
         AgentHarness,
+        ContextReadingSource,
         ClaudeModelUsage,
         ClaudeUsageSnapshot,
         EffectiveContextCapabilities,
@@ -214,7 +221,9 @@ export 'src/harness/agent_harness.dart'
         HarnessToolApprovalResponder,
         PromptStrategy,
         TurnResult,
-        UnsupportedHarnessCapabilityException;
+        ProviderTurnInput,
+        UnsupportedHarnessCapabilityException,
+        claudeSpendLimitEnv;
 export 'src/harness/provider_execution_compatibility.dart'
     show
         ProviderCredentialGate,
@@ -224,7 +233,13 @@ export 'src/harness/provider_execution_compatibility.dart'
         ProviderUnavailability;
 export 'src/harness/base_protocol_adapter.dart' show intValue, stringValue;
 export 'src/harness/claude_settings_builder.dart' show ClaudeSettingsBuilder;
-export 'src/harness/conversation_history.dart' show buildReplaySafeHistory;
+export 'src/harness/conversation_history.dart'
+    show
+        admittedCompletionKey,
+        admittedRequestIdKey,
+        buildReplaySafeHistory,
+        prepareReplaySafeHistory,
+        recoveryHistoryKey;
 export 'src/harness/canonical_tool.dart' show CanonicalTool, dartclawMcpServerName;
 export 'src/harness/claude_code_harness.dart' show ClaudeCodeHarness;
 export 'src/harness/claude_protocol_adapter.dart' show ClaudeProtocolAdapter;
@@ -317,7 +332,6 @@ export 'src/memory/memory_corpus.dart'
 export 'src/memory/memory_apply_schema.dart' show memoryApplyOperationSchema;
 export 'src/memory/memory_corpus_service.dart'
     show
-        MemorySnapshotOmissionReason,
         MemoryCorpusSnapshot,
         MemoryCurationSnapshot,
         MemoryCorpusSelection,
@@ -345,7 +359,8 @@ export 'src/scoping/group_entry.dart' show GroupEntry;
 export 'src/scoping/live_scope_config.dart' show LiveScopeConfig;
 
 // Agents
-export 'src/agents/logical_agent_session_service.dart' show AgentDefinitionResolver, LogicalAgentSessionService;
+export 'src/agents/logical_agent_session_service.dart'
+    show AgentDefinitionResolver, LogicalAgentResponseCheck, LogicalAgentSessionService;
 export 'src/agents/tool_policy_cascade.dart' show ToolPolicyCascade, ToolPolicyGuard;
 
 // Tasks
@@ -437,6 +452,8 @@ export 'src/events/dartclaw_event.dart'
         CompactionLifecycleEvent,
         CompactionStartingEvent,
         CompactionCompletedEvent,
+        CompactionCaptureEvent,
+        CompactionCaptureStatus,
         ScheduledJobFailedEvent;
 
 export 'src/worker/worker_state.dart' show WorkerState;

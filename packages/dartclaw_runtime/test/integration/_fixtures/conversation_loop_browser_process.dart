@@ -387,7 +387,8 @@ seedSearchCommandFixture(
     settledAt: DateTime.utc(2026, 9, 14),
   );
 
-  final archived = await sessions.createSession(type: SessionType.archive, provider: 'claude');
+  final archived = await sessions.createSession(provider: 'claude');
+  await sessions.updateSessionType(archived.id, SessionType.archive);
   await sessions.updateConversationState(
     archived.id,
     (await sessions.getConversationState(archived.id)).stageContext(context(_searchProjectBeta)),

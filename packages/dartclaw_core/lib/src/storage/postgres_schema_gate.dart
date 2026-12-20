@@ -12,22 +12,11 @@ abstract final class PostgresSchemaGate {
   ''';
   static const _markerRowSql = 'INSERT INTO dartclaw_schema (id, epoch) VALUES (1, 1)';
   static const _upgradeGuidance =
-      'If this database was last opened by DartClaw 0.28.1, open it once with a 0.29.x build first.';
-  static const _transition = (
-    core: [
-      (
-        difference: 'missing column kg_facts.domains',
-        sql: "ALTER TABLE kg_facts ADD COLUMN domains TEXT[] NOT NULL DEFAULT '{}'",
-      ),
-      (difference: 'missing table evidence_records', sql: createEvidenceRecords),
-      (difference: 'missing table evidence_chunks', sql: createEvidenceChunks),
-      (difference: 'missing or mismatched index evidence_chunks_content_tsv_idx', sql: createEvidenceChunksIndex),
-    ],
-    vectors: [
-      (difference: 'missing table evidence_vectors', sql: createEvidenceVectors),
-      (difference: 'missing index evidence_vectors_lookup_idx', sql: createEvidenceVectorsIndex),
-    ],
-  );
+      'If this database was last opened before DartClaw 0.30, upgrade it with a 0.30.x build first.';
+  static const _releaseColumns = {
+    'missing column prompt_job_runs.details',
+    'missing column kg_facts.publication_witness',
+  };
   static final _vectorTables = SchemaIdentity.vectors.tables.map(_postgresVectorTable).toList(growable: false);
   static final _vectorIndexes = SchemaIdentity.vectors.indexes;
 
@@ -106,11 +95,12 @@ abstract final class PostgresSchemaGate {
     }
     final differences = await _vectorDifferences(backend, found, indexes);
     if (differences.isEmpty) return;
-    if (_matchesPredecessor(differences, _transition.vectors)) {
+    if (differences.length == 2 &&
+        differences.contains('missing table evidence_vectors') &&
+        differences.contains('missing index evidence_vectors_lookup_idx')) {
       await backend.transaction((tx) async {
-        for (final addition in _transition.vectors) {
-          await tx.execute(addition.sql);
-        }
+        await tx.execute(createEvidenceVectors);
+        await tx.execute(createEvidenceVectorsIndex);
         final remaining = await _vectorDifferences(tx, await _relations(tx), await _indexes(tx));
         if (remaining.isNotEmpty) throw _vectorProjectionRefusal(databaseIdentity, remaining);
       });
@@ -121,7 +111,7 @@ abstract final class PostgresSchemaGate {
 
   /// Bootstraps an empty namespace or prepares a supported schema.
   ///
-  /// The transition requires the 0.29 schema, re-validates before committing,
+  /// The transition requires the 0.30 schema, re-validates before committing,
   /// and leaves incompatible schemas untouched.
   static Future<void> prepare(DatabaseBackend backend, {required String databaseIdentity}) async {
     final found = await _relations(backend);
@@ -147,9 +137,13 @@ abstract final class PostgresSchemaGate {
     final differences = await _differences(backend, found);
     final epoch = await _epoch(backend, found);
     if (epoch.isCurrent && differences.isEmpty) return;
-    final priorShape = epoch.isCurrent && _matchesPredecessor(differences, _transition.core);
+    final priorShape = epoch.isCurrent && differences.toSet().containsAll(_releaseColumns) && differences.length == 2;
     if (priorShape && admitTransition) {
-      await _applyTransition(backend, databaseIdentity);
+      await backend.transaction((tx) async {
+        await tx.execute('ALTER TABLE prompt_job_runs ADD COLUMN details TEXT');
+        await tx.execute('ALTER TABLE kg_facts ADD COLUMN publication_witness TEXT');
+        await validateCurrent(tx, databaseIdentity: databaseIdentity);
+      });
       return;
     }
     throw SchemaIncompatibleException(
@@ -158,23 +152,10 @@ abstract final class PostgresSchemaGate {
       differences: [...differences, ...epoch.differences],
       action: priorShape
           ? 'Start `dartclaw serve` against $databaseIdentity to apply the one supported schema transition from '
-                'the released 0.29 shape.'
+                'the released 0.30 shape.'
           : 'Back up $databaseIdentity, then reset/recreate it for this release or restore a compatible database.'
                 '${epoch.isCurrent ? ' $_upgradeGuidance' : ''}',
     );
-  }
-
-  static bool _matchesPredecessor(List<String> differences, List<({String difference, String sql})> additions) =>
-      differences.length == additions.length &&
-      additions.every((addition) => differences.contains(addition.difference));
-
-  static Future<void> _applyTransition(DatabaseBackend backend, String databaseIdentity) {
-    return backend.transaction((tx) async {
-      for (final addition in _transition.core) {
-        await tx.execute(addition.sql);
-      }
-      await _validate(tx, await _relations(tx), databaseIdentity, admitTransition: false);
-    });
   }
 
   static Future<Set<String>> _relations(DatabaseBackend backend) async {
@@ -344,11 +325,30 @@ abstract final class PostgresSchemaGate {
       }
     }
 
-    final indexes = await backend.query('''
-      SELECT indexname, tablename, indexdef
-      FROM pg_indexes
-      WHERE schemaname = current_schema()
+    final references = await backend.query('''
+      SELECT src.relname AS table_name, col.attname AS column_name,
+             dst.relname AS target, fk.confdeltype::text AS on_delete
+      FROM pg_catalog.pg_constraint fk
+      JOIN pg_catalog.pg_class src ON src.oid = fk.conrelid
+      JOIN pg_catalog.pg_class dst ON dst.oid = fk.confrelid
+      JOIN pg_catalog.pg_attribute col ON col.attrelid = src.oid AND fk.conkey = ARRAY[col.attnum]
+      JOIN pg_catalog.pg_attribute ref ON ref.attrelid = dst.oid AND fk.confkey = ARRAY[ref.attnum]
+      WHERE fk.contype = 'f' AND fk.convalidated AND ref.attname = 'id'
+        AND src.relnamespace = current_schema()::regnamespace AND dst.relnamespace = src.relnamespace
     ''');
+    for (final key in SchemaIdentity.taskForeignKeys) {
+      if (!references.any(
+        (row) =>
+            row['table_name'] == key.table &&
+            row['column_name'] == key.column &&
+            row['target'] == key.target &&
+            row['on_delete'] == key.onDelete,
+      )) {
+        differences.add('missing or mismatched foreign key ${key.table}.${key.column}');
+      }
+    }
+
+    final indexes = await _indexes(backend);
     final byName = {for (final row in indexes) row['indexname'] as String: row};
     for (final index in [...SchemaIdentity.tasks.indexes, ...SchemaIdentity.search.indexes]) {
       final actual = byName[index.name];

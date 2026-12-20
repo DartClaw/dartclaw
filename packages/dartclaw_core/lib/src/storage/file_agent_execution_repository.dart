@@ -55,7 +55,7 @@ final class FileAgentExecutionRepository implements AgentExecutionRepository {
     });
     final newStatus = _statusOf(execution);
     if (oldStatus != newStatus) {
-      _eventBus?.fire(
+      _eventBus?.fireAfterCommit(
         AgentExecutionStatusChangedEvent(
           agentExecutionId: execution.id,
           oldStatus: oldStatus,

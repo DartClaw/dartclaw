@@ -840,7 +840,7 @@ void main() {
       expect(await gateEntries(root.path), isEmpty);
     });
 
-    test('memory_observe and memory_apply from a non-admin channel turn are not gated', () async {
+    test('a channel cannot write private memory through either tool', () async {
       final agent = await runtime.sessionService.createSession(
         workspace: AgentWorkspace.pinned(agentId: 'a', directory: agentDir),
       );
@@ -852,12 +852,12 @@ void main() {
       );
 
       expect(
-        await _call(handler, 'memory_observe', {'text': 'channel observation', 'role': 'observation'}),
-        contains('collectionRevision'),
+        await _callRaw(handler, 'memory_observe', {'text': 'channel observation', 'role': 'observation'}),
+        contains('Private memory is refused'),
       );
       expect(
         await _callRaw(handler, 'memory_apply', {'expectedRevision': 0, 'operations': []}),
-        isNot(contains('admin_senders')),
+        contains('Private memory is refused'),
       );
       expect(await gateEntries(root.path), isEmpty);
     });

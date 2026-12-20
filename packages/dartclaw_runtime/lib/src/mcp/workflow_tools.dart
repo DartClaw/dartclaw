@@ -84,6 +84,8 @@ class WorkflowRunTool extends ContextualMcpTool {
       return toolError('invalid_variables', '${error.message}', {'definition': definitionName});
     } on WorkflowStartPreconditionException catch (error) {
       return toolError('precondition_failed', error.message, {'definition': definitionName});
+    } on StateError catch (error) {
+      return toolError('precondition_failed', error.message, {'definition': definitionName});
     }
     return toolJson({
       'run_id': run.id,

@@ -5,7 +5,13 @@ import 'session_scope_config.dart';
 class SessionConfig {
   /// Local hour at which main, channel and cron sessions are archived and
   /// restarted under the same key. Negative disables the daily reset.
-  final int resetHour;
+  int get resetHour => configuredResetHour ?? 4;
+
+  /// An explicitly configured hour also applies to shared team threads.
+  bool get explicitResetHour => configuredResetHour != null;
+
+  /// The operator's setting, or null when the default applies.
+  final int? configuredResetHour;
 
   /// idleTimeoutMinutes.
   final int idleTimeoutMinutes;
@@ -23,12 +29,12 @@ class SessionConfig {
 
   /// Creates a [SessionConfig] value.
   const new({
-    this.resetHour = 4,
+    int? resetHour,
     this.idleTimeoutMinutes = 0,
     this.scopeConfig = const SessionScopeConfig.defaults(),
     this.maintenanceConfig = const SessionMaintenanceConfig.defaults(),
     this.autoSettleIdleDays = 0,
-  });
+  }) : configuredResetHour = resetHour;
 
   /// Default configuration.
   const new defaults() : this();
@@ -37,12 +43,13 @@ class SessionConfig {
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is SessionConfig &&
-          resetHour == other.resetHour &&
+          configuredResetHour == other.configuredResetHour &&
           idleTimeoutMinutes == other.idleTimeoutMinutes &&
           autoSettleIdleDays == other.autoSettleIdleDays &&
           scopeConfig == other.scopeConfig &&
           maintenanceConfig == other.maintenanceConfig;
 
   @override
-  int get hashCode => Object.hash(resetHour, idleTimeoutMinutes, autoSettleIdleDays, scopeConfig, maintenanceConfig);
+  int get hashCode =>
+      Object.hash(resetHour, explicitResetHour, idleTimeoutMinutes, autoSettleIdleDays, scopeConfig, maintenanceConfig);
 }

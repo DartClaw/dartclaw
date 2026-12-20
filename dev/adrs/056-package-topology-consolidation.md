@@ -122,7 +122,7 @@ switching the bridge to `dart build` or introducing a compatibility package is n
 ## Amendment (2026-08-22) – the tier order replaces the per-edge tables
 
 The topology is now declared once, as a package tier order in
-[`dev/package_tiers.txt`](../package_tiers.txt), and enforced by
+[`dev/config/package_tiers.txt`](../config/package_tiers.txt), and enforced by
 `dev/fitness/test/dependency_direction_test.dart`. An edge may only point at a strictly lower tier; same-tier edges
 are forbidden. The two hand-maintained tables that used to state the same rule twice —
 `arch_check.dart`'s `_expectedWorkspaceDependencies` and the fitness suite's per-edge
@@ -163,7 +163,7 @@ carries it, with no exception entry.
 The 0.26 search boundary establishes **13 packages** under `packages/`. `dartclaw_search` sits on T1 beside core and
 depends only on the T0 kernel contracts; concrete database indexes and canonical corpus mapping remain in core. The
 root `workspace:` list holds **15** members because the CLI application and `dev/fitness` (`dartclaw_fitness`) sit
-outside `packages/`. `dartclaw_bridge` still counts as one of the 13 packages. `dev/package_tiers.txt` is the current
+outside `packages/`. `dartclaw_bridge` still counts as one of the 13 packages. `dev/config/package_tiers.txt` is the current
 dependency authority for all 15 workspace members.
 
 `dartclaw_server` is renamed `dartclaw_runtime` throughout, including the barrel, the release version file and every
@@ -177,7 +177,7 @@ Raise `_workspacePackageCeiling` from **13 to 14** for this named boundary. With
 
 The count is an inventory guard, not an architectural size target. Adding an adapter under an established package/tier pattern, already approved in the feature requirements, needs the corresponding inventory and ceiling update rather than a second package-design approval. A new responsibility boundary or dependency-policy exception still requires architectural review. Do not distort package ownership to preserve the count.
 
-`dev/package_tiers.txt` remains the single dependency-direction authority. Add Slack to T2 and the root workspace list; no same-tier channel/workflow edge or upward core/channel edge is permitted. Shared callbacks and capability contracts live below their implementations, with runtime supplying workflow-backed behavior. Record Slack's measured lib LOC and proportional ceiling under the existing governance rule when the implementation lands.
+`dev/config/package_tiers.txt` remains the single dependency-direction authority. Add Slack to T2 and the root workspace list; no same-tier channel/workflow edge or upward core/channel edge is permitted. Shared callbacks and capability contracts live below their implementations, with runtime supplying workflow-backed behavior. Record Slack's measured lib LOC and proportional ceiling under the existing governance rule when the implementation lands.
 
 The smallest option satisfying the approved scope is this admission. Folding Slack into core would place a platform adapter below its peers and contradict the required package. Merging all four channels would widen the change to unrelated adapters and aggregate their dependencies without a required consumer benefit. Neither is used to preserve an arbitrary count.
 

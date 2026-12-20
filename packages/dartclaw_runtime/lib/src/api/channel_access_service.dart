@@ -37,6 +37,7 @@ final class ChannelAccessService {
     this.googleChatChannel,
     this.slackChannel,
     this.eventBus,
+    this.channelManager,
   });
 
   final ConfigWriter writer;
@@ -46,6 +47,7 @@ final class ChannelAccessService {
   final GoogleChatChannel? googleChatChannel;
   final SlackChannel? slackChannel;
   final EventBus? eventBus;
+  final ChannelManager? channelManager;
 
   DmAccessController? controllerFor(String type) => switch (type) {
     'whatsapp' => whatsAppChannel?.dmAccess,
@@ -136,8 +138,14 @@ final class ChannelAccessService {
     if (failure != null) return failure;
     if (list == 'dm') {
       add ? controller?.addToAllowlist(stored) : controller?.removeFromAllowlist(stored);
+      if (GroupConfigResolver.normalizeConfigKey(type) case final ChannelType channelType when !add) {
+        channelManager?.revokeDmDevelopment(channelType, stored);
+      }
     } else {
       final field = 'channels.$type.group_allowlist';
+      if (GroupConfigResolver.normalizeConfigKey(type) case final ChannelType channelType when !add) {
+        channelManager?.revokeGroup(channelType, stored);
+      }
       writeRestartPending(dataDir, [field]);
       if (add) {
         eventBus?.fire(

@@ -30,6 +30,8 @@ import 'package:dartclaw_testing/dartclaw_testing.dart'
 import 'package:dartclaw_workflow/testing.dart';
 import 'package:test/test.dart';
 
+import 'mcp_test_support.dart' show checkedLogicalAgentReply;
+
 import '../api/workflow_test_support.dart';
 
 /// Minimal [SearchProvider] stub for tool instantiation.
@@ -56,7 +58,14 @@ class _StubSearchBackend implements SearchBackend {
 }
 
 LogicalAgentSessionService _stubSessions() => LogicalAgentSessionService(
-  dispatch: ({required sessionId, required message, required agentId, required createSession}) async => '',
+  dispatch: ({
+    required sessionId,
+    required message,
+    required agentId,
+    required createSession,
+    required provenance,
+    required checkResponse,
+  }) => checkedLogicalAgentReply('', checkResponse),
   agents: {'search': AgentDefinition.searchAgent()},
 );
 
@@ -82,7 +91,7 @@ void main() {
       scopeResolver: (_) async =>
           ContextResearchScope.private(principal: 'owner', memorySearch: _StubSearchBackend(), memoryCorpus: null),
       authority: authority,
-      synthesizer: (_) async => '{}',
+      synthesizer: ContextResearchSynthesizer.fromText((_) async => '{}'),
     );
 
     /// The six orchestration and content tools, built over throwaway
@@ -120,6 +129,7 @@ void main() {
                   recipientId,
                   threadId,
                   attachments = const [],
+                  originals = const [],
                 }) async => '',
               ),
               config: const ChannelConfig.defaults(),

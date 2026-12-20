@@ -29,21 +29,22 @@ abstract final class EvidenceProjection {
         );
 
   /// Projects a record using its stable locator and stored attribution.
-  static SearchDocument toDocument(EvidenceLocator locator, EvidenceRecordInput record) {
-    final content = text(title: record.title, body: record.body);
-    final chunks = MemoryFileService.splitParagraphs(content);
-    return SearchDocument(
-      id: locator.toString(),
-      // Long whitespace-only bodies are valid input but have no searchable words.
-      chunks: chunks.isEmpty ? [content[0]] : chunks,
-      metadata: {'url': record.url, 'author': record.author},
-      timestamp: record.createdAt,
-      labels: record.domains,
-    );
-  }
+  static SearchDocument toDocument(EvidenceLocator locator, EvidenceRecordInput record) => SearchDocument(
+    id: locator.toString(),
+    chunks: chunksFor(text(title: record.title, body: record.body)),
+    metadata: {'url': record.url, 'author': record.author},
+    timestamp: record.createdAt,
+    labels: record.domains,
+  );
 
   /// Returns the record's full text, with its optional title.
   static String text({required String? title, required String body}) => title == null ? body : '$title\n\n$body';
+
+  /// Stored search chunks, including a placeholder for whitespace-only input.
+  static List<String> chunksFor(String text) => switch (MemoryFileService.splitParagraphs(text)) {
+    [] => [text[0]],
+    final chunks => chunks,
+  };
 
   /// Projects an admitted search hit to attributed third-party text.
   static MemorySearchResult toSearchResult(SearchResult result) {

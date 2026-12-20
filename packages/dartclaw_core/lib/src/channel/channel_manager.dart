@@ -25,6 +25,7 @@ class ChannelManager {
   final GroupConfigResolver? _rows;
   final ChannelTaskBridge? _taskBridge;
   final List<Channel> _channels = [];
+  final _revokedGroups = <(ChannelType, String)>{};
 
   // Pause state callbacks — injected from PauseController in dartclaw_runtime.
   // Using callbacks keeps dartclaw_core free of server dependencies.
@@ -87,6 +88,10 @@ class ChannelManager {
       return;
     }
 
+    if (isGroupRevoked(message.channelType, message.groupJid)) {
+      _log.warning('Dropped message ${message.id} from a removed group');
+      return;
+    }
     final sessionKey = deriveSessionKey(message);
     final taskBridge = _taskBridge;
     if (taskBridge?.isReservedCommand(message.text) != true && _enqueueDuringPause(message, channel, sessionKey)) {
@@ -103,6 +108,35 @@ class ChannelManager {
     }
 
     queue.enqueue(message, channel, sessionKey);
+  }
+
+  /// A persisted removal prevents further use of that group before restart.
+  void revokeGroup(ChannelType channel, String groupId) => _revokedGroups.add((channel, groupId));
+
+  bool isGroupRevoked(ChannelType channel, String? groupId) => _revokedGroups.contains((channel, groupId));
+
+  /// Forgets the loaded development grant when settings remove a DM's allowlist row.
+  void revokeDmDevelopment(ChannelType channel, String peerId) => _rows?.revokeDmDevelopment(channel, peerId);
+
+  /// Checks that a direct result can still use the conversation that admitted it.
+  bool canDeliver(String sessionKey, ChannelMessage message, Channel channel, {bool dmAllowed = true}) {
+    final group = message.groupJid;
+    final recipient = resolveRecipientId(message);
+    final refusal = switch (message) {
+      _ when isGroupRevoked(message.channelType, message.groupJid) || (group == null && !dmAllowed) =>
+        'channel access was removed',
+      _ when group != null && recipient != group => 'destination differs from the admitted group',
+      _
+          when message.threadId != null &&
+              channel.threadedNotifications != null &&
+              channel.threadedNotifications!.extractThread(message.metadata) == null =>
+        'thread no longer matches the destination',
+      _ when deriveSessionKey(message) != sessionKey => 'conversation route changed since admission',
+      _ => null,
+    };
+    if (refusal == null) return true;
+    _log.warning('Direct channel delivery refused for message ${message.id}: $refusal');
+    return false;
   }
 
   /// The loaded group row for a group message, or the sender's loaded DM
@@ -200,7 +234,9 @@ class ChannelManager {
 
     final enqueueForPause = _enqueueForPause;
     final adminName = _pausedByName?.call() ?? 'admin';
-    final queued = enqueueForPause?.call(message, channel, sessionKey) ?? false;
+    final queued =
+        queue.canEnqueue(sessionKey, message.senderJid) &&
+        (enqueueForPause?.call(message, channel, sessionKey) ?? false);
     _sendPauseAcknowledgment(message, channel, queued: queued, adminName: adminName);
     return true;
   }
@@ -216,7 +252,10 @@ class ChannelManager {
         ? 'Agent is paused by $adminName. Your message has been queued and will be delivered on resume.'
         : 'Agent is paused. Queue is full — message could not be queued.';
     final threadId = message.threadId;
-    final response = ChannelResponse(text: text, metadata: {threadIdMetadataKey: ?threadId});
+    final response = ChannelResponse(
+      text: text,
+      metadata: {sourceMessageIdMetadataKey: message.id, threadIdMetadataKey: ?threadId},
+    );
     channel.sendMessage(recipientId, response).catchError((Object e) {
       _log.warning('Failed to send pause acknowledgment to ${message.senderJid}', e);
     });
@@ -230,6 +269,7 @@ class ChannelManager {
     ];
 
     for (final channel in _channels) {
+      if (channel.type != message.channelType) continue;
       for (final jid in candidates) {
         if (channel.ownsJid(jid)) return channel;
       }

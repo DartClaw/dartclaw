@@ -10,6 +10,8 @@ import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRu
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
+import '../task/channel_notification_test_support.dart';
+
 Future<Response> _post(GoogleChatWebhookHandler handler, Object payload) {
   return handler.handle(
     Request(
@@ -41,8 +43,12 @@ void main() {
     );
     manager = ChannelManager(queue: RecordingMessageQueue(), config: const ChannelConfig.defaults());
     manager.registerChannel(channel);
-    reviewService = TaskReviewService(tasks: tasks);
-    notificationSubscriber = TaskNotificationSubscriber(tasks: tasks, channelManager: manager);
+    reviewService = TaskReviewService(tasks: tasks, workAuthority: loadedNotificationOrigin);
+    notificationSubscriber = TaskNotificationSubscriber(
+      authority: loadedNotificationOrigin,
+      tasks: tasks,
+      channelManager: manager,
+    );
     notificationSubscriber.subscribe(eventBus);
     webhookHandler = GoogleChatWebhookHandler(
       channel: channel,
@@ -65,7 +71,7 @@ void main() {
       title: 'Fix login',
       description: 'Review the final patch.',
       autoStart: true,
-      origin: channelOrigin(channelType: ChannelType.googlechat, recipientId: 'spaces/AAA'),
+      origin: testWorkOrigin(ChannelType.googlechat, 'spaces/AAA', sender: 'users/123'),
       configJson: {'needsWorktree': true},
       now: DateTime.parse('2026-03-13T10:00:00Z'),
     );
@@ -118,7 +124,7 @@ void main() {
       },
     ]);
 
-    final response = await _post(webhookHandler, {
+    final click = {
       'type': 'CARD_CLICKED',
       'space': {'name': 'spaces/AAA'},
       'common': {
@@ -128,7 +134,14 @@ void main() {
         ],
       },
       'user': {'name': 'users/123', 'displayName': 'Alice'},
+    };
+    final refused = await _post(webhookHandler, {
+      ...click,
+      'space': {'name': 'spaces/OTHER'},
     });
+    expect(await refused.readAsString(), isNot(contains('Fix login')));
+    expect((await tasks.get(task.id))!.status, TaskStatus.review);
+    final response = await _post(webhookHandler, click);
     final body = jsonDecode(await response.readAsString()) as Map<String, dynamic>;
     await flushAsync();
 

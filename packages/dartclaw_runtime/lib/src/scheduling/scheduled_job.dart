@@ -1,5 +1,5 @@
 import 'package:collection/collection.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show EvidenceDrop;
+import 'package:dartclaw_core/dartclaw_core.dart' show EvidenceDrop, PromptJobRunDetails;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:path/path.dart' as p;
 
@@ -150,6 +150,9 @@ class ScheduledJob {
   /// through the agent turn system. The returned string is the job result.
   final JobCallback? onExecute;
 
+  /// An on-demand or daily built-in fire whose record contains metrics only.
+  final Future<PromptJobRunDetails> Function(Future<void> stopped)? auditedFire;
+
   /// If non-null, builds this job's prompt at each fire instead of using
   /// [prompt]. Only consulted for prompt jobs ([onExecute] is null).
   final JobPromptComposer? composePrompt;
@@ -186,6 +189,7 @@ class ScheduledJob {
     this.taskDefinition,
     this.shellDefinition,
     this.onExecute,
+    this.auditedFire,
     this.composePrompt,
     this.promptResolver,
     this.perFireSession = false,
@@ -197,7 +201,7 @@ class ScheduledJob {
   /// Optional [warnings] list receives non-fatal parse warnings (e.g. from
   /// parsing a nested [ScheduledTaskDefinition]).
   factory fromConfig(Map<String, dynamic> config, [List<String>? warnings]) {
-    final id = (config['id'] ?? config['name']) as String? ?? '';
+    final id = SchedulingConfig.configuredJobId(config) as String? ?? '';
     if (id.isEmpty) throw FormatException('Job missing "id"');
 
     final jobTypeStr = config['type'] as String? ?? 'prompt';

@@ -2,9 +2,11 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 /// Scoped in-memory full-text index for tests that do not exercise SQL.
 final class InMemoryFullTextIndex implements ScopedFullTextIndex {
-  new({this.beforeSearch});
+  new({this.beforeSearch, this.beforeDelete, this.beforeUpsert});
 
   final Future<void> Function()? beforeSearch;
+  final Future<void> Function()? beforeDelete;
+  final Future<void> Function()? beforeUpsert;
   final Map<String, Map<String, SearchDocument>> _documents = {};
 
   @override
@@ -126,6 +128,7 @@ final class InMemoryFullTextIndex implements ScopedFullTextIndex {
     required String userId,
     Set<String> retire = const {},
   }) async {
+    await beforeUpsert?.call();
     final byId = _documents.putIfAbsent(userId, () => {});
     for (final id in retire) {
       byId.remove(id);
@@ -137,6 +140,7 @@ final class InMemoryFullTextIndex implements ScopedFullTextIndex {
 
   @override
   Future<void> delete(Iterable<String> ids, {required String userId}) async {
+    await beforeDelete?.call();
     for (final id in ids) {
       _documents[userId]?.remove(id);
     }
@@ -152,7 +156,6 @@ final class InMemoryFullTextIndex implements ScopedFullTextIndex {
 
   static bool _allows(SearchDocument document, FullTextSearchScope? scope, DomainLabels? anyLabelOf) {
     if (anyLabelOf != null && !document.labels.values.any(anyLabelOf.values.contains)) return false;
-    if (scope == null || scope.acceptedValues.isEmpty) return true;
-    return scope.acceptedValues.contains(document.metadata[scope.metadataKey]);
+    return scope == null || scope.matches(document.id, document.metadata);
   }
 }

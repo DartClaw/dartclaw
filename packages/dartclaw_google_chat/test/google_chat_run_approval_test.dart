@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
+        ChannelActionRoute,
         ChannelNotification,
         ChannelNotificationAction,
         ChannelNotificationKind,
@@ -27,6 +28,11 @@ const _actions = [
   ChannelNotificationAction(id: 'run_reject', label: 'Reject'),
 ];
 const _actionData = {'runId': 'run-1', 'stepId': 'gate', 'nonce': 'n0nce'};
+
+Map<String, Object> _privateText(String message) => {
+  'text': message,
+  'privateMessageViewer': {'name': 'users/123'},
+};
 
 Map<String, dynamic> _click({
   String invokedFunction = 'run_approve',
@@ -119,10 +125,11 @@ void main() {
       channel: GoogleChatChannel(config: const GoogleChatConfig(), restClient: restClient),
       jwtVerifier: FakeGoogleJwtVerifier(),
       config: const GoogleChatConfig(),
-      reviewHandler: (taskId, action, {String? comment, String? channelType, String? senderId}) async {
-        reviewCalls.add((taskId, action));
-        throw StateError('the task review path must not see run clicks');
-      },
+      reviewHandler:
+          (taskId, action, {String? comment, String? channelType, String? senderId, ChannelActionRoute? route}) async {
+            reviewCalls.add((taskId, action));
+            throw StateError('the task review path must not see run clicks');
+          },
       runApprovalHandler: runApprovalHandler,
     );
   }
@@ -220,12 +227,12 @@ void main() {
       expect(requests.single.senderDisplayName, isNull);
     });
 
-    test('a refusal is answered as text and the card is not edited', () async {
+    test('only the clicker gets the refusal and the card is not edited', () async {
       result = const ChannelRunApprovalRefused(ChannelRunApprovalRefusal.notAdmin, 'Only admins can approve runs.');
 
       final body = await _post(recordingHandler(), _click());
 
-      expect(body, {'text': 'Only admins can approve runs.'});
+      expect(body, _privateText('Only admins can approve runs.'));
       expect(restClient.editedCards, isEmpty);
     });
 
@@ -234,7 +241,7 @@ void main() {
 
       final body = await _post(recordingHandler(), _click());
 
-      expect(body, {'text': 'Could not resume the run. Try again.'});
+      expect(body, _privateText('Could not resume the run. Try again.'));
     });
 
     test('a resolution is answered with an empty response', () async {
@@ -244,7 +251,7 @@ void main() {
     test('answers that run approvals are unavailable when no handler is bound', () async {
       final body = await _post(buildHandler(), _click());
 
-      expect(body, {'text': 'Run approvals are not available.'});
+      expect(body, _privateText('Run approvals are not available.'));
       expect(reviewCalls, isEmpty);
     });
 
@@ -253,7 +260,7 @@ void main() {
         final body = await _post(recordingHandler(), _click(parameters: {..._actionData}..remove(missing)));
 
         expect(requests, isEmpty);
-        expect(body['text'], contains('missing run approval details'));
+        expect(body, _privateText('Invalid button action: missing run approval details.'));
       });
     }
 
@@ -264,8 +271,24 @@ void main() {
       final noMessage = await _post(handler, _click(messageName: null));
 
       expect(requests, isEmpty);
-      expect(noUser['text'], contains('missing run approval details'));
-      expect(noMessage['text'], contains('missing run approval details'));
+      expect(noUser, isEmpty);
+      expect(noMessage, _privateText('Invalid button action: missing run approval details.'));
+    });
+
+    test('a plain click cannot substitute dialog parameters for a missing clicked post', () async {
+      final body = await _post(
+        recordingHandler(),
+        _click(messageName: null, parameters: {..._actionData, 'postMessageId': 'spaces/AAA/messages/M1'}),
+      );
+      expect(requests, isEmpty);
+      expect(body, _privateText('Invalid button action: missing run approval details.'));
+    });
+
+    test('an invalid viewer yields no public response or approval', () async {
+      for (final name in [42, 'spaces/AAA', 'users/', 'users/one/two']) {
+        expect(await _post(recordingHandler(), _click(user: {'name': name})), isEmpty);
+      }
+      expect(requests, isEmpty);
     });
 
     test('lets an admin resolve and refuses a non-admin through the handler verdict', () async {
@@ -282,7 +305,7 @@ void main() {
       final other = await _post(handler, _click(invokedFunction: 'run_reject'));
 
       expect(admin, isEmpty);
-      expect(other, {'text': 'Only admins can approve runs.'});
+      expect(other, _privateText('Only admins can approve runs.'));
       expect([for (final r in requests) r.senderId], ['users/admin', 'users/123']);
     });
   });
@@ -343,6 +366,20 @@ void main() {
         );
       },
     );
+
+    test('a submission without a message uses the event thread ahead of dialog parameters', () async {
+      final payload = _click(
+        invokedFunction: 'run_request_changes_submit',
+        dialogEventType: 'SUBMIT_DIALOG',
+        messageName: null,
+        feedback: 'Tighten the intro',
+        parameters: {..._actionData, 'postMessageId': 'spaces/AAA/messages/M1', 'postThreadId': 'spaces/AAA/threads/A'},
+      );
+      payload['space'] = {'name': 'spaces/AAA', 'spaceType': 'SPACE', 'spaceThreadingState': 'THREADED_MESSAGES'};
+      payload['thread'] = {'name': 'spaces/AAA/threads/B'};
+      await _post(recordingHandler(), payload);
+      expect(requests.single.route?.threadId, 'spaces/AAA/threads/B');
+    });
 
     test('a submission that carries no message identity uses the post the dialog echoed, so the nonce check still binds it', () async {
       result = const ChannelRunApprovalResolved();
@@ -490,7 +527,7 @@ void main() {
       final reject = await _post(recordingHandler(), _click(invokedFunction: 'run_reject'));
 
       expect(approve, isEmpty);
-      expect(reject, {'text': 'Only admins can request changes.'});
+      expect(reject, _privateText('Only admins can request changes.'));
     });
   });
 

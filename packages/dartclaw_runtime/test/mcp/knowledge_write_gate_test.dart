@@ -35,7 +35,15 @@ void main() {
   );
 
   void registerTools(KnowledgeWriteGate gate) {
-    final authority = KnowledgeReadAuthority(kg: kg, mcpClients: const []);
+    final authority = KnowledgeReadAuthority(
+      kg: kg,
+      mcpClients: const [],
+      allowlistRows: GroupConfigResolver.fromChannelEntries({
+        ChannelType.whatsapp: const [GroupEntry(id: 'g1', development: true)],
+        ChannelType.googlechat: const [GroupEntry(id: 'g1', development: true)],
+        ChannelType.signal: const [GroupEntry(id: 'g1', development: true)],
+      }),
+    );
     base = McpProtocolHandler()
       ..registerTool(
         WikiWriteTool(
@@ -66,8 +74,12 @@ void main() {
 
   tearDown(() => workspace.deleteSync(recursive: true));
 
-  TurnProvenance channelTurn(ChannelType type, String? sender) =>
-      TurnProvenance.channel(channelType: type, sessionKey: 'agent:main:group:${type.name}:g1', senderId: sender);
+  TurnProvenance channelTurn(ChannelType type, String? sender) => TurnProvenance.channel(
+    channelType: type,
+    sessionKey: SessionKey.groupShared(channelType: type.name, groupId: 'g1'),
+    senderId: sender,
+    admittingRow: AllowlistRowRef(type, AllowlistKind.group, 'g1'),
+  );
 
   McpProtocolHandler during(TurnProvenance? turn) => base.forCaller(harnessRunning(() => turn));
 

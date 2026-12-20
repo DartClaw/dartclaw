@@ -2,7 +2,7 @@
 
 How a running DartClaw reports on itself: alerts, health, audit log, usage accounting, structured logs, SSE streams, context and compaction tracking, scheduled operations, and the observable side of governance. Enforcement of rate limits, budgets, loop detection and emergency controls is owned by [Security Architecture](security-architecture.md); this document covers only what those controls emit. Event-bus mechanics are in [Session & State Architecture](session-state-architecture.md), task events and turn traces in [Task & Execution Architecture](task-execution-architecture.md), and stores in [Data Model & Persistence](data-model.md).
 
-**Current through**: 0.30.0
+**Current through**: 0.31.0
 
 ---
 
@@ -157,7 +157,8 @@ Sources: `packages/dartclaw_kernel/lib/src/guard_audit.dart`, `packages/dartclaw
 
 ### UsageTracker
 
-After each completed turn `TurnRunner` calls `UsageTracker.record(UsageEvent)` unawaited. Each of its four steps (append, aggregate, rotate, budget log) is independently guarded, so one failure skips only that step.
+After each completed turn `TurnRunner` calls `UsageTracker.record(UsageEvent)` unawaited. A `RepoLock` on the usage log serializes append, aggregate, rotation and budget logging with each daily budget evaluation and its warning write. Each step logs its own failures. Shutdown drains pending records before closing KV.
+Each call represents a completed turn. Repeated session IDs and identical token counts can represent separate turns. There is no replay identifier or in-flight reservation.
 
 - **`usage.jsonl`** in the data dir: one line per turn (`timestamp`, `session_id`, `agent_name`, token counts, `token_usage_complete`, `duration_ms`). Past `usage.max_file_size_bytes` (10 MB) it is renamed to `usage.jsonl.1`, replacing any earlier backup.
 - **Daily KV aggregate** `usage_daily:YYYY-MM-DD`: `total_input_tokens`, `total_output_tokens`, `token_usage_complete` (true only while every turn was fully measured), `by_agent` (`input`, `output`, `turns`), and `budget_warning_posted_at` once `BudgetEnforcer` has posted its warning. The date is the event's date in `governance.budget.timezone` (default UTC): `UsageTracker.dailyKeyFor` is the one day boundary, used by the writer and by `BudgetEnforcer`.
@@ -292,10 +293,15 @@ Sources: `packages/dartclaw_runtime/lib/src/api/` (`task_sse_routes.dart`, `sse_
 
 ### ContextMonitor
 
-One `ContextMonitor` is shared by all `TurnRunner`s and reconfigures on `context.*`. It tracks the context window (from the harness `SystemInitEvent`) and the main conversation's input tokens (not billable delegated tokens).
+Provider adapters report a paired occupancy and window for the active context. Codex reads
+`last.inputTokens` and `modelContextWindow` from the matched root turn. Usage accounting still credits the cumulative
+deltas for every reporting thread. Billing, handshake capacity, and stale readings supply no occupancy.
 
-- **Warning.** After a turn, `checkThreshold(sessionId)` returns true once per session when usage reaches `context.warning_threshold` percent (default 80, clamped 50 to 99); `TurnRunner` then broadcasts `context_warning` on the global SSE channel.
-- **Pre-compaction flush.** After a turn, `shouldFlushForCompactionSignal` is true when tokens exceed `contextWindow - context.reserve_tokens` (default 20000) and no flush is pending, but it is suppressed when the harness has a deterministic pre-compact signal (`supportsPreCompactHook`: true for Claude, false for Codex and ACP). The flush turn asks the agent to persist state to memory. `shouldSkipFlush` deduplicates by compaction cycle and by a SHA-256 hash of the last three messages.
+- **Warning.** The conversation display and `context_warning` use the same validated percentage. The warning fires once
+  per live context at `context.warning_threshold` (80% by default). The warning carries the host session, context ID
+  and observation time so the chat can retire the banner when its reading changes.
+- **Reserve.** Below `context.reserve_tokens` (20,000 by default), a provider with a measured context and no native hook
+  can trigger an observation after the turn. These settings are host decisions. The provider owns its compaction boundary.
 
 ### ResultTrimmer
 
@@ -305,9 +311,26 @@ Soft-trims oversized tool results to head + `...[trimmed N bytes]...` + tail, ea
 
 [![Compaction lifecycle: Claude and Codex sources, subscribers](diagrams/observability-compaction-lifecycle.svg)](diagrams/observability-compaction-lifecycle.svg)
 
-Claude registers a `PreCompact` hook. Its handler captures the tail of the session (last 12 messages, redacted, capped at 32 KiB) as a memory observation, then fires `CompactionStartingEvent` in a `finally`, so a failed capture still announces the compaction. The host answers the hook with allow only after that, so compaction waits for it. Codex compaction is mapped to the same two events by `TurnRunner` while a turn runs, with trigger `auto`; ACP agents produce no compaction events, so for Codex and ACP the post-turn flush heuristic applies instead.
+Claude acknowledges `PreCompact` as it emits the start signal. The turn runner associates it with the active host
+session and live context. Its observation writer and the reserve path share the same eligibility check and canonical
+writer. They select up to six completed exchanges and cap redacted capture at 32 KiB including framing. Only the
+authorized private corpus can receive the observation. Temporary conversations and ambiguous audiences skip capture.
 
-`CompactionCompletedEvent.preTokens` is null for Codex and when the wire format omits it; `summary` is reserved and always null. Compact instructions (`context.compact_instructions`, with identifier-preservation text per `context.identifier_preservation`: `strict` default, `off`, `custom`) are composed into the system prompt by `BehaviorFileService` so UUIDs, session keys, task IDs, paths and URLs survive compaction.
+Duplicate signals share the context's capture cycle. A confirmed write reports `saved`. Other outcomes are
+`unavailable`, `skipped`, or `failed`. Diagnostics carry no observation body. Capture makes no model calls.
+
+A nested or legacy Claude `compact_boundary` can report trigger, pre-tokens and post-tokens. Codex emits lifecycle items
+for the active root turn and supplies no token counts for the boundary. Completion advances that context's cycle even
+if the hook or write was unavailable. The task subscriber records the event for the running task attached to the turn.
+These events carry metadata only. A retired context's last observation appears stale and a fresh context starts
+unavailable until measured.
+
+Claude's `PostCompact` callback is acknowledged without forwarding its summary or other callback fields. The
+completion and observation events above do not establish native summary coverage. [Cold recovery](control-protocol.md#22-provider-session-resume)
+logs the decision, covered and omitted exchange counts, shortened excerpts and unread ranges by session. Reported
+synthesis usage has a separate `conversation-recovery` usage entry. Neither record includes the original or summary text.
+
+Compact instructions (`context.compact_instructions`, with identifier-preservation text per `context.identifier_preservation`: `strict` default, `off`, `custom`) are composed into the system prompt by `BehaviorFileService` so UUIDs, session keys, task IDs, paths and URLs survive compaction.
 
 | Key | Default |
 |-----|---------|
@@ -316,7 +339,7 @@ Claude registers a `PreCompact` hook. Its handler captures the tail of the sessi
 | `context.warning_threshold` | `80` |
 | `context.identifier_preservation` | `strict` |
 
-Sources: `packages/dartclaw_runtime/lib/src/context/`, `runtime/harness_wiring_memory.dart`, `turn_runner_execution_loop.dart`, `packages/dartclaw_core/lib/src/events/compaction_events.dart`.
+Sources: `packages/dartclaw_runtime/lib/src/context/`, `turn_runner_context.dart`, `turn_runner_execution_loop.dart`, `packages/dartclaw_core/lib/src/events/compaction_events.dart`.
 
 ---
 
@@ -351,8 +374,24 @@ Built-in jobs, registered in `runtime/scheduling_wiring.dart`:
 | `credential-health` | Hourly `CredentialHealthMonitor.probe()` (§3), plus one probe at startup |
 | `session-maintenance` | Session archival, artifact retention, audit partition cleanup |
 | `memory-journal`, `memory-curation` | One per writable memory context, when enabled |
+| `dreaming` | One server-local daily job when enabled and loaded |
 | `memory-pruner` | When `memory.pruning` is enabled |
 | `knowledge-inbox`, `knowledge-wiki-lint` | When enabled |
+
+### Daily Dreaming
+
+[![One Dreaming fire and its two durable records](diagrams/observability-dreaming.svg)](diagrams/observability-dreaming.svg)
+
+The manual and timer routes claim the same loaded job. A timer skips a paused job. Run now can claim it while paused.
+`PromptJobRunRepository` opens an audited fire before extraction and stores only typed outcome and metrics. The
+private review and successful completion position settle together in the source conversation's artifact. After a
+restart, the scheduler can mark an interrupted fire failed independently of that committed position. No cron session,
+delivery, canonical memory write or retry follows a Dreaming result.
+
+The scan uses terminal completion order and resolves each bounded answer range to its original requests. Earlier
+context uses up to four same-scope exchanges and does not advance progress. Each source and its lifetime are checked
+again at dispatch and settlement. A new exchange can make a preview stale while leaving the committed cursor valid.
+Wall-clock time and provider usage are neither source identity nor proof of a processed position. See [Scheduling](../../docs/guide/scheduling.md#dreaming) for limits and outcomes.
 
 **Heartbeat.** Each fire reads `HEARTBEAT.md` from the workspace. A non-empty file is dispatched as `Process this checklist:` in a session unique to that fire (`cronSession(jobId: 'heartbeat:<timestamp>')`). A missing, empty or undecodable file ends the fire quietly: no turn, no session, no failure event, no retry. The heartbeat never runs a memory-curation turn.
 

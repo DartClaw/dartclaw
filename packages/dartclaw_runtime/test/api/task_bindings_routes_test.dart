@@ -138,6 +138,70 @@ void main() {
     expect(bindings.lookupByTask('task-bind'), isEmpty);
   });
 
+  test('concurrent POSTs allow only one task to claim a free thread', () async {
+    await createTask('a');
+    await createTask('b');
+    final replies = await Future.wait([
+      for (final id in ['a', 'b']) _postBinding(handler, taskId: id),
+    ]);
+    expect(replies.map((response) => response.statusCode), unorderedEquals([201, 409]));
+    final winner = decodeObject(await replies.singleWhere((response) => response.statusCode == 201).readAsString());
+    await bindings.load();
+    expect(bindings.lookupByThread('googlechat', 'spaces/AAA/threads/BBB')?.targetId, winner['taskId']);
+  });
+
+  test('DELETE still unbinds after a concurrent reply updates activity', () async {
+    await createTask('task-bind');
+    await _postBinding(handler);
+    final activity = bindings.recordTaskReply('googlechat', 'spaces/AAA/threads/BBB', DateTime.now());
+    final response = await handler(
+      jsonRequest('DELETE', '/api/tasks/task-bind/bindings/googlechat/spaces/AAA/threads/BBB', null),
+    );
+    expect(await activity, 'task-bind');
+    expect(response.statusCode, 200);
+    await bindings.load();
+    expect(bindings.lookupByTask('task-bind'), isEmpty);
+  });
+
+  test('POST cannot restore a binding after terminal cleanup while reading its body', () async {
+    await createTask('task-bind');
+    Stream<List<int>> body() async* {
+      await tasks.transition('task-bind', TaskStatus.cancelled);
+      await bindings.deleteByTaskId('task-bind');
+      yield utf8.encode('{"channelType":"googlechat","threadId":"spaces/AAA/threads/BBB"}');
+    }
+
+    final response = await handler(
+      apiRequest('POST', '/api/tasks/task-bind/bindings', body: body(), headers: {'content-type': 'application/json'}),
+    );
+    expect(response.statusCode, 409);
+    expect(decodeObject(await response.readAsString())['error']['details']['currentStatus'], 'cancelled');
+    await bindings.load();
+    expect(bindings.lookupByTask('task-bind'), isEmpty);
+  });
+
+  test('DELETE preserves a replacement binding that is committing', () async {
+    await createTask('task-bind');
+    await _postBinding(handler);
+    final now = DateTime.utc(2026);
+    final replacement = bindings.create(
+      ThreadBinding.run(
+        channelType: 'googlechat',
+        threadId: 'spaces/AAA/threads/BBB',
+        runId: 'other',
+        createdAt: now,
+        lastActivity: now,
+      ),
+    );
+    final response = await handler(
+      jsonRequest('DELETE', '/api/tasks/task-bind/bindings/googlechat/spaces/AAA/threads/BBB', null),
+    );
+    await replacement;
+    expect(response.statusCode, 404);
+    await bindings.load();
+    expect(bindings.lookupByRun('other'), hasLength(1));
+  });
+
   test('POST duplicate binding returns 409', () async {
     await createTask('task-bind');
     await _postBinding(handler);
@@ -162,8 +226,8 @@ void main() {
   });
 }
 
-Future<Response> _postBinding(Handler handler) async => await handler(
-  jsonRequest('POST', '/api/tasks/task-bind/bindings', const {
+Future<Response> _postBinding(Handler handler, {String taskId = 'task-bind'}) async => await handler(
+  jsonRequest('POST', '/api/tasks/$taskId/bindings', const {
     'channelType': 'googlechat',
     'threadId': 'spaces/AAA/threads/BBB',
   }),

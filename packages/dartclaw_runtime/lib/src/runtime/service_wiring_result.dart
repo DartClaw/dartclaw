@@ -89,6 +89,7 @@ DartclawRuntime _assembleRuntime(
         // a headless build has no server, so it is disposed here instead —
         // closing the capacity gates, draining leases and stopping any worker.
         if (server == null) await harness?.executions.dispose();
+        await harness?.usageTracker.drain();
         await workflowService.dispose();
         await alertRouter?.cancel();
         await channel?.taskNotificationSubscriber?.dispose();

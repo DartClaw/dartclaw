@@ -7,7 +7,7 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnManager, TurnRu
 import 'package:dartclaw_runtime/src/turn_manager.dart' show TurnManager;
 import 'package:dartclaw_runtime/src/turn_runner.dart' show TurnRunner;
 import 'package:dartclaw_testing/dartclaw_testing.dart'
-    show InMemoryTaskRepository, InMemoryTurnTraceService, RecordingReviewFeedbackRepository;
+    show InMemoryTurnTraceService, RecordingReviewFeedbackRepository;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRunRepository;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
@@ -182,6 +182,20 @@ void main() {
     });
   }
 
+  test('running work with a leftover comment has no dispatch claim', () async {
+    await tasks.create(
+      id: 'uncertain',
+      title: 'Unconfirmed execution',
+      description: 'Do not replay',
+      autoStart: true,
+      configJson: const {'pushBackComment': 'previous round', 'pushBackCount': 1},
+    );
+    await tasks.transition('uncertain', TaskStatus.running);
+    expect(await executor.pollOnce(), isFalse);
+    await executor.drain();
+    expect(worker.turnCallCount, 0);
+  });
+
   test('reuses the same session and injects push-back feedback on rerun', () async {
     worker.responseText = 'Initial output';
     await tasks.create(
@@ -276,13 +290,14 @@ void main() {
     late RecordingReviewFeedbackRepository feedback;
 
     setUp(() async {
-      final repo = InMemoryTaskRepository();
+      final store = await FileExecutionStore.open(p.join(ctx.tempDir.path, 'execution.json'));
+      addTearDown(store.close);
       feedback = RecordingReviewFeedbackRepository();
       await ctx.tasks.dispose();
       tasks = ctx.harness.tasks = TaskService(
-        repo,
-        agentExecutionRepository: agentExecutions,
-        executionTransactor: _RollbackTransactor(repo),
+        FileTaskRepository(store),
+        agentExecutionRepository: FileAgentExecutionRepository(store),
+        executionTransactor: store,
         reviewFeedback: feedback,
       );
       ctx.harness.collector = ArtifactCollector(tasks: tasks, sessionsDir: ctx.sessionsDir, dataDir: ctx.tempDir.path);
@@ -1364,24 +1379,4 @@ void main() {
       expect(capturing.lastDirectory, '/projects/my-app');
     });
   });
-}
-
-/// Undoes a failed transaction's task writes, as PostgreSQL rolls back the transition a failed row append is part of.
-final class _RollbackTransactor implements ExecutionRepositoryTransactor {
-  new(this._repo);
-
-  final InMemoryTaskRepository _repo;
-
-  @override
-  Future<T> transaction<T>(FutureOr<T> Function() action) async {
-    final before = await _repo.list();
-    try {
-      return await action();
-    } catch (_) {
-      for (final task in before) {
-        await _repo.update(task);
-      }
-      rethrow;
-    }
-  }
 }

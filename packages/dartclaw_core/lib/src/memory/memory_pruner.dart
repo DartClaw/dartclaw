@@ -23,6 +23,8 @@ import 'package:dartclaw_core/dartclaw_core.dart'
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show FullTextIndex, SearchDocument;
 import 'package:logging/logging.dart';
 
+import 'canonical_memory.dart' show MemorySourceRef;
+
 /// Result of a pruning operation.
 typedef PruneResult = ({int entriesArchived, int duplicatesRemoved, int entriesRemaining, int finalSizeBytes});
 
@@ -178,27 +180,12 @@ class MemoryPruner {
       });
     final survivors = <CanonicalMemoryEntry>[];
     final duplicates = <CanonicalMemoryEntry>[];
-    final replayKeys =
-        <
-          ({String topic, String content, String origin, String locator, String event, String caller, String session})
-        >{};
+    final replayKeys = <({String topic, String content, MemorySourceRef source})>{};
     for (final candidate in ordered) {
-      final provenance = candidate.provenance;
-      final origin = provenance.originKind;
-      final event = provenance.sourceEvent;
-      final caller = provenance.caller;
-      final session = provenance.sessionRef;
-      final key = origin == null || event == null || caller == null || session == null
-          ? null
-          : (
-              topic: candidate.topic,
-              content: _normalizeContent(candidate.content),
-              origin: origin.name,
-              locator: provenance.sourceLocator,
-              event: event,
-              caller: caller,
-              session: session,
-            );
+      final source = candidate.provenance;
+      final key = source.isExactReplayOf(source)
+          ? (topic: candidate.topic, content: _normalizeContent(candidate.content), source: source)
+          : null;
       if (key != null && !replayKeys.add(key)) {
         duplicates.add(candidate);
       } else {

@@ -53,11 +53,8 @@ const _orchestrationMcpTools = {
   'wiki_write',
 };
 
-/// The explicitly granted owner-knowledge read. It carries a canonical entry
-/// for the same reason the orchestration tools do: an agent's configured
-/// `context_research` grant would otherwise be unreachable in the default
-/// container posture.
-const _knowledgeMcpTools = {'context_research'};
+/// Both reads must cross the bridge before checking the live caller's scope.
+const _knowledgeMcpTools = {'context_research', 'conversation_lookup'};
 
 /// The feedback reads: the review feedback listing and the improvement run's signals. Mapped like the task listings,
 /// so a containerized lane reaches the same records.
@@ -227,7 +224,7 @@ void main() {
   test('composed model guidance keeps routine capture private and requires deliberate publication intent', () async {
     await wireAll();
 
-    final prompt = recordedConfigs.first.harnessConfig.appendSystemPrompt!;
+    final prompt = await harnessWiring!.behavior.composeStaticPrompt();
     expect(prompt, contains('Capture routine observations and preferences in personal memory'));
     expect(prompt, contains('Use wiki_write or kg_add only when the user deliberately asks to share or publish'));
     expect(prompt, contains('If publication intent is ambiguous, ask which audience they intend'));

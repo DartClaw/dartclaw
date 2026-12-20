@@ -664,14 +664,17 @@ void main() {
 
     test('append-strategy harness receives an explicit restricted prompt when scope is omitted', () async {
       final appendWorker = AppendStrategyWorker();
+      final sessions = SessionService(baseDir: tempDir.path);
+      final owner = await sessions.createSession();
       final appendTurns = TurnManager(
         turnLimits: _turnLimits,
         messages: messages,
+        sessions: sessions,
         worker: appendWorker,
         behavior: BehaviorFileService(workspaceDir: '/tmp/nonexistent-dartclaw-test'),
       );
 
-      final turnId = await appendTurns.startTurn('s1', [
+      final turnId = await appendTurns.startTurn(owner.id, [
         {'role': 'user', 'content': 'hello'},
       ]);
       await appendWorker.turnInvoked;
@@ -680,7 +683,7 @@ void main() {
       expect(appendWorker.lastSystemPrompt, isNot(contains('Collection revision:')));
 
       appendWorker.completeSuccess();
-      await appendTurns.waitForOutcome('s1', turnId);
+      await appendTurns.waitForOutcome(owner.id, turnId);
     });
 
     test('replace-strategy harness receives non-empty systemPrompt', () async {

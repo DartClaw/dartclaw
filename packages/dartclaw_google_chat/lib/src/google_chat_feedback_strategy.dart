@@ -12,6 +12,7 @@ class GoogleChatFeedbackStrategy implements ChannelFeedbackStrategy {
   static final _log = Logger('GoogleChatFeedbackStrategy');
 
   final GoogleChatRestClient _restClient;
+  final String? _threadName;
   final DateTime Function() _now;
   final Duration _throttleWindow;
   final Duration _minFeedbackDelay;
@@ -21,12 +22,14 @@ class GoogleChatFeedbackStrategy implements ChannelFeedbackStrategy {
 
   new({
     required GoogleChatRestClient restClient,
+    String? threadName,
     DateTime Function() now = DateTime.now,
     Duration throttleWindow = const Duration(seconds: 1),
     Duration minFeedbackDelay = Duration.zero,
     Duration statusInterval = const Duration(seconds: 30),
     GoogleChatFeedbackStatusStyle statusStyle = GoogleChatFeedbackStatusStyle.creative,
   }) : _restClient = restClient,
+       _threadName = threadName,
        _now = now,
        _throttleWindow = throttleWindow,
        _minFeedbackDelay = minFeedbackDelay,
@@ -106,7 +109,8 @@ class GoogleChatFeedbackStrategy implements ChannelFeedbackStrategy {
     if (placeholderId == null || placeholderId.isEmpty) {
       return false;
     }
-    final updated = await _restClient.editMessage(placeholderId, responseText);
+    if (!context.mayDeliver) return false;
+    final updated = await _restClient.editMessage(placeholderId, responseText, canDeliver: () => context.mayDeliver);
     if (updated) {
       if (context.channel is GoogleChatChannel &&
           context.inboundMessageId != null &&
@@ -127,10 +131,10 @@ class GoogleChatFeedbackStrategy implements ChannelFeedbackStrategy {
     if (placeholderId == null || placeholderId.isEmpty) {
       return;
     }
-    if (!_shouldEmit(placeholderId)) {
+    if (!context.mayDeliver || !_shouldEmit(placeholderId)) {
       return;
     }
-    final updated = await _restClient.editMessage(placeholderId, text);
+    final updated = await _restClient.editMessage(placeholderId, text, canDeliver: () => context.mayDeliver);
     if (!updated) {
       _log.warning('Failed to edit Google Chat feedback placeholder $placeholderId');
     }
@@ -150,9 +154,15 @@ class GoogleChatFeedbackStrategy implements ChannelFeedbackStrategy {
       return;
     }
 
+    if (!context.mayDeliver) return;
     switch (channel.config.typingIndicatorMode) {
       case TypingIndicatorMode.message:
-        final opening = await _restClient.send(spaceName: context.recipientJid, text: _openingMessage(snapshot));
+        final opening = await _restClient.send(
+          spaceName: context.recipientJid,
+          canDeliver: () => context.mayDeliver,
+          threadName: _threadName,
+          text: _openingMessage(snapshot),
+        );
         final placeholder = opening.messageName;
         if (placeholder == null) {
           return;

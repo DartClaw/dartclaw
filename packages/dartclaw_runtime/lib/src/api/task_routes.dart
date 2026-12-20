@@ -206,11 +206,6 @@ Router taskRoutes(
       if (store == null) {
         return errorResponse(409, 'THREAD_BINDING_DISABLED', 'Thread binding is not enabled');
       }
-      if (task.status.terminal) {
-        return errorResponse(409, 'INVALID_STATE', 'Cannot bind a thread to a terminal task', {
-          'currentStatus': task.status.name,
-        });
-      }
 
       final body = await readJsonObject(request);
       if (body.error != null) return body.error!;
@@ -229,15 +224,6 @@ Router taskRoutes(
         });
       }
 
-      final existing = store.lookupByThread(channelType, threadId);
-      if (existing != null) {
-        return errorResponse(409, 'CONFLICT', switch (existing.kind) {
-          ThreadBindingKind.run => 'Thread is held by workflow run ${existing.targetId}',
-          ThreadBindingKind.task when existing.targetId == id => 'Binding already exists for this thread',
-          ThreadBindingKind.task => 'Thread already bound to task ${existing.targetId}',
-        });
-      }
-
       final now = DateTime.now();
       final binding = ThreadBinding.task(
         channelType: channelType,
@@ -246,7 +232,20 @@ Router taskRoutes(
         createdAt: now,
         lastActivity: now,
       );
-      await store.create(binding);
+      final (:status, :existing) = await store.bindTask(binding, tasks);
+      if (status == null) return _taskNotFound();
+      if (status.terminal) {
+        return errorResponse(409, 'INVALID_STATE', 'Cannot bind a thread to a terminal task', {
+          'currentStatus': status.name,
+        });
+      }
+      if (existing != null) {
+        return errorResponse(409, 'CONFLICT', switch (existing.kind) {
+          ThreadBindingKind.run => 'Thread is held by workflow run ${existing.targetId}',
+          ThreadBindingKind.task when existing.targetId == id => 'Binding already exists for this thread',
+          ThreadBindingKind.task => 'Thread already bound to task ${existing.targetId}',
+        });
+      }
       return jsonResponse(201, binding.toJson());
     } catch (e, st) {
       _log.warning('Failed to create binding for task $id: $e', e, st);
@@ -266,10 +265,12 @@ Router taskRoutes(
         return errorResponse(409, 'THREAD_BINDING_DISABLED', 'Thread binding is not enabled');
       }
       final existing = store.lookupByThread(channelType, threadId);
-      if (existing == null || existing.kind != ThreadBindingKind.task || existing.targetId != id) {
+      if (existing == null ||
+          existing.kind != ThreadBindingKind.task ||
+          existing.targetId != id ||
+          !await store.delete(channelType, threadId, expected: existing)) {
         return errorResponse(404, 'NOT_FOUND', 'Binding not found');
       }
-      await store.delete(channelType, threadId);
       return jsonResponse(200, {'deleted': true});
     } catch (e, st) {
       _log.warning('Failed to delete binding for task $id: $e', e, st);

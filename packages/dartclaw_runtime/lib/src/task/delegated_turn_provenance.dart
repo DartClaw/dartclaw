@@ -8,13 +8,19 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRunReposi
 /// own turn, so the turn context can name the requester without a model supplying it. A task or run that did not
 /// start in a chat channel yields null, a non-channel turn. An unreadable origin or an unknown channel type fails
 /// the delegated turn before it can start.
-Future<TurnProvenance?> delegatedTurnProvenance(Task task, WorkflowRunRepository? runs) async {
-  final runId = task.workflowRunId;
-  if (runId != null) {
-    final run = await runs?.getById(runId);
-    return run == null ? null : originProvenance(run.origin);
-  }
-  return originProvenance(task.decodeOrigin());
+Future<TurnProvenance?> delegatedTurnProvenance(Task task, WorkflowRunRepository? runs) async =>
+    originProvenance(await delegatedWorkOrigin(task, runs));
+
+/// Workflow-owned task authority always comes from the persisted parent run.
+Future<RunOrigin> delegatedWorkOrigin(Task task, WorkflowRunRepository? runs) async => switch (task.workflowRunId) {
+  final String runId => workflowWorkOrigin(runId, runs),
+  null => task.decodeOrigin(),
+};
+
+Future<RunOrigin> workflowWorkOrigin(String runId, WorkflowRunRepository? runs) async {
+  final run = await runs?.getById(runId);
+  if (run == null) throw StateError('Cannot establish work origin without workflow run "$runId".');
+  return run.origin;
 }
 
 /// Provenance for a turn delegated by the chat turn [origin] was captured from, or null when [origin] is not a chat
@@ -24,10 +30,9 @@ Future<TurnProvenance?> delegatedTurnProvenance(Task task, WorkflowRunRepository
 /// human present (run approvals) refuses it. [includeSender] is false where the stored sender is not the one acting,
 /// as for a push-back, which the review seam cannot attribute to whoever pushed.
 TurnProvenance? originProvenance(RunOrigin origin, {bool includeSender = true}) {
-  final row = origin.admittingRow;
   final channelType = origin.channelType;
   if (channelType == null) {
-    if (row != null) throw const FormatException('Invalid run origin: admittingRow requires a channel type');
+    if (origin.isChannelOrigin) throw const FormatException('Channel work origin has no channel identity');
     return null;
   }
   return TurnProvenance.channel(
@@ -36,7 +41,10 @@ TurnProvenance? originProvenance(RunOrigin origin, {bool includeSender = true}) 
     threadId: origin.threadId,
     sessionKey: origin.sessionKey,
     senderId: includeSender ? origin.senderId : null,
-    admittingRow: row,
+    initiatingSenderId: includeSender ? null : origin.senderId,
+    admittingRow: origin.admittingRow,
+    requestId: origin.requestId,
+    workBindingProof: origin.workBindingProof,
     delegated: true,
   );
 }

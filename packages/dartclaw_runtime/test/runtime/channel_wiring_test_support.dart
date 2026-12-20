@@ -4,18 +4,40 @@ import 'dart:async';
 
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show HealthService, SseBroadcast;
 import 'package:dartclaw_runtime/src/behavior/behavior_file_service.dart';
+import 'package:dartclaw_runtime/src/execution_coordinator.dart';
+import 'package:dartclaw_runtime/src/execution_policy_resolver.dart';
+import 'package:dartclaw_runtime/src/knowledge/source_link_sharing.dart';
 import 'package:dartclaw_runtime/src/runtime/channel_agent_binding.dart';
 import 'package:dartclaw_runtime/src/runtime/channel_wiring.dart';
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart' show StorageWiring;
 import 'package:dartclaw_runtime/src/runtime/task_wiring.dart';
+import 'package:dartclaw_runtime/src/session/session_reset_service.dart';
 import 'package:dartclaw_runtime/src/turn_manager.dart' show TurnManager;
+import 'package:dartclaw_runtime/src/turn_runner.dart' show TurnRunner;
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
+import 'package:dartclaw_slack/dartclaw_slack.dart';
+import 'package:dartclaw_slack/testing.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness;
 import 'package:path/path.dart' as p;
+import 'package:test/test.dart' show fail, pumpEventQueue;
 
 import '../execution_coordinator_test_support.dart';
 import '../turn_runner_test_support.dart';
-import 'harness_wiring_fixture.dart' show wireTestStorage;
+import 'harness_wiring_fixture.dart' show TurnContextHarness, wireTestStorage;
+
+ChannelAgentBinder testChannelAgentBinder(DartclawConfig config, {String defaultProvider = 'claude'}) =>
+    ChannelAgentBinder(
+      agents: {for (final definition in config.agent.definitions) definition.id: definition},
+      policyResolver: ExecutionPolicyResolver(config: config, availableContainerProfiles: const {}),
+      defaultProviderId: defaultProvider,
+      behavior: BehaviorFileService(workspaceDir: config.workspaceDir),
+    );
+
+/// Supplies the same binding proof as the runtime for fixtures that construct a channel turn directly.
+String testChannelWorkBindingProof(DartclawConfig config, {String? agent, String defaultProvider = 'claude'}) {
+  final binder = testChannelAgentBinder(config, defaultProvider: defaultProvider);
+  return binder.workBindingProof(binder.bind(agent == null ? null : GroupEntry(id: 'test', agent: agent)));
+}
 
 typedef StartedTurn = ({
   String sessionId,
@@ -58,7 +80,8 @@ class RecordingChannelTurnManager extends TurnManager {
   final reserved = <ReservedTurn>[];
   final executed = <ExecutedTurn>[];
 
-  /// The entries each turn was handed, on both the [startTurn] and [executeTurn] paths.
+  /// Admission entries on the [startTurn] and [executeTurn] paths. For replay,
+  /// use a real runner and assert the resulting harness input.
   final turnEntries = <List<Map<String, dynamic>>>[];
   Completer<void>? reservation;
   var _nextTurn = 0;
@@ -158,6 +181,7 @@ class RecordingChannelTurnManager extends TurnManager {
     List<Map<String, dynamic>> messages, {
     String? source,
     String agentName = 'main',
+    LogicalAgentResponseCheck? checkResponse,
   }) {
     turnEntries.add(messages);
     executed.add((
@@ -182,6 +206,92 @@ class RecordingChannelTurnManager extends TurnManager {
   );
 }
 
+ExecutionCoordinator channelTurnCoordinator({
+  required StorageWiring storage,
+  required ChannelWiring channels,
+  required String workspaceDir,
+  required FakeAgentHarness primary,
+  required FakeAgentHarness agent,
+  Iterable<FakeAgentHarness> additionalAgents = const [],
+  String agentProvider = 'claude',
+  ExecutionPolicy agentPolicy = const ExecutionPolicy.host(),
+}) {
+  final behavior = BehaviorFileService(workspaceDir: workspaceDir, personalMemoryEnabled: false);
+  TurnRunner runner(FakeAgentHarness harness, String provider, ExecutionPolicy policy) => TurnRunner(
+    harness: harness,
+    messages: storage.messages,
+    sessions: storage.sessions,
+    behavior: behavior,
+    currentChannelReplayScope: channels.currentReplayScope,
+    providerId: provider,
+    executionPolicy: policy,
+    turnLimits: const TurnLimitsConfig.defaults(),
+  );
+  return coordinatorForRunners([
+    runner(primary, 'claude', const ExecutionPolicy.host()),
+    runner(agent, agentProvider, agentPolicy),
+    for (final extra in additionalAgents) runner(extra, agentProvider, agentPolicy),
+  ]);
+}
+
+({
+  FakeSlackWebApi api,
+  FakeAgentHarness primary,
+  TurnContextHarness provider,
+  TurnManager turnManager,
+  Future<HarnessTurnContext> Function(ChannelMessage) exchange,
+})
+slackBindingTurnFixture({
+  required StorageWiring storage,
+  required ChannelWiring channels,
+  required String workspaceDir,
+  required ExecutionPolicyResolver policyResolver,
+}) {
+  final manager = channels.channelManager!;
+  final api = FakeSlackWebApi();
+  manager.registerChannel(
+    SlackChannel(
+      config: const SlackConfig(enabled: true),
+      api: api,
+      dmAccess: DmAccessController(mode: DmAccessMode.open),
+      mentionGating: MentionGating(requireMention: false, mentionPatterns: const [], ownJid: ''),
+      channelManager: manager,
+    ),
+  );
+  final primary = FakeAgentHarness();
+  final provider = TurnContextHarness();
+  final turnManager = TurnManager.fromCoordinator(
+    coordinator: channelTurnCoordinator(
+      storage: storage,
+      channels: channels,
+      workspaceDir: workspaceDir,
+      primary: primary,
+      agent: provider,
+      agentProvider: 'codex',
+      agentPolicy: const ExecutionPolicy.container('restricted'),
+    ),
+    sessions: storage.sessions,
+    policyResolver: policyResolver,
+    turnLimits: const TurnLimitsConfig.defaults(),
+  );
+
+  Future<HarnessTurnContext> exchange(ChannelMessage message) async {
+    final count = api.posts.length + 1;
+    manager.handleInboundMessage(message);
+    await provider.turnInvoked.timeout(const Duration(seconds: 3));
+    final context = provider.activeTurnContext!;
+    provider.completeSuccess(TurnResult(finalText: 'reply'));
+    final deadline = DateTime.now().add(const Duration(seconds: 2));
+    while (api.posts.length < count) {
+      if (DateTime.now().isAfter(deadline)) fail('Expected $count replies, got ${api.posts.length}');
+      await pumpEventQueue();
+    }
+    return context;
+  }
+
+  return (api: api, primary: primary, provider: provider, turnManager: turnManager, exchange: exchange);
+}
+
 Never neverExit(int code) => throw StateError('exit($code)');
 
 /// Wires [ChannelWiring] over prepared test storage and the task wiring it needs.
@@ -196,12 +306,14 @@ Future<({ChannelWiring channels, StorageWiring storage})> wireTestChannels(
   required String runtimeCwd,
   required EventBus eventBus,
   ChannelAgentBinder? Function()? buildAgentBinder,
+  SessionResetService Function(StorageWiring)? buildResetService,
   GuardAuditLogger? auditLogger,
   TurnManager Function()? turnManagerGetter,
   MessageRedactor? messageRedactor,
   HealthService? healthService,
   ConfigNotifier? configNotifier,
   TaskRepository? taskRepository,
+  SourceLinkSharing? sourceLinks,
 }) async {
   final storage = await wireTestStorage(
     config: config,
@@ -227,7 +339,9 @@ Future<({ChannelWiring channels, StorageWiring storage})> wireTestChannels(
     task: task,
     resolvedConfigPath: p.join(runtimeCwd, 'dartclaw.yaml'),
     agentBinder: buildAgentBinder?.call(),
+    resetService: buildResetService?.call(storage),
     auditLogger: auditLogger,
+    sourceLinks: sourceLinks,
   );
   await channels.wire(
     serverRefGetter: () => throw StateError('no server in this test'),

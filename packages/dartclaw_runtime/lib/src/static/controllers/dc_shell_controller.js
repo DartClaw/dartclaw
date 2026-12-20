@@ -1846,7 +1846,7 @@ export default class DcShellController extends Stimulus.Controller {
       .catch((error) => showToast('error', error.message || 'Failed to delete session'));
   }
 
-  /// Reset archives the conversation and leaves every rendered surface stale —
+  /// Reset changes the conversation and leaves every rendered surface stale —
   /// transcript, topbar state, rail row. 0.27 drove it through `hx-swap="none"`
   /// and re-rendered nothing; it is a shell mutation like archive and delete, so
   /// it settles here and reloads rather than relying on a swap that swaps nothing.
@@ -1856,7 +1856,7 @@ export default class DcShellController extends Stimulus.Controller {
     this.closeShellPopovers();
     const confirmed = await confirmDialog({
       title: 'Reset conversation',
-      body: 'Reset this session? Conversation will be archived.',
+      body: button.dataset.resetConfirmation || 'Reset this conversation?',
       confirmLabel: 'Reset',
       danger: true,
     });
@@ -2018,9 +2018,16 @@ export default class DcShellController extends Stimulus.Controller {
       const data = JSON.parse(event.data);
       const currentSessionId = this.currentSessionPathId();
       if (!currentSessionId || data.sessionId !== currentSessionId) return;
-      if (document.getElementById('context-warning-banner')) return;
+      const observedAt = Date.parse(data.observedAt);
+      if (!data.contextId || !Number.isFinite(observedAt)) return;
+      const prior = document.getElementById('context-warning-banner');
+      if (prior?.dataset.contextId === data.contextId || Number(prior?.dataset.observedAt) > observedAt) return;
+      prior?.remove();
       const banner = document.createElement('div');
       banner.id = 'context-warning-banner';
+      banner.dataset.contextId = data.contextId;
+      banner.dataset.observedAt = observedAt;
+      banner.dataset.usage = data.usagePercent + '%';
       banner.className = 'banner banner-warning';
       banner.setAttribute('role', 'status');
       banner.setAttribute('aria-live', 'polite');

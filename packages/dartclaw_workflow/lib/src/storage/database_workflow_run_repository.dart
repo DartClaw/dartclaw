@@ -1,7 +1,7 @@
+import 'dart:convert';
+
 import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-
-import 'dart:convert';
 
 import '../workflow/workflow_run.dart' show WorkflowExecutionCursor, WorkflowRun, WorkflowWorktreeBinding;
 import '../workflow/workflow_run_repository.dart' show WorkflowRunRepository;
@@ -101,8 +101,7 @@ class DatabaseWorkflowRunRepository implements WorkflowRunRepository {
         total_tokens = ?,
         current_step_index = ?,
         definition_json = ?,
-        execution_cursor_json = ?,
-        workflow_worktree_json = COALESCE(?, workflow_worktree_json)
+        execution_cursor_json = ?
       WHERE id = ?${expectedStatus == null ? '' : ' AND status = ?'}${expectedUpdatedAt == null ? '' : ' AND updated_at = ?'}
     ''');
     try {
@@ -117,7 +116,6 @@ class DatabaseWorkflowRunRepository implements WorkflowRunRepository {
         run.currentStepIndex,
         _encodeJson(run.definitionJson),
         _encodeJsonNullable(run.executionCursor?.toJson()),
-        _encodeWorkflowWorktreeBindings(run.workflowWorktrees),
         run.id,
         if (expectedStatus != null) expectedStatus.name,
         if (expectedUpdatedAt != null) expectedUpdatedAt.toIso8601String(),
@@ -164,31 +162,20 @@ class DatabaseWorkflowRunRepository implements WorkflowRunRepository {
   }
 
   @override
-  Future<void> setWorktreeBinding(String runId, WorkflowWorktreeBinding binding) async {
-    final existing = await getWorktreeBindings(runId);
-    final updated = <WorkflowWorktreeBinding>[
-      for (final candidate in existing)
-        if (candidate.key != binding.key) candidate,
-      binding,
-    ];
-    final stmt = await _backend.prepare('''
-      UPDATE workflow_runs
-      SET workflow_worktree_json = ?, updated_at = ?
-      WHERE id = ?
-    ''');
-    try {
-      final changed = await stmt.execute([
-        _encodeWorkflowWorktreeBindings(updated),
-        DateTime.now().toIso8601String(),
-        runId,
-      ]);
-      if (changed == 0) {
-        throw ArgumentError('Workflow run not found: $runId');
-      }
-    } finally {
-      await stmt.close();
-    }
-  }
+  Future<void> setWorktreeBinding(String runId, WorkflowWorktreeBinding binding) => _backend.transaction((tx) async {
+    final rows = await tx.query('SELECT workflow_worktree_json FROM workflow_runs WHERE id = ? FOR UPDATE', [runId]);
+    if (rows.isEmpty) throw ArgumentError('Workflow run not found: $runId');
+    final existing = _decodeWorkflowWorktreeBindings(rows.single['workflow_worktree_json']);
+    await tx.execute('UPDATE workflow_runs SET workflow_worktree_json = ?, updated_at = ? WHERE id = ?', [
+      _encodeWorkflowWorktreeBindings([
+        for (final candidate in existing)
+          if (candidate.key != binding.key) candidate,
+        binding,
+      ]),
+      DateTime.now().toIso8601String(),
+      runId,
+    ]);
+  });
 
   @override
   Future<WorkflowWorktreeBinding?> getWorktreeBinding(String runId) async {

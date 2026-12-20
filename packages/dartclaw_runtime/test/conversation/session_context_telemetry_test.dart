@@ -11,6 +11,7 @@ import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness;
 import 'package:test/test.dart';
 
 import '../session_turn_manager_test_support.dart';
+import '../turn_runner_test_support.dart' show ContextReadingHarness;
 
 void main() {
   test('session source telemetry distinguishes measured stale and unavailable', () async {
@@ -27,6 +28,7 @@ void main() {
       mutations: SessionMutationCoordinator(),
     );
 
+    await service.snapshot(session.id);
     final cases = [
       SessionContextTelemetry(
         sessionId: session.id,
@@ -43,19 +45,19 @@ void main() {
       SessionContextTelemetry(
         sessionId: session.id,
         source: 'claude',
-        observedAt: DateTime.utc(2026, 9, 13),
+        observedAt: DateTime.utc(2026, 9, 15),
         availability: ContextMeasurementAvailability.stale,
       ),
       SessionContextTelemetry(
         sessionId: session.id,
         source: 'host',
-        observedAt: DateTime.utc(2026, 9, 14),
+        observedAt: DateTime.utc(2026, 9, 16),
         availability: ContextMeasurementAvailability.unavailable,
       ),
       SessionContextTelemetry(
         sessionId: session.id,
         source: 'acp',
-        observedAt: DateTime.utc(2026, 9, 14),
+        observedAt: DateTime.utc(2026, 9, 17),
         availability: ContextMeasurementAvailability.unsupported,
       ),
     ];
@@ -64,11 +66,18 @@ void main() {
       final state = await service.recordTelemetry(session.id, telemetry);
       expect(state.telemetry?.availability, telemetry.availability);
       expect(state.telemetry?.toJson(), telemetry.toJson());
+      if (telemetry == cases.first) {
+        final snapshot = await service.snapshot(session.id);
+        expect(snapshot.revision, state.revision);
+        expect(snapshot.telemetry?.availability, ContextMeasurementAvailability.stale);
+        expect(snapshot.telemetry?.usagePercent, isNull);
+      }
     }
     expect(cases.first.toJson(), containsPair('usedTokens', 0));
     expect(cases[2].toJson(), isNot(contains('usedTokens')));
     expect(cases.first.behaviorFiles.single, {'path': '/workspace/AGENTS.md', 'origin': 'configured workspace'});
     expect(cases.first.memoryContributed, isTrue);
+    expect((await service.recordTelemetry(session.id, cases.first)).telemetry?.toJson(), cases.last.toJson());
 
     await expectLater(
       service.recordTelemetry(
@@ -94,8 +103,8 @@ void main() {
     final primarySession = await sessions.createSession();
     final workerSession = await sessions.createSession();
     final behavior = BehaviorFileService(workspaceDir: root.path, personalMemoryEnabled: false);
-    final primaryHarness = FakeAgentHarness();
-    final workerHarness = FakeAgentHarness();
+    final primaryHarness = ContextReadingHarness();
+    final workerHarness = ContextReadingHarness();
     final primary = TurnRunner(
       harness: primaryHarness,
       messages: messages,
@@ -137,6 +146,7 @@ void main() {
     });
 
     Future<void> execute(Session session, String provider, FakeAgentHarness harness, int contextWindow) async {
+      final request = await messages.insertMessage(sessionId: session.id, role: 'user', content: 'Measure context');
       final turnId = await turns.reserveContextTurn(
         session.id,
         provider: provider,
@@ -145,10 +155,13 @@ void main() {
         origin: (channel: 'web', contact: null, group: false),
         provenance: const TurnProvenance.web(),
       );
-      turns.executeTurn(session.id, turnId, const [], source: 'web');
+      turns.executeTurn(session.id, turnId, [
+        {'role': 'user', 'content': request.content, admittedRequestIdKey: request.id},
+      ], source: 'web');
       await harness.turnInvoked;
-      harness.emit(SystemInitEvent(contextWindow: contextWindow));
-      harness.completeSuccess(TurnResult(inputTokens: 0, outputTokens: 3));
+      harness.emit(ProviderContextStartedEvent(false));
+      harness.emit(ContextReadingBridgeEvent(0, contextWindow));
+      harness.completeSuccess(const TurnResult(outputTokens: 3, providerInput: ProviderTurnInput.fresh));
       expect((await turns.waitForOutcome(session.id, turnId)).status, TurnStatus.completed);
     }
 

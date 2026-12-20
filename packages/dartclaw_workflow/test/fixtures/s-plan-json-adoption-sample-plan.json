@@ -196,7 +196,7 @@
       "risk": "medium",
       "status": "pending",
       "fis": "fis/s05-docs-sync-verification.md",
-      "scope": "Update the private docs and downstream specs affected by the migration, then run the final verification pass for the milestone. This story includes architecture and documentation sync, roadmap and state consistency, and an explicit update to the 0.17 composer FIS so future work reflects the migrated UI reality. It excludes new UI feature work beyond proof and synchronization.",
+      "scope": "Update the project docs and downstream specs affected by the migration, then run the final verification pass for the milestone. This story includes architecture and documentation sync, consistency with the product and decision records, and an explicit update to the 0.17 composer FIS so future work reflects the migrated UI reality. It excludes new UI feature work beyond proof and synchronization.",
       "sourceRefs": [
         "US05",
         "FR4",
@@ -207,8 +207,8 @@
         "prd.md",
         "technical-research.md",
         "../0.17/fis/s08-chat-composer.md",
-        "../../ROADMAP.md",
-        "dev/state/STATE.md"
+        "dev/DECISIONS.md",
+        "dev/PRODUCT.md"
       ],
       "notes": "Use the current 0.17 composer FIS path, not the older consolidated filename from the draft PRD."
     }

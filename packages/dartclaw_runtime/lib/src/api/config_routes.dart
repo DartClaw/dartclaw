@@ -1,3 +1,4 @@
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show SchedulingConfig;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
@@ -81,14 +82,14 @@ Router configRoutes({
   });
 
   // POST /api/scheduling/jobs/<name>/toggle
-  router.post('/api/scheduling/jobs/<name>/toggle', (Request request, String name) async {
+  router.post('/api/scheduling/jobs/<name>/toggle', (Request request, String encodedName) async {
     if (scheduleService == null) {
       return errorResponse(404, 'NOT_AVAILABLE', 'Schedule service not configured');
     }
 
-    // Find job in configured jobs list
-    final jobExists = scheduledJobs.any((j) => j['name'] == name);
-    if (!jobExists) {
+    final name = decodePathSegment(encodedName);
+    final job = scheduledJobs.where((job) => SchedulingConfig.configuredJobId(job) == name).firstOrNull;
+    if (job == null) {
       return errorResponse(404, 'NOT_FOUND', 'Job "$name" not found');
     }
 
@@ -107,13 +108,7 @@ Router configRoutes({
       scheduleService.resumeJob(name);
     }
 
-    // Update display map for UI consistency (stays in sync with service state).
-    for (final job in scheduledJobs) {
-      if (job['name'] == name) {
-        job['status'] = status;
-        break;
-      }
-    }
+    job['status'] = status;
 
     return jsonResponse(200, {'name': name, 'status': status});
   });
@@ -139,15 +134,13 @@ Router configRoutes({
 
   // GET /api/settings/runtime
   router.get('/api/settings/runtime', (Request request) async {
-    final jobStatuses = scheduledJobs
-        .map(
-          (j) => {
-            'name': j['name']?.toString() ?? '',
-            'status': j['status']?.toString() ?? 'active',
-            'schedule': j['schedule']?.toString() ?? '',
-          },
-        )
-        .toList();
+    final jobStatuses = scheduledJobs.map((job) {
+      final name = SchedulingConfig.configuredJobId(job)?.toString() ?? '';
+      final status = scheduleService != null && scheduleService.hasJob(name)
+          ? (scheduleService.isJobPaused(name) ? 'paused' : 'active')
+          : job['status']?.toString() ?? 'active';
+      return {'name': name, 'status': status, 'schedule': job['schedule']?.toString() ?? ''};
+    }).toList();
 
     final result = {
       ...runtimeConfig.toJson(),

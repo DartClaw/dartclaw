@@ -13,15 +13,20 @@ draft -> queued -> running -> review -> accepted
                      |          |-> queued     (start again)
                      |          `-> failed
                      |-> accepted              (reviewMode: auto-accept)
+                     |-> interrupted -> queued (manual restart)
                      `-> failed -> queued      (retry or manual restart)
 
-draft, queued, running -> cancelled
+draft, queued, running, interrupted -> cancelled
 queued -> failed                               (project setup refused before dispatch)
 ```
 
-`accepted`, `rejected` and `cancelled` are final. The API also lists an `interrupted` status, but nothing sets it
-today. Push-back moves a review task to `running` with operator feedback
+`accepted`, `rejected` and `cancelled` are final. Push-back moves a review task to `running` with operator feedback
 attached (see [Review Workflow](#review-workflow)).
+
+On server startup, tasks left `running` become `interrupted`. Checkout alone cannot establish whether a worker
+started or what it changed. DartClaw leaves the outcome open and does not retry automatically. Check the timeline,
+worktree and external effects before you start the task again or cancel it. For a workflow step, inspect the
+[parent run](workflows.md) and its stop confirmation first.
 
 Starting a failed task — from the task page or `POST /api/tasks/<id>/start` — re-queues it as a fresh attempt: the
 retry counter resets to zero and the previous run's recorded error and error summary are cleared, so the restarted run
@@ -192,9 +197,14 @@ When execution finishes, the task enters `review` with artifacts attached:
 The task page's review bar has one **Comment** field beside the three buttons. Push Back requires it. Accept and Reject
 store it as the review's comment if you fill it in.
 
-Push-back leaves the task running. The executor picks up queued tasks and includes the comment if the task is
-dispatched again. Feedback begins a new turn in the originating channel session when available. It reaches a named
-agent only if the stored channel row can restore that agent's binding and reader.
+For tasks started outside chat, the next available task worker runs the revision in the same task session.
+A task started in chat gets a new turn in its original conversation once the current turn finishes, with the
+original Reader and agent binding. A successful revision returns to review under the usual review policy.
+A failed channel turn leaves the task `interrupted`. If the turn succeeds but its reply cannot be delivered,
+the server logs a warning and keeps the result in review.
+
+You can review the task again once it returns to `review`. Cancelling a chat revision stops its turn and
+withholds any unsent reply. Other turns in that conversation continue. Messages already delivered remain visible.
 
 ### Review feedback
 
@@ -289,12 +299,12 @@ What these tools cannot do:
   turns inherit the row's reader, including its `domains`. The sender determines whether the task can change shared
   knowledge (see [Governance](governance.md#admin-senders)). A task created from web chat records `web` with its
   session, from a scheduled turn `cron`, and from a client running no turn `mcp`.
-- **`task_review`, `task_bind` and `task_unbind` called during a channel message need an admin sender.** The sender is
-  the host's record of that message, as for the card buttons and the `/bind` and `/unbind` commands; a refusal is
-  audited. A task or workflow step never reviews or binds, even one an admin started. Web chat, scheduled turns and the
-  gateway token are not gated (see [Governance](governance.md#admin-senders)).
-- **`task_bind` cannot bind "the current thread".** It takes the thread as an argument and never binds the thread the
-  message arrived in. Binding that thread is what the `/bind` reserved command is for.
+- **Work tools from chat are scoped to the admitted conversation.** `task_list`, `review_list` and `feedback_list`
+  include only work in that scope. `task_review`, `task_bind` and `task_unbind` also require a live admin sender
+  ([Governance](governance.md#admin-senders)). A delegated step can read within its inherited scope and cannot act
+  as a human reviewer. Owner management uses the authenticated operator route.
+- **`task_bind` takes the thread identity explicitly.** In chat that identity must match the current thread. The
+  `/bind` command uses the thread the message arrived in.
 
 - **`task_bind` binds a thread, not a group, and `channel_type` accepts only a registered channel that threads
   (Google Chat and Slack).** A binding is keyed by the per-message thread identity that inbound routing reads from the
@@ -303,12 +313,13 @@ What these tools cannot do:
   binding needs a thread identity. The choices are read at each call, so they follow the
   channels that are enabled.
 
-  An agent may bind any free thread it can name to a non-terminal task. A reply stays in the incoming channel
-  conversation and gives its agent the task ID for context. The channel determines history, reader permissions and
-  execution policy. The binding itself grants no access to the task transcript. To constrain who can create bindings
-  in a shared channel, deny the write tool in a guard rule or leave it out of the agent's allowlist. Every call is audited.
-- **`task_review` with `push_back` reports the transition, not delivery.** Feedback delivery to the running agent is
-  best-effort and unreported.
+  An authenticated operator can bind a free thread to a non-terminal task. If two tasks claim the same thread
+  concurrently, only one succeeds. In chat, `task_unbind` leaves every binding intact if any belongs to another
+  thread. A reply stays in the incoming conversation and gives its agent the task ID for context. The channel
+  determines history, reader permissions and execution policy. The binding itself grants no access to the task
+  transcript. To constrain who can create bindings in a shared channel, deny the write tool in a guard rule or
+  leave it out of the agent's allowlist.
+- **`task_review` with `push_back` reports the transition to running.** Follow the task timeline for the outcome.
 
 Every call is guard-evaluated and audited at the MCP dispatch seam; a blocked call comes back as a tool error with no
 side effect. Guard coverage differs per provider — Codex interception remains approval-routed, so a Codex deployment's

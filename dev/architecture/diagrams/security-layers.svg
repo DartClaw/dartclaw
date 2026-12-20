@@ -110,8 +110,8 @@
     <text class="name" x="66" y="225">Governance</text>
     <g class="badge"><rect x="845" y="213" width="117" height="16" rx="8"/><text x="904" y="225">DEPLOYMENT-WIDE</text></g>
     <text class="mono" x="66" y="243">per-sender rate limit · global turn rate · daily token budget · loop detection · turn limits · /stop /pause /resume</text>
-    <text class="sub" x="66" y="259">Bounds cost, flooding and runaway loops for the whole deployment; counters reset on restart except the daily token totals.</text>
-    <g class="d"><text class="p1" x="36" y="716"><tspan class="b">Governance</tspan> · limits are built once in HarnessWiring and shared by every runner</text><text class="p2" x="36" y="736">Off by default except turn limits; admission runs in TurnRunner.admitTurn before any provider process starts.</text></g>
+    <text class="sub" x="66" y="259">Channel work needs a grant on its original row. Ungranted chat needs a bound restricted container agent.</text>
+    <g class="d"><text class="p1" x="36" y="716"><tspan class="b">Governance</tspan> · cost and rate limits apply across runners</text><text class="p2" x="36" y="736">Channel development admission checks the current row and binding before work starts or continues.</text></g>
   </g></a>
   <a href="../security-architecture.md#content-classification-and-redaction"><g class="n tint k-sec" id="l4">
     <rect class="box" x="28" y="274" width="944" height="64" rx="9"/>

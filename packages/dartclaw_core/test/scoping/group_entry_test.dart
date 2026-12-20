@@ -1,7 +1,52 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show ChannelType;
 import 'package:test/test.dart';
 
 void main() {
+  // ADR-071 grants development on the loaded DM or group row.
+  test('requires an explicit development grant on the admitting row', () {
+    final groups = GroupEntry.parseList([
+      'legacy',
+      {'id': 'omitted', 'agent': 'helper'},
+      {'id': 'disabled', 'development': false},
+      {'id': 'trusted', 'development': true},
+    ], field: 'slack.group_allowlist');
+    final dms = GroupEntry.parseList([
+      {'id': 'disabled', 'development': true},
+    ], field: 'slack.dm_allowlist');
+    final resolver = GroupConfigResolver.fromChannelEntries({ChannelType.slack: groups}, dms: {ChannelType.slack: dms});
+    for (final domains in [
+      <String>[],
+      ['eng'],
+    ]) {
+      expect(
+        () => GroupEntry.parseList([
+          {'id': 'trusted', 'development': true, 'domains': domains},
+        ], field: 'slack.group_allowlist'),
+        throwsFormatException,
+      );
+    }
+    expect(
+      () => GroupEntry.parseList([
+        {'id': 'trusted', 'development': 'true'},
+      ], field: 'slack.group_allowlist'),
+      throwsFormatException,
+    );
+    expect(groups.take(3).map((row) => row.development), [false, false, false]);
+    expect(
+      resolver.rowFor(const AllowlistRowRef(ChannelType.slack, AllowlistKind.group, 'trusted'))!.development,
+      isTrue,
+    );
+    expect(
+      resolver.rowFor(const AllowlistRowRef(ChannelType.slack, AllowlistKind.group, 'disabled'))!.development,
+      isFalse,
+    );
+    expect(
+      resolver.rowFor(const AllowlistRowRef(ChannelType.slack, AllowlistKind.dm, 'disabled'))!.development,
+      isTrue,
+    );
+  });
+
   group('reader domains', () {
     const field = 'slack.group_allowlist';
     const id = 'C0ENG';

@@ -134,6 +134,7 @@ final class HeadlessRuntimeFixture {
     bool autoDispose = true,
     Map<String, String>? environment,
     ProcessRunner? skillProvisionerProcessRunner,
+    TaskRepository? taskRepository,
   }) async {
     final resolvedEnvironment = environment ?? {'HOME': p.join(tempDir.path, 'fake-home')};
     final staging = await DartclawRuntime.stageHeadless(
@@ -146,7 +147,7 @@ final class HeadlessRuntimeFixture {
       harnessFactory: harnessFactory ?? harnessFactoryFor(() => FakeAgentHarness()),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
       taskBackendIsPrepared: true,
-      taskRepositoryFactory: (_) => InMemoryTaskRepository(),
+      taskRepositoryFactory: (_) => taskRepository ?? InMemoryTaskRepository(),
       workflowRunRepositoryFactory: (_) => InMemoryWorkflowRunRepository(),
       agentExecutionRepositoryFactory: (_) => InMemoryAgentExecutionRepository(),
       workflowStepExecutionRepositoryFactory: (_) => InMemoryWorkflowStepExecutionRepository(),
@@ -178,6 +179,7 @@ final class HeadlessRuntimeFixture {
     Map<String, String>? environment,
     ProcessRunner? skillProvisionerProcessRunner,
     Set<String>? providers,
+    TaskRepository? taskRepository,
   }) async {
     final staging = await stage(
       config,
@@ -189,6 +191,7 @@ final class HeadlessRuntimeFixture {
       autoDispose: false,
       environment: environment,
       skillProvisionerProcessRunner: skillProvisionerProcessRunner,
+      taskRepository: taskRepository,
     );
     final wired = await staging.completeForExecution(providers ?? {config.agent.provider});
     if (autoDispose) {
@@ -201,11 +204,18 @@ final class HeadlessRuntimeFixture {
     DartclawConfig config, {
     required String runtimeCwd,
     HarnessFactory? harnessFactory,
+    TaskRepository? taskRepository,
     required Future<T> Function(DartclawRuntime runtime) body,
   }) async {
     DartclawRuntime? wired;
     try {
-      wired = await runtime(config, runtimeCwd: runtimeCwd, harnessFactory: harnessFactory, autoDispose: false);
+      wired = await runtime(
+        config,
+        runtimeCwd: runtimeCwd,
+        harnessFactory: harnessFactory,
+        autoDispose: false,
+        taskRepository: taskRepository,
+      );
       return await body(wired);
     } finally {
       if (wired != null) {

@@ -99,6 +99,8 @@ extension TurnRunnerCancellation on TurnRunner {
     _emitWaitState(sessionId, TurnWaitState.cancelling);
     _cancelledTurns.add(turnId);
     _externallyCompletedTurns.add(turnId);
+    final recoveryStop = _recoveryStops[turnId];
+    if (recoveryStop?.isCompleted == false) recoveryStop!.complete(_RecoveryOutcome.cancelled);
     _acceptedCancelCleanupPending.add(turnId);
     final recoveryCompleter = Completer<void>();
     final recovery = recoveryCompleter.future;

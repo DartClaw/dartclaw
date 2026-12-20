@@ -177,7 +177,7 @@ conversation indexes, then reconciles their vectors. Its human output reports bo
 `memoryUnembeddedCount`, `conversationUnembeddedCount`, and `vectorDegradedCorpora` when recovery is incomplete.
 
 `memory_vectors` and `conversation_vectors` hold the two corpus-specific PostgreSQL vector projections. Hybrid search
-requires administrator-provisioned pgvector; see [PostgreSQL](postgresql.md#provision-as-an-administrator). These
+requires administrator-provisioned pgvector; see [PostgreSQL](postgresql.md#provision-manually-as-an-administrator). These
 tables can be rebuilt from canonical memory and session NDJSON. Hybrid startup reconciles evidence vectors from the
 chunks written by evidence ingestion.
 
@@ -205,17 +205,37 @@ Curated personal memory changes through one path. `memory_apply` accepts one clo
 
 ## Conversation Search
 
-DartClaw indexes visible user and assistant message text from user, main, channel, and archived conversations separately
-from memory. System messages, attachments, queued or removed input, and task, cron, and logical-agent sessions are
-excluded. Session NDJSON and its conversation visibility state remain the source of truth. Indexing failures are logged
-without interrupting message persistence.
+DartClaw indexes the visible user and assistant text of durable web and channel conversations. An archive stays
+searchable when its recorded origin is a conversation. Task, scheduled-job and logical-agent records stay outside
+conversation search after archival. The operator can inspect transcripts whose origins or outcomes are ambiguous.
 
-Deleting or clearing a conversation removes its indexed messages. Archiving keeps its indexed history available to the
-owner under the `archived` lifecycle filter. Product search can search the current conversation or aggregate authorized
-owner and configured-agent principal indexes; agent-facing conversation search remains confined to the caller's pinned
-principal. Every result and exact-message target is reauthorized before it is returned. Operators can inspect one
-principal's corpus with `dartclaw search inspect --corpus conversation`, including message/session IDs, role, timestamp,
-text, score and hybrid ranking evidence.
+Search opens results against the original transcript. A message copied into a fork keeps its message ID and has
+a separate conversation ID and exact target. On a clear, the same chat URL opens a new conversation lifetime.
+Old links and scoped search results stop resolving as soon as the lifetime retires. Deleting an archive retires
+its targets at removal, even when index reconciliation fails. The other copy in a fork or parent stays available.
+
+The `archived` filter shows retained conversations. Product search can search the current conversation or the
+operator’s authorized principal indexes. The `dartclaw search inspect --corpus conversation` command shows the
+operator’s ranking evidence. The derived document key is distinct from the original message ID. Hybrid search
+applies visibility before lexical and semantic ranking. Hybrid totals count the
+eligible ranked candidates before trimming the results to the requested page size.
+
+During an admitted turn, `conversation_lookup` can open a prior successful exchange by query or original message ID
+within that conversation. Channel lookup requires the current grant and an eligible exchange recorded under that grant.
+The tool checks up to 8 MiB of originals, split between the start and end for larger transcripts. It reports
+`source_range_complete: false` when coverage is incomplete. An index match alone cannot open an original outside
+that window. The tool returns up to five sources with author and timestamp when stored. Ranked index hits come
+first. The tool fills remaining slots with originals in the window that contain all query terms, even if indexing
+failed. For messages combined into one request, use the returned message ID to reopen the matching part.
+Named MCP clients and shared research have no transcript lookup.
+
+Query results open close to the matching text. Pass the original `message_id` and its returned `offset` to reopen
+that part of a long original. Each excerpt contains up to 4,000 characters. Follow `next_offset` when more text is
+available. Use authorized live task status before acting on history that describes work.
+
+Clearing or deleting a conversation removes its originals, recovery state and search projections. Archiving
+discards the recovery state while leaving the originals searchable to an authorized operator. Saved memory, published wiki
+and knowledge-graph records, external feeds and backups have their own retention and removal controls.
 
 PostgreSQL uses `database.fts_language` for stemming, shared with memory and knowledge-graph search. After changing it,
 rebuild to update stored conversation and memory text vectors.

@@ -2,6 +2,9 @@ import '../bridge/bridge_events.dart';
 import '../turn/turn_provenance.dart';
 import '../worker/worker_state.dart';
 
+/// Host-owned launch setting used for spend-limited Claude processes.
+const claudeSpendLimitEnv = 'DARTCLAW_CLAUDE_MAX_BUDGET_USD';
+
 /// Strategy for injecting behavior content into the agent's system prompt.
 enum PromptStrategy {
   /// Replace the agent's built-in prompt (used for harnesses with no built-in prompt).
@@ -32,6 +35,11 @@ final class EffectiveContextCapabilities {
 
 abstract interface class EffectiveContextCapabilityProvider {
   EffectiveContextCapabilities get effectiveContextCapabilities;
+}
+
+/// Retained native context for providers that report live occupancy.
+abstract interface class ContextReadingSource {
+  bool retainsContext(String sessionId);
 }
 
 /// One model a provider offers the account.
@@ -87,28 +95,38 @@ abstract interface class NativeSkillCapabilityProvider {
 }
 
 /// Host-owned identity for the turn currently executing in a harness.
-final class HarnessTurnContext {
-  const new({
-    required this.sessionId,
-    required this.turnId,
-    required this.source,
-    required this.agentName,
-    this.turnTimeout,
-    this.allowOperatorApproval = false,
-    this.provenance,
-  });
-
-  final String sessionId;
-  final String turnId;
-  final String? source;
-  final String agentName;
-  final bool allowOperatorApproval;
+final class const HarnessTurnContext({
+  required final String sessionId,
+  required final String turnId,
+  required final String? source,
+  required final String agentName,
+  final String? taskId,
+  final bool allowOperatorApproval = false,
 
   /// Where the turn came from, for MCP tools that opt in to it. Null for turns the host built none for.
-  final TurnProvenance? provenance;
+  final TurnProvenance? provenance,
 
   /// Provider-process backstop derived from this turn's effective wall-clock budget.
-  final Duration? turnTimeout;
+  final Duration? turnTimeout,
+
+  /// Await after process and session setup, immediately before sending turn input.
+  /// A refusal must reach the host without sending the input.
+  final Future<void> Function()? verifyBeforeDispatch,
+});
+
+/// How the adapter supplied history to this provider request.
+enum ProviderTurnInput {
+  /// A fresh context received every supplied prior exchange in full.
+  fresh,
+
+  /// A fresh context received only part of the supplied history.
+  partial,
+
+  /// The adapter reused its current live process or thread.
+  live,
+
+  /// The adapter opened the explicitly requested durable provider session.
+  resumed,
 }
 
 /// Provider-independent outcome of one [AgentHarness.turn] call.
@@ -121,59 +139,42 @@ final class HarnessTurnContext {
 /// [stopReason] carries the provider's own vocabulary. A harness signals failure
 /// with `'error'` and cancellation with `'cancelled'`; those two literals are all
 /// the runtime interprets, through [isError] and [isCancelled].
-final class TurnResult {
-  const new({
-    this.finalText,
-    this.stopReason,
-    this.error,
-    this.costUsd,
-    this.sessionTitle,
-    this.providerSessionId,
-    this.structuredOutput,
-    this.inputTokens = 0,
-    this.outputTokens = 0,
-    this.cacheReadTokens = 0,
-    this.cacheWriteTokens = 0,
-    this.tokenUsageComplete = false,
-    this.claudeUsageSnapshot,
-    this.mainSessionInputTokens,
-  });
-
-  final String? stopReason;
+final class const TurnResult({
+  final String? stopReason,
 
   /// The turn's authoritative assistant text when the provider reports it on
   /// completion. Null when the delta stream is the only source.
-  final String? finalText;
+  final String? finalText,
 
   /// Provider-supplied failure detail, set only when [isError].
-  final String? error;
+  final String? error,
 
-  final double? costUsd;
-  final String? sessionTitle;
+  final double? costUsd,
+  final String? sessionTitle,
 
   /// Resumable provider-native session identity, or null when not requested.
-  final String? providerSessionId;
+  final String? providerSessionId,
+
+  /// Adapter-observed input path, when the adapter tracks native continuity.
+  final ProviderTurnInput? providerInput,
 
   /// Payload the provider reported under the turn's output schema.
   ///
   /// Null on every schema-free turn. The harness returns whatever the provider
   /// reported, verbatim, and never judges or repairs it — so check [isError]
   /// before trusting a payload: a failed turn may still carry one.
-  final Map<String, dynamic>? structuredOutput;
-  final int inputTokens;
-  final int outputTokens;
-  final int cacheReadTokens;
-  final int cacheWriteTokens;
+  final Map<String, dynamic>? structuredOutput,
+  final int inputTokens = 0,
+  final int outputTokens = 0,
+  final int cacheReadTokens = 0,
+  final int cacheWriteTokens = 0,
 
   /// Whether the scalar token counters cover all work in this turn.
-  final bool tokenUsageComplete;
+  final bool tokenUsageComplete = false,
 
   /// Claude's cumulative native-session reading; the runtime derives a turn delta.
-  final ClaudeUsageSnapshot? claudeUsageSnapshot;
-
-  /// The root conversation's input measure for context-window monitoring.
-  final int? mainSessionInputTokens;
-
+  final ClaudeUsageSnapshot? claudeUsageSnapshot,
+}) {
   bool get isError => stopReason == 'error';
 
   bool get isCancelled => stopReason == 'cancelled';
@@ -396,8 +397,7 @@ abstract class AgentHarness {
 
   /// Whether this harness registers and receives the `PreCompact` hook callback.
   ///
-  /// When true, the host's flush heuristic (`shouldFlushForCompactionSignal`)
-  /// is suppressed because compaction signals already arrive via hook callbacks.
+  /// The host uses this hook for observations on supporting adapters.
   bool get supportsPreCompactHook => false;
 
   /// Renders the native skill-activation line for prompts targeting this harness.

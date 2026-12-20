@@ -68,8 +68,11 @@ void main() {
     );
     await runtime.shutdown();
     final hits = await indices[PostgresFtsTable.conversationChunks]!.search('runtimecomposition', userId: 'owner');
-    expect(hits.map((hit) => hit.id), [messageId]);
-    expect(hits.single.metadata, {'session_id': sessionId, 'role': 'assistant'});
+    expect(hits.map((hit) => hit.id), [ConversationIndexProjection.documentId(sessionId, messageId)]);
+    expect(hits.single.metadata, {
+      'session_id': ConversationIndexProjection.scopeId(sessionId, 0),
+      'role': 'assistant',
+    });
   });
 
   test('a memory rebuild reprojects conversation rows from authoritative NDJSON', () async {
@@ -117,21 +120,29 @@ void main() {
       expect(await wiring.conversationIndex.search('removedworkspace', userId: 'owner'), isEmpty);
       expect(
         (await wiring.conversationIndex.search('removedworkspace', userId: 'agent:removed')).single.id,
-        message.id,
+        ConversationIndexProjection.documentId(removed.id, message.id),
       );
     } finally {
       await _close(wiring);
     }
   });
 
-  test('the memory fast path leaves existing conversation rows untouched', () async {
+  test('the memory fast path retires old scopes and keeps current rows', () async {
     final indices = <PostgresFtsTable, InMemoryFullTextIndex>{};
     final first = await _wire(config, indices: indices);
-    await first.conversationIndex.upsert([
+    final session = await first.sessions.createSession();
+    final message = await first.messages.insertMessage(
+      sessionId: session.id,
+      role: 'assistant',
+      content: 'fastpathsentinel real original',
+    );
+    final index = first.conversationIndex;
+    await first.conversationSearch.search('fastpathsentinel');
+    await index.upsert([
       SearchDocument(
-        id: 'sentinel-conversation-row',
-        chunks: const ['fastpathsentinel'],
-        metadata: const {'session_id': 'sentinel-session', 'role': 'assistant'},
+        id: 'legacy-conversation-row',
+        chunks: const ['legacyneedle'],
+        metadata: {'session_id': session.id, 'role': 'assistant'},
         timestamp: DateTime.utc(2026, 9, 9),
       ),
     ], userId: 'owner');
@@ -139,10 +150,8 @@ void main() {
 
     final second = await _wire(config, indices: indices);
     try {
-      expect(
-        (await second.conversationSearch.search('fastpathsentinel')).single.messageId,
-        'sentinel-conversation-row',
-      );
+      expect((await second.conversationSearch.search('fastpathsentinel')).single.messageId, message.id);
+      expect(await second.conversationIndex.search('legacyneedle', userId: 'owner'), isEmpty);
     } finally {
       await _close(second);
     }

@@ -17,9 +17,22 @@ import 'package:logging/logging.dart';
 import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
+import '../conversation/turn_completion.dart' show channelReplayScope;
+import '../concurrency/session_mutation_coordinator.dart';
+import '../config/channel_config_resolver.dart' show channelAllowlists;
 import '../config/message_queue_reconfigurer.dart';
+import '../conversation/conversation_service.dart' show ConversationMutationException;
+import '../conversation/session_findings.dart';
+import '../knowledge/publication_graph_store.dart';
+import '../knowledge/source_link_sharing.dart';
+import '../mcp/mcp_caller_origin.dart';
+import '../session/session_reset_service.dart' show ChannelResetBinding;
 import '../task/channel_review_gate.dart';
+import '../task/channel_work_authority.dart';
 import 'channel_agent_binding.dart';
+import 'channel_development_admission.dart';
+import 'channel_publication.dart';
+import 'channel_session_summary.dart';
 import 'channel_session_title.dart';
 import 'channel_turn_attachments.dart';
 import 'feedback_observer_factory.dart';
@@ -43,6 +56,8 @@ class ChannelWiring {
     required String resolvedConfigPath,
     ChannelAgentBinder? agentBinder,
     GuardAuditLogger? auditLogger,
+    SessionResetService? resetService,
+    this.sourceLinks,
   }) : _dataDir = dataDir,
        _port = port,
        _eventBus = eventBus,
@@ -50,7 +65,8 @@ class ChannelWiring {
        _task = task,
        _resolvedConfigPath = resolvedConfigPath,
        _agentBinder = agentBinder,
-       _auditLogger = auditLogger;
+       _auditLogger = auditLogger,
+       _resetService = resetService;
 
   final DartclawConfig config;
   final String _dataDir;
@@ -61,6 +77,8 @@ class ChannelWiring {
   final String _resolvedConfigPath;
   final ChannelAgentBinder? _agentBinder;
   final GuardAuditLogger? _auditLogger;
+  final SessionResetService? _resetService;
+  final SourceLinkSharing? sourceLinks;
 
   static final _log = Logger('ChannelWiring');
 
@@ -80,11 +98,209 @@ class ChannelWiring {
   ChannelManager? _fallbackDeliveryChannelManager;
   List<ChannelGroupConfig>? _channelGroupConfigs;
   ScopeReconciler? _scopeReconciler;
+  final sessionMutations = SessionMutationCoordinator();
+  late final SessionFindings sessionFindings;
 
   GroupConfigResolver? get allowlistRows => _allowlistRows;
+
+  bool readerRowAllowed(AllowlistRowRef ref) {
+    final manager = _channelManager;
+    return manager != null && _readerChannel(manager, ref) != null;
+  }
+
+  Channel? _readerChannel(ChannelManager manager, AllowlistRowRef ref) {
+    final channel = manager.channels.where((item) => item.type == ref.channelType).firstOrNull;
+    final access = channelAllowlists(config).where((item) => item.type == ref.channelType && item.enabled).firstOrNull;
+    if (channel == null || access == null) return null;
+    final allowed = switch (ref.kind) {
+      AllowlistKind.group =>
+        access.groupAccess != GroupAccessMode.disabled && !manager.isGroupRevoked(ref.channelType, ref.rowId),
+      AllowlistKind.dm =>
+        access.dmAccess != DmAccessMode.disabled && (_dmAccess(channel)?.isAllowed(ref.rowId) ?? true),
+    };
+    return allowed ? channel : null;
+  }
+
   ChannelManager? get channelManager => _channelManager;
 
   ChannelAgentBinding? bindingFor(GroupEntry? row) => _agentBinder?.bind(row);
+
+  /// Resolves a channel route against the loaded row.
+  GroupEntry? currentRowFor(RunOrigin origin) {
+    final ref = origin.admittingRow;
+    final manager = _channelManager;
+    final chat = origin.chat;
+    final sender = origin.senderId;
+    if (ref == null ||
+        manager == null ||
+        chat == null ||
+        chat.recipientId.isEmpty ||
+        sender == null ||
+        sender.isEmpty ||
+        chat.channelType != ref.channelType.name ||
+        origin.surface != chat.channelType) {
+      return null;
+    }
+    final (:recipientId, :sessionKey, channelType: _) = chat;
+    final channel = _readerChannel(manager, ref);
+    if (channel == null) return null;
+    final group = ref.kind == AllowlistKind.group ? recipientId : null;
+    final key = SessionKey.parse(sessionKey);
+    final message = ChannelMessage(
+      channelType: ref.channelType,
+      senderJid: sender,
+      groupJid: group,
+      text: '',
+      metadata: {'spaceName': recipientId, threadIdMetadataKey: ?key.channelThreadId},
+    );
+    if (ref.rowId != (group ?? sender) ||
+        channel.threadedNotifications?.extractThread(message.metadata) != origin.threadId ||
+        !_canDeliver(manager, sessionKey, message, channel)) {
+      return null;
+    }
+    return _allowlistRows?.rowFor(ref);
+  }
+
+  /// Requires stored work to match both the original route and its execution binding.
+  GroupEntry? currentWorkRowFor(RunOrigin origin) {
+    final proof = origin.workBindingProof;
+    if (proof == null) return null;
+    final row = currentRowFor(origin);
+    if (row == null) return null;
+    try {
+      return _agentBinder?.workBindingProof(bindingFor(row)) == proof ? row : null;
+    } on StateError {
+      return null;
+    } on ExecutionPolicyException {
+      return null;
+    }
+  }
+
+  /// Rechecks the same loaded grant used to admit channel replay.
+  String? currentReplayScope(TurnProvenance? turn) {
+    final row = currentRowFor(mcpCallerOrigin(turn));
+    final policy = bindingFor(row)?.policy;
+    return channelReplayScope(turn?.admittingRow, row, mode: policy?.mode, profile: policy?.containerProfile);
+  }
+
+  String? _currentFindingsScope(Session source, TurnProvenance provenance) {
+    final key = SessionKey.parse(source.channelKey ?? '');
+    final native = key.channelRoute;
+    if (native == null ||
+        key.groupMemberId != null ||
+        key.scope == 'group' && native.threadId == null ||
+        source.channelKey != provenance.sessionKey) {
+      return null;
+    }
+    return currentReplayScope(provenance);
+  }
+
+  /// Reconstructs a scheduled source check from immutable route and sender evidence.
+  TurnProvenance? findingsProvenance(Session source, String sender) {
+    final sessionKey = source.channelKey;
+    final manager = _channelManager;
+    final rows = _allowlistRows;
+    if (sessionKey == null || manager == null || rows == null) return null;
+    final key = SessionKey.parse(sessionKey);
+    final native = key.channelRoute;
+    if (native == null || native.channelType == null) return null;
+    final type = ChannelType.values.asNameMap()[native.channelType];
+    if (type == null) return null;
+    final (:reference, row: _) = _resolveAllowlistRow(
+      rows,
+      type,
+      groupId: key.scope == 'group' ? native.recipientId : null,
+      peerId: sender,
+    );
+    if (reference == null) return null;
+    final thread = _readerChannel(
+      manager,
+      reference,
+    )?.threadedNotifications?.extractThread({'spaceName': native.recipientId, threadIdMetadataKey: ?native.threadId});
+    final turn = TurnProvenance.channel(
+      channelType: type,
+      recipientId: native.recipientId,
+      threadId: thread,
+      sessionKey: sessionKey,
+      senderId: sender,
+      admittingRow: reference,
+    );
+    return _currentFindingsScope(source, turn) == null ? null : turn;
+  }
+
+  RunOrigin _workCaller(ChannelMessage message, Channel channel) {
+    final manager = _channelManager!;
+    final rows = _allowlistRows!;
+    final (:reference, :row) = _resolveAllowlistRow(
+      rows,
+      message.channelType,
+      groupId: message.groupJid,
+      peerId: message.senderJid,
+    );
+    return RunOrigin(
+      surface: message.channelType.name,
+      channelType: message.channelType.name,
+      recipientId: resolveRecipientId(message),
+      threadId: channel.threadedNotifications?.extractThread(message.metadata),
+      sessionKey: manager.deriveSessionKey(message),
+      senderId: message.senderJid,
+      admittingRow: reference,
+      requestId: message.id,
+      workBindingProof: row == null ? null : _agentBinder?.workBindingProof(bindingFor(row)),
+    );
+  }
+
+  ChannelAgentBinding? bindingForChat(GroupEntry row) {
+    final binding = bindingFor(row);
+    if (!ChannelDevelopmentAdmission.allowsChat(row, binding)) {
+      throw StateError(ChannelDevelopmentAdmission.useIsolatedChat);
+    }
+    return binding;
+  }
+
+  /// Revalidates the stored route against the loaded channel and its current binding.
+  ChannelResetBinding resolveResetBinding(Session session, ChannelMessage? command, ChannelDmRoute? dmRoute) {
+    final manager = _channelManager;
+    const refusal = ConversationMutationException(
+      409,
+      'RESET_BINDING_CHANGED',
+      'Conversation route or binding is unavailable',
+    );
+    if (manager == null) throw refusal;
+    final sessionKey = session.channelKey!;
+    final key = SessionKey.parse(sessionKey);
+    final route = key.channelRoute;
+    final typeName = route?.channelType ?? command?.channelType.name ?? dmRoute?.row.channelType.name;
+    final channel = channelAllowlists(config).where((item) => item.type.name == typeName && item.enabled).firstOrNull;
+    if (channel == null) throw refusal;
+    final group = key.scope == 'group' ? route?.recipientId : null;
+    final message =
+        command ??
+        ChannelMessage(
+          channelType: channel.type,
+          senderJid: dmRoute?.row.rowId ?? key.groupMemberId ?? route?.recipientId ?? '',
+          groupJid: group,
+          text: '',
+          metadata: {'spaceName': ?dmRoute?.recipientId, threadIdMetadataKey: ?key.channelThreadId},
+        );
+    final row = manager.resolveRow(message);
+    final ref = row == null
+        ? null
+        : AllowlistRowRef(channel.type, group == null ? AllowlistKind.dm : AllowlistKind.group, row.id);
+    final loaded = manager.channels.where((item) => item.type == channel.type).firstOrNull;
+    if ((dmRoute != null && command == null && (ref != dmRoute.row || _readerChannel(manager, dmRoute.row) == null)) ||
+        manager.deriveSessionKey(message) != sessionKey ||
+        manager.isGroupRevoked(channel.type, group) ||
+        (group != null &&
+            (channel.groupAccess == GroupAccessMode.disabled ||
+                channel.groupAccess == GroupAccessMode.allowlist && row == null)) ||
+        (group == null &&
+            (channel.dmAccess == DmAccessMode.disabled || channel.dmAccess == DmAccessMode.allowlist && row == null))) {
+      throw refusal;
+    }
+    final nextRoute = loaded == null ? null : collapsedDmRoute(sessionKey, ref, resolveRecipientId(message));
+    return (binding: bindingFor(row), dmRoute: nextRoute);
+  }
 
   /// Applies live `sessions.dm_scope`/`group_scope` changes to the scope [channelManager] derives keys from.
   /// Null until [wire] runs.
@@ -110,6 +326,13 @@ class ChannelWiring {
   ChannelReviewHandler? get reviewHandler => _reviewHandler;
 
   ChannelRunApprovalHandler? _runApprovalHandler;
+  PublicationWriter? _publicationWriter;
+  ChannelPublication? _publication;
+
+  void bindPublicationWriter(KgAddTool tool, PublicationGraphStore graph) =>
+      _publicationWriter = (tool: tool, graph: graph);
+
+  Future<void> handlePublication(ThreadPublicationClick click) async => _publication?.handle(click);
 
   /// Binds the run-approval handler both adapters forward to. They capture [_forwardRunApproval] at
   /// construction, before the workflow service exists; until this runs, a click is answered as unavailable.
@@ -147,6 +370,25 @@ class ChannelWiring {
     final sessions = _storage.sessions;
     final messages = _storage.messages;
     final taskService = _storage.taskService;
+    sessionFindings = SessionFindings(
+      sessions: sessions,
+      messages: messages,
+      corpusFor: (session) => _storage.memoryContextForWorkspace(session.workspace)?.corpus,
+      projectionCurrent: (source) async {
+        final context = _storage.memoryContextForWorkspace(source.workspace);
+        if (context == null) return false;
+        final status = await context.corpus.manifest();
+        final health = await context.health.read(
+          canonicalRevision: status.collectionRevision,
+          canonicalFingerprint: status.fingerprint,
+        );
+        return health.isCurrent(status.collectionRevision, status.fingerprint);
+      },
+      extract: (source, state, input, provenance, check) =>
+          turnManagerGetter().extractSessionFindings(source, state, input, provenance, check),
+      channelScope: _currentFindingsScope,
+      mutations: sessionMutations,
+    );
 
     final reviewHandler = _reviewHandler = adminGatedReviewHandler(
       _task.reviewHandler,
@@ -209,6 +451,26 @@ class ChannelWiring {
       // Build PauseController — in-memory pause state for admin /pause and /resume commands.
       final pauseController = PauseController();
       _pauseController = pauseController;
+      final publication = _publication = ChannelPublication(
+        findings: sessionFindings,
+        writer: () => _publicationWriter,
+        provenanceFor: findingsProvenance,
+        currentScope: _currentFindingsScope,
+        channelFor: (type) => _channelManager?.channels.where((channel) => channel.type == type).firstOrNull,
+        isAdmin: config.governance.isAdmin,
+        redactor: messageRedactor,
+        sourceLinks: sourceLinks,
+      );
+      final sessionSummary = ChannelSessionSummary(
+        sessions: sessions,
+        findings: sessionFindings,
+        originFor: _workCaller,
+        currentScope: _currentFindingsScope,
+        rateLimiter: perSenderLimiter,
+        redactor: messageRedactor,
+        sourceLinks: sourceLinks,
+        publication: publication,
+      );
 
       _channelManager = _buildChannelManager(
         config: config,
@@ -224,25 +486,30 @@ class ChannelWiring {
         taskBridge: ChannelTaskBridge(
           // TurnManager resolved lazily — created after channel wiring but
           // before any inbound channel messages can arrive.
-          reservedCommandHandler: (message, channel) => ReservedCommandHandler.handle(
-            message,
-            channel,
-            governance: governance,
-            turnManagerGetter: turnManagerGetter,
-            taskService: taskService,
-            eventBus: _eventBus,
-            sseBroadcast: sseBroadcast,
-            pauseController: pauseController,
-            replayPausedTurns: (collapsed) =>
-                ReservedCommandHandler.drainPauseQueue(collapsed: collapsed, queue: _channelManager!.queue),
-            threadBindingStore: taskThreadBindingStore,
-            auditLogger: _auditLogger,
-          ),
+          reservedCommandHandler: (message, channel) async =>
+              await sessionSummary.handle(message, channel) ??
+              await ReservedCommandHandler.handle(
+                message,
+                channel,
+                governance: governance,
+                turnManagerGetter: turnManagerGetter,
+                taskService: taskService,
+                eventBus: _eventBus,
+                sseBroadcast: sseBroadcast,
+                pauseController: pauseController,
+                replayPausedTurns: (drained) =>
+                    ReservedCommandHandler.drainPauseQueue(drained: drained, queue: _channelManager!.queue),
+                threadBindingStore: taskThreadBindingStore,
+                workAuthority: ChannelWorkAuthority(currentWorkRowFor),
+                callerOrigin: () => _workCaller(message, channel),
+                auditLogger: _auditLogger,
+              ),
           perSenderRateLimiter: perSenderLimiter,
           isAdmin: governance.isAdmin,
-          isReservedCommand: isReservedChannelCommand,
+          isReservedCommand: (text) => isReservedChannelCommand(text) || ChannelSessionSummary.recognizes(text),
         ),
       );
+      _resetService?.bindChannelResolver(resolveResetBinding);
       configNotifier.register(MessageQueueReconfigurer(_channelManager!.queue));
     }
 
@@ -354,8 +621,19 @@ class ChannelWiring {
           taskService: taskService,
           sessionService: sessions,
           channelManager: activeChannelManager,
-          admittingRowFor: (groupId, peerId) =>
-              _resolveAllowlistRow(rows, ChannelType.googlechat, groupId: groupId, peerId: peerId).reference,
+          resetService: _resetService,
+          workGrantFor: (groupId, peerId) {
+            final (:reference, :row) = _resolveAllowlistRow(
+              rows,
+              ChannelType.googlechat,
+              groupId: groupId,
+              peerId: peerId,
+            );
+            return (
+              reference: reference,
+              bindingProof: row == null ? null : _agentBinder?.workBindingProof(bindingFor(row)),
+            );
+          },
           budgetEnforcer: budgetEnforcer,
           pauseController: _pauseController,
           onEmergencyStop: (stoppedBy) => EmergencyStopHandler(
@@ -365,8 +643,8 @@ class ChannelWiring {
             sseBroadcast: sseBroadcast,
           ).execute(stoppedBy: stoppedBy),
           isAdmin: config.governance.isAdmin,
-          onDrain: (collapsed) =>
-              ReservedCommandHandler.drainPauseQueue(collapsed: collapsed, queue: activeChannelManager.queue),
+          onDrain: (drained) =>
+              ReservedCommandHandler.drainPauseQueue(drained: drained, queue: activeChannelManager.queue),
         );
 
         // Phase 1: Create dedup + subscription manager before webhook handler.
@@ -411,6 +689,7 @@ class ChannelWiring {
           channelManager: activeChannelManager,
           reviewHandler: reviewHandler,
           runApprovalHandler: _forwardRunApproval,
+          publicationHandler: handlePublication,
           dmAccess: googleChatDmAccess,
           mentionGating: googleChatMentionGating,
           eventBus: _eventBus,
@@ -534,6 +813,7 @@ class ChannelWiring {
           mode: slackConfig.mode,
           signingSecret: signingSecret,
           runApprovalHandler: _forwardRunApproval,
+          publicationHandler: handlePublication,
           dmAccess: DmAccessController(mode: slackConfig.dmAccess, allowlist: slackConfig.dmIds.toSet()),
           mentionGating: MentionGating(
             requireMention: slackConfig.requireMention,
@@ -555,8 +835,9 @@ class ChannelWiring {
       _taskNotificationSubscriber = TaskNotificationSubscriber(
         tasks: taskService,
         channelManager: _channelManager!,
-        threadBindings: taskThreadBindingStore,
+        authority: ChannelWorkAuthority(currentWorkRowFor),
         baseUrl: config.server.baseUrl,
+        sourceLinks: sourceLinks,
       );
       _taskNotificationSubscriber!.subscribe(_eventBus);
     }
@@ -613,11 +894,17 @@ class ChannelWiring {
     ChannelTaskBridge? taskBridge,
     PauseController? pauseController,
   }) {
+    late final ChannelManager manager;
+    bool canDeliver(String sessionKey, ChannelMessage message, Channel channel) =>
+        _canDeliver(manager, sessionKey, message, channel);
+
     final messageQueue = MessageQueue(
+      canDeliver: canDeliver,
       debounceWindow: config.channels.debounceWindow,
       maxConcurrentTurns: config.server.maxParallelTurns,
       maxQueueDepth: config.channels.maxQueueDepth,
       maxQueued: config.governance.rateLimits.perSender.maxQueued,
+      pausedSenders: pauseController?.sendersFor,
       defaultRetryPolicy: config.channels.defaultRetryPolicy,
       queueStrategy: config.governance.queueStrategy,
       redactor: redactor,
@@ -628,6 +915,18 @@ class ChannelWiring {
         redactor: redactor,
         sessions: sessions,
         turnManagerGetter: turnManagerGetter,
+        canDeliver: canDeliver,
+        filterSourceLinks: (text, message) =>
+            sourceLinks?.filter(
+              text,
+              _resolveAllowlistRow(
+                rows,
+                message.channelType,
+                groupId: message.groupJid,
+                peerId: message.senderJid,
+              ).reference,
+            ) ??
+            text,
       ),
       dispatcher:
           (
@@ -640,6 +939,7 @@ class ChannelWiring {
             String? recipientId,
             String? threadId,
             List<ChannelAttachment> attachments = const [],
+            List<ChannelMessage> originals = const [],
           }) async {
             final (:row, reference: admittingRow) = _resolveAllowlistRow(
               rows,
@@ -647,11 +947,25 @@ class ChannelWiring {
               groupId: groupJid,
               peerId: senderJid,
             );
+            final sourceChannel = manager.channels.where((channel) => channel.type == channelType).firstOrNull;
+            if (manager.isGroupRevoked(channelType, groupJid) ||
+                (groupJid == null &&
+                    sourceChannel != null &&
+                    _dmAccess(sourceChannel)?.isAllowed(senderJid ?? '') == false)) {
+              return 'The channel route is no longer available.';
+            }
+            final binding = bindingFor(row);
+            if (!ChannelDevelopmentAdmission.allowsChat(row, binding)) {
+              _log.warning(
+                'Refused chat on ${admittingRow?.id ?? channelType.name}: no development grant or restricted agent',
+              );
+              return ChannelDevelopmentAdmission.useIsolatedChat;
+            }
             final overrides = resolveChannelTurnOverrides(sessionKey: sessionKey, config: config, row: row);
             final boundTaskId = threadId == null
                 ? null
                 : await taskThreadBindingStore?.recordTaskReply(channelType.name, threadId, DateTime.now());
-            return dispatchChannelTurn(
+            final reply = await dispatchChannelTurn(
               sessions: sessions,
               messages: messages,
               turnManagerGetter: turnManagerGetter,
@@ -668,16 +982,22 @@ class ChannelWiring {
                 sessionKey: sessionKey,
                 senderId: senderJid,
                 admittingRow: admittingRow,
+                requestId: originals.firstOrNull?.id,
+                workBindingProof: row == null ? null : _agentBinder?.workBindingProof(binding),
               ),
               model: overrides.model,
               effort: overrides.effort,
-              binding: bindingFor(row),
+              binding: binding,
+              admittingPolicy: row,
               boundTaskId: boundTaskId,
+              resetService: _resetService,
               attachments: attachments,
+              originals: originals,
             );
+            return sourceLinks?.filter(reply, admittingRow) ?? reply;
           },
     );
-    return ChannelManager(
+    return manager = ChannelManager(
       queue: messageQueue,
       config: config.channels,
       liveScopeConfig: liveScopeConfig,
@@ -699,6 +1019,17 @@ class ChannelWiring {
     );
   }
 }
+
+DmAccessController? _dmAccess(Channel channel) => switch (channel) {
+  GoogleChatChannel(:final dmAccess) => dmAccess,
+  SlackChannel(:final dmAccess) => dmAccess,
+  SignalChannel(:final dmAccess) => dmAccess,
+  WhatsAppChannel(:final dmAccess) => dmAccess,
+  _ => null,
+};
+
+bool _canDeliver(ChannelManager manager, String sessionKey, ChannelMessage message, Channel channel) => manager
+    .canDeliver(sessionKey, message, channel, dmAllowed: _dmAccess(channel)?.isAllowed(message.senderJid) ?? true);
 
 ({GroupEntry? row, AllowlistRowRef? reference}) _resolveAllowlistRow(
   GroupConfigResolver rows,
@@ -734,68 +1065,75 @@ Future<String> dispatchChannelTurn({
   String? model,
   String? effort,
   ChannelAgentBinding? binding,
+  GroupEntry? admittingPolicy,
   String? boundTaskId,
+  SessionResetService? resetService,
   List<ChannelAttachment> attachments = const [],
+  List<ChannelMessage> originals = const [],
 }) async {
-  final session = await getOrCreateChannelSession(sessions, sessionKey, binding);
-  final staged = await stageChannelAttachments(messages, session.id, attachments);
-  final persisted = await messages.insertMessage(
-    sessionId: session.id,
-    role: 'user',
-    content: message,
-    metadata: channelMessageMetadata(senderDisplayName, staged),
-  );
-
-  if (session.title == null && senderJid != null) {
-    await sessions.updateTitle(session.id, channelSessionTitle(channelType, senderJid));
-  }
-
-  // The current message is already persisted; pass full history so channel
-  // continuity matches the web route.
-  final history = await messages.getMessages(session.id);
-  final messagesList = await channelTurnEntries(
-    messages,
-    session.id,
-    history,
-    activeId: persisted.id,
-    staged: staged,
-    boundTaskId: boundTaskId,
-  );
-
   final turns = turnManagerGetter();
-  final origin = (channel: channelType.name, contact: senderDisplayName ?? senderJid, group: groupJid != null);
-  final String turnId;
-  if (binding == null) {
-    turnId = await _untilAdmitted(
-      turns,
-      () => turns.startTurn(
-        session.id,
-        messagesList,
-        source: 'channel',
-        isHumanInput: true,
-        model: model,
-        effort: effort,
-        promptScope: PromptScope.primary,
-        origin: origin,
-        provenance: provenance,
-      ),
+  final replayScope = channelReplayScope(
+    provenance.admittingRow,
+    admittingPolicy,
+    mode: binding?.policy.mode,
+    profile: binding?.policy.containerProfile,
+  );
+  Future<({String sessionId, String turnId})> admit() async {
+    final dmRoute = collapsedDmRoute(sessionKey, provenance.admittingRow, provenance.recipientId);
+    final session = await getOrCreateChannelSession(sessions, sessionKey, binding, dmRoute: dmRoute);
+    final (attachments: staged, :sources) = await stageChannelSources(messages, session.id, originals, attachments);
+    final persisted = await messages.insertMessage(
+      sessionId: session.id,
+      role: 'user',
+      content: message,
+      metadata: channelMessageMetadata(provenance.senderId, senderDisplayName, staged, channelSources: sources),
     );
-  } else {
-    turnId = await _untilAdmitted(
-      turns,
-      () => binding.startTurn(
-        turns,
-        session.id,
-        messagesList,
-        source: 'channel',
-        model: model,
-        effort: effort,
-        origin: origin,
-        provenance: provenance,
+
+    if (session.title == null && senderJid != null) {
+      await sessions.updateTitle(session.id, channelSessionTitle(channelType, senderJid));
+    }
+
+    final messagesList = [
+      await channelTurnEntry(
+        messages,
+        active: persisted,
+        staged: staged,
+        replayScope: replayScope,
+        boundTaskId: boundTaskId,
       ),
+    ];
+
+    final origin = (channel: channelType.name, contact: null, group: groupJid != null);
+    final turnId = await _untilAdmitted(
+      turns,
+      binding == null
+          ? () => turns.startTurn(
+              session.id,
+              messagesList,
+              source: 'channel',
+              isHumanInput: true,
+              model: model,
+              effort: effort,
+              promptScope: PromptScope.primary,
+              origin: origin,
+              provenance: provenance,
+            )
+          : () => binding.startTurn(
+              turns,
+              session.id,
+              messagesList,
+              source: 'channel',
+              model: model,
+              effort: effort,
+              origin: origin,
+              provenance: provenance,
+            ),
     );
+    return (sessionId: session.id, turnId: turnId);
   }
-  final outcome = await turns.waitForOutcome(session.id, turnId);
+
+  final (:sessionId, :turnId) = await (resetService?.admitChannel(sessionKey, admit) ?? admit());
+  final outcome = await turns.waitForOutcome(sessionId, turnId);
   return outcome.responseText ?? '';
 }
 

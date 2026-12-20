@@ -66,8 +66,11 @@ class CleanupCommand extends Command<void> {
       }
     }
 
-    // Derive active job IDs from config
-    final activeJobIds = config.scheduling.jobs.map((j) => j['name'] as String?).whereType<String>().toSet();
+    // Keep sessions for declared jobs even when the schedule cannot load.
+    final activeJobIds = config.scheduling.jobs
+        .map((job) => SchedulingConfig.configuredJobId(job) as String?)
+        .whereType<String>()
+        .toSet();
 
     // Determine mode override
     MaintenanceMode? modeOverride;
@@ -85,12 +88,68 @@ class CleanupCommand extends Command<void> {
       sessionsDir: config.sessionsDir,
     );
 
+    final applies = (modeOverride ?? config.sessions.maintenanceConfig.mode) == MaintenanceMode.enforce;
+    final retained = applies ? await sessions.listSessions(types: SessionType.values) : const <Session>[];
     final report = await maintenance.run(modeOverride: modeOverride);
     _printReport(report, modeOverride: modeOverride);
 
     final retentionWarnings = await _runWorkflowArtifactRetention(config, modeOverride: modeOverride);
 
-    _exitFn(report.warnings.isNotEmpty || retentionWarnings ? 1 : 0);
+    final removed = {
+      for (final action in report.actions)
+        if (action.applied && (action.reason == 'disk_budget' || action.reason == 'cron_retention')) action.sessionId,
+    };
+    final projectionWarning = await _retireConversationRows(
+      config,
+      retained.where((session) => removed.contains(session.id)),
+    );
+    _exitFn(report.warnings.isNotEmpty || retentionWarnings || projectionWarning ? 1 : 0);
+  }
+
+  Future<bool> _retireConversationRows(DartclawConfig config, Iterable<Session> deleted) async {
+    final byPrincipal = <String, Set<String>>{};
+    for (final session in deleted) {
+      byPrincipal.putIfAbsent(SessionService.persistedPrincipal(session), () => {}).add(session.id);
+    }
+    if (byPrincipal.isEmpty) return false;
+
+    try {
+      final backend = await _openBackend(config);
+      try {
+        await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: 'configured PostgreSQL database');
+        final lexical = PostgresFtsIndex(
+          backend,
+          table: PostgresFtsTable.conversationChunks,
+          language: config.database.ftsLanguage,
+        );
+        final vectors = PostgresVectorIndex(backend, table: VectorTable.conversationChunks);
+        final vectorAvailable = await vectors.isInstalled();
+        for (final MapEntry(key: principal, value: ids) in byPrincipal.entries) {
+          await ConversationIndexProjection.retireSessions(lexical, userId: principal, sessionIds: ids);
+          if (vectorAvailable) await vectors.deleteUnlinked(userId: principal);
+        }
+      } finally {
+        await backend.close();
+      }
+      return false;
+    } catch (error) {
+      _writeLine(
+        'WARNING: conversation projection cleanup failed. Run dartclaw rebuild-index while the server is stopped. $error',
+      );
+      return true;
+    }
+  }
+
+  Future<DatabaseBackend> _openBackend(DartclawConfig config) {
+    final factory =
+        _taskBackendFactory ??
+        postgresBackendFactory(
+          config.database,
+          resolveDsn: (database) =>
+              resolveDatabaseDsn(database, credentials: CredentialRegistry(credentials: config.credentials)),
+          auditLogger: GuardAuditLogger(dataDir: config.server.dataDir),
+        );
+    return factory(config.dartclawDbPath);
   }
 
   /// Prunes runtime-artifacts of old completed runs when retention is enabled.
@@ -104,15 +163,7 @@ class CleanupCommand extends Command<void> {
 
     final List<WorkflowRun> completedRuns;
     try {
-      final factory =
-          _taskBackendFactory ??
-          postgresBackendFactory(
-            config.database,
-            resolveDsn: (database) =>
-                resolveDatabaseDsn(database, credentials: CredentialRegistry(credentials: config.credentials)),
-            auditLogger: GuardAuditLogger(dataDir: config.server.dataDir),
-          );
-      final backend = await factory(config.dartclawDbPath);
+      final backend = await _openBackend(config);
       try {
         await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: 'configured PostgreSQL database');
         final repository = DatabaseWorkflowRunRepository(backend);

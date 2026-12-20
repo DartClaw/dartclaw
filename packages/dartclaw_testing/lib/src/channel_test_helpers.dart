@@ -133,7 +133,7 @@ class TaskOps {
       throw StateError('Task status changed concurrently.');
     }
     lastProjectId = updated.projectId;
-    return updated;
+    return updated.copyWith(version: task.version + 1);
   }
 
   Future<void> dispose() => _repo.dispose();

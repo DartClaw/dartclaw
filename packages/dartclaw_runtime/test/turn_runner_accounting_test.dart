@@ -141,31 +141,42 @@ void main() {
     worker = FakeAgentHarness(supportsProviderSessionResume: true);
     runner = buildRunner();
     final session = await sessions.getOrCreateMainSession();
-    await kvService.set(
-      'session_cost:${session.id}',
-      jsonEncode({'output_tokens': 408, 'total_tokens': 408, 'turn_count': 1}),
-    );
-    TurnResult snapshot(int output, int rootOutput, double cost) => TurnResult(
+    TurnResult snapshot(int output, int rootOutput, double cost, ProviderTurnInput input) => TurnResult(
       outputTokens: rootOutput,
+      providerInput: input,
+      providerSessionId: 'native-1',
       claudeUsageSnapshot: ClaudeUsageSnapshot(
         nativeSessionId: 'native-1',
         models: {'model': ClaudeModelUsage(input: 0, output: output, cacheRead: 0, cacheWrite: 0)},
         totalCostUsd: cost,
       ),
     );
-    Future<TurnOutcome> run(TurnResult result) async {
+    Future<TurnOutcome> run(TurnResult result, {String? resume}) async {
+      final request = await messages.insertMessage(sessionId: session.id, role: 'user', content: 'Measure work');
       scheduleTurnCompletion(worker, result: result);
-      final id = await runner.reserveTurn(session.id, providerSessionId: 'native-1');
+      final id = await runner.reserveTurn(
+        session.id,
+        providerSessionId: resume,
+        requestProviderSessionResume: resume == null,
+      );
       runner.executeTurn(session.id, id, [
-        {'role': 'user', 'content': 'Resume'},
+        {'role': 'user', 'content': request.content, admittedRequestIdKey: request.id},
       ]);
-      return runner.waitForOutcome(session.id, id);
+      final outcome = await runner.waitForOutcome(session.id, id);
+      await runner.waitForExecutionSettled(session.id, id);
+      return outcome;
     }
 
-    final first = await run(snapshot(537, 129, 0.0619837));
+    final opened = await run(snapshot(408, 408, 0.04, ProviderTurnInput.fresh));
+    expect(opened.providerSessionId, 'native-1');
+    await kvService.set(
+      'session_cost:${session.id}',
+      jsonEncode({'output_tokens': 408, 'total_tokens': 408, 'turn_count': 1}),
+    );
+    final first = await run(snapshot(537, 129, 0.0619837, ProviderTurnInput.resumed), resume: opened.providerSessionId);
     expect(first.outputTokens, 129);
     expect(first.tokenUsageComplete, isFalse);
-    final next = await run(snapshot(775, 238, 0.1106287));
+    final next = await run(snapshot(775, 238, 0.1106287, ProviderTurnInput.resumed), resume: first.providerSessionId);
     expect(next.outputTokens, 238);
     expect(next.tokenUsageComplete, isTrue);
     final ledger = await readSessionCost(kvService, session.id);

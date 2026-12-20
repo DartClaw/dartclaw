@@ -321,7 +321,7 @@ final class CanonicalIndexReconciler {
       if (evidence.isCurrent(canonicalRevision, canonicalFingerprint) && await target.isPresent()) {
         return await target.validateLive((index) async {
           await index.verifyIntegrity();
-          final expected = MemoryIndexProjection.documents(corpus);
+          final expected = MemoryIndexProjection.documents(corpus, principal: userId);
           await _validateDocuments(index, expected, userId: userId);
           return IndexReconcileResult(
             revision: canonicalRevision,
@@ -387,7 +387,7 @@ final class CanonicalIndexReconciler {
     required String canonicalFingerprint,
     String userId = 'owner',
   }) => reconcileBatched(
-    rowBatches: () => Stream.value(MemoryIndexProjection.documents(corpus)),
+    rowBatches: () => Stream.value(MemoryIndexProjection.documents(corpus, principal: userId)),
     canonicalRevision: canonicalRevision,
     canonicalFingerprint: canonicalFingerprint,
     userId: userId,

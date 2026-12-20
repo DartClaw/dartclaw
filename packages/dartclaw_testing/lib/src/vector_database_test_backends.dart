@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:dartclaw_core/dartclaw_core.dart';
@@ -218,7 +219,8 @@ final class PostgresVectorTestBackend implements DatabaseBackend {
       final owner = parameters[1] as String;
       final fingerprint = parameters[2] as String;
       final dimension = parameters[3] as int;
-      final limit = parameters[5] as int;
+      final limit = parameters.last as int;
+      final scope = parameters.length > 6 ? (jsonDecode(parameters[5] as String) as List).cast<String>().toSet() : null;
       final matches = _rows.values
           .where(
             (row) =>
@@ -227,7 +229,13 @@ final class PostgresVectorTestBackend implements DatabaseBackend {
                 row.fingerprint == fingerprint &&
                 row.dimension == dimension &&
                 row.vector.length == dimension &&
-                _norm(row.vector) > 0,
+                _norm(row.vector) > 0 &&
+                (scope == null ||
+                    scope.contains(
+                      sql.contains('chunk.session_id')
+                          ? row.documentId.substring(0, row.documentId.lastIndexOf('/'))
+                          : row.documentId,
+                    )),
           )
           .map(
             (row) => <String, Object?>{
@@ -328,18 +336,18 @@ final class PostgresVectorTestBackend implements DatabaseBackend {
       RegExp(r'ORDER BY\s+score DESC,\s*document_id,\s*chunk_index\s+LIMIT \?', caseSensitive: false),
       'vector search order',
     );
-    if (parameters.length != 6 ||
+    if (parameters.length < 6 ||
         parameters[0] is! String ||
         parameters[1] is! String ||
         parameters[2] is! String ||
         parameters[3] is! int ||
         parameters[4] is! int ||
-        parameters[5] is! int) {
+        parameters.last is! int) {
       throw StateError('Unexpected vector search parameters: $parameters');
     }
     final vector = _parseVector(parameters[0] as String);
     final dimension = parameters[3] as int;
-    if (dimension != vector.length || parameters[4] != dimension || (parameters[5] as int) <= 0) {
+    if (dimension != vector.length || parameters[4] != dimension || (parameters.last as int) <= 0) {
       throw StateError('Vector search parameters are bound in the wrong order: $parameters');
     }
   }
@@ -527,6 +535,12 @@ final class PostgresVectorSchemaTestBackend implements DatabaseBackend {
       final table = _table(parameters.single as String);
       return [
         for (final column in table.columns.where((column) => column.primaryKey)) {'column_name': column.name},
+      ];
+    }
+    if (sql.contains('FROM pg_catalog.pg_constraint')) {
+      return [
+        for (final key in SchemaIdentity.taskForeignKeys)
+          {'table_name': key.table, 'column_name': key.column, 'target': key.target, 'on_delete': key.onDelete},
       ];
     }
     if (sql.contains('FROM pg_indexes')) return _indexes();

@@ -228,6 +228,8 @@ export 'src/loop_detector.dart' show LoopDetector;
 export 'src/sliding_window_rate_limiter.dart' show SlidingWindowRateLimiter;
 export 'src/prompt_scope.dart' show PromptScope;
 export 'src/turn_origin.dart' show TurnOrigin;
+export 'src/thread_publication_action.dart'
+    show ThreadPublicationAction, ThreadPublicationClick, ThreadPublicationHandler;
 export 'src/path_canonicalization.dart' show canonicalizePathWithExistingAncestors;
 export 'src/agent_text_scrub.dart' show scrubAgentReportedBlock, scrubAgentReportedText;
 export 'src/constant_time.dart' show constantTimeEquals;

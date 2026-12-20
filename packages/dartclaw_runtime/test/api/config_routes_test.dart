@@ -563,6 +563,31 @@ void main() {
   });
 
   group('job pause/resume via ScheduleService', () {
+    test('reports and toggles the loaded job by configured id', () async {
+      final job = {'id': 'report', 'name': 'Morning report', 'prompt': 'Summarize', 'schedule': '0 9 * * *'};
+      final service = ScheduleService(
+        turns: FakeTurnManager(),
+        sessions: _FakeSessionService(),
+        jobs: [ScheduledJob.fromConfig(job)],
+      )..start();
+      addTearDown(service.stop);
+      final client = ApiRouteTestClient(
+        configRoutes(runtimeConfig: runtimeConfig, scheduleService: service, scheduledJobs: [job]).call,
+      );
+      service.pauseJob('report');
+      final settings = await client.expectJsonObject('GET', '/api/settings/runtime');
+      expect(settings['jobs'], [
+        {'name': 'report', 'status': 'paused', 'schedule': '0 9 * * *'},
+      ]);
+      await client.expectResponse(
+        'POST',
+        '/api/scheduling/jobs/report/toggle',
+        json: {'status': 'active'},
+        status: 200,
+      );
+      expect(service.isJobPaused('report'), isFalse);
+    });
+
     test('pause/resume toggle updates service state', () async {
       final service = ScheduleService(turns: FakeTurnManager(), sessions: _FakeSessionService(), jobs: []);
       final jobs = <Map<String, dynamic>>[

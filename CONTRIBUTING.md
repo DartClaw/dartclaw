@@ -1,5 +1,15 @@
 # Contributing to DartClaw
 
+## Planning and branches
+
+Start with the [product](dev/PRODUCT.md). On a milestone branch, keep the active requirements, plan,
+stories, designs and research together in `dev/specs/<version>/`. The [spec lifecycle](dev/guidelines/SPEC-LIFECYCLE.md)
+covers planning through release. [The project document index](AGENTS.md#project-document-index) lists the
+other design, architecture and testing references.
+
+Keep changes on the assigned branch. Milestone work lands on `feat/<version>`. Squash-merge to `main`
+once per release, following [release preparation](dev/guidelines/RELEASE_PREPARATION.md).
+
 ## Development setup and checks
 
 ```bash

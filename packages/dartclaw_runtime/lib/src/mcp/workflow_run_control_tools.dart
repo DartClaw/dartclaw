@@ -3,8 +3,10 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart' show WorkflowRunStatus;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show WorkflowDefinition, WorkflowRun, WorkflowService, workflowContextValue, workflowRevisionState;
 
+import '../task/channel_work_authority.dart';
 import '../task/workflow_run_control.dart';
 import 'mcp_server.dart' show ContextualMcpTool, McpCallerContext;
+import 'mcp_work_scope.dart';
 import 'tool_schema.dart';
 
 const _maxPendingMessageLength = 1000;
@@ -125,11 +127,14 @@ class WorkflowRequestChangesTool extends ContextualMcpTool {
 
 /// MCP tool that reports a workflow run's state.
 ///
-/// Read-only and ungated. It never returns the approval interaction, so a nonce cannot reach a model.
-class WorkflowStatusTool implements McpTool {
-  new({required WorkflowService workflows}) : _workflows = workflows;
+/// Read-only and scoped to the caller. It never returns the approval interaction, so a nonce cannot reach a model.
+class WorkflowStatusTool extends ContextualMcpTool {
+  new({required WorkflowService workflows, ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable()})
+    : _workflows = workflows,
+      _authority = authority;
 
   final WorkflowService _workflows;
+  final ChannelWorkAuthority _authority;
 
   @override
   String get name => 'workflow_status';
@@ -146,12 +151,14 @@ class WorkflowStatusTool implements McpTool {
   McpToolAccess get access => McpToolAccess.read;
 
   @override
-  Future<ToolResult> call(Map<String, dynamic> args) async {
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext caller) async {
     final invalid = validateToolArguments(inputSchema, args);
     if (invalid != null) return invalid;
     final runId = args['run_id'] as String;
+    final origin = channelWorkCaller(caller, _authority);
     final run = await _workflows.get(runId);
-    if (run == null) return toolError('unknown_run', 'No workflow run $runId', {'run_id': runId});
+    final visible = origin == null ? hasOwnerWorkScope(caller) : run != null && _authority.allows(run.origin, origin);
+    if (run == null || !visible) return toolError('unknown_run', 'No workflow run $runId', {'run_id': runId});
 
     final pendingStep = _pendingStep(run);
     final revision = pendingStep == null ? null : workflowRevisionState(run);

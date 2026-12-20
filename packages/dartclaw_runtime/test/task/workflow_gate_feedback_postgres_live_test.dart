@@ -173,6 +173,7 @@ void main() {
       await workflows.bindApprovalPost('run-1', nonce: interaction.nonce, post: _post);
       final control = WorkflowRunControl(
         workflows: workflows,
+        configuredNotifications: const WorkflowChatNotificationsConfig(channel: ChannelType.slack, recipient: 'C1'),
         isAdmin: (_) => true,
         channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
           channelType: channelType,
@@ -221,6 +222,7 @@ ChannelRunApprovalRequest _approve(WorkflowApprovalInteraction interaction) => C
   senderDisplayName: 'Ada',
   channelType: _post.channelType,
   postMessageId: _post.messageId,
+  route: (channelType: _post.channelType, recipientId: _post.recipientId, threadId: _post.threadId),
 );
 
 Future<void> _withServe(Future<void> Function(_Serve serve) body) async {
@@ -251,6 +253,7 @@ final class _Serve {
     await DatabaseWorkflowRunRepository(backend).insert(
       WorkflowRun(
         id: id,
+        origin: const RunOrigin(surface: 'api'),
         definitionName: _definition.name,
         status: WorkflowRunStatus.awaitingApproval,
         startedAt: now,

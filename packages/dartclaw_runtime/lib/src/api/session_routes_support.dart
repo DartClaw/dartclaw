@@ -219,17 +219,7 @@ Future<Map<String, dynamic>> effectiveContextView(
   ];
   // Only a live measurement earns a percentage; a stale, unsupported or
   // window-less observation shows no number at all.
-  final usedTokens = telemetry?.usedTokens;
-  final windowTokens = telemetry?.contextWindowTokens;
-  final usagePercent =
-      telemetry != null &&
-          telemetry.sessionId == session.id &&
-          telemetry.availability == ContextMeasurementAvailability.measured &&
-          usedTokens != null &&
-          windowTokens != null &&
-          windowTokens > 0
-      ? ((usedTokens / windowTokens) * 100).clamp(0, 100).round()
-      : null;
+  final usagePercent = telemetry?.sessionId == session.id ? telemetry?.usagePercent : null;
 
   return {
     'workspace': session.workspace == null ? 'web' : 'agent:${session.workspace!.agentId}',

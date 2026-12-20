@@ -17,5 +17,5 @@ Per-type isolation balances security with runtime complexity for a single-host o
 Container and task-orchestrator research showed materially different risk profiles across task types, making a single shared container too broad.
 
 ## Sources (private)
-- `docs/research/per-agent-container-isolation`
-- `docs/research/task-orchestrator/research.md`
+
+Per-agent container isolation and task orchestration studies.

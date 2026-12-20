@@ -1,6 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
@@ -50,7 +51,8 @@ class FakeGowaManager extends GowaManager {
   }
 
   @override
-  Future<void> sendText(String jid, String text) async {
+  Future<void> sendText(String jid, String text, {bool Function()? canDeliver}) async {
+    if (canDeliver?.call() == false) return;
     sentTexts.add((jid, text));
   }
 
@@ -113,6 +115,32 @@ void main() {
       mentionGating: MentionGating(requireMention: false, mentionPatterns: [], ownJid: ''),
       channelManager: channelManager,
     );
+  });
+
+  test('delayed text rechecks authority when the sidecar HTTP request is ready', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <String>[];
+    server.listen((request) async {
+      requests.add(await utf8.decoder.bind(request).join());
+      await request.response.close();
+    });
+    final outbound = WhatsAppChannel(
+      gowa: GowaManager(executable: 'unused', port: server.port),
+      config: WhatsAppConfig(enabled: true, groupAccess: GroupAccessMode.open),
+      dmAccess: DmAccessController(mode: DmAccessMode.open),
+      mentionGating: MentionGating(requireMention: false, mentionPatterns: [], ownJid: ''),
+    );
+    var permitted = true;
+    final queued = outbound.sendMessage(
+      '123456@s.whatsapp.net',
+      ChannelResponse(text: 'withhold this notice', canDeliver: () => permitted),
+    );
+    permitted = false;
+    await queued;
+    await outbound.sendMessage('123456@s.whatsapp.net', const ChannelResponse(text: 'allowed notice'));
+
+    expect(requests, [contains('allowed notice')]);
   });
 
   group('WhatsAppChannel', () {

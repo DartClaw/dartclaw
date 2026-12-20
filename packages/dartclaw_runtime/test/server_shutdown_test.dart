@@ -12,6 +12,8 @@ import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness;
 import 'package:shelf/shelf.dart' show Request, Response;
 import 'package:test/test.dart';
 
+import 'mcp/mcp_test_support.dart' show checkedLogicalAgentReply;
+
 import 'test_utils.dart';
 
 /// Reports when shutdown's cancel sweep has taken its snapshot of the active turns.
@@ -52,17 +54,25 @@ void main() {
     final titleDispatched = Completer<void>();
     final passSweep = Completer<void>();
     final agents = LogicalAgentSessionService(
-      dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-        titleDispatched.complete();
-        await passSweep.future;
-        final session = await sessions.createSession();
-        final turnId = await turns.reserveTurn(session.id);
-        turns.executeTurn(session.id, turnId, [
-          {'role': 'user', 'content': message},
-        ]);
-        await turns.waitForOutcome(session.id, turnId);
-        return '{"title":"Late title"}';
-      },
+      dispatch:
+          ({
+            required sessionId,
+            required message,
+            required agentId,
+            required createSession,
+            required provenance,
+            required checkResponse,
+          }) async {
+            titleDispatched.complete();
+            await passSweep.future;
+            final session = await sessions.createSession();
+            final turnId = await turns.reserveTurn(session.id);
+            turns.executeTurn(session.id, turnId, [
+              {'role': 'user', 'content': message},
+            ]);
+            await turns.waitForOutcome(session.id, turnId);
+            return checkedLogicalAgentReply('{"title":"Late title"}', checkResponse);
+          },
     );
     final server = composeServer(
       core: ServerCoreDeps(

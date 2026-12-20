@@ -4,7 +4,7 @@ import 'canonical_memory.dart';
 import 'memory_corpus.dart';
 import 'memory_file_service.dart';
 
-/// Maps canonical memory records to and from the generic full-text index.
+/// Maps reusable canonical memory records to and from the generic full-text index.
 abstract final class MemoryIndexProjection {
   static final _undatedTimestamp = DateTime.utc(1);
   static const _canonicalRoles = {'topic', 'archive', 'observation', 'learning'};
@@ -39,25 +39,26 @@ abstract final class MemoryIndexProjection {
   }
 
   /// Projects every searchable canonical record into one document.
-  static List<SearchDocument> documents(CanonicalMemoryCorpus corpus) {
+  static List<SearchDocument> documents(CanonicalMemoryCorpus corpus, {String principal = 'owner'}) {
     final documents = <SearchDocument>[];
 
     void add({
       required String text,
       required String role,
       required String locator,
-      required String provenance,
+      required MemorySourceRef source,
       required String? category,
       required DateTime createdAt,
       required int revision,
     }) {
+      if (!source.canReuseIn(principal)) return;
       final projected = document(
         text: text,
         source: locator,
         category: category,
         createdAt: createdAt,
         role: role,
-        provenance: provenance,
+        provenance: source.sourceLocator,
         locator: locator,
         entryId: locator,
         entryRevision: revision,
@@ -71,7 +72,7 @@ abstract final class MemoryIndexProjection {
           text: entry.content,
           role: 'topic',
           locator: entry.locator,
-          provenance: entry.provenance.sourceLocator,
+          source: entry.provenance,
           category: entry.topic,
           createdAt: entry.created,
           revision: entry.revision,
@@ -83,7 +84,7 @@ abstract final class MemoryIndexProjection {
         text: entry.content,
         role: 'archive',
         locator: entry.locator,
-        provenance: entry.provenance.sourceLocator,
+        source: entry.provenance,
         category: entry.topic,
         createdAt: entry.created,
         revision: entry.revision,
@@ -95,7 +96,7 @@ abstract final class MemoryIndexProjection {
           text: entry.content,
           role: 'observation',
           locator: entry.id,
-          provenance: entry.provenance.sourceLocator,
+          source: entry.provenance,
           category: null,
           createdAt: entry.recorded,
           revision: 1,
@@ -107,7 +108,7 @@ abstract final class MemoryIndexProjection {
         text: entry.content,
         role: 'learning',
         locator: entry.locator,
-        provenance: entry.provenance.sourceLocator,
+        source: entry.provenance,
         category: null,
         createdAt: entry.created,
         revision: entry.revision,

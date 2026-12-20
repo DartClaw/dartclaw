@@ -72,9 +72,10 @@ class ClaudeProtocolAdapter extends BaseProtocolAdapter {
         toolCount: toolCount,
         contextWindow: contextWindow,
       ),
-      claude_protocol.CompactBoundary(:final trigger, :final preTokens) => CompactBoundary(
+      claude_protocol.CompactBoundary(:final trigger, :final preTokens, :final postTokens) => CompactBoundary(
         trigger: trigger,
         preTokens: preTokens,
+        postTokens: postTokens,
       ),
       claude_protocol.BackgroundTasksChanged(:final tasks) => BackgroundTasksChanged(tasks: tasks),
     };

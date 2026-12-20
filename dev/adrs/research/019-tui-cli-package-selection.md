@@ -17,8 +17,5 @@ The decision favors the smallest mature package surface that can support setup e
 The ecosystem survey covered 30+ packages and found many new TUI frameworks, but maturity and maintenance varied sharply.
 
 ## Sources (private)
-- `docs/research/dart-tui-cli-packages`
-- `docs/research/dart-tui-cli-packages/design-tree.md`
-- `docs/research/dart-tui-cli-packages/recommendation.md`
-- `docs/research/dart-tui-cli-packages/research.md`
-- `docs/research/dart-tui-cli-packages/tradeoff-matrix.md`
+
+Dart terminal UI and CLI package evaluation, including the decision tree, trade-off matrix and recommendation.

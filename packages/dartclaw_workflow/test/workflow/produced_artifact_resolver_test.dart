@@ -122,11 +122,11 @@ void main() {
             {'id': 'S02', 'dependencies': <String>[], 'spec_path': '02-delete-dead-code.md'},
           ],
         },
-      }, planDir: 'dev/bundle/docs/specs/0.20/workflow-simplification');
+      }, planDir: 'dev/specs/0.20/workflow-simplification');
 
       expect(resolution.specPaths, [
-        'dev/bundle/docs/specs/0.20/workflow-simplification/01-remove-test-only-dispatch-surface.md',
-        'dev/bundle/docs/specs/0.20/workflow-simplification/02-delete-dead-code.md',
+        'dev/specs/0.20/workflow-simplification/01-remove-test-only-dispatch-surface.md',
+        'dev/specs/0.20/workflow-simplification/02-delete-dead-code.md',
       ]);
     });
 

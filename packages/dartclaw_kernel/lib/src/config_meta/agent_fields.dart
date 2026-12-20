@@ -138,7 +138,7 @@ const Map<String, FieldMeta> _agentFields = {
     jsonKey: 'sessions.resetHour',
     type: ConfigFieldType.int_,
     mutability: ConfigMutability.reloadable,
-    description: 'Local hour at which main, channel and cron sessions are archived and restarted under the same key. -1 keeps them until idle timeout or maintenance. User-created sessions are never reset.',
+    description: 'Local hour for daily rollover of eligible keyed sessions. Omission uses 04:00 and keeps shared team threads. An explicit hour includes those threads. -1 disables daily rollover. Idle and explicit reset remain available.',
     min: -1,
     max: 23,
   ),
@@ -249,7 +249,8 @@ const Map<String, FieldMeta> _agentFields = {
     jsonKey: 'context.reserveTokens',
     type: ConfigFieldType.int_,
     mutability: ConfigMutability.reloadable,
-    description: 'Tokens held back from the window so a compaction flush always fits.',
+    description:
+        'Remaining context tokens below which automatic capture is considered for providers without a native hook.',
     min: 1,
   ),
   'context.max_result_bytes': FieldMeta(
@@ -406,6 +407,14 @@ const Map<String, FieldMeta> _agentFields = {
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
     description: 'Cron expression driving the curation run.',
+  ),
+  'memory.dreaming.enabled': FieldMeta(
+    yamlPath: 'memory.dreaming.enabled',
+    jsonKey: 'memory.dreaming.enabled',
+    type: ConfigFieldType.bool_,
+    mutability: ConfigMutability.restart,
+    description:
+        'Review newly completed conversations daily and prepare private proposals for approval. Off by default.',
   ),
   'knowledge.inbox.enabled': FieldMeta(
     yamlPath: 'knowledge.inbox.enabled',

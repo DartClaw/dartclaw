@@ -93,6 +93,22 @@
             data-action="dc-chat#closeFind"></button>
   </div>
   <div tl:if="${chatNoticeHtml}" tl:utext="${chatNoticeHtml}">session notice</div>
+  <div tl:if="${canSummarize}" class="session-summary-tools" data-controller="dc-session-summary"
+       tl:attr="data-dc-session-summary-session-value=${sessionId}">
+    <button class="btn btn-ghost" type="button" data-icon="file-text"
+            data-dc-session-summary-target="trigger" data-action="dc-session-summary#prepare">Session summary</button>
+    <dialog class="dialog card session-summary-dialog" aria-labelledby="session-summary-title"
+            data-dc-session-summary-target="dialog" data-action="close->dc-session-summary#closed">
+      <header class="dialog-header">
+        <h2 class="t-heading" id="session-summary-title" tabindex="-1" data-dc-session-summary-target="title">Session summary</h2>
+        <form method="dialog">
+          <button type="submit" class="btn btn-icon" data-icon="x" aria-label="Close session summary"></button>
+        </form>
+      </header>
+      <div class="dialog-body stack" data-dc-session-summary-target="body"></div>
+      <footer class="dialog-footer" data-dc-session-summary-target="footer" hidden></footer>
+    </dialog>
+  </div>
   <div class="chat-load-earlier">
     <button id="load-earlier-btn" type="button" class="btn btn-sm btn-ghost" data-load-earlier=""
             tl:attr="hidden=${loadEarlierHidden}">

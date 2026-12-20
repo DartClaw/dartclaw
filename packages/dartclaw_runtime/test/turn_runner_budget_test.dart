@@ -110,7 +110,7 @@ void main() {
       );
 
       final runner = buildRunner(budgetEnforcer: warnEnforcer, sse: sse);
-      runner.budgetWarningNotifier = (sessionId, result, {required blocking}) async {
+      runner.budgetWarningNotifier = (sessionId, result, {required blocking, provenance, taskId}) async {
         notifications.add((sessionId, result, blocking));
       };
       final session = await sessions.getOrCreateMainSession();
@@ -149,7 +149,7 @@ void main() {
         ),
         sse: sse,
       );
-      runner.budgetWarningNotifier = (sessionId, result, {required blocking}) async {
+      runner.budgetWarningNotifier = (sessionId, result, {required blocking, provenance, taskId}) async {
         notifications.add((sessionId, result, blocking));
       };
       final session = await sessions.getOrCreateMainSession();

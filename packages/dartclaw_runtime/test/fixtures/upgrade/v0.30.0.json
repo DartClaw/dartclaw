@@ -1,0 +1,183 @@
+{
+  "catalog": [
+    {
+      "table_name": "agent_executions",
+      "columns": "budget_tokens,completed_at,container_json,harness_meta_json,id,model,provider,session_id,started_at,workspace_dir"
+    },
+    {
+      "table_name": "conversation_chunks",
+      "columns": "chunk_index,content_tsv,created_at,id,message_id,role,session_id,text,user_id"
+    },
+    {
+      "table_name": "dartclaw_schema",
+      "columns": "epoch,id"
+    },
+    {
+      "table_name": "evidence_chunks",
+      "columns": "author,chunk_index,content_tsv,created_at,domains,id,locator,text,url,user_id"
+    },
+    {
+      "table_name": "evidence_records",
+      "columns": "author,body,content_hash,created_at,domains,external_id,metadata,source,title,tombstoned_at,url"
+    },
+    {
+      "table_name": "goals",
+      "columns": "created_at,id,max_tokens,mission,parent_goal_id,title"
+    },
+    {
+      "table_name": "improvement_held_patterns",
+      "columns": "cited_runs_json,id,last_rejected_at,pattern,problem,project_id,target,target_kind,updated_at"
+    },
+    {
+      "table_name": "improvement_proposals",
+      "columns": "cited_runs_json,created_at,draft_body,evidence_count,fix,id,kind,pattern,problem,project_id,remote_status,resolved_at,run_id,state,state_refreshed_at,target,target_kind,url"
+    },
+    {
+      "table_name": "improvement_signal_reads",
+      "columns": "completed_at,project_id,read_at,read_until,run_id,supplied_json"
+    },
+    {
+      "table_name": "kg_facts",
+      "columns": "created_at,domains,entity,id,invalidated_at,invalidation_reason,owner,predicate,source,valid_from,valid_to,value"
+    },
+    {
+      "table_name": "memory_chunks",
+      "columns": "category,chunk_index,content_tsv,created_at,entry_id,entry_revision,id,locator,provenance,role,source,text,user_id"
+    },
+    {
+      "table_name": "prompt_job_runs",
+      "columns": "cache_read_tokens,cache_write_tokens,ended_at,error,id,input_tokens,job_id,output_tokens,session_id,started_at,status"
+    },
+    {
+      "table_name": "review_feedback",
+      "columns": "created_at,id,project_id,resolution,resolver_id,resolver_kind,resolver_name,revision,run_id,step_id,surface,task_id,text"
+    },
+    {
+      "table_name": "task_artifacts",
+      "columns": "created_at,id,kind,name,path,task_id"
+    },
+    {
+      "table_name": "task_events",
+      "columns": "details,id,kind,task_id,timestamp"
+    },
+    {
+      "table_name": "tasks",
+      "columns": "acceptance_criteria,agent_execution_id,completed_at,config_json,created_at,created_by,description,goal_id,id,max_retries,project_id,retry_count,started_at,status,step_index,title,type,version,workflow_run_id,worktree_json"
+    },
+    {
+      "table_name": "turns",
+      "columns": "cache_read_tokens,cache_write_tokens,ended_at,error_type,id,input_tokens,is_error,model,output_tokens,provider,runner_id,session_id,started_at,task_id,tool_calls"
+    },
+    {
+      "table_name": "workflow_run_migrations",
+      "columns": "applied_at,name"
+    },
+    {
+      "table_name": "workflow_runs",
+      "columns": "completed_at,context_json,current_step_index,definition_json,definition_name,error_message,execution_cursor_json,id,origin_json,started_at,status,total_tokens,updated_at,variables_json,workflow_worktree_json"
+    },
+    {
+      "table_name": "workflow_step_executions",
+      "columns": "agent_execution_id,follow_up_prompts_json,git_json,map_iteration_index,map_iteration_total,provider_session_id,step_id,step_index,step_token_breakdown_json,step_type,structured_output_json,structured_schema_json,task_id,workflow_run_id"
+    }
+  ],
+  "legacySession": "6289e625-ac52-4a12-9678-db1832d7dc0c",
+  "legacyMessage": "a17d77ad-4555-421c-b2e2-548b5f583394",
+  "archive": "58d191f4-d719-4c02-b90b-a6bc3b8d036d",
+  "archiveMessages": [
+    "78901940-a45e-44de-9ec3-57e94526e18e",
+    "9cc8da78-0d8e-4575-8a9e-6e206ce20c34"
+  ],
+  "fork": "869fec21-6c81-46bc-869b-76f56f7b8d61",
+  "work": "legacy-work",
+  "fact": 1,
+  "release": "v0.30.0",
+  "commit": "5fae73cf8d674a88d02cd63fd38ebae4bbb1858a",
+  "files": {
+    "sessions/6289e625-ac52-4a12-9678-db1832d7dc0c/messages.ndjson": "{\"cursor\":0,\"id\":\"a17d77ad-4555-421c-b2e2-548b5f583394\",\"sessionId\":\"6289e625-ac52-4a12-9678-db1832d7dc0c\",\"role\":\"user\",\"content\":\"RELEASED-SPACE: This old decision has no thread.\",\"metadata\":\"{\\\"senderId\\\":\\\"users/1\\\"}\",\"createdAt\":\"2026-12-16T02:06:55.004811\"}\n{\"cursor\":0,\"id\":\"31b08465-eefa-45e0-98b6-82e0b5633241\",\"sessionId\":\"6289e625-ac52-4a12-9678-db1832d7dc0c\",\"role\":\"assistant\",\"content\":\"Old space answer.\",\"metadata\":null,\"createdAt\":\"2026-12-16T02:06:55.006019\"}\n",
+    "sessions/6289e625-ac52-4a12-9678-db1832d7dc0c/meta.json": "{\"id\":\"6289e625-ac52-4a12-9678-db1832d7dc0c\",\"title\":null,\"titleRevision\":0,\"type\":\"channel\",\"retention\":\"durable\",\"channelKey\":\"agent:main:group:googlechat:spaces%2FLEGACY\",\"createdAt\":\"2026-12-16T02:06:55.001576\",\"updatedAt\":\"2026-12-16T02:06:55.001576\"}",
+    "sessions/58d191f4-d719-4c02-b90b-a6bc3b8d036d/messages.ndjson": "{\"cursor\":1,\"id\":\"78901940-a45e-44de-9ec3-57e94526e18e\",\"sessionId\":\"58d191f4-d719-4c02-b90b-a6bc3b8d036d\",\"role\":\"user\",\"content\":\"RELEASED-ARCHIVE: Original branch evidence.\",\"metadata\":\"{\\\"submissionId\\\":\\\"66a2fc53-5f04-4bb9-b564-ce7d4e9b2e4c\\\",\\\"revisionId\\\":\\\"1bee425b-79da-437a-a753-3a870e926786\\\",\\\"payloadDigest\\\":\\\"sha256:cb62d57e3f911c848ad3ee7cbeefa089451f1ff50964c954b8332da80b168b2a\\\"}\",\"createdAt\":\"2026-12-16T01:06:55.061926Z\"}\n{\"cursor\":0,\"id\":\"9cc8da78-0d8e-4575-8a9e-6e206ce20c34\",\"sessionId\":\"58d191f4-d719-4c02-b90b-a6bc3b8d036d\",\"role\":\"assistant\",\"content\":\"Original branch answer.\",\"metadata\":null,\"createdAt\":\"2026-12-16T02:06:55.096040\"}\n",
+    "sessions/58d191f4-d719-4c02-b90b-a6bc3b8d036d/meta.json": "{\"id\":\"58d191f4-d719-4c02-b90b-a6bc3b8d036d\",\"title\":\"RELEASED-ARCHIVE: Original branch evidence.\",\"titleRevision\":1,\"titleProvenance\":\"automaticFallback\",\"automaticTitleAttempted\":true,\"type\":\"archive\",\"retention\":\"durable\",\"createdAt\":\"2026-12-16T02:06:55.023699\",\"updatedAt\":\"2026-12-16T02:06:55.122300\",\"conversationState\":{\"revision\":9,\"submissions\":[{\"submissionId\":\"66a2fc53-5f04-4bb9-b564-ce7d4e9b2e4c\",\"revisionId\":\"1bee425b-79da-437a-a753-3a870e926786\",\"messageId\":\"78901940-a45e-44de-9ec3-57e94526e18e\",\"attemptId\":\"f406b91c-1429-4cad-8cd5-e247f53d9748\",\"payloadDigest\":\"sha256:cb62d57e3f911c848ad3ee7cbeefa089451f1ff50964c954b8332da80b168b2a\",\"message\":\"RELEASED-ARCHIVE: Original branch evidence.\",\"references\":[],\"attachments\":[],\"commitState\":\"committed\",\"workState\":\"completed\",\"turnId\":\"36cfab83-5690-415c-980f-0753c2c4334b\",\"createdAt\":\"2026-12-16T01:06:55.061926Z\",\"updatedAt\":\"2026-12-16T01:06:55.100620Z\",\"admittedContext\":{\"projectId\":null,\"directory\":\"/private/tmp/dartclaw-s19-v030.M4iZEl/workspace\",\"referenceRoot\":\"/private/tmp/dartclaw-s19-v030.M4iZEl/workspace\",\"provider\":\"claude\"}}],\"records\":[],\"branches\":[{\"mutationId\":\"released-fork\",\"kind\":\"fork\",\"sourceSessionId\":\"58d191f4-d719-4c02-b90b-a6bc3b8d036d\",\"sourceMessageId\":\"9cc8da78-0d8e-4575-8a9e-6e206ce20c34\",\"sourceAttemptId\":\"f406b91c-1429-4cad-8cd5-e247f53d9748\",\"destinationSessionId\":\"869fec21-6c81-46bc-869b-76f56f7b8d61\",\"destinationMessageId\":\"9cc8da78-0d8e-4575-8a9e-6e206ce20c34\",\"completed\":true,\"createdAt\":\"2026-12-16T01:06:55.114030Z\"}],\"currentContext\":{\"projectId\":null,\"directory\":\"/private/tmp/dartclaw-s19-v030.M4iZEl/workspace\",\"referenceRoot\":\"/private/tmp/dartclaw-s19-v030.M4iZEl/workspace\",\"provider\":\"claude\"},\"nextContext\":{\"projectId\":null,\"directory\":\"/private/tmp/dartclaw-s19-v030.M4iZEl/workspace\",\"referenceRoot\":\"/private/tmp/dartclaw-s19-v030.M4iZEl/workspace\",\"provider\":\"claude\"},\"telemetry\":{\"sessionId\":\"58d191f4-d719-4c02-b90b-a6bc3b8d036d\",\"source\":\"claude\",\"observedAt\":\"2026-12-16T01:06:55.092411Z\",\"availability\":\"unavailable\",\"behaviorFiles\":[],\"memoryContributed\":true}}}",
+    "sessions/869fec21-6c81-46bc-869b-76f56f7b8d61/messages.ndjson": "{\"cursor\":1,\"id\":\"78901940-a45e-44de-9ec3-57e94526e18e\",\"sessionId\":\"869fec21-6c81-46bc-869b-76f56f7b8d61\",\"role\":\"user\",\"content\":\"RELEASED-ARCHIVE: Original branch evidence.\",\"metadata\":\"{\\\"submissionId\\\":\\\"66a2fc53-5f04-4bb9-b564-ce7d4e9b2e4c\\\",\\\"revisionId\\\":\\\"1bee425b-79da-437a-a753-3a870e926786\\\",\\\"payloadDigest\\\":\\\"sha256:cb62d57e3f911c848ad3ee7cbeefa089451f1ff50964c954b8332da80b168b2a\\\"}\",\"createdAt\":\"2026-12-16T01:06:55.061926Z\"}\n{\"cursor\":2,\"id\":\"9cc8da78-0d8e-4575-8a9e-6e206ce20c34\",\"sessionId\":\"869fec21-6c81-46bc-869b-76f56f7b8d61\",\"role\":\"assistant\",\"content\":\"Original branch answer.\",\"metadata\":null,\"createdAt\":\"2026-12-16T02:06:55.096040\"}\n",
+    "sessions/869fec21-6c81-46bc-869b-76f56f7b8d61/meta.json": "{\"id\":\"869fec21-6c81-46bc-869b-76f56f7b8d61\",\"title\":null,\"titleRevision\":0,\"type\":\"user\",\"retention\":\"durable\",\"provider\":\"claude\",\"executionMode\":\"host\",\"createdAt\":\"2026-12-16T02:06:55.115433\",\"updatedAt\":\"2026-12-16T02:06:55.119056\",\"conversationState\":{\"revision\":2,\"submissions\":[],\"records\":[],\"branches\":[{\"mutationId\":\"released-fork\",\"kind\":\"fork\",\"sourceSessionId\":\"58d191f4-d719-4c02-b90b-a6bc3b8d036d\",\"sourceMessageId\":\"9cc8da78-0d8e-4575-8a9e-6e206ce20c34\",\"sourceAttemptId\":\"f406b91c-1429-4cad-8cd5-e247f53d9748\",\"destinationSessionId\":\"869fec21-6c81-46bc-869b-76f56f7b8d61\",\"destinationMessageId\":\"9cc8da78-0d8e-4575-8a9e-6e206ce20c34\",\"completed\":true,\"createdAt\":\"2026-12-16T01:06:55.114030Z\"}],\"nextContext\":{\"projectId\":null,\"directory\":\"/private/tmp/dartclaw-s19-v030.M4iZEl/workspace\",\"referenceRoot\":\"/private/tmp/dartclaw-s19-v030.M4iZEl/workspace\",\"provider\":\"claude\"}}}",
+    "workspace/MEMORY.md": "# DartClaw Canonical Memory\nFormat-Version: 1\nRole: index\nCollection-ID: d413bdda-427a-420a-98ef-a77abeecd202\nCollection-Revision: 3\n\n## Record\nID: 00000000-0000-4000-8000-000000000001\nRevision: 1\nTopic: \"delivery\"\nSummary: \"RELEASED-APPROVED: Keep the original meeting decision.\"\nUpdated: 2026-02-23T10:00:00.000Z\nPriority: 0\nLocator: 00000000-0000-4000-8000-000000000001\n",
+    "workspace/.dartclaw-memory-corpus.json": "{\"observedCollectionId\":\"d413bdda-427a-420a-98ef-a77abeecd202\",\"observedRevision\":3,\"fingerprint\":\"263902e062a7d822\",\"members\":{\"MEMORY.md\":{\"fingerprint\":\"-799d600f81940fef\",\"length\":373,\"modifiedMicros\":1797383214497429,\"role\":\"index\",\"recordIds\":[\"00000000-0000-4000-8000-000000000001\"],\"recordCount\":1},\"memory/topics/delivery.md\":{\"fingerprint\":\"6b5c8a7e00773ccc\",\"length\":445,\"modifiedMicros\":0,\"role\":\"topic\",\"recordIds\":[\"00000000-0000-4000-8000-000000000001\"],\"recordCount\":1,\"oldestMicros\":1771840800000000,\"newestMicros\":1771840800000000},\"memory/2026-12-16.md\":{\"fingerprint\":\"56087c3090c3c8dc\",\"length\":410,\"modifiedMicros\":1797383214497249,\"role\":\"observation\",\"recordIds\":[\"78cd51ff-d141-4093-adcf-d100d9f45541\"],\"recordCount\":1,\"oldestMicros\":1797383214488275,\"newestMicros\":1797383214488275}},\"status\":{\"collectionRevision\":3,\"collectionFingerprint\":\"263902e062a7d822\",\"curatedEntryCount\":1,\"topicCount\":1,\"archiveEntryCount\":0,\"observationEntryCount\":1,\"learningEntryCount\":0,\"errorEntryCount\":0,\"observationUsageBytes\":410,\"observationOldest\":\"2026-12-16T01:06:54.488275Z\",\"observationNewest\":\"2026-12-16T01:06:54.488275Z\",\"opaqueLegacyLocators\":[],\"migrationState\":\"notApplicable\",\"migrationSnapshotPath\":null,\"migrationAction\":null}}",
+    "workspace/memory/2026-12-16.md": "# DartClaw Canonical Memory\nFormat-Version: 1\nRole: observation\nDate: 2026-12-16\n\n## Record\nID: 78cd51ff-d141-4093-adcf-d100d9f45541\nRecorded: 2026-12-16T01:06:54.488275Z\nContent: \"RELEASED-AMBIGUOUS: A raw observation from the old daily writer.\"\nTrust-Label: \"untrusted-user-content\"\nTruncated: false\nResulting-Entry-IDs: []\nOrigin-Kind: -\nSource-Locator: \"daily-log\"\nSource-Event: -\nCaller: -\nSession-Ref: -\n",
+    "workspace/memory/topics/delivery.md": "# DartClaw Canonical Memory\nFormat-Version: 1\nRole: topic\nTopic: \"delivery\"\n\n## Record\nID: 00000000-0000-4000-8000-000000000001\nRevision: 1\nTopic: \"delivery\"\nSummary: \"RELEASED-APPROVED: Keep the original meeting decision.\"\nContent: \"RELEASED-APPROVED: Keep the original meeting decision.\"\nCreated: 2026-02-23T10:00:00.000Z\nUpdated: 2026-02-23T10:00:00.000Z\nOrigin-Kind: -\nSource-Locator: \"test-fixture\"\nSource-Event: -\nCaller: -\nSession-Ref: -\n",
+    "thread-bindings.json": "[{\"channelType\":\"googlechat\",\"threadId\":\"spaces/LEGACY/threads/ONE\",\"kind\":\"task\",\"taskId\":\"legacy-work\",\"createdAt\":\"2026-12-15T20:00:00.000Z\",\"lastActivity\":\"2026-12-15T20:00:00.000Z\"}]",
+    "sessions/.session_keys.json": "{\"agent:main:group:googlechat:spaces%2FLEGACY\":\"6289e625-ac52-4a12-9678-db1832d7dc0c\"}"
+  },
+  "rows": {
+    "agent_executions": [
+      {
+        "id": "ae-legacy-work",
+        "session_id": "6289e625-ac52-4a12-9678-db1832d7dc0c",
+        "provider": null,
+        "model": null,
+        "workspace_dir": null,
+        "container_json": null,
+        "budget_tokens": null,
+        "harness_meta_json": null,
+        "started_at": null,
+        "completed_at": null
+      }
+    ],
+    "tasks": [
+      {
+        "id": "legacy-work",
+        "title": "Preserve ambiguous work for inspection",
+        "description": "This predecessor task has no admitted origin.",
+        "type": "task",
+        "status": "draft",
+        "version": 1,
+        "goal_id": null,
+        "acceptance_criteria": null,
+        "config_json": "{}",
+        "worktree_json": null,
+        "created_at": "2026-12-16T02:06:55.141775",
+        "started_at": null,
+        "completed_at": null,
+        "created_by": null,
+        "agent_execution_id": "ae-legacy-work",
+        "project_id": null,
+        "workflow_run_id": null,
+        "step_index": null,
+        "max_retries": 0,
+        "retry_count": 0
+      }
+    ],
+    "kg_facts": [
+      {
+        "id": 1,
+        "entity": "öresund",
+        "predicate": "launch",
+        "value": "RELEASED-PUBLISHED: Confirmed launch.",
+        "valid_from": "2026-03-01T00:00:00.000Z",
+        "valid_to": null,
+        "source": "Confirmed in the originating thread",
+        "owner": null,
+        "invalidated_at": null,
+        "invalidation_reason": null,
+        "created_at": "2026-12-16 01:06:55.149372+00",
+        "domains": [
+          "eng"
+        ]
+      }
+    ],
+    "prompt_job_runs": [
+      {
+        "id": "legacy-job-run",
+        "job_id": "legacy-agenda",
+        "started_at": "2026-12-15T20:00:00.000000Z",
+        "ended_at": "2026-12-15T20:01:00.000000Z",
+        "status": "completed",
+        "session_id": null,
+        "error": null,
+        "input_tokens": 17,
+        "output_tokens": 3,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0
+      }
+    ]
+  }
+}

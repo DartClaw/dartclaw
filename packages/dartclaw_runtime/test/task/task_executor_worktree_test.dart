@@ -518,6 +518,7 @@ void main() {
 
     final task = (await tasks.get('task-inline-path'))!;
     expect(task.status, TaskStatus.review, reason: task.configJson.toString());
+    expect(worker.turnCallCount, 2);
     expect((await workflowStepExecutions.getByTaskId('task-inline-path'))?.structuredOutput, isNotNull);
     final extractor = ContextExtractor(
       taskService: tasks,

@@ -53,7 +53,7 @@ Router searchInspectionRoutes({MemoryInspectionQuery? inspectMemory, Conversatio
         results = [
           for (final hit in hits.take(limit))
             {
-              'documentId': hit.messageId,
+              'documentId': hit.documentId,
               'chunkIndex': hit.chunkIndex,
               'messageId': hit.messageId,
               'sessionId': hit.sessionId,

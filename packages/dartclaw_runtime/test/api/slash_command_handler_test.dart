@@ -13,6 +13,7 @@ void main() {
   late EventBus eventBus;
   late TaskService tasks;
   late SessionService sessions;
+  late MessageService messages;
   late ChannelManager channelManager;
   late SlashCommandHandler handler;
   late int emergencyStopCalls;
@@ -22,11 +23,13 @@ void main() {
     eventBus = EventBus();
     tasks = TaskService(InMemoryTaskRepository(), eventBus: eventBus);
     sessions = SessionService(baseDir: tempDir.path, eventBus: eventBus);
+    messages = MessageService(baseDir: tempDir.path);
     channelManager = ChannelManager(queue: _NoopMessageQueue(), config: const ChannelConfig.defaults());
     emergencyStopCalls = 0;
     handler = SlashCommandHandler(
       taskService: tasks,
       sessionService: sessions,
+      resetService: SessionResetService(sessions: sessions, messages: messages),
       channelManager: channelManager,
       onEmergencyStop: (stoppedBy) async {
         emergencyStopCalls++;
@@ -38,6 +41,7 @@ void main() {
   tearDown(() async {
     await channelManager.dispose();
     await tasks.dispose();
+    await messages.dispose();
     await eventBus.dispose();
     if (tempDir.existsSync()) {
       tempDir.deleteSync(recursive: true);
@@ -77,6 +81,7 @@ void main() {
           ),
         ),
         senderId: 'users/123',
+        requestId: 'spaces/AAAA/messages/BBBB',
       ),
     );
     expect(events, hasLength(1));
@@ -118,10 +123,13 @@ void main() {
       handler = SlashCommandHandler(
         taskService: tasks,
         channelManager: channelManager,
-        admittingRowFor: (group, peer) => switch ((group, peer)) {
-          ('spaces/ENG', _) => AllowlistRowRef.parse('channel:googlechat:group:spaces/ENG'),
-          (null, 'users/7') => AllowlistRowRef.parse('channel:googlechat:dm:users/7'),
-          _ => null,
+        workGrantFor: (group, peer) {
+          final row = switch ((group, peer)) {
+            ('spaces/ENG', _) => AllowlistRowRef.parse('channel:googlechat:group:spaces/ENG'),
+            (null, 'users/7') => AllowlistRowRef.parse('channel:googlechat:dm:users/7'),
+            _ => null,
+          };
+          return (reference: row, bindingProof: row == null ? null : 'fixture-proof');
         },
       );
       await handler.handle(
@@ -134,6 +142,7 @@ void main() {
       final created = (await tasks.list()).single;
       final origin = created.origin;
       expect(origin.admittingRow?.id, expected);
+      expect(origin.workBindingProof, expected == null ? null : 'fixture-proof');
       if (expected == null) expect(origin.toJson(), isNot(contains('admittingRow')));
     });
   }
@@ -361,6 +370,7 @@ class _NoopMessageQueue extends MessageQueue {
           recipientId,
           threadId,
           attachments = const [],
+          originals = const [],
         }) async => '',
       );
 

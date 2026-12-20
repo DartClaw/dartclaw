@@ -75,7 +75,7 @@ class SignalChannel extends Channel {
 
   @override
   Future<void> sendMessage(String recipientId, ChannelResponse response) async {
-    if (!sidecar.isRunning) return;
+    if (!sidecar.isRunning || !response.mayDeliver) return;
 
     if (response.text.isNotEmpty) {
       try {
@@ -88,9 +88,10 @@ class SignalChannel extends Channel {
           response.text,
           isGroup: !_isDirectRecipient(recipientId),
           textStyles: textStyles,
+          canDeliver: () => response.mayDeliver,
         );
       } catch (e) {
-        _log.warning('Failed to send text to $recipientId', e);
+        _log.warning('Failed to send text to $recipientId (${e.runtimeType})');
         rethrow;
       }
     }

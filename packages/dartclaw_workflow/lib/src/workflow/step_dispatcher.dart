@@ -19,6 +19,7 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
     void Function(String taskId)? onFirstTaskCreated,
     _NestedLoopScope? nestedLoopScope,
   }) async {
+    if (_workRefusal?.call(run.origin) case final refusal?) throw StateError(refusal);
     if (promoteAfterSuccess && context['${step.id}.promotion'] == 'held') {
       final taskId = context['${step.id}.promotion.taskId'] as String;
       final task = await _taskService.get(taskId);
@@ -588,6 +589,7 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
     processOwner: _executionContext.bashProcessOwner,
     resolveWorkspaceRoot: resolveWorkspaceRoot,
     stepsRunInContainer: _skillPreflightConfig.stepsRunInContainer,
+    executionRefusal: () => _workRefusal?.call(run.origin),
   );
 
   Future<bool> _executeApprovalStep(

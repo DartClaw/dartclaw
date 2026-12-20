@@ -131,6 +131,7 @@ class FakeTurnManager extends TurnManager {
     List<Map<String, dynamic>> messages, {
     String? source,
     String agentName = 'main',
+    LogicalAgentResponseCheck? checkResponse,
   }) {
     executeCallCount += 1;
     lastExecuteMessages = messages;

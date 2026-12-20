@@ -12,6 +12,42 @@ forward from release to release: a deprecation is recorded once, under the versi
 loader *currently* tolerates is a live inventory, not history, and lives in *Deprecated Keys* in
 `docs/guide/configuration.md`.
 
+## [0.31.0] - 2026-12-19
+
+### Upgrade
+
+**Upgrading from 0.30 to 0.31**. Both `serve` and offline `rebuild-index` can upgrade the schema.
+[Back up PostgreSQL and the matching files](docs/guide/postgresql.md#back-up-and-restore) first. Include the hidden
+memory manifests, session register and `kv.json`. On restart, inspect interrupted tasks and [paused workflow steps](docs/guide/workflows.md) before retrying them.
+Queued attempts that never started are retired before replacement. During `/pause`, senders now receive a queue-full
+reply as soon as the destination queue runs out of space.
+
+Google Chat now checks the standalone Chat service account for both webhook audience modes.
+With `app-url`, ID tokens must include the verified email `chat@system.gserviceaccount.com`.
+Task and approval errors target the clicker privately. Commands preserve the event thread in named spaces
+and DM sessions, and refuse ambiguous resets. See [Google Chat configuration](docs/guide/google-chat.md#verification-modes).
+
+**Breaking** — [Channel development](docs/guide/governance.md) requires an explicit grant on the admitting DM or group.
+Older work without proof of its original binding must be started again from an authorized surface. Knowledge-only
+chat can use a bound restricted container agent. Review existing channel grants before restarting.
+
+### Conversations and work
+
+- Google Chat webhook and Workspace Events messages use the same thread for replies, files and edits. Batches retain each speaker and attachment. Task notices, revisions and approvals recheck their original destination. Cancelling a revision stops its pending reply.
+- Claude and Codex reuse compatible context. Switching chats or losing a worker can rebuild context from completed exchanges, with the current request sent once. A required native session that cannot be verified stops the workflow before dispatch. Context warnings use the active provider's measured occupancy when available.
+- Cold recovery can make one bounded, tool-free call for a cited summary and identifies missing history. [Conversation search](docs/guide/search.md) opens exact originals across retained history and fork copies. Lookup can recover literal matches after an index write fails.
+- Reset keeps a bound channel's execution settings and sibling threads. An explicit daily reset hour includes eligible shared threads. Clearing an unkeyed web chat removes its old work and files. A retired branch cannot regain them through an interrupted edit.
+- Web, API and channel revisions return to review when work finishes. Concurrent edits preserve the winning version. A late failure cannot requeue cancelled work. A damaged session register blocks destructive writes, and a torn transcript tail leaves earlier originals readable.
+
+### Memory and shared knowledge
+
+- Request a [Session summary](docs/guide/context-engine.md) with Dreaming off. Open exact sources, inspect coverage and reopen saved thread notes without another model call. Unknown gaps are labelled separately from exact counts.
+- Enable [Dreaming](docs/guide/scheduling.md#dreaming) in Settings → Memory and restart. Scheduling lets you pause or run the daily job. It retains progress across restarts and reports counts, usage and deferred work. A request outside the 8 MiB scan window can leave a conversation deferred.
+- Memory → Reviews and Session summary open the same private change set. Approve or reject it as a whole, check an interrupted save separately from search progress, or preview a reversal under Applied. A competing edit blocks reversal. Retiring the source ends reversal access and leaves saved entries intact.
+- Shared knowledge access grants no private memory access. Older automatic records with an uncertain audience remain available for inspection. Inbox merges that would widen access are quarantined.
+- [Publish one reviewed fact](docs/guide/context-engine.md#publish-a-decision-from-its-thread) through a separate confirmation in the originating thread. A retry can recover the same receipt. Slack and Google Chat interactions were verified with simulated transports. Native placement, controls and second-account visibility remain unverified.
+- `kg_query` now returns currently effective facts when `as_of` is omitted. Research distinguishes validity, invalidation and dated evidence, checks all supplied sources before returning an answer and rechecks access when a source link opens.
+
 ---
 
 ## [0.30.0] - 2026-12-14

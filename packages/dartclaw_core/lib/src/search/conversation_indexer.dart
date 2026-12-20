@@ -29,8 +29,9 @@ final class ConversationIndexer implements MessageServiceObserver, SessionServic
   /// Message NDJSON authority.
   final MessageService messages;
 
-  /// Reconciles vectors after a matching lexical mutation succeeds.
-  final Future<void> Function(Iterable<String> documentIds, {required String userId})? synchronizeVectors;
+  /// Reconciles vectors after a lexical mutation, with provider-independent removal for retirement.
+  final Future<void> Function(Iterable<String> documentIds, {required String userId, required bool retiring})?
+  synchronizeVectors;
 
   /// Fallback scope for sessions without pinned workspace ownership.
   final String userId;
@@ -44,16 +45,22 @@ final class ConversationIndexer implements MessageServiceObserver, SessionServic
   void onMessageAppended(Message message) {
     _enqueue(() async {
       final session = await sessions.getSession(message.sessionId);
-      if (session == null) return;
+      if (session == null || !session.hasSearchableOrigin) return;
+      final state = await sessions.getConversationState(session.id);
+      if (!state.includesMessage(message.id)) return;
+      if (state.clearedAt case final cleared? when message.createdAt.isBefore(cleared)) {
+        if (await messages.getMessage(session.id, message.id) == null) return;
+      }
       final principal = _principal(session);
       final document = ConversationIndexProjection.document(
         message: message,
-        sessionType: session.type,
+        originType: session.originType,
         retention: session.retention,
+        lifetime: state.lifetime,
       );
       if (document == null) return;
       await index.upsert([document], userId: principal);
-      await synchronizeVectors?.call([document.id], userId: principal);
+      await synchronizeVectors?.call([document.id], userId: principal, retiring: false);
     });
   }
 
@@ -62,9 +69,7 @@ final class ConversationIndexer implements MessageServiceObserver, SessionServic
     _enqueue(() async {
       final session = await sessions.getSession(sessionId);
       if (session == null) return;
-      final principal = _principal(session);
-      await index.delete(messageIds, userId: principal);
-      await synchronizeVectors?.call(messageIds, userId: principal);
+      await _deleteSession(sessionId, session);
     });
   }
 
@@ -82,7 +87,7 @@ final class ConversationIndexer implements MessageServiceObserver, SessionServic
     }
     _enqueue(() async {
       final session = await sessions.getSession(sessionId);
-      if (session == null) return;
+      if (session == null || !session.hasSearchableOrigin) return;
       final principal = _principal(session);
       final stored = await messages.getMessages(sessionId);
       final state = await sessions.getConversationState(sessionId);
@@ -91,26 +96,23 @@ final class ConversationIndexer implements MessageServiceObserver, SessionServic
           .map(
             (message) => ConversationIndexProjection.document(
               message: message,
-              sessionType: newType,
+              originType: session.originType,
               retention: session.retention,
+              lifetime: state.lifetime,
             ),
           )
           .whereType<SearchDocument>()
           .toList(growable: false);
       if (documents.isEmpty) return;
       await index.upsert(documents, userId: principal);
-      await synchronizeVectors?.call(documents.map((document) => document.id), userId: principal);
+      await synchronizeVectors?.call(documents.map((document) => document.id), userId: principal, retiring: false);
     });
   }
 
   Future<void> _deleteSession(String sessionId, Session? session) async {
     final principal = session == null ? userId : _principal(session);
-    final chunkCount = await index.count(userId: principal);
-    if (chunkCount == 0) return;
-    final rows = await index.listRecent(userId: principal, limit: chunkCount);
-    final ids = rows.where((row) => row.metadata['session_id'] == sessionId).map((row) => row.id).toSet();
-    await index.delete(ids, userId: principal);
-    await synchronizeVectors?.call(ids, userId: principal);
+    final ids = await ConversationIndexProjection.retireSessions(index, userId: principal, sessionIds: {sessionId});
+    await synchronizeVectors?.call(ids, userId: principal, retiring: true);
   }
 
   void _enqueue(Future<void> Function() mutation) {

@@ -238,9 +238,22 @@ application namespace is empty. It never creates a server, database, role, or ex
 schema, and never needs the administrator credential; only `init`'s provisioning step uses one. A compatible current schema is left unchanged; a partial,
 foreign, or incompatible schema refuses.
 
-For an existing 0.29 installation, take a backup and start 0.30 with `dartclaw serve`. The server preserves
-existing records, leaves old graph facts unlabelled, and creates empty evidence tables in one transaction.
-Databases last opened by 0.28.1 or 0.28.2 must open once with a 0.29.x build before upgrading.
+For an existing 0.30 installation, [back up the database and canonical files](#back-up-and-restore), then start
+0.31 with `dartclaw serve`. Startup adds the nullable Dreaming run details and graph publication witness in one
+transaction and validates the resulting schema. Existing job runs and facts keep their values and permissions.
+If startup stops during the transition, retry it with the same database and data directory. A rolled-back attempt
+leaves the exact 0.30 schema. The next start applies the transition or opens the current schema. A schema missing
+just one of those columns is unsupported. Restore a compatible backup before retrying against that database.
+The offline `rebuild-index` command can apply this same upgrade. Back up before running it with the new binary.
+On an existing database, `doctor` (including `--fix`), `sessions cleanup` and offline `workflow status` only validate
+the schema when they open it. A missing, unvalidated or incorrectly targeted task foreign key, or a changed
+delete rule, blocks both upgrade and reopening. Restore an intact backup before retrying.
+Upgrade earlier databases with a 0.30.x build first, following that release's upgrade instructions.
+
+The old Google Chat space history remains inspectable. New thread conversations start without that unassigned
+history. Existing bindings remain available within their ordinary access and expiry rules. Older work without an
+established origin remains inspectable and cannot be started or resumed. The index rebuild excludes automatic
+observations whose audience cannot be established. Their originals and previously approved records stay on disk.
 
 Help, version, init, configuration validation, and other database-independent commands remain available when
 PostgreSQL is absent. Database-backed commands fail closed without a SQLite fallback. Stop the server before running
@@ -268,7 +281,7 @@ These commands expect `DARTCLAW_DATABASE_URL` to point at the configured databas
 instance_dir="${DARTCLAW_HOME:-$HOME/.dartclaw}"
 pg_dump --format=custom --file=dartclaw.dump "$DARTCLAW_DATABASE_URL"
 backup_entries=(dartclaw.yaml workspace sessions)
-for optional in agents projects.json credentials; do
+for optional in agents projects.json thread-bindings.json credentials kv.json; do
   if [ -e "$instance_dir/$optional" ]; then backup_entries+=("$optional"); fi
 done
 tar -C "$instance_dir" -czf dartclaw-files.tar.gz "${backup_entries[@]}"
@@ -277,7 +290,9 @@ tar -C "$instance_dir" -czf dartclaw-files.tar.gz "${backup_entries[@]}"
 The optional `agents/` directory holds managed identity markers, agent behavior, and eligible personal memory. Treat
 the credential archive as sensitive. Audit and usage logs are optional retention targets; `turn_state.json` and
 webhook deduplication state are instance-local. Derived lexical and vector rows can be rebuilt and do not replace the
-canonical memory and session files.
+canonical memory and session files. Keep each workspace’s hidden `.dartclaw-memory-corpus.json` with its private
+review receipts. Keep `kv.json` to preserve daily usage totals and warning state. Restore `sessions/.session_keys.json`
+with its matching session directories. A corrupt register blocks keyed writes and session deletion.
 
 Restore into an empty compatible deployment while DartClaw is stopped:
 

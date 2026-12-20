@@ -5,8 +5,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_runtime/src/behavior/behavior_file_service.dart';
-import 'package:dartclaw_runtime/src/concurrency/session_lock_manager.dart';
+import 'package:dartclaw_runtime/src/api/channel_access_service.dart';
 import 'package:dartclaw_runtime/src/config/config_load.dart';
+import 'package:dartclaw_runtime/src/conversation/turn_completion.dart';
 import 'package:dartclaw_runtime/src/execution_policy_resolver.dart';
 import 'package:dartclaw_runtime/src/governance/pause_controller.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
@@ -16,6 +17,7 @@ import 'package:dartclaw_runtime/src/runtime/channel_wiring.dart';
 import 'package:dartclaw_runtime/src/runtime/feedback_observer_factory.dart';
 import 'package:dartclaw_runtime/src/runtime/reserved_command_handler.dart';
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
+import 'package:dartclaw_runtime/src/session/group_session_initializer.dart';
 import 'package:dartclaw_runtime/src/turn_manager.dart' show TurnManager;
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
@@ -25,11 +27,11 @@ import 'package:dartclaw_slack/testing.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 import 'package:path/path.dart' as p;
 
 import '../mcp/mcp_test_support.dart';
-import '../turn_manager_test_support.dart';
 import 'channel_wiring_test_support.dart';
 
 void main() {
@@ -65,123 +67,11 @@ void main() {
     expect(turn.source, 'channel');
     expect(turn.isHumanInput, isTrue);
     expect(turn.promptScope, PromptScope.primary);
-    expect(turn.origin, (channel: 'signal', contact: 'Alice', group: false));
-  });
-
-  group('global turn cap', () {
-    const sessionKey = 'agent:main:signal:dm:alice';
-    late SessionService sessions;
-    late MessageService messages;
-
-    setUp(() {
-      sessions = SessionService(baseDir: tempDir.path);
-      messages = MessageService(baseDir: tempDir.path);
-    });
-
-    Future<String> dispatch(TurnManager turns) => dispatchChannelTurn(
-      sessions: sessions,
-      messages: messages,
-      turnManagerGetter: () => turns,
-      sessionKey: sessionKey,
-      message: 'hello',
-      channelType: ChannelType.signal,
-      senderJid: '+46701234567',
-      senderDisplayName: 'Alice',
-      provenance: _signalProvenance,
-    );
-
-    Future<List<String>> userMessages() async {
-      final session = await sessions.getByKey(sessionKey);
-      final history = await messages.getMessages(session!.id);
-      return [
-        for (final message in history)
-          if (message.role == 'user') message.content,
-      ];
-    }
-
-    test('a message deferred on the full cap waits for a slot and persists once', () async {
-      final lockManager = SessionLockManager(maxParallel: 1);
-      final worker = FakeWorkerService();
-      final turns = TurnManager(
-        turnLimits: const TurnLimitsConfig.defaults(),
-        messages: messages,
-        sessions: sessions,
-        worker: worker,
-        behavior: BehaviorFileService(workspaceDir: '/tmp/nonexistent-dartclaw-test'),
-        lockManager: lockManager,
-      );
-      addTearDown(turns.executions.dispose);
-      await lockManager.acquire('another-session');
-
-      var settled = false;
-      final dispatched = dispatch(turns).then<Object?>((response) => response, onError: (Object error) => error);
-      unawaited(dispatched.whenComplete(() => settled = true));
-      while ((await userMessages().catchError((_) => const <String>[])).isEmpty) {
-        await pumpEventQueue();
-      }
-      await pumpEventQueue(times: 200);
-
-      expect(settled, isFalse, reason: 'a full global cap defers the turn instead of failing the dispatch');
-
-      lockManager.release('another-session');
-      await worker.turnInvoked;
-      worker.emit(DeltaEvent('Pong'));
-      worker.completeSuccess();
-
-      expect(await dispatched, 'Pong');
-      expect(await userMessages(), ['hello']);
-    });
-
-    test('a bound turn deferred on the cap re-reserves once capacity frees', () async {
-      final turns = RecordingChannelTurnManager();
-      addTearDown(turns.executions.dispose);
-      final binding = ChannelAgentBinder(
-        agents: const {
-          'ana': AgentDefinition(id: 'ana', description: 'Ana', prompt: 'You are Ana.', provider: 'claude'),
-        },
-        policyResolver: ExecutionPolicyResolver(
-          config: DartclawConfig.defaults(),
-          availableContainerProfiles: const {},
-        ),
-        defaultProviderId: 'claude',
-        behavior: BehaviorFileService(workspaceDir: tempDir.path),
-      ).bind(const GroupEntry(id: 'alice', agent: 'ana'))!;
-      turns.busyOnReserve.addAll([
-        BusyTurnException('Global concurrency limit reached (1)', isSameSession: false),
-        BusyTurnException('Global concurrency limit reached (1)', isSameSession: false),
-      ]);
-
-      final response = await dispatchChannelTurn(
-        sessions: sessions,
-        messages: messages,
-        turnManagerGetter: () => turns,
-        sessionKey: SessionKey.dmPerChannelContact(agentId: 'ana', channelType: 'signal', peerId: 'alice'),
-        message: 'hello',
-        channelType: ChannelType.signal,
-        senderJid: 'alice',
-        binding: binding,
-        provenance: _signalProvenance,
-      );
-
-      expect(response, 'reply');
-      expect(turns.capacityWaits, 2);
-      expect(turns.reserved, hasLength(1));
-      expect(turns.executed, hasLength(1));
-    });
-
-    test('a same-session busy is not a capacity wait and still propagates', () async {
-      final turns = RecordingChannelTurnManager();
-      addTearDown(turns.executions.dispose);
-      turns.busyOnStart.add(BusyTurnException('Session is busy', isSameSession: true));
-
-      await expectLater(dispatch(turns), throwsA(isA<BusyTurnException>()));
-
-      expect(turns.capacityWaits, 0);
-    });
+    expect(turn.origin, (channel: 'signal', contact: null, group: false));
   });
 
   group('bound channel turn', () {
-    const origin = (channel: 'signal', contact: 'Alice', group: false);
+    const origin = (channel: 'signal', contact: null, group: false);
     late SessionService sessions;
     late MessageService messages;
     late BehaviorFileService behavior;
@@ -253,6 +143,98 @@ void main() {
       );
       expect(turns.reserved, isEmpty);
       expect(turns.executed, isEmpty);
+    });
+
+    test('precreates and admits a group with the same bound execution', () async {
+      final workspace = AgentWorkspace.managed(
+        agentId: 'ana',
+        dataDir: tempDir.path,
+        ownerWorkspaceDir: behavior.workspaceDir,
+      );
+      Directory(workspace.directory).createSync(recursive: true);
+      final binder = binderFor(
+        AgentDefinition(
+          id: 'ana',
+          description: 'Ana',
+          prompt: 'Bound persona',
+          provider: 'codex',
+          workspace: workspace,
+          execution: ExecutionMode.container,
+          securityProfile: 'restricted',
+          profileIsOperatorConfigured: true,
+        ),
+      );
+      const row = GroupEntry(id: 'test-group', agent: 'ana');
+      final eventBus = EventBus();
+      addTearDown(eventBus.dispose);
+      final initializer = GroupSessionInitializer(
+        sessions: sessions,
+        eventBus: eventBus,
+        bind: binder.bind,
+        channelConfigs: const [
+          ChannelGroupConfig(channelType: 'signal', groupAccessEnabled: true, groupEntries: [row]),
+        ],
+      );
+      addTearDown(initializer.dispose);
+      await initializer.initialize();
+
+      final key = SessionKey.groupShared(agentId: 'ana', channelType: 'signal', groupId: row.id);
+      final precreated = (await sessions.getByKey(key))!;
+      expect(precreated.workspace, workspace);
+      expect(precreated.provider, 'codex');
+      expect(precreated.executionMode, ExecutionMode.container);
+      expect(precreated.securityProfile, 'restricted');
+
+      Future<String> admit(String key) => dispatchChannelTurn(
+        sessions: sessions,
+        messages: messages,
+        turnManagerGetter: () => turns,
+        sessionKey: key,
+        message: 'request',
+        channelType: ChannelType.signal,
+        senderJid: '+1',
+        groupJid: row.id,
+        provenance: _signalProvenance,
+        binding: binder.bind(row),
+      );
+      expect(await admit(key), 'reply');
+      expect(turns.reserved.single.sessionId, precreated.id);
+      expect(turns.reserved.single.agentName, 'ana');
+      expect(turns.reserved.single.behaviorOverride?.workspaceDir, workspace.directory);
+      expect(turns.reserved.single.promptScope, PromptScope.restricted);
+
+      final threadKey = SessionKey.groupShared(
+        agentId: 'ana',
+        channelType: 'signal',
+        groupId: row.id,
+        threadId: 'native-thread',
+      );
+      expect(await sessions.getByKey(threadKey), isNull);
+      await admit(threadKey);
+      expect(turns.reserved.last.sessionId, isNot(precreated.id));
+      expect(turns.executed.last.messageCount, 1);
+
+      eventBus.fire(
+        ConfigChangedEvent(
+          changedKeys: ['channels.signal.group_allowlist'],
+          oldValues: const {},
+          newValues: const {
+            'channels.signal.group_allowlist': [
+              {'id': 'new-group', 'agent': 'ana'},
+            ],
+          },
+          requiresRestart: true,
+          timestamp: DateTime.now(),
+        ),
+      );
+      final reloadKey = SessionKey.groupShared(agentId: 'ana', channelType: 'signal', groupId: 'new-group');
+      Session? reloaded;
+      for (var attempt = 0; attempt < 50 && reloaded == null; attempt++) {
+        reloaded = await sessions.getByKey(reloadKey);
+        if (reloaded == null) await pumpEventQueue();
+      }
+      expect(reloaded?.workspace, workspace);
+      expect(reloaded?.provider, 'codex');
     });
 
     test(
@@ -531,6 +513,7 @@ void main() {
               recipientId,
               threadId,
               attachments = const [],
+              originals = const [],
             }) async {
               try {
                 return await dispatchChannelTurn(
@@ -567,7 +550,7 @@ void main() {
         sessionKey,
       );
 
-      await ReservedCommandHandler.drainPauseQueue(collapsed: pause.drain()!, queue: queue);
+      await ReservedCommandHandler.drainPauseQueue(drained: pause.drain()!, queue: queue);
       await completed.future.timeout(const Duration(seconds: 2));
 
       final session = await sessions.getByKey(sessionKey);
@@ -584,104 +567,13 @@ void main() {
     });
   });
 
-  test('ChannelWiring pause replay retains the bound agent policy through the production queue', () async {
-    final config = loadDartclawConfig(
-      configPath: 'dartclaw.yaml',
-      fileReader: (path) => path == 'dartclaw.yaml'
-          ? '''
-data_dir: ${tempDir.path}
-container:
-  enabled: true
-channels:
-  debounce_window_ms: 0
-  signal:
-    enabled: true
-    dm_allowlist:
-      - id: "+46700000001"
-        agent: ana
-        model: row-model
-        effort: high
-agent:
-  agents:
-    ana:
-      description: Ana
-      prompt: You are Ana.
-      provider: codex
-      execution: container
-      security_profile: restricted
-'''
-          : null,
-      env: {'HOME': tempDir.path},
-    );
-    final eventBus = EventBus();
-    addTearDown(eventBus.dispose);
-    final turns = RecordingChannelTurnManager()..reservation = Completer<void>();
-    addTearDown(turns.executions.dispose);
-    final (:channels, :storage) = await wireTestChannels(
-      config,
-      runtimeCwd: tempDir.path,
-      eventBus: eventBus,
-      turnManagerGetter: () => turns,
-      buildAgentBinder: () {
-        final ownerWorkspace = Directory(p.join(tempDir.path, 'workspace'))..createSync();
-        File(p.join(ownerWorkspace.path, 'SOUL.md')).writeAsStringSync('PAUSE OWNER SOUL MARKER');
-        File(p.join(ownerWorkspace.path, 'USER.md')).writeAsStringSync('PAUSE OWNER USER MARKER');
-        File(p.join(ownerWorkspace.path, 'TOOLS.md')).writeAsStringSync('PAUSE OWNER TOOLS MARKER');
-        File(p.join(ownerWorkspace.path, 'MEMORY.md')).writeAsStringSync('PAUSE OWNER MEMORY MARKER');
-        final agent = config.agent.definitions.single;
-        return ChannelAgentBinder(
-          agents: {agent.id: agent},
-          policyResolver: ExecutionPolicyResolver(config: config, availableContainerProfiles: const {'restricted'}),
-          defaultProviderId: 'claude',
-          behavior: BehaviorFileService(workspaceDir: ownerWorkspace.path),
-        );
-      },
-    );
-    final manager = channels.channelManager!;
-    expect(channels.signalChannel, isNotNull);
-    expect(manager.channels, isNotEmpty);
-    final pause = channels.pauseController!..pause('admin');
-    final inbound = ChannelMessage(
-      channelType: ChannelType.signal,
-      senderJid: '+46700000001',
-      text: 'hello while paused',
-      metadata: const {'sourceName': 'Alice'},
-    );
-    final sessionKey = manager.deriveSessionKey(inbound);
-    final replyChannel = FakeChannel(type: ChannelType.signal, ownedJids: const {'+46700000001'});
-    pause.enqueue(inbound, replyChannel, sessionKey);
-
-    manager.handleInboundMessage(
-      ChannelMessage(channelType: ChannelType.signal, senderJid: '+46700000999', text: '/resume'),
-    );
-    await turns.reservation!.future.timeout(const Duration(seconds: 2));
-    expect(pause.isPaused, isFalse);
-
-    final session = await storage.sessions.getByKey(sessionKey);
-    expect(session?.provider, 'codex');
-    expect(session?.securityProfile, 'restricted');
-    expect(session?.executionMode, ExecutionMode.container);
-    expect(turns.started, isEmpty);
-    expect(turns.reserved.single.agentName, 'ana');
-    expect(turns.reserved.single.model, 'row-model');
-    expect(turns.reserved.single.effort, 'high');
-    expect(turns.reserved.single.promptScope, PromptScope.restricted);
-    final prompt = await turns.reserved.single.behaviorOverride!.composeSystemPrompt(
-      scope: turns.reserved.single.promptScope!,
-    );
-    expect(prompt, contains('You are Ana.'));
-    expect(prompt, isNot(contains('PAUSE OWNER SOUL MARKER')));
-    expect(prompt, isNot(contains('PAUSE OWNER USER MARKER')));
-    expect(prompt, isNot(contains('PAUSE OWNER TOOLS MARKER')));
-    expect(prompt, isNot(contains('PAUSE OWNER MEMORY MARKER')));
-    expect(turns.executed.single.agentName, 'ana');
-    expect(turns.executed.single.source, 'channel');
-  });
-
   group('trusted turn context', () {
     late ChannelWiring channels;
     late StorageWiring storage;
     late RecordingChannelTurnManager turns;
+    late TurnManager channelTurns;
+    late ExecutionPolicyResolver policyResolver;
+    late ChannelAgentBinder binder;
 
     setUp(() async {
       final config = loadDartclawConfig(
@@ -699,13 +591,28 @@ channels:
   signal:
     enabled: true
     dm_allowlist:
-      - "+46700000002"
+      - id: "+46700000002"
+        development: true
       - id: "+46700000001"
         agent: ana
   slack:
+    enabled: true
+    mode: events
+    bot_token_credential: slack-bot
+    signing_secret_credential: slack-signing
     group_access: open
     group_allowlist:
       - id: C0ENG
+        agent: ana
+        domains: [eng]
+  google_chat:
+    dm_allowlist:
+      - id: users/42
+        development: true
+    group_allowlist:
+      - id: spaces/team
+        development: true
+      - id: spaces/legacy
         agent: ana
         domains: [eng]
 agent:
@@ -719,26 +626,32 @@ agent:
 '''
             : null,
         env: {'HOME': tempDir.path},
+        // The loaded row is real. Only the test fixture supplies a transport.
+        resolveStoredCredentials: false,
       );
       final eventBus = EventBus();
       addTearDown(eventBus.dispose);
-      turns = RecordingChannelTurnManager();
+      channelTurns = turns = RecordingChannelTurnManager();
       addTearDown(turns.executions.dispose);
+      policyResolver = ExecutionPolicyResolver(
+        config: config,
+        availableContainerProfiles: const {'restricted', 'workspace'},
+      );
       final wired = await wireTestChannels(
         config,
         runtimeCwd: tempDir.path,
         eventBus: eventBus,
         taskRepository: InMemoryTaskRepository(),
-        turnManagerGetter: () => turns,
+        turnManagerGetter: () => channelTurns,
         buildAgentBinder: () {
           final ownerWorkspace = Directory(p.join(tempDir.path, 'workspace'))..createSync();
           for (final file in ['SOUL.md', 'USER.md', 'TOOLS.md', 'MEMORY.md']) {
             File(p.join(ownerWorkspace.path, file)).writeAsStringSync(file);
           }
           final agent = config.agent.definitions.single;
-          return ChannelAgentBinder(
+          return binder = ChannelAgentBinder(
             agents: {agent.id: agent},
-            policyResolver: ExecutionPolicyResolver(config: config, availableContainerProfiles: const {'restricted'}),
+            policyResolver: policyResolver,
             defaultProviderId: 'claude',
             behavior: BehaviorFileService(workspaceDir: ownerWorkspace.path),
           );
@@ -761,7 +674,7 @@ agent:
       channelType: ChannelType.googlechat,
       senderJid: 'users/42',
       text: 'run the release check',
-      metadata: const {'spaceName': 'spaces/AAA', 'threadName': 'spaces/AAA/threads/T1'},
+      metadata: const {'spaceName': 'spaces/AAA', threadIdMetadataKey: 'spaces/AAA/threads/T1'},
     );
 
     TurnProvenance expectedFor(String sessionKey) => TurnProvenance.channel(
@@ -770,6 +683,9 @@ agent:
       threadId: 'spaces/AAA/threads/T1',
       sessionKey: sessionKey,
       senderId: 'users/42',
+      requestId: googleChatThread.id,
+      workBindingProof: binder.workBindingProof(null),
+      admittingRow: const AllowlistRowRef(ChannelType.googlechat, AllowlistKind.dm, 'users/42'),
     );
 
     test('run origin thread: the queue route builds the provenance for a Google Chat thread message', () async {
@@ -808,12 +724,14 @@ agent:
           threadId: null,
           sessionKey: sessionKey,
           senderId: '+46700000001',
+          requestId: inbound.id,
+          workBindingProof: binder.workBindingProof(binder.bind(manager.resolveRow(inbound))),
           admittingRow: const AllowlistRowRef(ChannelType.signal, AllowlistKind.dm, '+46700000001'),
         ),
       );
     });
 
-    test('a plain loaded DM receives a reference without binding an agent', () async {
+    test('a granted loaded DM receives a reference without binding an agent', () async {
       final manager = channels.channelManager!;
       manager.handleInboundMessage(
         ChannelMessage(channelType: ChannelType.signal, senderJid: '+46700000002', text: 'hi'),
@@ -823,15 +741,17 @@ agent:
       expect(turns.started.single.provenance?.admittingRow?.id, 'channel:signal:dm:+46700000002');
     });
 
-    test('an open group with no matching loaded row receives no reference', () async {
+    test('an open group with no matching loaded row cannot start a turn', () async {
       final manager = channels.channelManager!;
-      manager.registerChannel(FakeChannel(type: ChannelType.slack, ownsAllJids: true));
+      final slack = FakeChannel(type: ChannelType.slack, ownsAllJids: true);
+      manager.registerChannel(slack);
       manager.handleInboundMessage(
         ChannelMessage(channelType: ChannelType.slack, senderJid: 'U0ANA', groupJid: 'C0OPEN', text: 'hi'),
       );
-      await untilDispatched();
+      await pumpEventQueue();
       expect(turns.reserved, isEmpty);
-      expect(turns.started.single.provenance?.admittingRow, isNull);
+      expect(turns.started, isEmpty);
+      expect(slack.sentMessages.single.$2.text, allOf(contains('development: true'), contains('restricted')));
     });
 
     const thread = '1732190400.000100';
@@ -844,20 +764,6 @@ agent:
       text: 'Please include the latest release note.',
       metadata: const {'spaceName': 'C0ENG', threadIdMetadataKey: thread},
     );
-
-    FakeSlackWebApi registerSlack(ChannelManager manager) {
-      final api = FakeSlackWebApi();
-      manager.registerChannel(
-        SlackChannel(
-          config: const SlackConfig(enabled: true),
-          api: api,
-          dmAccess: DmAccessController(mode: DmAccessMode.open),
-          mentionGating: MentionGating(requireMention: false, mentionPatterns: const [], ownJid: ''),
-          channelManager: manager,
-        ),
-      );
-      return api;
-    }
 
     Future<void> reloadLegacyBinding(String taskSessionId) async {
       final now = DateTime.utc(2025).toIso8601String();
@@ -876,14 +782,6 @@ agent:
       await channels.taskThreadBindingStore!.load();
     }
 
-    Future<void> untilReplies(FakeSlackWebApi api, int count) async {
-      final deadline = DateTime.now().add(const Duration(seconds: 2));
-      while (api.posts.length < count) {
-        if (DateTime.now().isAfter(deadline)) fail('Expected $count replies, got ${api.posts.length}');
-        await pumpEventQueue();
-      }
-    }
-
     for (final (caseName, inReview, legacyBinding) in [
       ('a reloaded binding to a task in review', true, true),
       ('an explicit binding to a task in review', true, false),
@@ -891,7 +789,16 @@ agent:
     ]) {
       test('$caseName keeps Slack thread history and reader', () async {
         final manager = channels.channelManager!;
+        final (:api, :primary, :provider, :turnManager, :exchange) = slackBindingTurnFixture(
+          storage: storage,
+          channels: channels,
+          workspaceDir: p.join(tempDir.path, 'workspace'),
+          policyResolver: policyResolver,
+        );
         final channelKey = manager.deriveSessionKey(boundReply);
+        channelTurns = turnManager;
+        addTearDown(channelTurns.executions.dispose);
+
         final taskSession = inReview
             ? await storage.sessions.getOrCreateByKey(
                 SessionKey.taskSession(taskId: boundTaskId),
@@ -921,7 +828,6 @@ agent:
             content: 'Private task output',
           );
         }
-        final api = registerSlack(manager);
         if (legacyBinding) {
           await reloadLegacyBinding(taskSession!.id);
         } else {
@@ -943,27 +849,33 @@ agent:
           );
           expect(resultPayload(bound)['created'], isTrue);
         }
-        final channelSession = await getOrCreateChannelSession(
-          storage.sessions,
-          channelKey,
-          channels.bindingFor(manager.resolveRow(boundReply)),
+        final earlier = await exchange(
+          ChannelMessage(
+            channelType: ChannelType.slack,
+            senderJid: boundReply.senderJid,
+            groupJid: boundReply.groupJid,
+            text: 'Earlier channel discussion',
+            metadata: boundReply.metadata,
+          ),
         );
-        await storage.messages.insertMessage(
-          sessionId: channelSession.id,
-          role: 'assistant',
-          content: 'Earlier channel discussion',
+        final channelSession = (await storage.sessions.getByKey(channelKey))!;
+        final originals = await storage.messages.getMessages(channelSession.id);
+        final completion = TurnCompletion.decode(originals.last.metadata)!;
+        expect(
+          (completion.requestId, completion.turnId, completion.status),
+          (originals.first.id, earlier.turnId, TurnStatus.completed),
         );
+        expect(completion.channelReplayScope, isA<String>());
         final before = channels.taskThreadBindingStore!.lookupByThread('slack', 'C0ENG:$thread')!.lastActivity;
 
-        manager.handleInboundMessage(boundReply);
-        await untilReplies(api, 1);
+        final turn = await exchange(boundReply);
 
-        expect(api.posts.single.text, 'reply');
-        expect(api.posts.single.threadTs, thread);
-        final turn = turns.reserved.single;
+        expect(api.posts.last.text, 'reply');
+        expect(api.posts.last.threadTs, thread);
         expect(turn.sessionId, channelSession.id);
         expect(turn.agentName, 'ana');
-        expect(turn.promptScope, PromptScope.restricted);
+        expect(primary.turnCallCount, 0);
+        expect(provider.lastSystemPrompt, 'You are Ana.');
         final session = await storage.sessions.getSession(turn.sessionId);
         expect(
           (session?.provider, session?.executionMode, session?.securityProfile),
@@ -971,11 +883,23 @@ agent:
         );
         expect(turn.provenance?.admittingRow, reader);
         expect(turn.provenance?.sessionKey, channelKey);
-        expect(turns.turnEntries.single.map((entry) => entry['content']), [
-          'Earlier channel discussion',
-          allOf(contains(boundReply.text), contains(boundTaskId), isNot(contains('Private task output'))),
+        expect(turn.provenance?.threadId, 'C0ENG:$thread');
+        expect(provider.lastMessages!.map((entry) => entry['role']), ['user', 'assistant', 'user']);
+        expect(provider.lastMessages!.map((entry) => entry['content']), [
+          allOf(contains('U0ANA'), endsWith('\nEarlier channel discussion')),
+          'reply',
+          allOf(contains(boundReply.text), contains(boundTaskId)),
         ]);
-        expect((await storage.messages.getMessages(channelSession.id)).last.content, boundReply.text);
+        expect(
+          provider.lastMessages!.map((entry) => entry['content']).join('\n'),
+          isNot(contains('Private task output')),
+        );
+        expect((await storage.messages.getMessages(channelSession.id)).map((item) => item.content), [
+          'Earlier channel discussion',
+          'reply',
+          boundReply.text,
+          'reply',
+        ]);
         final task = await storage.taskService.get(boundTaskId);
         expect(task?.sessionId, taskSession?.id);
         expect(task?.status, inReview ? TaskStatus.review : TaskStatus.queued);
@@ -987,7 +911,7 @@ agent:
 
         if (legacyBinding) {
           await channels.taskThreadBindingStore!.delete('slack', 'C0ENG:$thread');
-          manager.handleInboundMessage(
+          final unbound = await exchange(
             ChannelMessage(
               channelType: ChannelType.slack,
               senderJid: 'U0ANA',
@@ -996,15 +920,111 @@ agent:
               metadata: const {'spaceName': 'C0ENG', threadIdMetadataKey: thread},
             ),
           );
-          await untilReplies(api, 2);
-          expect(turns.turnEntries.last.map((entry) => entry['content']), [
-            'Earlier channel discussion',
-            boundReply.text,
-            'One more thing',
+          expect(unbound.sessionId, channelSession.id);
+          expect(unbound.provenance?.admittingRow, reader);
+          expect(api.posts.last.threadTs, thread);
+          expect(provider.lastMessages!.map((entry) => entry['content']), [
+            endsWith('\nEarlier channel discussion'),
+            'reply',
+            endsWith('\n${boundReply.text}'),
+            'reply',
+            endsWith('\nOne more thing'),
           ]);
+          final input = provider.lastMessages!.map((entry) => entry['content']).join('\n');
+          expect(input, allOf(isNot(contains(boundTaskId)), isNot(contains('Private task output'))));
         }
       });
     }
+
+    test('keeps old space history and resolves only the current native thread binding', () async {
+      const space = 'spaces/legacy';
+      const one = '$space/threads/one';
+      const two = '$space/threads/two';
+      final manager = channels.channelManager!;
+      final rest = FakeGoogleChatRestClient();
+      manager.registerChannel(GoogleChatChannel(config: const GoogleChatConfig(enabled: true), restClient: rest));
+      final legacyKey = SessionKey.groupShared(agentId: 'ana', channelType: 'googlechat', groupId: space).toString();
+      final old = await getOrCreateChannelSession(
+        storage.sessions,
+        legacyKey,
+        channels.bindingFor(
+          manager.resolveRow(
+            ChannelMessage(channelType: ChannelType.googlechat, senderJid: 'users/alice', groupJid: space, text: ''),
+          ),
+        ),
+        dmRoute: null,
+      );
+      await storage.messages.insertMessage(sessionId: old.id, role: 'user', content: 'Old space transcript');
+      final task = await storage.sessions.getOrCreateByKey(
+        SessionKey.taskSession(taskId: 'original'),
+        type: SessionType.task,
+      );
+      await storage.messages.insertMessage(sessionId: task.id, role: 'assistant', content: 'Private task transcript');
+
+      final when = DateTime.utc(2025).toIso8601String();
+      await File(p.join(tempDir.path, 'thread-bindings.json')).writeAsString(
+        jsonEncode([
+          {
+            'channelType': 'googlechat',
+            'threadId': one,
+            'taskId': 'original',
+            'sessionKey': task.id,
+            'createdAt': when,
+            'lastActivity': when,
+          },
+        ]),
+      );
+      final store = channels.taskThreadBindingStore!;
+      await store.load();
+      Future<String> reply(String text, String thread, {String recipient = space}) async {
+        final count = turns.reserved.length;
+        manager.handleInboundMessage(
+          ChannelMessage(
+            channelType: ChannelType.googlechat,
+            senderJid: 'users/alice',
+            groupJid: space,
+            text: text,
+            metadata: {'spaceName': recipient, threadIdMetadataKey: thread},
+          ),
+        );
+        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        while (turns.reserved.length == count) {
+          if (DateTime.now().isAfter(deadline)) fail('Expected dispatch for $text');
+          await pumpEventQueue();
+        }
+        return turns.turnEntries.last.last['content'] as String;
+      }
+
+      final first = await reply('bound request', one);
+      expect(first, contains('original'));
+      expect('original'.allMatches(first), hasLength(1));
+      expect(
+        turns.reserved.last.provenance?.admittingRow,
+        const AllowlistRowRef(ChannelType.googlechat, AllowlistKind.group, space),
+      );
+      expect(turns.reserved.last.agentName, 'ana');
+      final sibling = await reply('sibling request', two);
+      expect(sibling, 'sibling request');
+      await store.create(
+        ThreadBinding.task(
+          channelType: 'googlechat',
+          threadId: one,
+          taskId: 'replacement',
+          createdAt: DateTime.utc(2025),
+          lastActivity: DateTime.utc(2025),
+        ),
+      );
+      final updated = await reply('updated request', one);
+      expect('replacement'.allMatches(updated), hasLength(1));
+      expect(updated, isNot(contains('original')));
+      expect(updated, isNot(contains('Private task transcript')));
+      expect(updated, isNot(contains('Old space transcript')));
+      final mismatched = await reply('different destination', one, recipient: 'spaces/elsewhere');
+      expect(mismatched, 'different destination');
+      expect((await storage.messages.getMessages(old.id)).single.content, 'Old space transcript');
+      expect(turns.reserved.take(3).map((turn) => turn.provenance?.recipientId), [space, space, space]);
+      expect(turns.reserved.take(3).map((turn) => turn.sessionId).toSet(), hasLength(2));
+    });
 
     test('resuming a Google Chat space uses the current binding of each queued thread', () async {
       final manager = channels.channelManager!;
@@ -1026,7 +1046,7 @@ agent:
         senderJid: 'users/alice',
         groupJid: 'spaces/team',
         text: text,
-        metadata: {'spaceName': 'spaces/team', if (thread != null) 'threadName': 'spaces/team/threads/$thread'},
+        metadata: {'spaceName': 'spaces/team', if (thread != null) threadIdMetadataKey: 'spaces/team/threads/$thread'},
       );
       await bind('one', 'original-task');
       await bind('two', 'second-task');
@@ -1047,7 +1067,7 @@ agent:
       }
 
       expect(pause.isPaused, isFalse);
-      expect(turns.started.map((turn) => turn.sessionId).toSet(), hasLength(1));
+      expect(turns.started.map((turn) => turn.sessionId).toSet(), hasLength(2));
       final activeContextByThread = {
         for (final (index, turn) in turns.started.indexed)
           turn.provenance?.threadId: turns.turnEntries[index].last['content'] as String,
@@ -1101,6 +1121,221 @@ agent:
 
     expect(queue.maxConcurrentTurns, 5);
   });
+
+  for (final (strategy, paused, adminFirst) in [
+    ('fifo', false, true),
+    ('fifo', true, false),
+    ('fair', false, false),
+    ('fair', true, true),
+  ]) {
+    test(
+      'preserves original speakers and grants across debounce and resume ($strategy, $paused, $adminFirst)',
+      () async {
+        final config = loadDartclawConfig(
+          configPath: 'dartclaw.yaml',
+          fileReader: (path) => path == 'dartclaw.yaml'
+              ? '''
+data_dir: ${tempDir.path}
+channels:
+  debounce_window_ms: 10
+  signal:
+    enabled: true
+  google_chat:
+    group_allowlist:
+      - id: spaces/team
+        development: true
+governance:
+  queue_strategy: $strategy
+  admin_senders: [users/admin]
+'''
+              : null,
+          env: {'HOME': tempDir.path},
+        );
+        final bus = EventBus();
+        addTearDown(bus.dispose);
+        final turns = RecordingChannelTurnManager();
+        addTearDown(turns.executions.dispose);
+        final (:channels, :storage) = await wireTestChannels(
+          config,
+          runtimeCwd: tempDir.path,
+          eventBus: bus,
+          turnManagerGetter: () => turns,
+          taskRepository: InMemoryTaskRepository(),
+        );
+        final manager = channels.channelManager!;
+        addTearDown(manager.queue.dispose);
+        final rest = FakeGoogleChatRestClient();
+        manager.registerChannel(GoogleChatChannel(config: const GoogleChatConfig(enabled: true), restClient: rest));
+        final pause = channels.pauseController!;
+        if (paused) pause.pause('Alex');
+
+        const operator = 'users/admin';
+        const regular = 'users/member';
+        final first = adminFirst ? operator : regular;
+        final second = adminFirst ? regular : operator;
+        void admit(String id, String who, String text, {String label = 'Alex', bool attach = true}) {
+          manager.handleInboundMessage(
+            ChannelMessage(
+              id: id,
+              channelType: ChannelType.googlechat,
+              groupJid: 'spaces/team',
+              senderJid: who,
+              text: text,
+              metadata: {
+                'spaceName': 'spaces/team',
+                'senderDisplayName': label,
+                threadIdMetadataKey: 'spaces/team/threads/one',
+              },
+              attachments: attach
+                  ? [ChannelAttachment(filename: '$id.txt', mediaType: 'text/plain', bytes: utf8.encode(text))]
+                  : [],
+            ),
+          );
+        }
+
+        admit('a', first, 'first request');
+        admit('b', first, 'second request', label: 'New name');
+        admit('c', second, 'third request');
+        admit('d', first, 'fourth request');
+        if (paused) {
+          expect(pause.queueDepth, 4);
+          admit('denied', regular, '/resume', attach: false);
+          final deadline = DateTime.now().add(const Duration(seconds: 2));
+          while (!rest.sentMessages.any((post) => post.$2.toLowerCase().contains('admin'))) {
+            if (DateTime.now().isAfter(deadline)) fail('Expected the admin gate to refuse the regular sender');
+            await pumpEventQueue();
+          }
+          expect(pause.isPaused, isTrue);
+          expect(turns.started, isEmpty);
+          admit('resume', operator, '/resume', attach: false);
+        }
+
+        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        while (turns.started.length < 3) {
+          if (DateTime.now().isAfter(deadline)) fail('Expected three queued turns, got ${turns.started.length}');
+          await pumpEventQueue();
+        }
+        expect(turns.started.map((turn) => turn.provenance?.senderId), [first, second, first]);
+        final sessionId = turns.started.first.sessionId;
+        final originals = await storage.messages.getMessages(sessionId);
+        expect(originals.map((message) => message.content), [
+          'first request\nsecond request',
+          'third request',
+          'fourth request',
+        ]);
+        final sources = [
+          for (final message in originals)
+            ...(jsonDecode(message.metadata!) as Map<String, dynamic>)['channelSources'] as List<dynamic>,
+        ].cast<Map<String, dynamic>>();
+        expect(sources.map((source) => (source['id'], source['senderId'], source['senderDisplayName'])), [
+          ('a', first, 'Alex'),
+          ('b', first, 'New name'),
+          ('c', second, 'Alex'),
+          ('d', first, 'Alex'),
+        ]);
+        expect(turns.turnEntries.first.last['content'], allOf(contains('Alex'), contains('New name')));
+        expect(sources.map((source) => (source['attachments'] as List<dynamic>).single['filename']), [
+          'a.txt',
+          'b.txt',
+          'c.txt',
+          'd.txt',
+        ]);
+      },
+    );
+  }
+
+  // dev/adrs/072-research-source-revalidation.md#decision
+  for (final group in [true, false]) {
+    test('withholds direct delivery after the route is revoked (${group ? 'group' : 'DM'})', () async {
+      const peer = 'users/alice';
+      const space = 'spaces/private';
+      const thread = '$space/threads/one';
+      final configFile = File(p.join(tempDir.path, 'dartclaw.yaml'));
+      await configFile.writeAsString('''
+data_dir: ${tempDir.path}
+channels:
+  debounce_window_ms: 0
+  signal:
+    enabled: true
+  google_chat:
+    dm_access: allowlist
+    dm_allowlist:
+      - id: $peer
+        development: true
+    group_access: allowlist
+    group_allowlist:
+      - id: $space
+        development: true
+    typing_indicator: message
+    feedback:
+      enabled: true
+''');
+      final config = loadDartclawConfig(configPath: configFile.path, env: {'HOME': tempDir.path});
+      final bus = EventBus();
+      addTearDown(bus.dispose);
+      final turns = _WaitingChannelTurnManager();
+      addTearDown(turns.executions.dispose);
+      final (:channels, storage: _) = await wireTestChannels(
+        config,
+        runtimeCwd: tempDir.path,
+        eventBus: bus,
+        turnManagerGetter: () => turns,
+        taskRepository: InMemoryTaskRepository(),
+      );
+      final manager = channels.channelManager!;
+      addTearDown(manager.queue.dispose);
+      final rest = FakeGoogleChatRestClient();
+      final channel = GoogleChatChannel(
+        config: const GoogleChatConfig(
+          enabled: true,
+          typingIndicatorMode: TypingIndicatorMode.message,
+          groupAccess: GroupAccessMode.allowlist,
+          groupAllowlist: [GroupEntry(id: space)],
+        ),
+        restClient: rest,
+        dmAccess: DmAccessController(mode: DmAccessMode.allowlist, allowlist: {peer}),
+      );
+      manager.registerChannel(channel);
+      channel.setPlaceholder(spaceName: space, turnId: 'native-message', messageName: '$space/messages/placeholder');
+      final access = ChannelAccessService(
+        writer: ConfigWriter(configPath: configFile.path),
+        dataDir: tempDir.path,
+        googleChatChannel: channel,
+        eventBus: bus,
+        channelManager: manager,
+      );
+      final refusal = Completer<void>();
+      final logs = Logger.root.onRecord.listen((record) {
+        if (record.message.contains('Direct channel delivery refused') && !refusal.isCompleted) refusal.complete();
+      });
+      addTearDown(logs.cancel);
+      manager.handleInboundMessage(
+        ChannelMessage(
+          id: 'native-message',
+          channelType: ChannelType.googlechat,
+          senderJid: peer,
+          groupJid: group ? space : null,
+          text: 'request a private reply',
+          metadata: {'spaceName': space, threadIdMetadataKey: thread},
+        ),
+      );
+      await turns.waiting.future;
+      expect(
+        await access.removeAllowlist('google_chat', group ? 'group' : 'dm', group ? space : peer),
+        isA<ChannelAccessApplied>(),
+      );
+      turns.finish.complete();
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (!refusal.isCompleted && rest.editedMessages.isEmpty && rest.sentMessages.isEmpty) {
+        if (DateTime.now().isAfter(deadline)) fail('Neither a refusal nor a result was recorded');
+        await pumpEventQueue();
+      }
+      expect(rest.editedMessages, isEmpty);
+      expect(rest.sentMessages, isEmpty);
+      expect(refusal.isCompleted, isTrue);
+      expect(turns.started, hasLength(1));
+    });
+  }
 
   test('a live sessions.dm_scope change reaches channel session-key derivation', () async {
     final config = loadDartclawConfig(
@@ -1169,3 +1404,15 @@ final _signalProvenance = TurnProvenance.channel(
   sessionKey: 'agent:main:signal:dm:alice',
   senderId: 'alice',
 );
+
+class _WaitingChannelTurnManager extends RecordingChannelTurnManager {
+  final waiting = Completer<void>();
+  final finish = Completer<void>();
+
+  @override
+  Future<TurnOutcome> waitForOutcome(String sessionId, String turnId) async {
+    waiting.complete();
+    await finish.future;
+    return super.waitForOutcome(sessionId, turnId);
+  }
+}

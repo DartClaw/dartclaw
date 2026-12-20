@@ -11,39 +11,15 @@ final class TaskFailureHandler {
   final TaskEventRecorder? _eventRecorder;
   final Logger _log;
 
-  /// Whether a terminal task may still be overwritten to failed.
-  ///
-  /// Only a cancelled task, and only when the caller explicitly opts in via
-  /// [correctCancelled], is correctable. This keeps the narrow one-shot
-  /// dispose-cancel-vs-genuine-failure correction from leaking into generic
-  /// cancellation, which must stay cancelled.
-  static bool _correctable(TaskStatus status, bool correctCancelled) =>
-      correctCancelled && status == TaskStatus.cancelled;
+  Future<Task> _markFailed(Task current, String errorSummary) => _tasks.transition(
+    current.id,
+    TaskStatus.failed,
+    configJson: _withErrorSummary(current.configJson, errorSummary),
+    expectedVersion: current.version,
+  );
 
-  Future<void> markFailed(
-    Task task, {
-    String? errorSummary,
-    bool recordError = true,
-    bool correctCancelled = false,
-  }) async {
-    if (recordError && errorSummary != null && errorSummary.isNotEmpty) {
-      _log.warning('Task ${task.id} failed: $errorSummary');
-      await _eventRecorder?.recordError(task.id, message: errorSummary);
-    }
-    try {
-      final current = await _tasks.get(task.id);
-      if (current == null || (current.status.terminal && !_correctable(current.status, correctCancelled))) return;
-      await _tasks.transition(
-        task.id,
-        TaskStatus.failed,
-        configJson: errorSummary == null ? null : _withErrorSummary(current.configJson, errorSummary),
-        trigger: 'system',
-      );
-    } on StateError catch (error, stackTrace) {
-      _log.warning('Failed to mark task ${task.id} as failed: $error', error, stackTrace);
-    }
-  }
-
+  /// [correctCancelled] lets a genuine workflow one-shot failure win over
+  /// disposal. A corrected cancellation never authorizes another attempt.
   Future<void> markFailedOrRetry(
     Task task, {
     required String errorSummary,
@@ -54,9 +30,9 @@ final class TaskFailureHandler {
     if (errorSummary.isNotEmpty) await _eventRecorder?.recordError(task.id, message: errorSummary);
     try {
       final current = await _tasks.get(task.id);
-      if (current == null || (current.status.terminal && !_correctable(current.status, correctCancelled))) return;
-      if (current.status == TaskStatus.cancelled) {
-        await markFailed(task, errorSummary: errorSummary, recordError: false, correctCancelled: true);
+      if (current == null) return;
+      if (current.status.terminal) {
+        if (correctCancelled && current.status == TaskStatus.cancelled) await _markFailed(current, errorSummary);
         return;
       }
       if (retryable && current.maxRetries > 0 && current.retryCount < current.maxRetries) {
@@ -65,27 +41,41 @@ final class TaskFailureHandler {
             'Task ${task.id}: same failure kind "${kind.key}" on retry '
             '(${current.retryCount + 1}/${current.maxRetries}), failing permanently',
           );
-          await markFailed(task, errorSummary: errorSummary, recordError: false);
+          await _markFailed(current, errorSummary);
           return;
         }
         _log.info('Task ${task.id}: retry ${current.retryCount + 1}/${current.maxRetries}');
         final retryConfigJson = Map<String, dynamic>.from(current.configJson)
           ..['lastError'] = sanitizeErrorSummary(errorSummary)
           ..[lastFailureKindKey] = kind.key;
-        await _tasks.updateFields(
+        final updated = await _tasks.updateFields(
           task.id,
+          expectedVersion: current.version,
           retryCount: current.retryCount + 1,
           sessionId: null,
           configJson: retryConfigJson,
         );
         // Use 'retry-in-progress' so listeners can distinguish this transient
         // failed state from a permanent failure (both otherwise use 'system').
-        await _tasks.transition(task.id, TaskStatus.failed, trigger: 'retry-in-progress');
-        await _tasks.transition(task.id, TaskStatus.queued, trigger: 'retry');
+        final failed = await _tasks.transition(
+          task.id,
+          TaskStatus.failed,
+          trigger: 'retry-in-progress',
+          expectedVersion: updated.version,
+        );
+        await _tasks.transition(task.id, TaskStatus.queued, trigger: 'retry', expectedVersion: failed.version);
         return;
       }
-      await markFailed(task, errorSummary: errorSummary, recordError: false);
-    } on StateError catch (error, stackTrace) {
+      await _markFailed(current, errorSummary);
+    } catch (error, stackTrace) {
+      if (error is! VersionConflictException && error is! StateError) rethrow;
+      if (correctCancelled) {
+        final latest = await _tasks.get(task.id);
+        if (latest != null && latest.status == TaskStatus.cancelled) {
+          await _markFailed(latest, errorSummary);
+          return;
+        }
+      }
       _log.warning('Failed to process retry/failure for task ${task.id}: $error', error, stackTrace);
     }
   }

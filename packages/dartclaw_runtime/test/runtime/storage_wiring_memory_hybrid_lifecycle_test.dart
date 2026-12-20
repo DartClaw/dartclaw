@@ -44,7 +44,15 @@ void main() {
     try {
       expect(await wiring.memoryMissingVectorCount(), 0);
 
-      await wiring.memoryFile.appendDailyLog('incremental vector lifecycle evidence');
+      await wiring.memoryFile.appendDailyLog(
+        'incremental vector lifecycle evidence',
+        source: MemorySourceRef(
+          originKind: MemoryOriginKind.dailyLog,
+          sourceLocator: 'test/incremental vector lifecycle evidence',
+          sourceEvent: 'turn:fixture',
+          audiencePrincipal: 'owner',
+        ),
+      );
       await _waitFor(() async => (await wiring.inspectMemorySearch('incremental'))?.isNotEmpty ?? false);
       expect(await wiring.memoryMissingVectorCount(), 0);
       final manifest = await wiring.memoryCorpus.manifest();
@@ -82,7 +90,15 @@ void main() {
       CallbackEmbeddingProvider(embedDocuments: (_) async => throw StateError('provider unavailable')),
     );
     try {
-      await wiring.memoryFile.appendDailyLog('lexical survives vector failure');
+      await wiring.memoryFile.appendDailyLog(
+        'lexical survives vector failure',
+        source: MemorySourceRef(
+          originKind: MemoryOriginKind.dailyLog,
+          sourceLocator: 'test/lexical survives vector failure',
+          sourceEvent: 'turn:fixture',
+          audiencePrincipal: 'owner',
+        ),
+      );
 
       final corpus = await wiring.memoryCorpus.readCorpus();
       expect(corpus.observations.single.observations.single.content, 'lexical survives vector failure');

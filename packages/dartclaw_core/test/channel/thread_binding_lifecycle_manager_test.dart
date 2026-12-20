@@ -59,9 +59,9 @@ void main() {
 
         // EventBus is async (broadcast stream), flush microtasks.
         await Future<void>.delayed(Duration.zero);
+        await manager.dispose();
 
         expect(store.lookupByTask('task-abc'), isEmpty);
-        await manager.dispose();
       });
 
       test('a terminal task event unbinds tasks only, leaving a run binding that shares the ID', () async {
@@ -110,9 +110,9 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
+        await manager.dispose();
 
         expect(store.lookupByTask('task-xyz'), isEmpty);
-        await manager.dispose();
       });
 
       test('removes binding when task transitions to failed', () async {
@@ -130,9 +130,9 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
+        await manager.dispose();
 
         expect(store.lookupByTask('task-fail'), isEmpty);
-        await manager.dispose();
       });
 
       test('removes binding when task transitions to cancelled', () async {
@@ -150,9 +150,9 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
+        await manager.dispose();
 
         expect(store.lookupByTask('task-cancel'), isEmpty);
-        await manager.dispose();
       });
 
       test('does not remove binding for non-terminal transition', () async {
@@ -170,9 +170,9 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
+        await manager.dispose();
 
         expect(store.lookupByTask('task-abc'), isNotEmpty);
-        await manager.dispose();
       });
 
       test('is a no-op when no binding exists for the task', () async {
@@ -211,10 +211,10 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
+        await manager.dispose();
 
         expect(store.lookupByTask('task-abc'), isEmpty);
         expect(store.lookupByTask('task-xyz'), isNotEmpty);
-        await manager.dispose();
       });
 
       test('removes all bindings for the matching task across channels', () async {
@@ -234,12 +234,12 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
+        await manager.dispose();
 
         expect(store.lookupByTask('task-abc'), isEmpty);
         expect(store.lookupByThread('googlechat', 'spaces/A/threads/1'), isNull);
         expect(store.lookupByThread('whatsapp', 'group-a@g.us'), isNull);
         expect(store.lookupByThread('signal', 'signal-group-1'), isNull);
-        await manager.dispose();
       });
     });
 

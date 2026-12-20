@@ -4,19 +4,12 @@ import 'dart:io';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnRunner;
-import 'package:dartclaw_runtime/src/turn_runner.dart' show TurnRunner;
+import 'package:dartclaw_runtime/src/turn_runner.dart' show CompactionObservationWriter, TurnRunner;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnRunner;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-class _CompactionCapabilityHarness extends FakeAgentHarness {
-  final bool _supportsPreCompactHook;
-
-  new({required bool supportsPreCompactHook}) : _supportsPreCompactHook = supportsPreCompactHook;
-
-  @override
-  bool get supportsPreCompactHook => _supportsPreCompactHook;
-}
+import 'turn_runner_test_support.dart' show ContextReadingHarness;
 
 TurnRunner _buildRunner({
   required AgentHarness harness,
@@ -24,6 +17,7 @@ TurnRunner _buildRunner({
   required SessionService sessions,
   required String workspaceDir,
   ContextMonitor? contextMonitor,
+  CompactionObservationWriter? capture,
   EventBus? eventBus,
   String providerId = 'claude',
 }) {
@@ -34,6 +28,7 @@ TurnRunner _buildRunner({
     sessions: sessions,
     behavior: BehaviorFileService(workspaceDir: workspaceDir),
     contextMonitor: contextMonitor,
+    writeCompactionObservation: capture,
     eventBus: eventBus,
     providerId: providerId,
   );
@@ -109,105 +104,45 @@ void main() {
     expect(completedEvents.single.preTokens, isNull);
   });
 
-  test('flush heuristic uses the current harness capability', () async {
-    final worker = _CompactionCapabilityHarness(supportsPreCompactHook: false);
+  test('Claude runners wait for their hook instead of capturing against the reserve', () async {
+    final worker = ContextReadingHarness(supportsPreCompactHook: true);
     addTearDown(worker.dispose);
     final contextMonitor = ContextMonitor(reserveTokens: 20000);
+    var captures = 0;
     final runner = _buildRunner(
       harness: worker,
       messages: messages,
       sessions: sessions,
       workspaceDir: workspaceDir,
       contextMonitor: contextMonitor,
-      providerId: 'codex',
+      capture: (_, _, _, _, _) async {
+        captures++;
+        return CompactionCaptureStatus.saved;
+      },
     );
 
+    final session = await sessions.getOrCreateMainSession();
+    final request = await messages.insertMessage(sessionId: session.id, role: 'user', content: 'Reserve crossed');
     unawaited(() async {
       await worker.turnInvoked;
-      worker.emit(SystemInitEvent(contextWindow: 200000));
-      worker.completeSuccess(_turnResult(inputTokens: 190001, outputTokens: 1));
-      await worker.turnInvoked.timeout(const Duration(seconds: 5));
-      worker.completeSuccess(_turnResult());
+      worker.emit(ProviderContextStartedEvent(false));
+      worker.emit(ContextReadingBridgeEvent(190001, 200000));
+      worker.completeSuccess(
+        const TurnResult(
+          inputTokens: 190001,
+          outputTokens: 1,
+          finalText: 'Completed',
+          providerInput: ProviderTurnInput.fresh,
+        ),
+      );
     }());
 
-    final session = await sessions.getOrCreateMainSession();
     final turnId = await runner.startTurn(session.id, [
-      {'role': 'user', 'content': 'needs flush'},
-    ], agentName: 'search');
-    await runner.waitForOutcome(session.id, turnId);
-
-    expect(worker.turnCallCount, equals(2));
-    expect(worker.lastAgentId, 'search', reason: 'the logical-agent identity must remain bound for the flush turn');
-  });
-
-  test('a turn reporting no usage leaves the last context reading standing', () async {
-    final worker = _CompactionCapabilityHarness(supportsPreCompactHook: false);
-    addTearDown(worker.dispose);
-    final contextMonitor = ContextMonitor(reserveTokens: 20000);
-    final runner = _buildRunner(
-      harness: worker,
-      messages: messages,
-      sessions: sessions,
-      workspaceDir: workspaceDir,
-      contextMonitor: contextMonitor,
-      providerId: 'codex',
-    );
-    final session = await sessions.getOrCreateMainSession();
-
-    unawaited(() async {
-      await worker.turnInvoked;
-      worker.emit(SystemInitEvent(contextWindow: 200000));
-      worker.completeSuccess(_turnResult(inputTokens: 100000, outputTokens: 1));
-    }());
-    final measured = await runner.startTurn(session.id, [
-      {'role': 'user', 'content': 'measured'},
+      {'role': 'user', 'content': request.content, admittedRequestIdKey: request.id},
     ]);
-    await runner.waitForOutcome(session.id, measured);
-    expect(contextMonitor.lastContextTokens, 100000);
-
-    unawaited(() async {
-      await worker.turnInvoked;
-      worker.completeSuccess(_turnResult());
-    }());
-    final unmeasured = await runner.startTurn(session.id, [
-      {'role': 'user', 'content': 'unmeasured'},
-    ]);
-    await runner.waitForOutcome(session.id, unmeasured);
-
-    // Codex normalizes a fully-cached turn to zero fresh input tokens and reports
-    // none at all on its error arm; zeroing the monitor on either would claim 0%
-    // context use and suppress the flush the real reading would have triggered.
-    expect(
-      contextMonitor.lastContextTokens,
-      100000,
-      reason: 'a turn without a usage report must not overwrite the last measured context size',
-    );
-  });
-
-  test('Claude runners suppress heuristic flush via harness compaction-hook capability', () async {
-    final worker = _CompactionCapabilityHarness(supportsPreCompactHook: true);
-    addTearDown(worker.dispose);
-    final contextMonitor = ContextMonitor(reserveTokens: 20000);
-    final runner = _buildRunner(
-      harness: worker,
-      messages: messages,
-      sessions: sessions,
-      workspaceDir: workspaceDir,
-      contextMonitor: contextMonitor,
-    );
-
-    unawaited(() async {
-      await worker.turnInvoked;
-      worker.emit(SystemInitEvent(contextWindow: 200000));
-      worker.completeSuccess(_turnResult(inputTokens: 190001, outputTokens: 1));
-    }());
-
-    final session = await sessions.getOrCreateMainSession();
-    final turnId = await runner.startTurn(session.id, [
-      {'role': 'user', 'content': 'claude compaction hook'},
-    ]);
-    await runner.waitForOutcome(session.id, turnId);
+    expect((await runner.waitForOutcome(session.id, turnId)).status, TurnStatus.completed);
 
     expect(worker.turnCallCount, equals(1));
+    expect(captures, 0);
   });
 }

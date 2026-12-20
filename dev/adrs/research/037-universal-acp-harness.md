@@ -18,6 +18,5 @@ The universal adapter gives broad compatibility while keeping reverse-call media
 ACP protocol research and the reverse-call spike showed the protocol is common enough for one adapter, while security behavior remains topology-scoped and host-mediated.
 
 ## Sources (private)
-- `docs/research/acp-agent-client-protocol`
-- `docs/research/acp-client-library/trade-off-analysis.md`
-- `docs/research/alternative-agent-harnesses`
+
+Agent Client Protocol study, ACP client library comparison and alternative agent harnesses.

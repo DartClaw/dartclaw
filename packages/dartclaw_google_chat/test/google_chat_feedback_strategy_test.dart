@@ -164,6 +164,42 @@ void main() {
       expect(restClient.editedMessages.map((entry) => entry.$2).toSet(), hasLength(3));
     });
 
+    test('starts a placeholder in the admitted thread and edits only that post', () async {
+      const room = 'spaces/AAA';
+      const admittedThread = '$room/threads/current';
+      const placeholder = '$room/messages/placeholder';
+      final destinations = <(String, String?)>[];
+      final restClient = FakeGoogleChatRestClient(
+        onSend:
+            ({
+              required spaceName,
+              text,
+              card,
+              threadKey,
+              threadName,
+              quotedMessageName,
+              quotedMessageLastUpdateTime,
+              textWithoutQuote,
+              fallbackOnQuoteFailure = true,
+            }) async {
+              destinations.add((spaceName, threadName));
+              return (messageName: placeholder, threadName: admittedThread, usedQuotedMessageMetadata: false);
+            },
+      );
+      final strategy = GoogleChatFeedbackStrategy(restClient: restClient, threadName: admittedThread);
+      final context = FeedbackContext(
+        channel: GoogleChatChannel(config: const GoogleChatConfig(), restClient: restClient),
+        recipientJid: room,
+        inboundMessageId: '$room/messages/original',
+      );
+
+      await strategy.onTurnStarted(context: context);
+      expect(await strategy.onTurnCompleted(context: context, responseText: 'Final answer'), isTrue);
+
+      expect(destinations, [(room, admittedThread)]);
+      expect(restClient.editedMessages, [(placeholder, 'Final answer')]);
+    });
+
     test('onTurnCompleted returns true when a placeholder exists', () async {
       final restClient = FakeGoogleChatRestClient();
       final strategy = GoogleChatFeedbackStrategy(restClient: restClient);

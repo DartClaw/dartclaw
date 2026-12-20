@@ -39,6 +39,7 @@ List<String> _buildClaudeArgs({
   String? outputSchemaJson,
   String? providerSessionId,
   int? maxTurns,
+  String? budgetUsd,
   List<String> disallowedTools = const [],
   bool persistSession = false,
   bool settingSourcesProject = false,
@@ -71,6 +72,7 @@ List<String> _buildClaudeArgs({
   if (settings != null) ...['--settings', settings],
   if (outputSchemaJson != null) ...['--json-schema', outputSchemaJson],
   if (maxTurns != null) ...['--max-turns', '$maxTurns'],
+  if (budgetUsd != null) ...['--max-budget-usd', budgetUsd],
   // Variadic: the CLI reads names up to the next flag, so this stays last.
   if (disallowedTools.isNotEmpty) ...['--disallowedTools', ...disallowedTools],
 ];
@@ -88,6 +90,7 @@ class ClaudeCodeHarness extends BaseHarness
     implements
         HarnessToolApprovalResponder,
         EffectiveContextCapabilityProvider,
+        ContextReadingSource,
         ModelCatalogueProvider,
         NativeSkillCapabilityProvider {
   final String claudeExecutable;
@@ -123,19 +126,11 @@ class ClaudeCodeHarness extends BaseHarness
   /// Called with the native tool name and reason when Claude denies tool use.
   final void Function(String toolName, String? reason)? onPermissionDenied;
 
-  /// Called with the host session ID and trigger before compaction.
-  ///
-  /// The hook acknowledgement waits for this callback to settle. A callback
-  /// failure is logged but does not prevent Claude from compacting.
-  FutureOr<void> Function(String sessionId, String trigger)? onCompactionStarting;
-
-  /// Called with the trigger and pre-compaction token count at the boundary.
-  void Function(String trigger, int? preTokens)? onCompactionCompleted;
-
   static final _log = Logger('ClaudeCodeHarness');
 
   String? _mcpConfigPath;
   int _turnsSinceStart = 0;
+  ProviderTurnInput? _providerInput;
   String? _conversationSessionId;
   String? _sessionId;
   String? _activeTurnSessionId;
@@ -245,6 +240,12 @@ class ClaudeCodeHarness extends BaseHarness
   bool get supportsSessionContinuity => true;
 
   @override
+  bool retainsContext(String sessionId) =>
+      _conversationSessionId == sessionId &&
+      !isStopping &&
+      (currentState == WorkerState.idle || currentState == WorkerState.busy);
+
+  @override
   bool get supportsProviderSessionResume => true;
 
   /// The CLI enforces `--json-schema` and reports the validated payload on the
@@ -268,15 +269,11 @@ class ClaudeCodeHarness extends BaseHarness
   String? get sessionId => _sessionId;
 
   @override
-  Future<void> start() => startLifecycle(
-    busyMessage: 'Cannot start: harness is busy',
-    beforeStart: () async {
-      isStopping = false;
-    },
-    start: _startWithCleanup,
-  );
+  Future<void> start() => startLifecycle(busyMessage: 'Cannot start: harness is busy', start: _startWithCleanup);
 
   Future<void> _startWithCleanup() async {
+    // A turn can launch the replacement directly after a continuity reset, bypassing start().
+    isStopping = false;
     try {
       // A crash restart never stops first, so the previous spawn's config – and
       // its bearer token – is live until this deletes it. Chained rather than a
@@ -414,6 +411,11 @@ class ClaudeCodeHarness extends BaseHarness
     final desiredOutputSchemaJson = outputSchema == null ? null : jsonEncode(outputSchema);
 
     final sessionChanged = _conversationSessionId != null && _conversationSessionId != sessionId;
+    final persistenceChanged =
+        _processProviderSession.persists != desiredPersistsSession ||
+        (providerSessionId == null
+            ? _processProviderSession.id != null
+            : providerSessionId != _sessionId || currentState == WorkerState.crashed);
     if (sessionChanged ||
         desiredWorkingDirectory != _processWorkingDirectory ||
         desiredHostWorkingDirectory != _hostProcessWorkingDirectory ||
@@ -421,7 +423,7 @@ class ClaudeCodeHarness extends BaseHarness
         desiredEffort != _processEffort ||
         desiredAppendSystemPrompt != _processAppendSystemPrompt ||
         desiredMaxTurns != _processMaxTurns ||
-        (id: providerSessionId, persists: desiredPersistsSession) != _processProviderSession ||
+        persistenceChanged ||
         desiredOutputSchemaJson != _processOutputSchemaJson ||
         currentState == WorkerState.stopped) {
       await _restartForExecution(
@@ -452,27 +454,28 @@ class ClaudeCodeHarness extends BaseHarness
     _heldResultCount = 0;
 
     try {
+      if (activeTurnContext?.verifyBeforeDispatch case final verify?) await verify();
       final messageContent = messages.last['content'];
       final messageText = messageContent is String ? messageContent : messageContent?.toString() ?? '';
 
-      // Inject replay-safe conversation history on cold process (first turn after
-      // start/restart) when prior messages exist.
-      String effectiveMessage;
-      if (_turnsSinceStart == 0 && messages.length > 1) {
-        final priorMessages = messages.sublist(0, messages.length - 1);
-        final historyBlock = buildReplaySafeHistory(priorMessages, historyConfig);
-        if (historyBlock.isNotEmpty) {
-          _log.info(
-            'Injecting conversation history: '
-            '${priorMessages.length} prior messages, '
-            '${historyBlock.length} chars',
-          );
-          effectiveMessage = '$historyBlock\n\n$messageText';
-        } else {
-          effectiveMessage = messageText;
-        }
+      var effectiveMessage = messageText;
+      if (_turnsSinceStart > 0) {
+        _providerInput = ProviderTurnInput.live;
+      } else if (providerSessionId != null) {
+        _providerInput = ProviderTurnInput.resumed;
       } else {
-        effectiveMessage = messageText;
+        final history = prepareReplaySafeHistory(
+          messages.sublist(0, messages.length - 1),
+          historyConfig,
+          admitted: messages.last.containsKey(admittedRequestIdKey),
+        );
+        _providerInput = history.complete ? ProviderTurnInput.fresh : ProviderTurnInput.partial;
+        if (history.text.isNotEmpty) {
+          _log.info(
+            'Injecting conversation history: ${messages.length - 1} prior messages, ${history.text.length} chars',
+          );
+          effectiveMessage = '${history.text}\n\n$messageText';
+        }
       }
 
       final payload = _adapter.buildTurnRequest(
@@ -480,6 +483,7 @@ class ClaudeCodeHarness extends BaseHarness
         systemPrompt: promptStrategy == PromptStrategy.replace && systemPrompt.isNotEmpty ? systemPrompt : null,
         images: turnImageInput(messages.last['images']),
       );
+      emitEvent(ProviderContextStartedEvent(_providerInput == ProviderTurnInput.live));
       writeJsonLine(payload);
 
       final turnFuture = _turnCompleter!.future;
@@ -679,6 +683,7 @@ class ClaudeCodeHarness extends BaseHarness
       outputSchemaJson: _processOutputSchemaJson,
       providerSessionId: _processProviderSession.id,
       maxTurns: _processMaxTurns,
+      budgetUsd: _environment[claudeSpendLimitEnv],
       disallowedTools: _spawnDisallowedTools,
       persistSession: _processProviderSession.persists,
       settingSourcesProject: cm == null && ClaudeProviderOptions.useProjectSettingSources(providerOptions),
@@ -1004,13 +1009,13 @@ class ClaudeCodeHarness extends BaseHarness
               'timeout': 10,
             },
           ],
-          'PreCompact': [
-            {
-              'matcher': null,
-              'hookCallbackIds': ['hook_pre_compact'],
-              'timeout': 10,
-            },
-          ],
+          for (final (event, id) in [('PreCompact', 'hook_pre_compact'), ('PostCompact', postCompactCallbackId)])
+            event: [
+              {
+                'hookCallbackIds': [id],
+                'timeout': 10,
+              },
+            ],
         },
       ),
     );
@@ -1140,8 +1145,8 @@ class ClaudeCodeHarness extends BaseHarness
               finalText: finalText,
               costUsd: null,
               providerSessionId: _processProviderSession.persists ? _sessionId : null,
+              providerInput: _providerInput,
               claudeUsageSnapshot: claudeUsageSnapshot,
-              mainSessionInputTokens: _heldUsage.input + (inputTokens ?? 0),
               structuredOutput: structuredOutput,
               inputTokens: _heldUsage.input + (inputTokens ?? 0),
               outputTokens: _heldUsage.output + (outputTokens ?? 0),
@@ -1160,9 +1165,10 @@ class ClaudeCodeHarness extends BaseHarness
           emitEvent(SystemInitEvent(contextWindow: contextWindow));
         }
 
-      case proto.CompactBoundary(:final trigger, :final preTokens):
-        _log.info('Compact boundary: trigger=$trigger, preTokens=$preTokens');
-        onCompactionCompleted?.call(trigger, preTokens);
+      case proto.CompactBoundary(:final trigger, :final preTokens, :final postTokens):
+        if (_turnCompleter?.isCompleted == false) {
+          emitEvent(CompactionCompletedBridgeEvent(trigger: trigger, preTokens: preTokens, postTokens: postTokens));
+        }
 
       case proto.CompactionStarted():
       case proto.CompactionCompleted():
@@ -1234,6 +1240,10 @@ class ClaudeCodeHarness extends BaseHarness
 
   Future<void> _handleHookCallback(String requestId, Map<String, dynamic> data) async {
     final hookInput = data['input'];
+    if (hookInput case {'hook_event_name': 'PostCompact'}) {
+      _tryWriteHookResponse(requestId, _adapter.buildGenericResponse(requestId));
+      return;
+    }
     if (hookInput is! Map<String, dynamic>) {
       _denyHook(requestId);
       return;
@@ -1246,7 +1256,7 @@ class ClaudeCodeHarness extends BaseHarness
         _denyHook(requestId);
         return;
       }
-      await _handlePreCompactCallback(requestId, hookInput);
+      _handlePreCompactCallback(requestId, hookInput);
       return;
     }
 
@@ -1288,13 +1298,10 @@ class ClaudeCodeHarness extends BaseHarness
     _tryWriteHookResponse(requestId, _adapter.buildHookResponse(requestId, allow: false));
   }
 
-  Future<void> _handlePreCompactCallback(String requestId, Map<String, dynamic>? hookInput) async {
-    final sessionId = _activeTurnSessionId ?? hookInput?['session_id'] as String? ?? _sessionId ?? '';
-    final trigger = hookInput?['trigger'] as String? ?? 'auto';
-    try {
-      await onCompactionStarting?.call(sessionId, trigger);
-    } catch (error, stackTrace) {
-      _log.warning('Claude PreCompact observer failed for $requestId: $error', error, stackTrace);
+  void _handlePreCompactCallback(String requestId, Map<String, dynamic>? hookInput) {
+    if (_turnCompleter?.isCompleted == false) {
+      final trigger = hookInput?['trigger'] == 'manual' ? 'manual' : 'auto';
+      emitEvent(CompactionStartingBridgeEvent(id: requestId, trigger: trigger));
     }
     _tryWriteHookResponse(requestId, _adapter.buildHookResponse(requestId, allow: true));
   }

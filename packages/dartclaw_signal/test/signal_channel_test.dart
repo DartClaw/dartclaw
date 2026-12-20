@@ -1,6 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
@@ -75,7 +76,9 @@ class FakeSignalCliManager extends SignalCliManager {
     String text, {
     required bool isGroup,
     List<String> textStyles = const [],
+    bool Function()? canDeliver,
   }) async {
+    if (canDeliver?.call() == false) return;
     sentMessages.add((recipient, text));
     sentMessageGroups.add(isGroup);
     sentMessageStyles.add(textStyles);
@@ -116,6 +119,7 @@ final class _RoutingFakeChannelManager extends ChannelManager {
             recipientId,
             threadId,
             attachments = const [],
+            originals = const [],
           }) async => '',
         ),
         config: const ChannelConfig.defaults(),
@@ -155,7 +159,7 @@ Map<String, dynamic> _signalEnvelope({
 };
 
 SignalChannel _makeChannel({
-  required FakeSignalCliManager sidecar,
+  required SignalCliManager sidecar,
   required ChannelManager channelManager,
   SignalConfig config = const SignalConfig(enabled: true, groupAccess: GroupAccessMode.open),
   DmAccessController? dmAccess,
@@ -186,6 +190,27 @@ void main() {
     sidecar = FakeSignalCliManager();
     channelManager = FakeChannelManager();
     channel = _makeChannel(sidecar: sidecar, channelManager: channelManager);
+  });
+
+  test('delayed text rechecks authority when the sidecar HTTP request is ready', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <String>[];
+    server.listen((request) async {
+      requests.add(await utf8.decoder.bind(request).join());
+      await request.response.close();
+    });
+    final outbound = _makeChannel(sidecar: _RunningSignalCliManager(server.port), channelManager: channelManager);
+    var permitted = true;
+    final queued = outbound.sendMessage(
+      '+1234567890',
+      ChannelResponse(text: 'withhold this notice', canDeliver: () => permitted),
+    );
+    permitted = false;
+    await queued;
+    await outbound.sendMessage('+1234567890', const ChannelResponse(text: 'allowed notice'));
+
+    expect(requests, [contains('allowed notice')]);
   });
 
   group('SignalChannel', () {
@@ -898,6 +923,7 @@ final value = 1;
             recipientId,
             threadId,
             attachments = const [],
+            originals = const [],
           }) async => '',
         ),
         config: const ChannelConfig.defaults(),
@@ -1109,4 +1135,11 @@ final value = 1;
       expect(normManager.received.first.senderJid, '+1234567890');
     });
   });
+}
+
+final class _RunningSignalCliManager extends SignalCliManager {
+  new(int port) : super(executable: 'unused', port: port, phoneNumber: '+1234567890');
+
+  @override
+  bool get isRunning => true;
 }

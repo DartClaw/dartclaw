@@ -7,7 +7,7 @@
 DartClaw's CLI (`dartclaw_cli`) currently depends only on `args` and `logging` for terminal interaction. Three upcoming features require terminal UI capabilities:
 
 1. **`dartclaw setup` wizard** (0.16.2) — interactive prompts, select menus, confirmations, progress spinners
-2. **`dartclaw chat` CLI REPL** (0.next-cli-repl) — streaming output, readline history, tool approval prompts
+2. **`dartclaw chat` CLI REPL** — streaming output, readline history, tool approval prompts
 3. **Future TUI dashboard** (speculative) — rich terminal interface with panels, status bars
 
 ADR-018 identified this gap but only mentioned `mason_logger` in passing ("TUI library: mason_logger (593K downloads, AOT-compatible) or thin dart:io stdin layer (~200 LOC)") without systematic evaluation.
@@ -96,7 +96,7 @@ mason_logger scored **82.9%** in the weighted trade-off analysis — the highest
 
 ### Pre-REPL Re-evaluation Checklist
 
-Before starting `0.next-cli-repl`, re-evaluate D2/D3 by checking:
+Before implementing the `dartclaw chat` REPL, re-evaluate D2/D3 by checking:
 
 - [ ] nocterm: star count, release cadence, community growth, vide_cli status
 - [ ] artisanal: maturity, adoption, whether Elm/BubbleTea model is preferred

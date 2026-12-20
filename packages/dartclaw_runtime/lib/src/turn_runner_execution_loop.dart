@@ -10,6 +10,7 @@ part of 'turn_runner.dart';
 String _turnFailureMessage(Object error) => switch (error) {
   AccountingPersistenceException() => error.toString(),
   UnsupportedHarnessCapabilityException() => error.toString(),
+  _ProviderResumeRefused() => error.message,
   ProcessOutputLimitException() => error.message,
   ProcessStreamException() => error.message,
   TimeoutException() => error.message ?? 'Turn timed out',
@@ -29,6 +30,7 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
     required String turnId,
     required List<Map<String, dynamic>> messages,
     String? source,
+    LogicalAgentResponseCheck? checkResponse,
   }) async {
     final buffer = StringBuffer();
     final stopwatch = Stopwatch()..start();
@@ -66,6 +68,8 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
       sessionId: sessionId,
       turnId: turnId,
       governanceEnforcer: _governanceEnforcer,
+      provenance: turnPolicy?.provenance,
+      taskId: turnPolicy?.taskId,
       resetService: _resetService,
       recordProgress: () => recordActivity(TurnWaitReason.unknown),
       loopAction: _loopAction,
@@ -81,13 +85,26 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
     _turnProgressSnapshots[sessionId] = buildSnapshot;
 
     String? userMessageFull;
+    String? admittedRequestId;
+    String? channelReplayScope;
     if (messages.isNotEmpty) {
       final last = messages.last;
       if (last['role'] == 'user') {
         userMessageFull = last['content'] as String?;
+        admittedRequestId = last[admittedRequestIdKey] as String?;
+        channelReplayScope = last[channelReplayScopeKey] as String?;
       }
     }
 
+    _ProviderAdmission? continuity;
+    var context = _ProviderContextState(turnId);
+    ContextReadingBridgeEvent? observedReading;
+    var providerActive = false;
+    var nativeStarted = false;
+    final starts = <String?>{};
+    final boundaries = <String?>{};
+    Future<void>? pendingCapture;
+    Future<SessionContextTelemetry>? initialProjection;
     final eventSub = _worker.events.listen((event) {
       if (event is DeltaEvent) {
         buffer.write(event.text);
@@ -125,33 +142,77 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
         recordActivity(TurnWaitReason.providerTurn);
       } else if (event is SystemInitEvent) {
         recordActivity(TurnWaitReason.unknown);
-        _contextMonitor.update(contextWindow: event.contextWindow);
-        _turnContextWindows[turnId] = event.contextWindow;
-      } else if (event is CompactionStartingBridgeEvent) {
-        _eventBus?.fire(CompactionStartingEvent(sessionId: sessionId, trigger: 'auto', timestamp: DateTime.now()));
-      } else if (event is CompactionCompletedBridgeEvent) {
-        _eventBus?.fire(CompactionCompletedEvent(sessionId: sessionId, trigger: 'auto', timestamp: DateTime.now()));
+      } else if (providerActive && _activeTurns[sessionId]?.turnId == turnId) {
+        switch (event) {
+          case ProviderContextStartedEvent(:final reused):
+            context = (reused ? continuity?.previousObservation : null) ?? _ProviderContextState(turnId);
+            if (!reused) initialProjection = _publishContextReading(sessionId, turnId, null);
+          case ContextReadingBridgeEvent():
+            observedReading = event;
+          case CompactionStartingBridgeEvent(:final id, :final trigger) when starts.add(id):
+            if (_worker.supportsPreCompactHook) {
+              nativeStarted = true;
+              boundaries.remove(null);
+              final capture = _captureContext(sessionId, turnId, continuity, context, trigger);
+              pendingCapture = Future.wait([?pendingCapture, capture]);
+            }
+            _eventBus?.fire(
+              CompactionStartingEvent(
+                sessionId: sessionId,
+                contextId: context.id,
+                trigger: trigger,
+                timestamp: DateTime.now(),
+              ),
+            );
+          case CompactionCompletedBridgeEvent(:final id, :final trigger, :final preTokens, :final postTokens)
+              when boundaries.add(id):
+            if (_worker.supportsPreCompactHook && !nativeStarted) {
+              _reportContextCapture(sessionId, context, trigger, CompactionCaptureStatus.unavailable);
+            }
+            nativeStarted = false;
+            context.captureAttempted = false;
+            observedReading = null;
+            _eventBus?.fire(
+              CompactionCompletedEvent(
+                sessionId: sessionId,
+                contextId: context.id,
+                taskId: turnPolicy?.taskId,
+                trigger: trigger,
+                preTokens: preTokens,
+                postTokens: postTokens,
+                timestamp: DateTime.now(),
+              ),
+            );
+          default:
+            break;
+        }
       }
     });
 
+    final workflowGrant = messages.lastOrNull?[workflowContinuityGrantKey] as String?;
     TurnOutcome? outcome;
+    ConversationMemoryAudience? audience;
     Timer? statusTickTimer;
     Timer? turnTimeoutTimer;
     try {
       try {
+        final turnCtx = _activeTurns[sessionId];
+        final session = await _sessions?.getSession(sessionId);
+        audience = ConversationMemoryAudience.resolve(session, turnCtx?.provenance);
         final guardOutcome = await _guardEvaluator.evaluateMessageReceived(
           turnId: turnId,
           sessionId: sessionId,
           source: source,
           userMessageFull: userMessageFull,
+          admittedRequestId: admittedRequestId,
+          recordPrivateError: audience.canWritePrivateCorpus,
         );
         if (guardOutcome != null) {
           outcome = guardOutcome;
           return;
         }
 
-        final systemPrompt = await _buildSystemPrompt(sessionId);
-        final turnCtx = _activeTurns[sessionId];
+        final systemPrompt = await _buildSystemPrompt(sessionId, audience);
         await _awaitAcceptedCancelRecovery(sessionId);
         if (_externallyCompletedTurns.contains(turnId)) {
           outcome = TurnOutcome(
@@ -162,6 +223,16 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
           );
           return;
         }
+        continuity = await _prepareProviderInput(
+          session: session,
+          sessionId: sessionId,
+          turn: turnCtx,
+          requestId: admittedRequestId,
+          audience: audience,
+          channelScope: channelReplayScope,
+          systemPrompt: systemPrompt,
+          workflowGrant: workflowGrant,
+        );
         TurnRunner._log.info('Turn start: session=$sessionId, turn=$turnId, provider=$providerId');
         statusTickTimer = _statusTickInterval > Duration.zero
             ? Timer.periodic(_statusTickInterval, (_) {
@@ -190,12 +261,23 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
           );
         }
         late final TurnResult result;
+        ProviderTurnInput? providerInput;
         try {
           final accountingBefore = await _beginSessionAccounting(sessionId, turnId);
           final TurnResult providerResult;
           try {
+            void requireDispatchAuthority() {
+              _requireCurrentChannelReplayGrant(turnCtx?.provenance, channelReplayScope, sessionId);
+              _requireCurrentProviderAdmission(continuity, turnCtx, sessionId);
+            }
+
+            requireDispatchAuthority();
+            final prior = switch (continuity) {
+              final admission? => await _recoverHistory(admission, turnCtx, turnId, channelReplayScope, workflowGrant),
+              _ => null,
+            };
+
             if (_worker case final HarnessTurnContextSink sink) {
-              final session = await _sessions?.getSession(sessionId);
               final allowOperatorApproval =
                   turnCtx?.isHumanInput == true &&
                   source == 'web' &&
@@ -211,14 +293,28 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
                       : Duration.zero,
                   allowOperatorApproval: allowOperatorApproval,
                   provenance: turnCtx?.provenance,
+                  taskId: turnCtx?.taskId,
+                  // Recovery also checks lifetime and generation after asynchronous startup.
+                  verifyBeforeDispatch: () async {
+                    if (prior?.verifyBeforeDispatch case final verify?) await verify();
+                    requireDispatchAuthority();
+                  },
                 ),
               );
             }
             if (_externallyCompletedTurns.contains(turnId)) return;
+            requireDispatchAuthority();
+            // Only dispatch history that can be included in the coverage proof.
+            final providerMessages = switch (prior) {
+              final history? => [...history.messages, messages.last],
+              null when admittedRequestId != null => [messages.last],
+              null => messages,
+            };
+            providerActive = true;
             providerResult = await _worker.turn(
               sessionId: sessionId,
               agentId: TurnRunner._harnessAgentId(turnCtx?.agentName),
-              messages: messages,
+              messages: providerMessages.map(_frameProviderSpeaker).toList(),
               systemPrompt: systemPrompt,
               directory: turnCtx?.directory,
               model: turnCtx?.model,
@@ -229,8 +325,13 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
               requestProviderSessionResume: turnCtx?.requestProviderSessionResume ?? false,
             );
           } finally {
+            // Adapters stop accepting provider frames at completion. Drain their queued
+            // bridge events before sealing this turn's reading and compaction metadata.
+            if (providerActive) await Future<void>(() {});
+            providerActive = false;
             if (_worker case final HarnessTurnContextSink sink) sink.setTurnContext(null);
           }
+          providerInput = providerResult.providerInput;
           var measuredResult = _normalizeTurnUsage(
             sessionId,
             providerResult,
@@ -271,11 +372,7 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
         final cacheReadTokens = _worker.supportsCachedTokens ? result.cacheReadTokens : 0;
         final cacheWriteTokens = _worker.supportsCachedTokens ? result.cacheWriteTokens : 0;
 
-        // Context size is scoped to the root conversation, even when billable
-        // input includes delegated models.
-        final contextInput = result.mainSessionInputTokens ?? result.inputTokens;
-        _contextMonitor.update(contextTokens: contextInput > 0 ? contextInput : null);
-
+        await initialProjection;
         final tracker = _usageTracker;
         if (tracker != null) {
           final turnCtx = _activeTurns[sessionId];
@@ -302,28 +399,17 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
 
           // Post-hoc token velocity check (Mechanism 2).
           try {
-            _governanceEnforcer.recordTokensAndCheckVelocity(sessionId, inputTokens + outputTokens);
+            _governanceEnforcer.recordTokensAndCheckVelocity(
+              sessionId,
+              inputTokens + outputTokens,
+              provenance: turnCtx?.provenance,
+              taskId: turnCtx?.taskId,
+            );
             // Velocity detection post-hoc: fire warn event even in abort mode
             // (tokens already spent). Next pre-turn check will abort if still over.
           } catch (e) {
             TurnRunner._log.fine('Loop velocity check failed (non-fatal): $e');
           }
-        }
-
-        // Check context warning threshold (one-shot per session).
-        try {
-          if (_contextMonitor.checkThreshold(sessionId: sessionId)) {
-            final percent = _contextMonitor.usagePercent ?? 0;
-            _sseBroadcast?.broadcast('context_warning', {
-              'sessionId': sessionId,
-              'usagePercent': percent,
-              'message':
-                  'Context window $percent% used — consider starting '
-                  'a new session or saving context to memory.',
-            });
-          }
-        } catch (e) {
-          TurnRunner._log.fine('Failed to emit context warning: $e');
         }
 
         if (result.isError) {
@@ -334,7 +420,9 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
           final sendOutcome = await _guardEvaluator.evaluateBeforeAgentSend(
             turnId: turnId,
             sessionId: sessionId,
+            admittedRequestId: admittedRequestId,
             accumulated: providerError,
+            recordPrivateError: audience.canWritePrivateCorpus,
             toolCalls: List.unmodifiable(toolHooks.completedToolCalls),
             toolCallCount: toolHooks.toolCallCount,
             failedToolCallCount: toolHooks.failedToolCallCount,
@@ -344,14 +432,18 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
             return;
           }
           final redactedProviderError = _redactor?.redact(providerError) ?? providerError;
-          await _messages.insertMessage(sessionId: sessionId, role: 'assistant', content: redactedProviderError);
+          await _messages.insertMessage(
+            sessionId: sessionId,
+            role: 'assistant',
+            content: redactedProviderError,
+            metadata: TurnCompletion.encode(admittedRequestId, turnId, TurnStatus.failed),
+          );
           await _sessions?.touchUpdatedAt(sessionId);
           outcome = TurnOutcome(
             turnId: turnId,
             sessionId: sessionId,
             status: TurnStatus.failed,
             errorMessage: redactedProviderError,
-            providerSessionId: result.providerSessionId,
             inputTokens: result.inputTokens,
             tokenUsageComplete: result.tokenUsageComplete,
             outputTokens: result.outputTokens,
@@ -377,7 +469,9 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
           final sendOutcome = await _guardEvaluator.evaluateBeforeAgentSend(
             turnId: turnId,
             sessionId: sessionId,
+            admittedRequestId: admittedRequestId,
             accumulated: responseContent,
+            recordPrivateError: audience.canWritePrivateCorpus,
             toolCalls: List.unmodifiable(toolHooks.completedToolCalls),
             toolCallCount: toolHooks.toolCallCount,
             failedToolCallCount: toolHooks.failedToolCallCount,
@@ -393,7 +487,6 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
             turnId: turnId,
             sessionId: sessionId,
             status: TurnStatus.cancelled,
-            providerSessionId: result.providerSessionId,
             inputTokens: result.inputTokens,
             tokenUsageComplete: result.tokenUsageComplete,
             outputTokens: result.outputTokens,
@@ -409,15 +502,44 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
         }
 
         final persistedResponse = _redactor?.redact(responseContent) ?? responseContent;
-        await _messages.insertMessage(sessionId: sessionId, role: 'assistant', content: persistedResponse);
+        final refusal = await checkResponse?.call(persistedResponse);
+        // A failed recency write must leave no assistant original marked as completed.
         await _sessions?.touchUpdatedAt(sessionId);
+        final original = refusal == null
+            ? await TurnCompletion.persistSuccess(
+                _messages,
+                sessionId: sessionId,
+                requestId: admittedRequestId,
+                turnId: turnId,
+                answer: persistedResponse,
+                channelReplayScope: channelReplayScope,
+                workflowGrant: workflowGrant,
+              )
+            : await _messages.insertMessage(
+                sessionId: sessionId,
+                role: 'assistant',
+                content: refusal.content,
+                metadata: TurnCompletion.encode(admittedRequestId, turnId, TurnStatus.failed),
+              );
+        final reusableHandle = refusal == null && persistedResponse == responseContent
+            ? await _settleProviderInput(continuity, original, providerInput, result.providerSessionId, context)
+            : null;
+        final reading = await _publishContextReading(
+          sessionId,
+          turnId,
+          hasLiveContext(sessionId, context.id) ? observedReading : null,
+          context: context,
+        );
+        _warnOnContext(reading, context);
         outcome = TurnOutcome(
           turnId: turnId,
           sessionId: sessionId,
-          status: TurnStatus.completed,
-          responseText: persistedResponse,
-          structuredOutput: result.structuredOutput,
-          providerSessionId: result.providerSessionId,
+          status: refusal == null ? TurnStatus.completed : TurnStatus.failed,
+          errorMessage: refusal?.error,
+          responseRefused: refusal != null,
+          responseText: refusal == null ? persistedResponse : null,
+          structuredOutput: refusal == null ? result.structuredOutput : null,
+          providerSessionId: reusableHandle,
           inputTokens: result.inputTokens,
           tokenUsageComplete: result.tokenUsageComplete,
           outputTokens: result.outputTokens,
@@ -430,11 +552,16 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
           completedAt: DateTime.now(),
         );
 
+        if (refusal != null) return;
+
         try {
           await _appendDailyLog(
             sessionId: sessionId,
             source: source,
+            audience: audience,
+            turnId: turnId,
             userMessage: userMessageFull,
+            admittedRequestId: admittedRequestId,
             toolEvents: toolHooks.toolEvents,
             toolEventCount: toolHooks.toolCallCount,
             result: responseContent,
@@ -443,11 +570,11 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
           TurnRunner._log.warning('Failed to write daily log', e);
         }
 
-        if (_contextMonitor.shouldFlushForCompactionSignal(compactionSignalAvailable: _worker.supportsPreCompactHook)) {
-          try {
-            await _runFlushTurn(sessionId);
-          } catch (e) {
-            TurnRunner._log.warning('Pre-compaction flush failed (lossy compaction possible)', e);
+        if (!_worker.supportsPreCompactHook) {
+          if (reading.availability == ContextMeasurementAvailability.unavailable) {
+            _reportContextCapture(sessionId, context, 'reserve', CompactionCaptureStatus.unavailable);
+          } else if (_contextMonitor.withinReserve(reading)) {
+            await _captureContext(sessionId, turnId, continuity, context, 'reserve', finalAnswerId: original.id);
           }
         }
       } catch (e, st) {
@@ -474,6 +601,11 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
               role: 'assistant',
               content:
                   loopMsg ?? (partial.isNotEmpty ? partial : (wasCancelled ? '[Turn cancelled]' : '[Turn failed]')),
+              metadata: TurnCompletion.encode(
+                admittedRequestId,
+                turnId,
+                wasCancelled ? TurnStatus.cancelled : TurnStatus.failed,
+              ),
             );
           } catch (e) {
             TurnRunner._log.warning('Failed to persist partial message after turn failure: $e');
@@ -492,7 +624,7 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
           completedAt: DateTime.now(),
           loopDetection: loopDetection,
         );
-        if (!acceptedCancel) {
+        if (!acceptedCancel && audience?.canWritePrivateCorpus == true) {
           unawaited(
             _selfImprovement?.appendError(
               errorType: wasCancelled ? 'TURN_CANCELLED' : 'TURN_FAILURE',
@@ -507,6 +639,7 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
       statusTickTimer?.cancel();
       turnTimeoutTimer?.cancel();
       await eventSub.cancel();
+      await pendingCapture;
       await _toolHistoryWrites;
       final activeStillThisTurn = _activeTurns[sessionId]?.turnId == turnId;
       final cancelCleanupPending = _acceptedCancelCleanupPending.contains(turnId);
@@ -543,7 +676,6 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
       _externallyCompletedTurns.remove(turnId);
       _postProviderTurns.remove(turnId);
       _promptProvenance.remove(turnId);
-      _turnContextWindows.remove(turnId);
       _turnToolHooks.remove(turnId);
       if (!cancelCleanupPending) _cancellingTurns.remove(turnId);
       if (activeStillThisTurn && !cancelCleanupPending) {

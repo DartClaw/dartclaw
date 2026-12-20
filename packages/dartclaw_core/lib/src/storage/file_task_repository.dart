@@ -85,11 +85,12 @@ final class FileTaskRepository implements TaskRepository {
     final current = tasks[task.id];
     if (current == null) return false;
     final row = _json(current);
-    if (row['status'] != expectedStatus.name) return false;
+    if (row['status'] != expectedStatus.name || row['version'] != task.version) return false;
     _upsertExecution(state, task.agentExecution);
     _requireExecution(state, task.agentExecutionId);
     tasks[task.id] = {
       ...row,
+      'version': task.version + 1,
       'title': task.title,
       'description': task.description,
       'acceptanceCriteria': task.acceptanceCriteria,
@@ -113,6 +114,8 @@ final class FileTaskRepository implements TaskRepository {
     if (current == null) return false;
     final row = _json(current);
     if (row['status'] != expectedStatus.name) return false;
+    if (patch.isEmpty) return true;
+    row['version'] = (row['version'] as int) + 1;
     row['configJson'] = TaskRepository.mergeConfigJsonPatch(_json(row['configJson']), patch);
     tasks[taskId] = row;
     return true;

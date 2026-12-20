@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
+import '../conversation/session_findings.dart';
 import '../runtime/storage_wiring.dart';
 import 'memory_apply_service.dart';
 
@@ -13,9 +14,10 @@ final class MemoryAdminUnavailable implements Exception {
 
 /// Owner administration over the already wired private canonical corpora.
 final class MemoryAdminService {
-  new({required StorageWiring storage}) : _storage = storage;
+  new({required StorageWiring storage, this.findings}) : _storage = storage;
 
   final StorageWiring _storage;
+  final SessionFindings? findings;
   final Map<String, String> _selectors = {'owner': 'owner'};
   final Random _random = Random.secure();
 
@@ -84,6 +86,8 @@ final class MemoryAdminService {
     }
     return {'corpora': corpora, 'selectedDefault': 'owner'};
   }
+
+  String reviewPrincipal(String? selector) => _resolve(selector).principal;
 
   Future<Map<String, Object?>> list({String? selector, String query = '', int page = 1}) async {
     if (page < 1 || page > 1000 || query.length > 200) throw ArgumentError('Invalid memory list request');

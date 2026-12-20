@@ -38,7 +38,7 @@ import 'worktree_manager.dart';
 
 part 'task_executor_helpers.dart';
 
-/// Executes queued tasks through the shared execution authority.
+/// Executes queued tasks and pending non-chat revisions through the shared execution authority.
 class TaskExecutor {
   new({
     required TaskExecutorServices services,
@@ -306,13 +306,19 @@ class TaskExecutor {
   }
 
   Future<bool> _pollOnceInner() async {
-    final queued = await _queuedTasks();
+    final queued = await _dispatchableTasks();
     if (queued.isEmpty) return false;
     var didWork = false;
     final unavailableWorkerProfiles = <String>{};
     // The turn cap is global: once admission reports it full, every later attempt in this pass fails the same way.
     var admissionCapFull = false;
     for (final task in queued) {
+      try {
+        await _tasks.requireExecutionAuthority(task);
+      } on WorkAdmissionRefused catch (error) {
+        if (_providerUnavailableTaskIds.add(task.id)) await _recordProviderUnavailable(task, error.message);
+        continue;
+      }
       if (task.legacyRefusal == TaskLegacyRefusal.securityProfileUndeclared) {
         await _failureHandler.markFailedOrRetry(
           task,
@@ -407,6 +413,11 @@ class TaskExecutor {
         );
         didWork = true;
         continue;
+      } on WorkAdmissionRefused catch (error) {
+        if (_providerUnavailableTaskIds.add(preparedTask.id)) {
+          await _recordProviderUnavailable(preparedTask, error.message);
+        }
+        continue;
       } on StateError catch (error) {
         unavailableWorkerProfiles.add(workerProfileKey);
         if (_providerUnavailableTaskIds.add(preparedTask.id)) {
@@ -429,11 +440,15 @@ class TaskExecutor {
     return didWork;
   }
 
-  Future<List<Task>> _queuedTasks() async {
+  Future<List<Task>> _dispatchableTasks() async {
     final persisted = await _tasks.list(status: TaskStatus.queued);
     final queued = _workflowOnly
         ? (await Future.wait(persisted.map(_hydrateWorkflowStepExecution))).where(_isWorkflowOrchestrated).toList()
-        : persisted;
+        : [
+            ...persisted,
+            for (final task in await _tasks.pendingRevisions())
+              if (!_activeTaskExecutions.containsKey(task.id)) task,
+          ];
     queued.sort((a, b) {
       final createdAtCompare = a.createdAt.compareTo(b.createdAt);
       if (createdAtCompare != 0) return createdAtCompare;
@@ -504,6 +519,7 @@ class TaskExecutor {
     Project? project;
     GitStatusSnapshot? readOnlyProjectStatusBeforeTurn;
     try {
+      await _tasks.requireExecutionAuthority(task);
       final containerProfile = runnerPolicy?.containerProfile;
       task = (await _tasks.updateFields(
         task.id,
@@ -605,6 +621,7 @@ class TaskExecutor {
         final workflowWorktreeKey = await _worktreeBinder.workflowOwnedWorktreeKey(task);
         final workflowWorktreeTaskId = await _worktreeBinder.workflowOwnedWorktreeTaskId(task);
         final requiresStoryBranch = await _worktreeBinder.workflowMapIterationOwnsBranch(task);
+        await _tasks.requireExecutionAuthority(task);
         if (workflowWorktreeKey != null && workflowWorktreeTaskId != null) {
           worktreeInfo = await _worktreeBinder.resolveWorkflowSharedWorktree(
             task,
@@ -703,6 +720,7 @@ class TaskExecutor {
       }
 
       final provenance = await delegatedTurnProvenance(task, _workflowRunRepository);
+      await _tasks.requireExecutionAuthority(task);
 
       if (_isWorkflowOrchestrated(task)) {
         final workflowProvider = task.provider ?? _defaultProviderId;

@@ -65,6 +65,7 @@ void main() {
             expect(headless.server, isNull);
             final task = await headless.taskService.create(
               id: 'headless-concurrent',
+              origin: const RunOrigin(surface: 'api'),
               title: 'Concurrent one-shot',
               description: 'Headless composition remains outside the serving interlock.',
             );
@@ -77,6 +78,7 @@ void main() {
 
         final ownerTask = await owner.taskService.create(
           id: 'owner-still-serving',
+          origin: const RunOrigin(surface: 'api'),
           title: 'Owner remains active',
           description: 'The refused attach did not disturb the owner.',
         );

@@ -15,6 +15,7 @@ import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
 import '../../api/task_routes_test_support.dart';
+import '../../task/task_executor_test_support.dart' show FakeTaskWorker, WorkflowTaskExecutorTestContext;
 import '../../task/task_review_test_support.dart';
 import '../../test_utils.dart';
 
@@ -198,6 +199,54 @@ void main() {
       expect(body, contains('<div class="form-error t-caption">comment must not be empty for push_back</div>'));
       expect((await tasks.get('push-back'))!.status, TaskStatus.review);
     });
+
+    for (final api in [false, true]) {
+      test('${api ? "API" : "web"} push-back runs once on the same task session and returns to review', () async {
+        final worker = FakeTaskWorker()..responseText = 'Ready';
+        final ctx = WorkflowTaskExecutorTestContext(worker);
+        await ctx.setUp();
+        addTearDown(() => ctx.tearDown(workerDispose: worker.dispose));
+        const id = 'revise';
+        final tasks = ctx.tasks;
+        await tasks.create(id: id, title: 'Review', description: 'First pass', autoStart: true);
+        await ctx.executor.pollOnce();
+        await ctx.executor.drain();
+        final initial = (await tasks.get(id))!;
+        expect(initial.status, TaskStatus.review);
+
+        final response = api
+            ? await taskRoutes(tasks).call(
+                Request(
+                  'POST',
+                  Uri.parse('http://localhost/api/tasks/$id/review'),
+                  headers: {'content-type': 'application/json'},
+                  body: jsonEncode({'action': 'push_back', 'comment': 'Explain the change'}),
+                ),
+              )
+            : await page.handler(
+                Request(
+                  'POST',
+                  Uri.parse('http://localhost/tasks/$id/review'),
+                  headers: {'content-type': 'application/x-www-form-urlencoded'},
+                  body: 'action=push_back&comment=Explain+the+change',
+                ),
+                _context(tasks: tasks),
+              );
+        expect(response.statusCode, 200);
+        expect((await tasks.get(id))!.status, TaskStatus.running);
+        expect(await ctx.executor.pollOnce(), isTrue);
+        await ctx.executor.drain();
+        expect(await ctx.executor.pollOnce(), isFalse);
+        expect(worker.turnCallCount, 2);
+        final revised = (await tasks.get(id))!;
+        expect(revised.status, TaskStatus.review);
+        expect(revised.sessionId, initial.sessionId);
+        expect(revised.configJson['pushBackCount'], 1);
+        expect(revised.configJson, isNot(contains('pushBackComment')));
+        final messages = await ctx.messages.getMessages(initial.sessionId!);
+        expect(messages.lastWhere((message) => message.role == 'user').content, contains('Explain the change'));
+      });
+    }
 
     test('review route hands the admin/web resolver down, and a failed transition re-renders with an error', () async {
       final tasks = FeedbackRecordingTaskService(InMemoryTaskRepository());

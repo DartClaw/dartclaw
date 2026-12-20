@@ -109,7 +109,7 @@ void main() {
     );
   }
 
-  test('sends typing indicator before dispatch when enabled', () async {
+  test('forwards the original message before the queue starts typing', () async {
     final wiring = buildWiring(result: MessageResult([testMessage()]), typingChannel: channel);
 
     final acked = await wiring.processMessage(
@@ -123,30 +123,6 @@ void main() {
     );
 
     expect(acked, isTrue);
-    expect(restClient.sentMessages, [('spaces/AAAA', '_DartClaw is typing..._')]);
-    expect(channelManager.received, hasLength(1));
-  });
-
-  test('does not send typing indicator when disabled', () async {
-    final disabledChannel = GoogleChatChannel(
-      config: const GoogleChatConfig(
-        typingIndicatorMode: TypingIndicatorMode.disabled,
-        groupAccess: GroupAccessMode.open,
-      ),
-      restClient: restClient,
-    );
-    final wiring = buildWiring(result: MessageResult([testMessage()]), typingChannel: disabledChannel);
-
-    await wiring.processMessage(
-      const ReceivedMessage(
-        ackId: 'ack',
-        data: '',
-        messageId: 'pubsub-1',
-        publishTime: '2026-03-25T10:00:00Z',
-        attributes: {},
-      ),
-    );
-
     expect(restClient.sentMessages, isEmpty);
     expect(channelManager.received, hasLength(1));
   });

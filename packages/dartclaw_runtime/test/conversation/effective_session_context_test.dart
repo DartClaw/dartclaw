@@ -4,6 +4,7 @@ import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/src/concurrency/session_mutation_coordinator.dart';
 import 'package:dartclaw_runtime/src/conversation/conversation_service.dart';
+import 'package:dartclaw_runtime/src/conversation/turn_completion.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness, FakeProjectService;
 import 'package:test/test.dart';
 
@@ -608,6 +609,13 @@ void main() {
     final complete = accepted.snapshot.put(accepted.submission.copyWith(workState: ConversationWorkState.completed));
     await sessions.updateConversationState(source.id, complete);
     turns.releaseTurn(source.id, accepted.submission.turnId!);
+    await TurnCompletion.persistSuccess(
+      messages,
+      sessionId: source.id,
+      requestId: accepted.submission.messageId,
+      turnId: accepted.submission.turnId!,
+      answer: 'Selected file answer',
+    );
     final originalMessages = File('${root.path}/${source.id}/messages.ndjson').readAsBytesSync();
     for (final kind in [ConversationBranchKind.fork, ConversationBranchKind.edit]) {
       final branch = await service.branchFromMessage(

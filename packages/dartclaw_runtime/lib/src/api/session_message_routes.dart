@@ -181,6 +181,14 @@ void registerSessionMessageRoutes(
         return errorResponse(409, 'TEMPORARY_ENDING', 'Temporary conversation is ending');
       }
 
+      final isWebConversation = session!.type == SessionType.user || session.type == SessionType.main;
+      final lifetime = isWebConversation
+          ? await sessionMutations.run(id, () async {
+              conversation.requireSession(await sessions.getSession(id), writable: true);
+              return (await sessions.getConversationState(id)).lifetime;
+            })
+          : null;
+
       // 2. Parse + validate message
       final parsed = await parseBodyFields(request);
       if (parsed.error != null) return parsed.error!;
@@ -197,7 +205,7 @@ void registerSessionMessageRoutes(
       final trimmedMessage = rawMessage?.trim() ?? '';
       final messageValidation = _validateMessage(trimmedMessage, richInput.metadata != null);
       if (messageValidation != null) return messageValidation;
-      if (session!.type != SessionType.user && session.type != SessionType.main) {
+      if (!isWebConversation) {
         return await _sendExistingSessionTurn(
           sessionId: id,
           message: trimmedMessage,
@@ -214,6 +222,7 @@ void registerSessionMessageRoutes(
       final admission = await conversation.submit(
         sessionId: id,
         submissionId: submissionId,
+        expectedLifetime: lifetime,
         revisionId: revisionId,
         message: trimmedMessage,
         attachments:
@@ -325,8 +334,7 @@ Future<Response> _sendExistingSessionTurn({
         content: message,
         metadata: richInput.metadataJson,
       );
-      final history = await conversation.messagesForTurn(sessionId, persisted.id);
-      turns.executeTurn(sessionId, turnId, history, source: 'web');
+      turns.executeTurn(sessionId, turnId, [await conversation.messageForTurn(persisted)], source: 'web');
       return (turnId: turnId, response: null);
     } catch (_) {
       turns.releaseTurn(sessionId, turnId);

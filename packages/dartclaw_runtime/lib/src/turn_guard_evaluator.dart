@@ -6,6 +6,7 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:logging/logging.dart';
 
 import 'behavior/self_improvement_service.dart';
+import 'conversation/turn_completion.dart';
 import 'memory/daily_log_record.dart';
 import 'session/session_reset_service.dart';
 import 'task/tool_call_summary.dart';
@@ -38,6 +39,8 @@ class TurnGuardEvaluator {
     required String sessionId,
     required String? source,
     required String? userMessageFull,
+    String? admittedRequestId,
+    bool recordPrivateError = false,
   }) async {
     final chain = _guardChain;
     if (chain == null || userMessageFull == null || userMessageFull.isEmpty) return null;
@@ -49,14 +52,17 @@ class TurnGuardEvaluator {
       sessionId: sessionId,
       role: 'assistant',
       content: '[Blocked by guard: ${verdict.message}]',
+      metadata: TurnCompletion.encode(admittedRequestId, turnId, TurnStatus.failed),
     );
-    unawaited(
-      _selfImprovement?.appendError(
-        errorType: 'GUARD_BLOCK',
-        sessionId: sessionId,
-        context: verdict.message ?? 'unknown',
-      ),
-    );
+    if (recordPrivateError) {
+      unawaited(
+        _selfImprovement?.appendError(
+          errorType: 'GUARD_BLOCK',
+          sessionId: sessionId,
+          context: verdict.message ?? 'unknown',
+        ),
+      );
+    }
     _log.warning('Inbound message blocked for session $sessionId');
     return TurnOutcome(
       turnId: turnId,
@@ -74,6 +80,8 @@ class TurnGuardEvaluator {
     required String turnId,
     required String sessionId,
     required String accumulated,
+    String? admittedRequestId,
+    bool recordPrivateError = false,
     List<ToolCallRecord> toolCalls = const [],
     int? toolCallCount,
     int? failedToolCallCount,
@@ -88,15 +96,18 @@ class TurnGuardEvaluator {
       sessionId: sessionId,
       role: 'assistant',
       content: '[Response blocked by guard: ${verdict.message}]',
+      metadata: TurnCompletion.encode(admittedRequestId, turnId, TurnStatus.failed),
     );
     await _sessions?.touchUpdatedAt(sessionId);
-    unawaited(
-      _selfImprovement?.appendError(
-        errorType: 'RESPONSE_BLOCKED',
-        sessionId: sessionId,
-        context: verdict.message ?? 'unknown',
-      ),
-    );
+    if (recordPrivateError) {
+      unawaited(
+        _selfImprovement?.appendError(
+          errorType: 'RESPONSE_BLOCKED',
+          sessionId: sessionId,
+          context: verdict.message ?? 'unknown',
+        ),
+      );
+    }
     _log.warning('Outbound response blocked for session $sessionId');
     return TurnOutcome(
       turnId: turnId,
@@ -122,6 +133,8 @@ class TurnToolHookCallbackHandler {
 
   final String _sessionId;
   final String _turnId;
+  final TurnProvenance? _provenance;
+  final String? _taskId;
   final SessionResetService? _resetService;
   final void Function()? _recordProgress;
   final TurnGovernanceEnforcer _governanceEnforcer;
@@ -144,6 +157,8 @@ class TurnToolHookCallbackHandler {
   new({
     required String sessionId,
     required String turnId,
+    TurnProvenance? provenance,
+    String? taskId,
     required TurnGovernanceEnforcer governanceEnforcer,
     required TurnProgressSnapshot Function() buildSnapshot,
     required void Function(TurnProgressEvent event) emitProgressEvent,
@@ -154,6 +169,8 @@ class TurnToolHookCallbackHandler {
     MessageRedactor? redactor,
   }) : _sessionId = sessionId,
        _turnId = turnId,
+       _provenance = provenance,
+       _taskId = taskId,
        _resetService = resetService,
        _recordProgress = recordProgress,
        _governanceEnforcer = governanceEnforcer,
@@ -207,7 +224,14 @@ class TurnToolHookCallbackHandler {
       ToolStartedProgressEvent(snapshot: _buildSnapshot(), toolName: event.toolName, toolCallCount: _toolCallCount),
     );
 
-    final detection = _governanceEnforcer.recordToolCall(_turnId, _sessionId, event.toolName, event.input);
+    final detection = _governanceEnforcer.recordToolCall(
+      _turnId,
+      _sessionId,
+      event.toolName,
+      event.input,
+      provenance: _provenance,
+      taskId: _taskId,
+    );
     if (detection != null && _loopAction == LoopAction.abort) {
       _onLoopAbort?.call(detection);
     }

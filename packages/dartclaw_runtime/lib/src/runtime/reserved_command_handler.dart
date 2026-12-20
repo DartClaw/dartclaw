@@ -5,6 +5,7 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:logging/logging.dart';
 
 import '../governance/refusal_audit.dart';
+import '../task/channel_work_authority.dart';
 
 enum _ReservedChannelCommand { stop, pause, resume, bind, unbind }
 
@@ -52,6 +53,8 @@ class ReservedCommandHandler {
     required Future<void> Function(List<PausedChannelTurn>) replayPausedTurns,
     required ThreadBindingStore? threadBindingStore,
     GuardAuditLogger? auditLogger,
+    ChannelWorkAuthority workAuthority = const ChannelWorkAuthority.unavailable(),
+    RunOrigin Function()? callerOrigin,
   }) async {
     final command = _reservedChannelCommand(message.text);
     if (command == null) return null;
@@ -105,11 +108,25 @@ class ReservedCommandHandler {
     }
 
     if (command == _ReservedChannelCommand.bind) {
-      return _handleBind(message, channel, taskService: taskService, threadBindingStore: threadBindingStore);
+      return _handleBind(
+        message,
+        channel,
+        taskService: taskService,
+        threadBindingStore: threadBindingStore,
+        authority: workAuthority,
+        caller: callerOrigin?.call(),
+      );
     }
 
     if (command == _ReservedChannelCommand.unbind) {
-      return _handleUnbind(message, channel, threadBindingStore: threadBindingStore);
+      return _handleUnbind(
+        message,
+        channel,
+        taskService: taskService,
+        threadBindingStore: threadBindingStore,
+        authority: workAuthority,
+        caller: callerOrigin?.call(),
+      );
     }
 
     if (command == _ReservedChannelCommand.pause) {
@@ -135,16 +152,16 @@ class ReservedCommandHandler {
     }
 
     final queueDepth = pauseController.queueDepth;
-    final collapsed = pauseController.drain();
-    if (collapsed != null && collapsed.isNotEmpty) {
-      await replayPausedTurns(collapsed);
+    final drained = pauseController.drain();
+    if (drained != null && drained.isNotEmpty) {
+      await replayPausedTurns(drained);
     }
 
-    final sessionCount = collapsed?.length ?? 0;
+    final sessionCount = drained?.map((entry) => entry.sessionKey).toSet().length ?? 0;
     final responseText = queueDepth == 0
         ? 'Agent resumed by $senderName. No messages were queued.'
         : 'Agent resumed by $senderName. $queueDepth queued message${queueDepth == 1 ? '' : 's'} '
-              'from $sessionCount session${sessionCount == 1 ? '' : 's'} delivered.';
+              'from $sessionCount session${sessionCount == 1 ? '' : 's'} submitted for processing.';
     try {
       await channel.sendMessage(recipientId, _replyTo(message, responseText));
     } catch (e) {
@@ -158,6 +175,8 @@ class ReservedCommandHandler {
     Channel channel, {
     required TaskService taskService,
     required ThreadBindingStore? threadBindingStore,
+    required ChannelWorkAuthority authority,
+    required RunOrigin? caller,
   }) async {
     if (threadBindingStore == null) {
       await _sendResponse(
@@ -182,36 +201,13 @@ class ReservedCommandHandler {
     }
 
     final task = await taskService.get(taskId);
-    if (task == null) {
+    if (task == null || caller == null || !await authority.allowsTask(taskService, task, caller)) {
       await _sendResponse(channel, message, 'Task $taskId not found.');
       return 'rejected';
     }
-    if (task.status.terminal) {
-      await _sendResponse(
-        channel,
-        message,
-        'Task ${task.id} is ${task.status.name} — cannot bind to a completed task.',
-      );
-      return 'rejected';
-    }
-
     final channelType = message.channelType.name;
-    final existing = threadBindingStore.lookupByThread(channelType, threadId);
-    if (existing != null) {
-      if (existing.kind == ThreadBindingKind.run) {
-        await _sendResponse(channel, message, 'This thread belongs to workflow run ${existing.targetId}.');
-        return 'rejected';
-      }
-      if (existing.targetId == task.id) {
-        await _sendResponse(channel, message, 'Already bound to task ${task.id}.');
-        return 'executed';
-      }
-      await _sendResponse(channel, message, 'Already bound to task ${existing.targetId} — /unbind first.');
-      return 'rejected';
-    }
-
     final now = DateTime.now();
-    await threadBindingStore.create(
+    final (:status, :existing) = await threadBindingStore.bindTask(
       ThreadBinding.task(
         channelType: channelType,
         threadId: threadId,
@@ -219,7 +215,24 @@ class ReservedCommandHandler {
         createdAt: now,
         lastActivity: now,
       ),
+      taskService,
     );
+    if (status == null) {
+      await _sendResponse(channel, message, 'Task $taskId not found.');
+      return 'rejected';
+    }
+    if (status.terminal) {
+      await _sendResponse(channel, message, 'Task ${task.id} is ${status.name} — cannot bind to a completed task.');
+      return 'rejected';
+    }
+    if (existing != null) {
+      if (existing.kind == ThreadBindingKind.task && existing.targetId == task.id) {
+        await _sendResponse(channel, message, 'Already bound to task ${task.id}.');
+        return 'executed';
+      }
+      await _sendResponse(channel, message, 'Thread is already bound.');
+      return 'rejected';
+    }
 
     await _sendResponse(channel, message, 'Bound to task ${task.id}.');
     return 'executed';
@@ -229,6 +242,9 @@ class ReservedCommandHandler {
     ChannelMessage message,
     Channel channel, {
     required ThreadBindingStore? threadBindingStore,
+    required TaskService taskService,
+    required ChannelWorkAuthority authority,
+    required RunOrigin? caller,
   }) async {
     if (threadBindingStore == null) {
       await _sendResponse(channel, message, 'Thread binding is not enabled.');
@@ -242,25 +258,16 @@ class ReservedCommandHandler {
     }
 
     final existing = threadBindingStore.lookupByThread(message.channelType.name, threadId);
-    if (existing == null) {
+    final task = existing?.kind == ThreadBindingKind.task ? await taskService.get(existing!.targetId) : null;
+    if (task == null ||
+        caller == null ||
+        !await authority.allowsTask(taskService, task, caller) ||
+        !await threadBindingStore.delete(message.channelType.name, threadId, expected: existing)) {
       await _sendResponse(channel, message, 'No binding found for this thread.');
       return 'executed';
     }
-    if (existing.kind == ThreadBindingKind.run) {
-      await _sendResponse(
-        channel,
-        message,
-        'This thread belongs to workflow run ${existing.targetId} and stays until the run ends.',
-      );
-      return 'rejected';
-    }
 
-    await threadBindingStore.delete(message.channelType.name, threadId);
-    await _sendResponse(
-      channel,
-      message,
-      'Unbound from task ${existing.targetId}. Messages here return to normal routing.',
-    );
+    await _sendResponse(channel, message, 'Unbound from task ${task.id}. Messages here return to normal routing.');
     return 'executed';
   }
 
@@ -278,10 +285,11 @@ class ReservedCommandHandler {
     }
   }
 
-  /// Replays collapsed pause queue messages through the original channel queue.
-  static Future<void> drainPauseQueue({required List<PausedChannelTurn> collapsed, required MessageQueue queue}) async {
-    for (final turn in collapsed) {
+  /// Replays paused messages through the channel queue’s ordinary batching.
+  static Future<void> drainPauseQueue({required List<PausedChannelTurn> drained, required MessageQueue queue}) async {
+    for (final turn in drained) {
       queue.enqueue(turn.message, turn.channel, turn.sessionKey);
     }
+    queue.flushDebounce();
   }
 }

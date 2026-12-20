@@ -1263,6 +1263,25 @@ void main() {
     expect(runningRuns.any((r) => r.id == run.id), isFalse);
   });
 
+  test('recovery holds a run with an interrupted checkout before scheduling any replacement', () async {
+    final run = await insertRun(id: 'interrupted', definition: makeDefinition());
+    final child = await taskService.create(
+      id: 'child',
+      title: 'work',
+      description: 'do',
+      autoStart: true,
+      workflowRunId: run.id,
+      stepIndex: 0,
+    );
+    await taskService.transition(child.id, TaskStatus.running);
+    await taskService.transition(child.id, TaskStatus.interrupted);
+    await workflowService.recoverIncompleteRuns();
+    expect((await workflowService.get(run.id))!.status, WorkflowRunStatus.paused);
+    expect((await taskService.list()).map((t) => t.id), [child.id]);
+    await workflowService.cancel(run.id);
+    expect((await taskService.get(child.id))!.status, TaskStatus.cancelled);
+  });
+
   test('recoverIncompleteRuns() resumes running runs', () async {
     // Seed a "running" run directly in the repository.
     final definition = makeDefinition();
@@ -1344,6 +1363,14 @@ void main() {
       },
     );
 
+    final queued = await taskService.create(
+      id: 'queued-loop',
+      title: 'Loop B',
+      description: 'B',
+      autoStart: true,
+      workflowRunId: 'recover-loop-step',
+      stepIndex: 1,
+    );
     final createdTaskTitles = <String>[];
     autoCompleteNewTasks(createdTaskTitles);
 
@@ -1355,6 +1382,7 @@ void main() {
 
     expect(createdTaskTitles, hasLength(1));
     expect(createdTaskTitles.first, contains('Loop B'));
+    expect((await taskService.get(queued.id))!.status, TaskStatus.cancelled);
 
     final recovered = await workflowService.get('recover-loop-step');
     expect(recovered?.status, equals(WorkflowRunStatus.completed));

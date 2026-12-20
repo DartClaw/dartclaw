@@ -65,7 +65,10 @@ class BudgetEnforcer {
   /// Returns [BudgetOutcome.under] when the budget is disabled. The first
   /// evaluation to reach either threshold consumes the day's warning
   /// ([BudgetEvaluation.warningIsNew]); later ones on the same day do not.
-  Future<BudgetEvaluation> check({DateTime? now}) => _engine.evaluate(_scopeAt(now ?? DateTime.now()));
+  Future<BudgetEvaluation> check({DateTime? now}) {
+    final scope = _scopeAt(now ?? DateTime.now());
+    return _usageTracker.withUsageLock(() => _engine.evaluate(scope));
+  }
 
   /// Returns current budget status for `/status` reporting.
   Future<BudgetStatus> status({DateTime? now}) async {

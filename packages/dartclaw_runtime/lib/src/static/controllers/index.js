@@ -7,6 +7,7 @@ import DcMemoryController from './dc_memory_controller.js';
 import DcDialogController from './dc_dialog_controller.js';
 import DcAttributionController from './dc_attribution_controller.js';
 import DcSchedulingController from './dc_scheduling_controller.js';
+import DcSessionSummaryController from './dc_session_summary_controller.js';
 import DcSettingsController from './dc_settings_controller.js';
 import DcShellController from './dc_shell_controller.js';
 import DcTasksController from './dc_tasks_controller.js';
@@ -26,6 +27,7 @@ if (!stimulus || !stimulus.Application) {
   application.register('dc-channel-detail', DcChannelDetailController);
   application.register('dc-conversation-command', DcConversationCommandController);
   application.register('dc-chat', DcChatController);
+  application.register('dc-session-summary', DcSessionSummaryController);
   application.register('dc-health', DcHealthController);
   application.register('dc-improvements', DcImprovementsController);
   application.register('dc-memory', DcMemoryController);

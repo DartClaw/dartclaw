@@ -21,6 +21,8 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../task/channel_notification_test_support.dart';
+
 Future<String> _resolvePackageDir(String packageRelativeAnchor) async {
   final uri = await Isolate.resolvePackageUri(Uri.parse('package:dartclaw_runtime/$packageRelativeAnchor'));
   if (uri == null || !uri.isScheme('file')) {
@@ -216,6 +218,7 @@ void main() {
           lookupRun: repository.getById,
           channelManager: managerOf([slack]),
           threadBindings: store,
+          workAuthority: loadedNotificationOrigin,
         )!;
         addTearDown(subscriber.dispose);
         await addRun('run-web');
@@ -226,7 +229,7 @@ void main() {
             definitionName: 'code-review',
             startedAt: now,
             updatedAt: now,
-            origin: const RunOrigin(surface: 'slack', channelType: 'slack', recipientId: 'C1', threadId: 'C1:1.5'),
+            origin: testWorkOrigin(ChannelType.slack, 'C1', threadId: 'C1:1.5'),
           ),
         );
 

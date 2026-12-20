@@ -29,6 +29,12 @@ class GroupConfigResolver {
   /// Returns the DM row or null if no loaded row matches.
   GroupEntry? resolveDm(ChannelType channelType, String peerId) => _dms[(channelType, peerId)];
 
+  /// Drops a removed development row; adding its ID at runtime cannot restore its settings.
+  void revokeDmDevelopment(ChannelType channelType, String peerId) {
+    final key = (channelType, peerId);
+    if (_dms[key]?.development == true) _dms.remove(key);
+  }
+
   /// Whether any loaded row has a domain restriction, including an empty set.
   bool get hasRowsWithDomains =>
       _groups.values.any((row) => row.domains != null) || _dms.values.any((row) => row.domains != null);

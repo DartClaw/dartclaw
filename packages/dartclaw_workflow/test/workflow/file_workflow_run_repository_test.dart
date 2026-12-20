@@ -282,7 +282,9 @@ void main() {
   });
 
   test('concurrent worktree bindings survive independent repository instances', () async {
-    await repository.insert(run('parallel'));
+    const old = WorkflowWorktreeBinding(key: 'one', path: '/old', branch: 'old', workflowRunId: 'parallel');
+    final stale = run('parallel').copyWith(workflowWorktrees: [old]);
+    await repository.insert(stale);
     final otherStore = await FileExecutionStore.open(p.join(directory.path, 'execution.json'));
     addTearDown(otherStore.close);
     final other = FileWorkflowRunRepository(otherStore);
@@ -290,9 +292,12 @@ void main() {
     const second = WorkflowWorktreeBinding(key: 'two', path: '/two', branch: 'two', workflowRunId: 'parallel');
 
     await Future.wait([repository.setWorktreeBinding('parallel', first), other.setWorktreeBinding('parallel', second)]);
-    await repository.update(run('parallel').copyWith(status: WorkflowRunStatus.running));
+    await repository.update(stale.copyWith(status: WorkflowRunStatus.running));
 
-    expect((await other.getWorktreeBindings('parallel')).map((binding) => binding.key), containsAll(['one', 'two']));
+    expect(
+      (await other.getWorktreeBindings('parallel')).map((binding) => binding.path),
+      unorderedEquals(['/one', '/two']),
+    );
     expect((await other.getById('parallel'))!.status, WorkflowRunStatus.running);
   });
 

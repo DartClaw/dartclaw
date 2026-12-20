@@ -9,9 +9,11 @@ import 'package:dartclaw_runtime/src/turn_runner.dart' show TurnRunner;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'integration/conversation_memory_audience_test.dart' show verifyAdmittedDurableCapture;
 import 'turn_manager_test_support.dart';
 
 void main() {
+  test('captures only the admitted durable request', verifyAdmittedDurableCapture);
   for (final strategy in ['append', 'replace']) {
     test('$strategy primary turns refresh canonical prompt memory while omitted scope fails closed', () async {
       final workspace = Directory.systemTemp.createTempSync('turn_prompt_memory_');
@@ -24,16 +26,20 @@ void main() {
       final corpus = MemoryCorpusService(workspaceDir: workspace.path);
       addTearDown(corpus.close);
       final AgentHarness worker = strategy == 'append' ? AppendStrategyWorker() : FakeWorkerService();
+      final sessions = SessionService(baseDir: workspace.path);
+      final session = await sessions.createSession();
       final turns = TurnManager(
         turnLimits: const TurnLimitsConfig.defaults(),
         messages: MessageService(baseDir: workspace.path),
+        sessions: sessions,
         worker: worker,
         behavior: BehaviorFileService(workspaceDir: workspace.path, memoryCorpus: corpus),
       );
 
-      Future<String> run(PromptScope? scope) async {
+      Future<String> run(PromptScope? scope, {String? sessionId}) async {
+        final target = sessionId ?? session.id;
         final turnId = await turns.startTurn(
-          's1',
+          target,
           const [
             {'role': 'user', 'content': 'hello'},
           ],
@@ -56,9 +62,12 @@ void main() {
           case FakeWorkerService():
             worker.completeSuccess();
         }
-        await turns.waitForOutcome('s1', turnId);
+        await turns.waitForOutcome(target, turnId);
         return prompt;
       }
+
+      final unresolved = await run(PromptScope.primary, sessionId: 'unproven-session');
+      expect(unresolved, isNot(contains('revision-41-memory')));
 
       final revision41Prompt = await run(PromptScope.primary);
       expect(revision41Prompt, contains('Collection revision: 41'));

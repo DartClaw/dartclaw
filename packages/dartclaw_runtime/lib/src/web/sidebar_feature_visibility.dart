@@ -8,6 +8,7 @@ SidebarFeatureVisibility computeSidebarFeatureVisibility({
   DartclawConfig? config,
   required bool hasChannels,
   bool hasTaskService = false,
+  bool hasMemoryReviews = false,
   List<Map<String, dynamic>> schedulingJobs = const [],
 }) {
   final showScheduling =
@@ -16,7 +17,12 @@ SidebarFeatureVisibility computeSidebarFeatureVisibility({
       (config?.scheduling.taskDefinitions.isNotEmpty ?? false);
 
   if (config == null) {
-    return (showChannels: hasChannels, showMemory: false, showScheduling: showScheduling, showTasks: hasTaskService);
+    return (
+      showChannels: hasChannels,
+      showMemory: hasMemoryReviews,
+      showScheduling: showScheduling,
+      showTasks: hasTaskService,
+    );
   }
 
   final configuredChannels = _hasConfiguredChannels(config);
@@ -26,7 +32,7 @@ SidebarFeatureVisibility computeSidebarFeatureVisibility({
 
   return (
     showChannels: hasChannels,
-    showMemory: operationalFeaturesActive,
+    showMemory: operationalFeaturesActive || hasMemoryReviews,
     showScheduling: showScheduling,
     showTasks: configuredTasks,
   );

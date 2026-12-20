@@ -35,7 +35,7 @@ Carried forward from ADR-055 unchanged: `podman` support; the canonical mappings
 
 ## Consequences
 
-- An upgrading install with no `container:` section on a host with Docker or Podman loses its OS boundary at 0.28.2 until the operator writes `container.enabled: true`. This trades the default boundary for a deterministic one. It reverses an accepted decision, which `dev/state/PRODUCT.md` § Deciding reserves to the owner; the owner approved it on 2026-11-20.
+- An upgrading install with no `container:` section on a host with Docker or Podman loses its OS boundary at 0.28.2 until the operator writes `container.enabled: true`. This trades the default boundary for a deterministic one. It reverses an accepted decision, which `dev/PRODUCT.md` § Deciding reserves to the owner; the owner approved it on 2026-11-20.
 - Where agents run, which tools they have, whether workspace git sync is registered and which credentials work now follow from the config file alone, the same on every machine and in every lane. `serve` and `dartclaw workflow --standalone` read an unset key the same way.
 - A default install with only a vendor CLI login starts on any host, because host execution can use that login.
 - An operator who writes `true` gets isolation or a startup refusal naming the cause, and `dartclaw doctor` reports the same cause beforehand as a `fail`.

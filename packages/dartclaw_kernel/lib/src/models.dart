@@ -1,5 +1,6 @@
 import 'execution_policy.dart';
 import 'agent_definition.dart' show AgentWorkspace;
+import 'session_key.dart';
 
 const _sessionFieldUnset = Object();
 
@@ -26,10 +27,9 @@ enum SessionType {
   /// A read-only or historical session retained for archival purposes.
   archive;
 
-  /// Whether messages in this session belong to the conversation index.
+  /// Whether this lifecycle type permits chat-facing inspection.
   ///
-  /// Internal execution sessions are excluded. Archived conversations remain
-  /// searchable by the owner even though they are read-only.
+  /// Use [Session.hasSearchableOrigin] to decide which sources enter search.
   bool get isChatFacing => switch (this) {
     main || channel || user || archive => true,
     cron || task || logicalAgent => false,
@@ -82,6 +82,15 @@ class Session {
 
   /// How this session was created and routed through the runtime.
   final SessionType type;
+
+  final SessionType? _originType;
+
+  /// Classification when the session was originally admitted.
+  SessionType get originType => _originType ?? type;
+
+  /// Only durable chat sources can be projected, including confirmed archives.
+  bool get hasSearchableOrigin =>
+      retention.isDurable && type.isChatFacing && originType.isChatFacing && originType != SessionType.archive;
 
   /// Persistence boundary applied by every conversation owner.
   final ConversationRetention retention;
@@ -137,6 +146,7 @@ class Session {
     this.titleProvenance,
     this.automaticTitleAttempted = false,
     this.type = SessionType.user,
+    SessionType? originType,
     this.retention = ConversationRetention.durable,
     this.channelKey,
     this.provider,
@@ -149,7 +159,7 @@ class Session {
     this.readMessageCursor = 0,
     this.attentionReadEventId,
     this.dismissedAttentionEventIds = const [],
-  });
+  }) : _originType = originType;
 
   /// Serializes this session to a JSON-safe map.
   Map<String, dynamic> toJson() => {
@@ -159,6 +169,7 @@ class Session {
     if (titleProvenance != null) 'titleProvenance': titleProvenance!.name,
     if (automaticTitleAttempted) 'automaticTitleAttempted': true,
     'type': type.name,
+    'originType': originType.name,
     'retention': retention.name,
     if (channelKey != null) 'channelKey': channelKey,
     if (provider != null) 'provider': provider,
@@ -192,6 +203,7 @@ class Session {
       titleProvenance: _parseTitleProvenance(json['titleProvenance']),
       automaticTitleAttempted: json['automaticTitleAttempted'] as bool? ?? false,
       type: _parseSessionType(json['type']),
+      originType: _parseOrigin(json),
       retention: _parseRetention(json['retention']),
       channelKey: json['channelKey'] as String?,
       provider: json['provider'] as String?,
@@ -240,6 +252,7 @@ class Session {
         : titleProvenance as SessionTitleProvenance?,
     automaticTitleAttempted: automaticTitleAttempted ?? this.automaticTitleAttempted,
     type: type ?? this.type,
+    originType: originType,
     retention: retention ?? this.retention,
     channelKey: identical(channelKey, _sessionFieldUnset) ? this.channelKey : channelKey as String?,
     provider: identical(provider, _sessionFieldUnset) ? this.provider : provider as String?,
@@ -255,6 +268,31 @@ class Session {
         : attentionReadEventId as String?,
     dismissedAttentionEventIds: dismissedAttentionEventIds ?? this.dismissedAttentionEventIds,
   );
+
+  static SessionType _parseOrigin(Map<String, dynamic> json) {
+    if (json['originType'] case final recorded?) return _parseSessionType(recorded);
+    final type = _parseSessionType(json['type']);
+    if (json['type'] == null) return SessionType.archive;
+    if (type != SessionType.archive && type != SessionType.user) return type;
+
+    // Legacy archive and resume rewrote the type while keeping the routing key.
+    if (json['channelKey'] case final String key) {
+      if (key == 'main') return SessionType.main;
+      try {
+        return switch (SessionKey.parse(key).scope) {
+          'web' => SessionType.user,
+          'dm' || 'group' => SessionType.channel,
+          'cron' => SessionType.cron,
+          'task' => SessionType.task,
+          'logical' => SessionType.logicalAgent,
+          _ => type,
+        };
+      } on FormatException {
+        return type;
+      }
+    }
+    return type == SessionType.archive && json['settledAt'] is String ? SessionType.user : type;
+  }
 
   static ExecutionMode? _parseExecutionMode(Object? value) {
     if (value == null) return null;
@@ -380,6 +418,9 @@ class MemorySearchResult {
   /// Canonical entry revision, omitted for native sources such as wiki pages.
   final int? entryRevision;
 
+  /// Fingerprint of the full native source when [text] is an excerpt.
+  final String? sourceVersion;
+
   /// Original URL for an attributed source.
   final String? url;
 
@@ -397,6 +438,7 @@ class MemorySearchResult {
     String? locator,
     this.entryId,
     this.entryRevision,
+    this.sourceVersion,
     this.url,
     this.author,
   }) : locator = locator ?? source;

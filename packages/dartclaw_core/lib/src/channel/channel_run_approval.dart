@@ -1,3 +1,5 @@
+import 'channel_review.dart' show ChannelActionRoute;
+
 /// Action ID of the Approve button on an approval post.
 const runApproveActionId = 'run_approve';
 
@@ -74,6 +76,9 @@ class ChannelRunApprovalRequest {
   /// Identity of the message the click landed on.
   final String postMessageId;
 
+  /// Destination reported by the authenticated adapter.
+  final ChannelActionRoute? route;
+
   /// What the sender typed, for [ChannelRunApprovalAction.requestChanges].
   final String? feedback;
 
@@ -87,6 +92,7 @@ class ChannelRunApprovalRequest {
     this.senderDisplayName,
     required this.channelType,
     required this.postMessageId,
+    this.route,
     this.feedback,
   });
 }

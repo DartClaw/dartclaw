@@ -75,8 +75,9 @@ class DatabaseTaskRepository implements TaskRepository {
 
   @override
   Future<void> insert(Task task) async {
-    await _upsertAgentExecution(task.agentExecution);
-    final stmt = await _backend.prepare('''
+    await _writeTask(
+      task.agentExecution,
+      '''
       INSERT INTO tasks (
         id,
         title,
@@ -99,9 +100,8 @@ class DatabaseTaskRepository implements TaskRepository {
         max_retries,
         retry_count
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ''');
-    try {
-      await stmt.execute([
+    ''',
+      [
         task.id,
         task.title,
         task.description,
@@ -122,10 +122,8 @@ class DatabaseTaskRepository implements TaskRepository {
         task.stepIndex,
         task.maxRetries,
         task.retryCount,
-      ]);
-    } finally {
-      await stmt.close();
-    }
+      ],
+    );
   }
 
   @override
@@ -181,8 +179,9 @@ class DatabaseTaskRepository implements TaskRepository {
 
   @override
   Future<void> update(Task task) async {
-    await _upsertAgentExecution(task.agentExecution);
-    final stmt = await _backend.prepare('''
+    final changed = await _writeTask(
+      task.agentExecution,
+      '''
       UPDATE tasks
       SET
         title = ?,
@@ -202,9 +201,8 @@ class DatabaseTaskRepository implements TaskRepository {
         max_retries = ?,
         retry_count = ?
       WHERE id = ? AND version = ?
-    ''');
-    try {
-      final changed = await stmt.execute([
+    ''',
+      [
         task.title,
         task.description,
         task.status.name,
@@ -222,12 +220,10 @@ class DatabaseTaskRepository implements TaskRepository {
         task.retryCount,
         task.id,
         task.version,
-      ]);
-      if (changed == 0) {
-        throw ArgumentError('Task not found: ${task.id}');
-      }
-    } finally {
-      await stmt.close();
+      ],
+    );
+    if (changed == 0) {
+      throw ArgumentError('Task not found or version changed: ${task.id}');
     }
   }
 
@@ -261,22 +257,23 @@ class DatabaseTaskRepository implements TaskRepository {
 
   @override
   Future<bool> updateMutableFieldsIfStatus(Task task, {required TaskStatus expectedStatus}) async {
-    await _upsertAgentExecution(task.agentExecution);
-    final stmt = await _backend.prepare('''
+    final changed = await _writeTask(
+      task.agentExecution,
+      '''
       UPDATE tasks
       SET
         title = ?,
         description = ?,
+        version = version + 1,
         acceptance_criteria = ?,
         config_json = ?,
         worktree_json = ?,
         agent_execution_id = ?,
         project_id = ?,
         retry_count = ?
-      WHERE id = ? AND status = ?
-    ''');
-    try {
-      final changed = await stmt.execute([
+      WHERE id = ? AND status = ? AND version = ?
+    ''',
+      [
         task.title,
         task.description,
         task.acceptanceCriteria,
@@ -287,11 +284,10 @@ class DatabaseTaskRepository implements TaskRepository {
         task.retryCount,
         task.id,
         expectedStatus.name,
-      ]);
-      return changed > 0;
-    } finally {
-      await stmt.close();
-    }
+        task.version,
+      ],
+    );
+    return changed > 0;
   }
 
   @override
@@ -310,7 +306,11 @@ class DatabaseTaskRepository implements TaskRepository {
       ]);
       if (rows.isEmpty) return false;
       final merged = TaskRepository.mergeConfigJsonPatch(_decodeJson(rows.single['config_json'] as String), patch);
-      return await tx.execute('UPDATE tasks SET config_json = ? WHERE id = ?', [_encodeJson(merged), taskId]) == 1;
+      return await tx.execute('UPDATE tasks SET config_json = ?, version = version + 1 WHERE id = ?', [
+            _encodeJson(merged),
+            taskId,
+          ]) ==
+          1;
     });
   }
 
@@ -437,11 +437,13 @@ class DatabaseTaskRepository implements TaskRepository {
   Map<String, dynamic>? _decodeJsonNullable(String? value) =>
       value == null ? null : Map<String, dynamic>.from(jsonDecode(value) as Map);
 
-  Future<void> _upsertAgentExecution(AgentExecution? execution) async {
-    if (execution == null) {
-      return;
-    }
-    final stmt = await _backend.prepare('''
+  // A stale task write returns no rows, so its execution cannot overwrite the winning writer's data.
+  // Both writes share one statement even when the caller has no surrounding transaction.
+  Future<int> _writeTask(AgentExecution? execution, String sql, List<Object?> parameters) {
+    if (execution == null) return _backend.execute(sql, parameters);
+    return _backend.execute(
+      '''
+      WITH written AS ($sql RETURNING id)
       INSERT INTO agent_executions (
         id,
         session_id,
@@ -453,7 +455,7 @@ class DatabaseTaskRepository implements TaskRepository {
         harness_meta_json,
         started_at,
         completed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM written
       ON CONFLICT(id) DO UPDATE SET
         session_id = excluded.session_id,
         provider = excluded.provider,
@@ -464,9 +466,9 @@ class DatabaseTaskRepository implements TaskRepository {
         harness_meta_json = excluded.harness_meta_json,
         started_at = excluded.started_at,
         completed_at = excluded.completed_at
-    ''');
-    try {
-      await stmt.execute([
+    ''',
+      [
+        ...parameters,
         execution.id,
         execution.sessionId,
         execution.provider,
@@ -477,9 +479,7 @@ class DatabaseTaskRepository implements TaskRepository {
         execution.harnessMetaJson,
         execution.startedAt?.toIso8601String(),
         execution.completedAt?.toIso8601String(),
-      ]);
-    } finally {
-      await stmt.close();
-    }
+      ],
+    );
   }
 }

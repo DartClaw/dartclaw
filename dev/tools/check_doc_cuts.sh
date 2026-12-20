@@ -4,7 +4,6 @@
 # lines from markdown docs, counted per file so additions elsewhere do not offset
 # a cut. A deliberate cut is acknowledged by a `Docs-Cut: <reason>` line in any
 # commit message of the range (`git commit --allow-empty -m 'Docs-Cut: ...'`).
-# dev/bundle is transient and exempt.
 # Usage: bash dev/tools/check_doc_cuts.sh [base]
 #   base defaults to the merge-base with main (HEAD^ when HEAD is on main).
 # Exit code 0 = within limit or acknowledged, 1 = unacknowledged cut.
@@ -19,7 +18,7 @@ if [ "$(git rev-parse "$base")" = "$(git rev-parse HEAD)" ]; then
   base="HEAD^"
 fi
 
-cut=$(git diff -M --numstat "$base" HEAD -- '*.md' ':!dev/bundle' |
+cut=$(git diff -M --numstat "$base" HEAD -- '*.md' |
   awk '$1 != "-" && $2 > $1 { n += $2 - $1 } END { print n + 0 }')
 
 if [ "$cut" -le "$limit" ]; then
@@ -28,7 +27,7 @@ elif [ -n "$(git log "$base..HEAD" --grep='^Docs-Cut: ' --format=%h)" ]; then
   echo "Doc cuts: $cut net lines in $base..HEAD (limit $limit), acknowledged by Docs-Cut"
 else
   echo "FAIL: $base..HEAD removes $cut net doc lines (limit $limit):" >&2
-  git diff -M --numstat "$base" HEAD -- '*.md' ':!dev/bundle' |
+  git diff -M --numstat "$base" HEAD -- '*.md' |
     awk '$1 != "-" && $2 > $1 { print $2 - $1, $3 }' | sort -rn | head -10 >&2
   echo "If intended, add a commit with a 'Docs-Cut: <reason>' message line." >&2
   exit 1

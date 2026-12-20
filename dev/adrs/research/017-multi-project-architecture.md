@@ -17,5 +17,5 @@ An explicit Project model adds schema and UI/API surface, but gives the runtime 
 The benchmark across agent tools found recurring needs for project identity, repo mapping, and blast-radius control.
 
 ## Sources (private)
-- `docs/research/multi-project-support/research.md`
-- `docs/research/task-orchestrator/research.md`
+
+Multi-project support and task orchestration studies.

@@ -27,6 +27,7 @@ import 'package:test/test.dart';
 import '../../helpers/fake_exit.dart';
 
 final _stores = <String, _WorkflowStore>{};
+const _operatorOrigin = RunOrigin(surface: 'cli', starter: 'operator');
 
 void main() {
   group('Standalone workflow lifecycle control', () {
@@ -642,7 +643,7 @@ Future<String> runToAwaitingApproval(DartclawConfig config, WorkflowDefinition d
         .listen((_) {
           if (!settled.isCompleted) settled.complete();
         });
-    final run = await wiring.workflowService.start(definition, const {}, origin: RunOrigin.unknown);
+    final run = await wiring.workflowService.start(definition, const {}, origin: _operatorOrigin);
     await settled.future.timeout(const Duration(seconds: 10));
     await sub.cancel();
     return run.id;
@@ -667,6 +668,7 @@ Future<({String runId})> seedRun(
     updatedAt: now,
     definitionJson: effectiveDefinition.toJson(),
     contextJson: {'data': <String, dynamic>{}, 'variables': <String, dynamic>{}, ...extraContext},
+    origin: _operatorOrigin,
   );
   await _store(config).runs.insert(run);
   return (runId: run.id);

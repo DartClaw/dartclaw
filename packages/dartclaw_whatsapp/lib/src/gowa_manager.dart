@@ -154,8 +154,8 @@ class GowaManager extends SidecarProcessManager {
   // ---- REST client methods ----
 
   /// Send a text message via GOWA.
-  Future<void> sendText(String jid, String text) async {
-    await _post('/send/message', {'phone': jid, 'message': text});
+  Future<void> sendText(String jid, String text, {bool Function()? canDeliver}) async {
+    await _post('/send/message', {'phone': jid, 'message': text}, canDeliver: canDeliver);
   }
 
   /// Starts or stops chat presence for a direct recipient or group.
@@ -416,11 +416,17 @@ class GowaManager extends SidecarProcessManager {
     String path,
     Map<String, dynamic> payload, {
     Duration timeout = _apiTimeout,
+    bool Function()? canDeliver,
   }) async {
     final client = HttpClient();
     try {
       return await (() async {
         final request = await client.postUrl(Uri.parse('$baseUrl$path'));
+        if (canDeliver?.call() == false) {
+          request.done.ignore();
+          request.abort();
+          return <String, dynamic>{};
+        }
         _addDeviceHeader(request);
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(payload));

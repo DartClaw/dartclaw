@@ -17,4 +17,5 @@ The chosen package set favors clear ownership and pub.dev usability over maximal
 The package analysis identified natural boundaries around models, security, core runtime, storage, and channels.
 
 ## Sources (private)
-- `docs/research/sdk-package-decomposition/analysis.md`
+
+SDK package decomposition analysis.

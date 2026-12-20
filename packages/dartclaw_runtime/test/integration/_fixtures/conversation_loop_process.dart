@@ -112,6 +112,7 @@ final class _LedgerTurnManager extends FakeTurnManager {
     List<Map<String, dynamic>> messages, {
     String? source,
     String agentName = 'main',
+    LogicalAgentResponseCheck? checkResponse,
   }) {
     ledger.writeAsStringSync(
       '${jsonEncode({'sessionId': sessionId, 'turnId': turnId, 'messageIds': messages.map((item) => item['id']).toList()})}\n',

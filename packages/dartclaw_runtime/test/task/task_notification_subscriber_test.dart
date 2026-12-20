@@ -7,6 +7,8 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:test/test.dart';
 
+import 'channel_notification_test_support.dart';
+
 void main() {
   late InMemoryTaskRepository repo;
   late TaskService tasks;
@@ -28,7 +30,11 @@ void main() {
       taskBridge: ChannelTaskBridge(),
     );
     channelManager.registerChannel(channel);
-    subscriber = TaskNotificationSubscriber(tasks: tasks, channelManager: channelManager);
+    subscriber = TaskNotificationSubscriber(
+      authority: loadedNotificationOrigin,
+      tasks: tasks,
+      channelManager: channelManager,
+    );
     subscriber.subscribe(eventBus);
   });
 
@@ -84,6 +90,7 @@ void main() {
   test('a review-ready notification links the task when the deployment declares a base URL', () async {
     await subscriber.dispose();
     subscriber = TaskNotificationSubscriber(
+      authority: loadedNotificationOrigin,
       tasks: tasks,
       channelManager: channelManager,
       baseUrl: 'https://dartclaw.example/',

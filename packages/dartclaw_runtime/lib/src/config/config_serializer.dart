@@ -143,6 +143,7 @@ class ConfigSerializer {
         },
         'journal': {'enabled': config.memory.journalEnabled, 'schedule': config.memory.journalSchedule},
         'curation': {'enabled': config.memory.curationEnabled, 'schedule': config.memory.curationSchedule},
+        'dreaming': {'enabled': config.memory.dreamingEnabled},
       },
       'knowledge': {
         'inbox': {

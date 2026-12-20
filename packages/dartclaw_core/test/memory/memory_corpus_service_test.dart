@@ -5,7 +5,11 @@ import 'dart:typed_data';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_core/src/memory/memory_corpus_service.dart'
-    show MemoryCorpusPostCommitException, MemoryCorpusRecoveryRequired, MemoryCorpusTransition;
+    show
+        MemoryCorpusPostCommitException,
+        MemoryCorpusRecoveryRequired,
+        MemoryCorpusTransition,
+        MemorySnapshotOmissionReason;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 

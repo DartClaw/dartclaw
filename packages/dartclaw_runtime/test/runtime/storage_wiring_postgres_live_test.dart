@@ -64,7 +64,12 @@ void main() {
         providerAuthPreflight: FakeProviderAuthPreflight(),
         headless: true,
       );
-      final task = await runtime.taskService.create(id: 'pg-task', title: 'Postgres', description: 'round trip');
+      final task = await runtime.taskService.create(
+        id: 'pg-task',
+        title: 'Postgres',
+        description: 'round trip',
+        origin: const RunOrigin(surface: 'api'),
+      );
       expect((await runtime.taskService.get(task.id))?.title, 'Postgres');
       expect(opens, 1);
       expect(File(config.dartclawDbPath).existsSync(), isFalse);

@@ -47,6 +47,33 @@ void main() {
   );
 
   group('fire and subscribe', () {
+    test('only transaction notifications wait for commit and later callbacks still publish', () async {
+      final received = <String>[];
+      final subscription = bus.on<SessionCreatedEvent>().listen((event) => received.add(event.sessionId));
+      addTearDown(subscription.cancel);
+      final later = Completer<void>();
+      late Future<void> last;
+      await EventBus.publishAfterCommit(() async {
+        bus.fireAfterCommit(createdEvent(id: 'committed'));
+        last = later.future.then((_) => bus.fireAfterCommit(createdEvent(id: 'late')));
+        final immediate = bus.on<SessionCreatedEvent>().first;
+        bus.fire(createdEvent(id: 'ordinary'));
+        expect((await immediate).sessionId, 'ordinary');
+      });
+      await expectLater(
+        EventBus.publishAfterCommit(() async {
+          bus.fireAfterCommit(createdEvent(id: 'rolled back'));
+          throw StateError('rollback');
+        }),
+        throwsStateError,
+      );
+      final delivered = bus.on<SessionCreatedEvent>().firstWhere((event) => event.sessionId == 'late');
+      later.complete();
+      await last;
+      await delivered;
+      expect(received, ['ordinary', 'committed', 'late']);
+    });
+
     test('on<T>() receives fired events of matching type', () async {
       final events = <GuardBlockEvent>[];
       bus.on<GuardBlockEvent>().listen(events.add);

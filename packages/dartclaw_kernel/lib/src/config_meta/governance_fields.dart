@@ -188,7 +188,7 @@ const Map<String, FieldMeta> _governanceFields = {
     jsonKey: 'governance.rateLimits.perSender.maxQueued',
     type: ConfigFieldType.int_,
     mutability: ConfigMutability.restart,
-    description: 'Messages held back per sender once the limit is hit; further ones are dropped. 0 drops immediately.',
+    description: 'Pending messages allowed per sender in one conversation queue, including debounce and paused messages. A value of 0 leaves the per-sender limit off.',
     min: 0,
   ),
   'governance.rate_limits.per_sender.max_pause_queued': FieldMeta(
@@ -196,7 +196,7 @@ const Map<String, FieldMeta> _governanceFields = {
     jsonKey: 'governance.rateLimits.perSender.maxPauseQueued',
     type: ConfigFieldType.int_,
     mutability: ConfigMutability.restart,
-    description: 'Messages held back per sender while a turn is paused. 0 drops them.',
+    description: 'Messages held per sender across conversations during `/pause`. Set 0 to disable this extra limit. The regular queue limits still apply.',
     min: 0,
   ),
   'governance.rate_limits.global.turns': FieldMeta(
@@ -293,10 +293,10 @@ const Map<String, FieldMeta> _governanceFields = {
     type: ConfigFieldType.bool_,
     mutability: ConfigMutability.restart,
     description:
-        'Associate a thread with a task, enable /bind, and post task notifications as new threads. '
+        'Enable task thread bindings through /bind, task_bind and the API. '
         'Replies stay in the channel conversation and carry the bound task ID. '
         'Applies on every channel that threads (Google Chat, Slack). '
-        'The one thread per workflow run in the workflow.chat_notifications channel does not depend on it.',
+        'Task and workflow notices use their own delivery routes regardless of this flag.',
   ),
   'features.thread_binding.idle_timeout_minutes': FieldMeta(
     yamlPath: 'features.thread_binding.idle_timeout_minutes',

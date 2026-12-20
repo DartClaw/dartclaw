@@ -95,21 +95,14 @@ final class MemoryCorpusStatusSnapshot {
   };
 }
 
-final class MemoryCurationSnapshot {
-  const new({
-    required this.collectionRevision,
-    required this.index,
-    required this.entries,
-    required this.observations,
-    required this.entriesTruncated,
-    required this.observationsTruncated,
-  });
-  final int collectionRevision;
-  final MemoryIndexDocument index;
-  final List<CanonicalMemoryEntry> entries;
-  final List<MemoryObservation> observations;
-  final bool entriesTruncated, observationsTruncated;
-}
+final class const MemoryCurationSnapshot({
+  required final int collectionRevision,
+  required final MemoryIndexDocument index,
+  required final List<CanonicalMemoryEntry> entries,
+  required final List<MemoryObservation> observations,
+  required final bool entriesTruncated,
+  required final bool observationsTruncated,
+});
 
 final class MemoryCorpusExternalChange {
   const new({required this.role, required this.locator, required this.wasRemoved});
@@ -147,13 +140,12 @@ final class MemoryCorpusProjection {
 
 typedef MemoryCorpusPostCommitProjection = FutureOr<void> Function(MemoryCorpusProjection, MemoryCorpusCommitResult);
 
-final class MemoryCorpusSelection {
-  const new({required this.collectionRevision, required this.fingerprint, required this.corpus, required this.paths});
-  final int collectionRevision;
-  final String fingerprint;
-  final CanonicalMemoryCorpus corpus;
-  final Set<String> paths;
-}
+final class const MemoryCorpusSelection({
+  required final int collectionRevision,
+  required final String fingerprint,
+  required final CanonicalMemoryCorpus corpus,
+  required final Set<String> paths,
+});
 
 final class MemoryCorpusManifest {
   const new({required this.collectionRevision, required this.fingerprint, required this.paths, required this.status});
@@ -163,25 +155,20 @@ final class MemoryCorpusManifest {
   final MemoryCorpusStatusSnapshot status;
 }
 
-final class MemoryCorpusChange<T> {
-  const new({required this.value, this.replacement});
-  final T value;
-  final CanonicalMemoryCorpus? replacement;
-}
+final class const MemoryCorpusChange<T>({
+  required final T value,
+  final CanonicalMemoryCorpus? replacement,
+  final String? commitWitness,
+  final Future<void> Function()? beforeMarker,
+});
 
-final class MemoryCorpusChangeResult<T> {
-  const new({
-    required this.wasStale,
-    required this.wasCommitted,
-    required this.collectionRevision,
-    required this.fingerprint,
-    this.value,
-  });
-  final bool wasStale, wasCommitted;
-  final int collectionRevision;
-  final String fingerprint;
-  final T? value;
-}
+final class const MemoryCorpusChangeResult<T>({
+  required final bool wasStale,
+  required final bool wasCommitted,
+  required final int collectionRevision,
+  required final String fingerprint,
+  final T? value,
+});
 
 final class MemoryCorpusFileMutation<T> {
   new({required this.value, required Map<String, List<int>?> writes})
@@ -301,6 +288,12 @@ final class MemoryCorpusService {
     return _readSelectionLocked(prepared, ['MEMORY.md', sourcePath]);
   });
 
+  /// Reopens only a source eligible for the selected personal corpus.
+  Future<MemoryCorpusSelection?> selectReusableRecord(String id, {required String principal, MemoryRole? role}) async {
+    final selection = await selectRecord(id, role: role);
+    return selection?.corpus.reuseSource(id)?.canReuseIn(principal) == true ? selection : null;
+  }
+
   Future<MemoryCorpusManifest> manifest() => _lock.acquire(_lockKey, () async {
     final prepared = await _prepareManifestLocked();
     final status = prepared.state.status;
@@ -328,11 +321,17 @@ final class MemoryCorpusService {
       throw const MemoryCorpusRecoveryRequired('canonical corpus changed during reconciliation');
     }
     _requireManifestMetadataMatch(state, scanned);
-    _authenticatedState = scanned;
+    _authenticatedState = state;
     _manifestAuthenticated = true;
   });
 
   Future<MemoryCorpusStatusSnapshot> statusSnapshot() async => (await manifest()).status;
+
+  /// Resolves an opaque decision witness through the same recovery as the canonical corpus.
+  Future<bool> hasCommitWitness(String collectionId, String witness) => _lock.acquire(_lockKey, () async {
+    final state = (await _prepareManifestLocked()).state;
+    return state.collectionId == collectionId && state.commitWitnesses.contains(witness);
+  });
 
   /// Whether [workspaceDir] already carries canonical corpus state.
   ///
@@ -353,9 +352,22 @@ final class MemoryCorpusService {
     int maxEntryBytes = 64 * 1024,
     int maxObservations = 50,
     int maxObservationBytes = 64 * 1024,
+    int? maxObservationSourceBytes,
     DateTime? observationsAfter,
+    MemoryOriginKind? observationOrigin,
+    String principal = 'owner',
+    bool includeObservations = true,
+    bool includeEntries = true,
   }) {
-    for (final value in [maxIndexBytes, maxEntries, maxEntryBytes, maxObservations, maxObservationBytes]) {
+    final observationReadLimit = maxObservationSourceBytes ?? maxObservationBytes;
+    for (final value in [
+      maxIndexBytes,
+      maxEntries,
+      maxEntryBytes,
+      maxObservations,
+      maxObservationBytes,
+      observationReadLimit,
+    ]) {
       if (value < 1) throw ArgumentError.value(value, 'snapshot limit', 'must be positive');
     }
     return _lock.acquire(_lockKey, () async {
@@ -375,61 +387,65 @@ final class MemoryCorpusService {
         throw const MemoryCorpusRecoveryRequired('MEMORY.md changed after manifest authentication');
       }
       final index = _parseBoundedIndex(indexBytes, state.revision);
-      final wantedIds = index.entries.take(maxEntries).map((entry) => entry.id).toSet();
-      final topicsInOrder = <String>[];
-      final seenTopics = <String>{};
-      for (final row in index.entries.take(maxEntries)) {
-        if (seenTopics.add(row.topic)) topicsInOrder.add(row.topic);
-      }
-      final entriesById = <String, CanonicalMemoryEntry>{};
+      final relevantRows = includeEntries ? index.entries : const <MemoryIndexEntry>[];
+      final entriesByTopic = <String, Map<String, CanonicalMemoryEntry>>{};
       var entrySourceBytes = 0;
-      var entriesTruncated = indexFile.lengthSync() > maxIndexBytes;
-      for (final topic in topicsInOrder) {
+      var entriesTruncated = includeEntries && indexFile.lengthSync() > maxIndexBytes;
+
+      Map<String, CanonicalMemoryEntry> readTopic(String topic) {
         final path = 'memory/topics/$topic.md';
-        if (!state.members.containsKey(path)) continue;
-        final file = File(p.join(prepared.root, path));
-        final length = file.lengthSync();
-        final member = state.members[path]!;
+        final member = state.members[path];
+        if (member == null) return const {};
+        final length = File(p.join(prepared.root, path)).lengthSync();
         if (length != member.length) throw MemoryCorpusRecoveryRequired('$path changed after manifest authentication');
-        if (entrySourceBytes + length > maxEntryBytes) {
-          entriesTruncated = true;
-          continue;
-        }
+        if (entrySourceBytes + length > maxEntryBytes) return const {};
         final body = _readAuthenticatedMember(prepared.root, state.members, path);
         final document = _codec.parse(utf8.decode(body));
         if (document is! MemoryTopicDocument || document.topic != topic) {
           throw MemoryCorpusRecoveryRequired('$path has the wrong role or topic');
         }
         entrySourceBytes += length;
-        for (final entry in document.entries) {
-          if (wantedIds.contains(entry.id)) entriesById[entry.id] = entry;
-        }
+        return {
+          for (final entry in document.entries)
+            if (entry.provenance.canReuseIn(principal)) entry.id: entry,
+        };
       }
+
       final entries = <CanonicalMemoryEntry>[];
+      final visibleRows = <MemoryIndexEntry>[];
       var entryBytes = 0;
-      for (final row in index.entries.take(maxEntries)) {
-        final entry = entriesById[row.id];
+      for (final row in relevantRows) {
+        if (entries.length >= maxEntries) {
+          entriesTruncated = true;
+          break;
+        }
+        final entry = entriesByTopic.putIfAbsent(row.topic, () => readTopic(row.topic))[row.id];
         if (entry == null) {
           entriesTruncated = true;
           continue;
         }
         final cost = utf8.encode(jsonEncode(_curationEntryJson(entry))).length;
-        if (entries.length >= maxEntries || entryBytes + cost > maxEntryBytes) {
+        if (entryBytes + cost > maxEntryBytes) {
           entriesTruncated = true;
           break;
         }
         entries.add(entry);
+        visibleRows.add(row);
         entryBytes += cost;
       }
-      if (index.entries.length > maxEntries) entriesTruncated = true;
-      final observationPaths = state.members.keys.where(_isObservationPath).toList()
-        ..sort((left, right) => right.compareTo(left));
+      final observationPaths =
+          (includeObservations ? state.members.keys.where(_isObservationPath) : const <String>[]).toList()
+            ..sort((left, right) => right.compareTo(left));
       final observations = <MemoryObservation>[];
+      final earliestObservationDate = observationsAfter
+          ?.add(const Duration(microseconds: 1))
+          .toIso8601String()
+          .substring(0, 10);
       var observationSourceBytes = 0;
       var observationsTruncated = false;
       for (final path in observationPaths) {
         final date = path.substring('memory/'.length, path.length - '.md'.length);
-        if (observationsAfter != null && date.compareTo(observationsAfter.toIso8601String().substring(0, 10)) < 0) {
+        if (earliestObservationDate != null && date.compareTo(earliestObservationDate) < 0) {
           break;
         }
         if (observations.length >= maxObservations) {
@@ -440,7 +456,7 @@ final class MemoryCorpusService {
         final length = file.lengthSync();
         final member = state.members[path]!;
         if (length != member.length) throw MemoryCorpusRecoveryRequired('$path changed after manifest authentication');
-        if (observationSourceBytes + length > maxObservationBytes) {
+        if (observationSourceBytes + length > observationReadLimit) {
           observationsTruncated = true;
           continue;
         }
@@ -452,7 +468,10 @@ final class MemoryCorpusService {
         observationSourceBytes += length;
         observations.addAll(
           document.observations.where(
-            (observation) => observationsAfter == null || observation.recorded.isAfter(observationsAfter),
+            (observation) =>
+                observation.provenance.canReuseIn(principal) &&
+                (observationOrigin == null || observation.provenance.originKind == observationOrigin) &&
+                (observationsAfter == null || observation.recorded.isAfter(observationsAfter)),
           ),
         );
       }
@@ -473,7 +492,7 @@ final class MemoryCorpusService {
       }
       return MemoryCurationSnapshot(
         collectionRevision: state.revision,
-        index: index,
+        index: MemoryIndexDocument(metadata: index.metadata, entries: visibleRows),
         entries: List.unmodifiable(entries),
         observations: List.unmodifiable(boundedObservations),
         entriesTruncated: entriesTruncated,

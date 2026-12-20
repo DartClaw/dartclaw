@@ -8,8 +8,8 @@ import 'package:shelf/shelf.dart';
 import 'chat_card_builder.dart';
 import 'google_chat_channel.dart';
 import 'google_chat_config.dart';
-import 'google_chat_rest_client.dart';
 import 'google_chat_utils.dart';
+import 'google_chat_rest_client.dart' show isThreadInSpace, userNamePattern;
 import 'slash_command_executor.dart';
 import 'slash_command_parser.dart';
 import 'webhook_http_support.dart';
@@ -17,8 +17,12 @@ import 'workspace_events_manager.dart';
 
 /// Handles signed Google Chat webhook deliveries and surfaces them to the runtime.
 class GoogleChatWebhookHandler {
+  static bool _commandNeedsRoute(SlashCommand? command) => switch (command?.name) {
+    'reset' || 'new' => true,
+    _ => false,
+  };
+
   static final _log = Logger('GoogleChatWebhookHandler');
-  static const _typingMessage = '_DartClaw is typing..._';
   static const _welcomeMessage = 'Hello! I am DartClaw. Send me a message to get started.';
 
   final GoogleChatChannel channel;
@@ -31,6 +35,7 @@ class GoogleChatWebhookHandler {
   final List<String> trustedProxies;
   final ChannelReviewHandler? _reviewHandler;
   final ChannelRunApprovalHandler? _runApprovalHandler;
+  final ThreadPublicationHandler? publicationHandler;
   final ChatCardBuilder _cardBuilder;
   final SlashCommandParser? _slashCommandParser;
   final SlashCommandExecutor? _slashCommandHandler;
@@ -48,6 +53,7 @@ class GoogleChatWebhookHandler {
     this.trustedProxies = const [],
     ChannelReviewHandler? reviewHandler,
     ChannelRunApprovalHandler? runApprovalHandler,
+    this.publicationHandler,
     ChatCardBuilder? cardBuilder,
     SlashCommandParser? slashCommandParser,
     SlashCommandExecutor? slashCommandHandler,
@@ -117,7 +123,6 @@ class GoogleChatWebhookHandler {
     final senderJid = (user['name'] as String?) ?? (sender?['name'] as String?);
     final spaceName = space['name'] as String?;
     final spaceType = resolveSpaceType(space);
-    final thread = asMap(message['thread']);
     if (senderJid == null || senderJid.isEmpty || spaceName == null || spaceName.isEmpty) {
       return _jsonResponse(const {});
     }
@@ -131,6 +136,20 @@ class GoogleChatWebhookHandler {
     final text = resolveMessageText(message);
     if (slashCommand == null && (text == null || text.isEmpty)) {
       return _jsonResponse(const {});
+    }
+
+    final commandNeedsRoute = _commandNeedsRoute(slashCommand);
+    final (required: requiresThread, id: threadId) = resolveMessageThread(
+      space,
+      message,
+      spaceType: spaceType,
+      spaceName: spaceName,
+      requireKnownSpaceThreading: commandNeedsRoute,
+      eventThread: payload['thread'],
+    );
+    if (slashCommand == null && requiresThread && threadId == null) {
+      _log.warning('Google Chat webhook rejected: missing or invalid thread for its space');
+      return Response(400, body: 'Missing or invalid Google Chat thread for its space.');
     }
 
     final channelMessage = ChannelMessage(
@@ -148,7 +167,8 @@ class GoogleChatWebhookHandler {
         if (sender?['avatarUrl'] case final String avatarUrl when avatarUrl.isNotEmpty) 'senderAvatarUrl': avatarUrl,
         if (message['name'] case final String messageName) 'messageName': messageName,
         if (message['createTime'] case final String createTime) 'messageCreateTime': createTime,
-        if (thread?['name'] case final String threadName when threadName.isNotEmpty) 'threadName': threadName,
+        threadIdMetadataKey: ?threadId,
+        if (message['attachment'] case final List<Object?> attachments) attachmentMetadataKey: attachments,
       },
     );
 
@@ -163,6 +183,9 @@ class GoogleChatWebhookHandler {
     }
 
     if (slashCommand != null && slashCommandHandler != null) {
+      if (commandNeedsRoute && requiresThread && threadId == null) {
+        return Response(400, body: 'Missing or invalid Google Chat thread for its space.');
+      }
       final response = await slashCommandHandler.handle(
         slashCommand,
         spaceName: spaceName,
@@ -170,6 +193,7 @@ class GoogleChatWebhookHandler {
         senderDisplayName: user['displayName'] as String?,
         spaceType: spaceType,
         sourceMessageId: _resolveMessageId(message),
+        threadId: threadId,
       );
       return _jsonResponse(response);
     }
@@ -189,8 +213,8 @@ class GoogleChatWebhookHandler {
       }
     }
 
-    await _sendTypingIndicator(spaceName, channelMessage);
-    manager.handleInboundMessage(channelMessage);
+    final inbound = await channel.fetchInboundAttachments(channelMessage);
+    manager.handleInboundMessage(inbound);
     return _jsonResponse(const {});
   }
 
@@ -284,6 +308,27 @@ class GoogleChatWebhookHandler {
     return _jsonResponse(const {});
   }
 
+  ChannelActionRoute? _actionRoute(Map<String, dynamic> payload, {String? submittedThread, bool submission = false}) {
+    final space = asMap(payload['space']);
+    final recipient = space?['name'];
+    if (recipient is! String || recipient.isEmpty) return null;
+    final message = asMap(payload['message']);
+    final threading = resolveMessageThread(
+      space,
+      message ?? const {},
+      spaceType: resolveSpaceType(space),
+      spaceName: recipient,
+      requireKnownSpaceThreading: true,
+      eventThread: payload['thread'],
+    );
+    final thread =
+        threading.id ?? (submission && message == null && payload['thread'] == null ? submittedThread : null);
+    if ((threading.required && thread == null) || (thread != null && !isThreadInSpace(thread, recipient))) {
+      return null;
+    }
+    return (channelType: ChannelType.googlechat.name, recipientId: recipient, threadId: thread);
+  }
+
   Future<Response> _handleCardClicked(Map<String, dynamic> payload) async {
     final common = asMap(payload['common']);
     final invokedFunction = common?['invokedFunction'] as String?;
@@ -294,9 +339,15 @@ class GoogleChatWebhookHandler {
       return _jsonResponse(const {});
     }
 
+    final name = asMap(payload['user'])?['name'];
+    final sender = name is String && userNamePattern.hasMatch(name) ? name : null;
     final runAction = ChannelRunApprovalAction.fromActionId(invokedFunction);
     if (runAction != null) {
-      return _handleRunApprovalClick(runAction, payload);
+      return _handleRunApprovalClick(runAction, payload, sender);
+    }
+    if (ThreadPublicationAction.parse(invokedFunction) case final publication?) {
+      if (sender != null) await _handlePublication(publication, payload, sender);
+      return _jsonResponse(const {});
     }
 
     final action = switch (invokedFunction) {
@@ -312,20 +363,21 @@ class GoogleChatWebhookHandler {
     final reviewHandler = _reviewHandler;
     if (reviewHandler == null) {
       _log.warning('CARD_CLICKED received but no review handler configured');
-      return _jsonResponse({'text': 'Review actions are not available.'});
+      return _privateResponse(sender, {'text': 'Review actions are not available.'});
     }
 
     final taskId = _extractFlatParameters(common?['parameters'])['taskId'];
     if (taskId == null || taskId.isEmpty) {
       _log.warning('CARD_CLICKED $invokedFunction missing taskId parameter');
-      return _jsonResponse({'text': 'Invalid button action: missing task ID.'});
+      return _privateResponse(sender, {'text': 'Invalid button action: missing task ID.'});
     }
 
     final result = await reviewHandler(
       taskId,
       action,
       channelType: ChannelType.googlechat.name,
-      senderId: asMap(payload['user'])?['name'] as String?,
+      senderId: sender,
+      route: _actionRoute(payload),
     );
     return switch (result) {
       ChannelReviewSuccess(:final taskTitle, :final action) => () {
@@ -337,22 +389,59 @@ class GoogleChatWebhookHandler {
           ),
         );
       }(),
-      ChannelReviewMergeConflict(:final taskTitle) => _jsonResponse(
+      ChannelReviewMergeConflict(:final taskTitle) => _privateResponse(
+        sender,
         _cardBuilder.errorNotification(
           title: 'Merge Conflict',
           errorSummary: "Task '$taskTitle' has merge conflicts. Review in the web UI.",
           taskId: taskId,
         ),
       ),
-      ChannelReviewError(:final message) => _jsonResponse({'text': message}),
+      ChannelReviewError(:final message) => _privateResponse(sender, {'text': message}),
     };
   }
 
-  Future<Response> _handleRunApprovalClick(ChannelRunApprovalAction action, Map<String, dynamic> payload) async {
+  Response _privateResponse(String? sender, Map<String, dynamic> body) {
+    if (sender == null) return _jsonResponse(const {});
+    return _jsonResponse({
+      ...body,
+      'privateMessageViewer': {'name': sender},
+    });
+  }
+
+  Future<void> _handlePublication(ThreadPublicationAction action, Map<String, dynamic> payload, String sender) async {
+    final handler = publicationHandler;
+    final route = _actionRoute(payload);
+    final thread = route?.threadId;
+    final post = asMap(payload['message'])?['name'];
+    final lookup = _extractFlatParameters(asMap(payload['common'])?['parameters'])['lookup'];
+    if (handler == null ||
+        thread == null ||
+        post is! String ||
+        lookup == null ||
+        !post.startsWith('${route!.recipientId}/messages/')) {
+      return;
+    }
+    await handler((
+      action: action,
+      lookup: lookup,
+      channel: ChannelType.googlechat,
+      sender: sender,
+      recipient: route.recipientId,
+      thread: thread,
+      post: post,
+    ));
+  }
+
+  Future<Response> _handleRunApprovalClick(
+    ChannelRunApprovalAction action,
+    Map<String, dynamic> payload,
+    String? senderId,
+  ) async {
     final handler = _runApprovalHandler;
     if (handler == null) {
       _log.warning('CARD_CLICKED ${action.actionId} received but no run approval handler configured');
-      return _runApprovalRefusal(action, 'Run approvals are not available.');
+      return _runApprovalRefusal(action, senderId, 'Run approvals are not available.');
     }
 
     final expectedDialogEvent = switch (action) {
@@ -372,19 +461,25 @@ class GoogleChatWebhookHandler {
     final runId = parameters[runActionRunIdKey];
     final stepId = parameters[runActionStepIdKey];
     final nonce = parameters[runActionNonceKey];
-    final senderId = user?['name'] as String?;
-    final postMessageId = (asMap(payload['message'])?['name'] ?? parameters[requestChangesPostParameter]) as String?;
+    final submission = action == ChannelRunApprovalAction.requestChanges;
+    final postMessageId = submission && payload['message'] == null
+        ? parameters[requestChangesPostParameter]
+        : asMap(payload['message'])?['name'];
     if (runId == null ||
         stepId == null ||
         nonce == null ||
         senderId == null ||
-        senderId.isEmpty ||
-        postMessageId == null ||
+        postMessageId is! String ||
         postMessageId.isEmpty) {
       _log.warning('CARD_CLICKED ${action.actionId} missing run, step, nonce, sender or message');
-      return _runApprovalRefusal(action, 'Invalid button action: missing run approval details.');
+      return _runApprovalRefusal(action, senderId, 'Invalid button action: missing run approval details.');
     }
 
+    final route = _actionRoute(
+      payload,
+      submittedThread: parameters[requestChangesThreadParameter],
+      submission: submission,
+    );
     final result = await handler(
       ChannelRunApprovalRequest(
         action: action,
@@ -395,6 +490,7 @@ class GoogleChatWebhookHandler {
         senderDisplayName: user?['displayName'] as String?,
         channelType: ChannelType.googlechat.name,
         postMessageId: postMessageId,
+        route: route,
         feedback: action == ChannelRunApprovalAction.requestChanges ? _feedbackInput(common) : null,
       ),
     );
@@ -409,19 +505,18 @@ class GoogleChatWebhookHandler {
             stepId: stepId,
             nonce: nonce,
             postMessageId: postMessageId,
+            threadId: route?.threadId,
           ),
         },
       }),
       ChannelRunApprovalResolved() || ChannelRunApprovalPermitted() => _jsonResponse(const {}),
       ChannelRunApprovalRefused(:final message) ||
-      ChannelRunApprovalFailed(:final message) => _runApprovalRefusal(action, message),
+      ChannelRunApprovalFailed(:final message) => _runApprovalRefusal(action, senderId, message),
     };
   }
 
   /// Answers only the clicker: a dialog holds the text, so a sender refused at the button never gets the form.
-  Response _runApprovalRefusal(ChannelRunApprovalAction action, String message) {
-    // Whether the plain text of a button click reaches only the clicker (privateMessageViewer) or the
-    // whole space, as task-card errors do, is unconfirmed until live qualification.
+  Response _runApprovalRefusal(ChannelRunApprovalAction action, String? sender, String message) {
     return switch (action) {
       ChannelRunApprovalAction.checkRequestChanges => _dialogResponse({
         'dialog': {'body': _cardBuilder.messageDialog(message)},
@@ -429,7 +524,8 @@ class GoogleChatWebhookHandler {
       ChannelRunApprovalAction.requestChanges => _dialogResponse({
         'actionStatus': {'statusCode': 'INVALID_ARGUMENT', 'userFacingMessage': message},
       }),
-      ChannelRunApprovalAction.approve || ChannelRunApprovalAction.reject => _jsonResponse({'text': message}),
+      ChannelRunApprovalAction.approve ||
+      ChannelRunApprovalAction.reject => _privateResponse(sender, {'text': message}),
     };
   }
 
@@ -470,6 +566,16 @@ class GoogleChatWebhookHandler {
       return _jsonResponse(const {});
     }
 
+    final commandNeedsRoute = _commandNeedsRoute(slashCommand);
+    final (required: requiresThread, id: threadId) = resolveMessageThread(
+      space,
+      message ?? const {},
+      spaceType: spaceType,
+      spaceName: spaceName,
+      requireKnownSpaceThreading: commandNeedsRoute,
+      eventThread: payload['thread'],
+    );
+
     final refusal = await _refuseByInboundGate(
       ChannelMessage(
         id: _resolveMessageId(message),
@@ -487,6 +593,10 @@ class GoogleChatWebhookHandler {
       return refusal;
     }
 
+    if (commandNeedsRoute && requiresThread && threadId == null) {
+      return Response(400, body: 'Missing or invalid Google Chat thread for its space.');
+    }
+
     final response = await slashCommandHandler.handle(
       slashCommand,
       spaceName: spaceName,
@@ -494,27 +604,9 @@ class GoogleChatWebhookHandler {
       senderDisplayName: user?['displayName'] as String?,
       spaceType: spaceType,
       sourceMessageId: _resolveMessageId(message),
+      threadId: threadId,
     );
     return _jsonResponse(response);
-  }
-
-  Future<void> _sendTypingIndicator(String spaceName, ChannelMessage channelMessage) async {
-    switch (config.typingIndicatorMode) {
-      case TypingIndicatorMode.message:
-        final placeholder = await channel.restClient.send(spaceName: spaceName, text: _typingMessage);
-        final placeholderName = placeholder.messageName;
-        if (placeholderName != null) {
-          channel.setPlaceholder(spaceName: spaceName, turnId: channelMessage.id, messageName: placeholderName);
-        }
-      case TypingIndicatorMode.emoji:
-        final reactionTarget = channelMessage.metadata['messageName'] as String? ?? channelMessage.id;
-        final reactionName = await channel.restClient.addReaction(reactionTarget, typingIndicatorEmoji);
-        if (reactionName != null) {
-          channel.setReaction(spaceName: spaceName, turnId: channelMessage.id, reactionName: reactionName);
-        }
-      case TypingIndicatorMode.disabled:
-        break;
-    }
   }
 
   Response _jsonResponse(Map<String, dynamic> body) {
@@ -586,6 +678,7 @@ class GoogleChatWebhookHandler {
         'type': 'APP_COMMAND',
         'space': appCommandPayload?['space'] ?? asMap(chat['space']),
         'message': appCommandPayload?['message'],
+        'thread': ?appCommandPayload?['thread'],
         'user': user,
         'appCommandMetadata': ?appCommandPayload?['appCommandMetadata'],
         'common': ?common,

@@ -32,6 +32,7 @@ import 'api/provider_routes.dart';
 import 'api/review_feedback_routes.dart';
 import 'api/run_metrics_routes.dart';
 import 'api/session_routes.dart';
+import 'conversation/session_findings.dart';
 import 'api/session_routes_support.dart' show ModelCatalogueLookup, noModelCatalogues;
 import 'api/sse_broadcast.dart';
 import 'api/task_routes.dart';
@@ -156,6 +157,7 @@ class DartclawServer {
           signalChannel: _channels.signalChannel,
           googleChatChannel: _channels.googleChatWebhookHandler?.channel,
           slackChannel: _channels.slackChannel,
+          channelManager: _channels.channelManager,
           eventBus: _observability.eventBus,
         );
   late final GuardEditorService? _guardEditorService = _core.configWriter == null || _core.dataDir == null
@@ -798,6 +800,7 @@ class DartclawServer {
       inboxService: _web.inboxService,
       conversationSearch: _web.conversationSearch,
       commandCatalog: _web.commandCatalog,
+      sessionFindings: _web.sessionFindings,
       onConversationCreated: (conversation) => _conversation = conversation,
     );
     router.mount('/', sessionRouter.call);
@@ -807,6 +810,7 @@ class DartclawServer {
     final webRouter = webRoutes(
       _core.sessions,
       _core.messages,
+      sessionSummaries: _web.sessionFindings != null,
       workerStateGetter: () => _core.worker.state,
       tokenService: _core.tokenService,
       gatewayToken: _core.gatewayToken,

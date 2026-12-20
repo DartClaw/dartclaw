@@ -125,7 +125,7 @@ AlertClassification? classifyAlert(DartclawEvent event) {
     TurnWaitStateChangedEvent() => null,
     SessionCreatedEvent() => null,
     SessionEndedEvent() => null,
-    CompactionStartingEvent() => null,
+    CompactionStartingEvent() || CompactionCaptureEvent() => null,
     WorkflowRunStatusChangedEvent() => null,
     WorkflowStepCompletedEvent() => null,
     WorkflowCliStallEvent() => null,

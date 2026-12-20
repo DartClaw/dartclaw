@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DartClaw - Global Command Palette</title>
+  <!-- Superseded for layout and density by chat-shell-target.html (0.27 chat UI rebuild, 2026-09-20). The behaviour this page specifies still holds; its chrome does not. -->
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../design-system/tokens.css">
+  <link rel="stylesheet" href="../design-system/components.css">
+  <link rel="stylesheet" href="../design-system/icons.css">
+  <style>
+    /* ================================================================
+       PAGE-LOCAL LAYOUT GLUE — global (Cmd+K) command palette.
+       Modal is canonical .card-glass with canonical .palette-section /
+       .palette-item rows; only the overlay, centering, input row, and
+       hint footer are page-specific scaffolding.
+       ================================================================ */
+
+    .palette-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 12vh var(--sp-4) var(--sp-4);
+      background: color-mix(in srgb, var(--bg-crust) 62%, transparent);
+      backdrop-filter: blur(2px);
+      -webkit-backdrop-filter: blur(2px);
+    }
+
+    .palette-modal {
+      width: 560px;
+      max-width: 100%;
+      max-height: 68vh;
+      display: flex;
+      flex-direction: column;
+      padding: 0;
+      overflow: hidden;
+    }
+
+    /* Canonical input row at the top of the palette. */
+    .palette-input {
+      display: flex;
+      align-items: center;
+      gap: var(--sp-3);
+      padding: var(--sp-3) var(--sp-4);
+      border-bottom: 1px solid var(--border-highlight);
+    }
+    .palette-input .icon { color: var(--fg-overlay); flex-shrink: 0; font-size: var(--text-lg); }
+    .palette-input input {
+      flex: 1;
+      min-width: 0;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--fg);
+      font: inherit;
+      font-size: var(--text-lg);
+    }
+    .palette-input input::placeholder { color: var(--fg-overlay); }
+
+    .palette-scroll { overflow-y: auto; padding: var(--sp-2) var(--sp-2) var(--sp-1); }
+
+    /* Bottom hint row teaching shortcuts. */
+    .palette-hint {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--sp-3);
+      padding: var(--sp-2) var(--sp-4);
+      border-top: 1px solid var(--border-highlight);
+      font-size: var(--text-xs);
+      color: var(--fg-overlay);
+    }
+    .palette-hint span { display: inline-flex; align-items: center; gap: var(--sp-1); }
+
+    @media (max-width: 768px) {
+      .palette-overlay { padding: 8vh var(--sp-3) var(--sp-3); align-items: stretch; }
+      .palette-modal { width: 100%; max-height: 82vh; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- Dimmed chat page underneath -->
+<div class="shell">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <span class="logo">&#10095; DartClaw</span>
+    </div>
+    <div class="session-list">
+      <div class="sidebar-section-label">Sessions</div>
+      <div class="session-item active" data-icon="message-circle">Refactor auth module</div>
+      <div class="session-item" data-icon="message-circle">Debug API endpoints</div>
+      <div class="session-item" data-icon="message-circle">HTMX streaming for run board</div>
+    </div>
+    <div class="sidebar-section">
+      <div class="sidebar-section-label">System</div>
+      <a href="health-dashboard.html" class="sidebar-nav-item" data-icon="health">Health</a>
+      <a href="settings-page.html" class="sidebar-nav-item" data-icon="settings">Settings</a>
+    </div>
+  </aside>
+
+  <header class="topbar">
+    <button class="btn btn-icon btn-ghost menu-toggle" data-icon="menu"></button>
+    <input class="session-title" type="text" name="session-title" value="Refactor auth module" aria-label="Session title">
+    <div class="topbar-actions">
+      <button class="btn btn-icon btn-ghost" data-icon="bell" aria-label="Notifications"></button>
+      <button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle theme"></button>
+    </div>
+  </header>
+
+  <div class="chat-area">
+    <div class="messages">
+      <div class="msg msg-user">
+        <div class="msg-role">You</div>
+        <div class="msg-content"><p>Can you refactor the auth module to use JWT?</p></div>
+      </div>
+      <div class="msg msg-assistant">
+        <div class="msg-role">Assistant</div>
+        <div class="msg-content"><p>Done. Created JWT middleware with token validation, expiry, and role-based access.</p></div>
+      </div>
+    </div>
+    <div class="input-area">
+      <div class="composer">
+        <textarea rows="1" name="message" aria-label="Message" placeholder="Type a message..."></textarea>
+        <div class="composer-toolbar">
+          <button type="button" class="btn btn-ghost btn-icon" data-icon="plus" aria-label="Attach"></button>
+          <span class="status-badge"><span class="icon icon-shield-alert" aria-hidden="true"></span> guards: standard</span>
+          <div class="composer-meta">
+            <button type="button" class="composer-model">claude &middot; high</button>
+            <button type="button" class="btn btn-primary btn-icon composer-send" data-icon="arrow-up" aria-label="Send"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Global command palette overlay -->
+<div class="palette-overlay">
+  <div class="card card-glass palette-modal print-in" role="dialog" aria-label="Command palette">
+
+    <div class="palette-input">
+      <span class="icon icon-search" aria-hidden="true"></span>
+      <input type="text" name="palette-query" placeholder="Type a command or search..." aria-label="Command or search" autofocus>
+      <kbd>Esc</kbd>
+    </div>
+
+    <div class="palette-scroll" role="listbox" aria-label="Results">
+
+      <div class="palette-section">Actions</div>
+      <button type="button" class="palette-item palette-item--active" role="option" aria-selected="true">
+        <span class="icon icon-square-pen" aria-hidden="true"></span>
+        <span class="palette-item-label">New session</span>
+        <span class="palette-item-context">start a fresh agent</span>
+        <kbd>&#8984;N</kbd>
+      </button>
+      <button type="button" class="palette-item" role="option">
+        <span class="icon icon-git-branch" aria-hidden="true"></span>
+        <span class="palette-item-label">Fork current session</span>
+        <span class="palette-item-context">branch from turn 4</span>
+        <kbd>&#8984;&#8679;F</kbd>
+      </button>
+      <button type="button" class="palette-item" role="option">
+        <span class="icon icon-workflow" aria-hidden="true"></span>
+        <span class="palette-item-label">Run workflow&hellip;</span>
+        <span class="palette-item-context">pick from registry</span>
+      </button>
+      <button type="button" class="palette-item" role="option">
+        <span class="icon icon-square" aria-hidden="true"></span>
+        <span class="palette-item-label">Emergency stop all agents</span>
+        <span class="palette-item-context">halt every runner</span>
+        <kbd>&#8984;&#8679;.</kbd>
+      </button>
+
+      <div class="palette-section">Sessions</div>
+      <button type="button" class="palette-item" role="option">
+        <span class="icon icon-message-circle" aria-hidden="true"></span>
+        <span class="palette-item-label">Refactor auth module</span>
+        <span class="palette-item-context">session &middot; running</span>
+        <kbd>&#8629;</kbd>
+      </button>
+      <button type="button" class="palette-item" role="option">
+        <span class="icon icon-message-circle" aria-hidden="true"></span>
+        <span class="palette-item-label">Debug API endpoints</span>
+        <span class="palette-item-context">session &middot; idle</span>
+      </button>
+
+      <div class="palette-section">Workflows</div>
+      <button type="button" class="palette-item" role="option">
+        <span class="icon icon-workflow" aria-hidden="true"></span>
+        <span class="palette-item-label">nightly-digest</span>
+        <span class="palette-item-context">workflow &middot; scheduled 02:00</span>
+      </button>
+      <button type="button" class="palette-item" role="option">
+        <span class="icon icon-workflow" aria-hidden="true"></span>
+        <span class="palette-item-label">release-prep</span>
+        <span class="palette-item-context">workflow &middot; running step 3/7</span>
+      </button>
+
+      <div class="palette-section">Knowledge</div>
+      <button type="button" class="palette-item" role="option">
+        <span class="icon icon-brain" aria-hidden="true"></span>
+        <span class="palette-item-label">Search memory&hellip;</span>
+        <span class="palette-item-context">temporal knowledge graph</span>
+      </button>
+      <button type="button" class="palette-item" role="option">
+        <span class="icon icon-clipboard-list" aria-hidden="true"></span>
+        <span class="palette-item-label">Open project wiki</span>
+        <span class="palette-item-context">dartclaw-core</span>
+      </button>
+
+    </div>
+
+    <div class="palette-hint" aria-hidden="true">
+      <span><kbd>&uarr;</kbd><kbd>&darr;</kbd> navigate</span>
+      <span><kbd>&#8629;</kbd> select</span>
+      <span><kbd>Esc</kbd> dismiss</span>
+      <span><kbd>&#8984;K</kbd> toggle</span>
+    </div>
+
+  </div>
+</div>
+
+<script>
+function toggleTheme() {
+  const html = document.documentElement;
+  html.dataset.theme = html.dataset.theme === 'light' ? '' : 'light';
+  localStorage.setItem('dartclaw-theme', html.dataset.theme || 'dark');
+}
+const saved = localStorage.getItem('dartclaw-theme');
+if (saved === 'light') document.documentElement.dataset.theme = 'light';
+</script>
+
+</body>
+</html>

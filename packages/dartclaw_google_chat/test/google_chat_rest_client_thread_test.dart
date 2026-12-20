@@ -29,11 +29,12 @@ void main() {
       expect(result.messageName, equals('spaces/AAA/messages/BBB'));
       expect(result.threadName, equals('spaces/AAA/threads/CCC'));
       expect(captured.method, equals('POST'));
-      expect(captured.url.toString(), equals('https://chat.googleapis.com/v1/spaces/AAA/messages'));
+      expect(captured.url.path, '/v1/spaces/AAA/messages');
       final body = jsonDecode(captured.body) as Map<String, dynamic>;
       expect(body['text'], equals('Hello'));
       expect(body['thread'], equals({'threadKey': 'task-123'}));
-      expect(body['messageReplyOption'], equals('REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD'));
+      expect(captured.url.queryParameters['messageReplyOption'], 'REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD');
+      expect(body, isNot(contains('messageReplyOption')));
     });
 
     test('returns nulls on HTTP error', () async {
@@ -105,7 +106,8 @@ void main() {
       final body = jsonDecode(captured.body) as Map<String, dynamic>;
       expect(body.containsKey('cardsV2'), isTrue);
       expect(body['thread'], equals({'threadKey': 'task-456'}));
-      expect(body['messageReplyOption'], equals('REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD'));
+      expect(captured.url.queryParameters['messageReplyOption'], 'REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD');
+      expect(body, isNot(contains('messageReplyOption')));
     });
 
     test('returns nulls on HTTP error', () async {
@@ -174,6 +176,7 @@ void main() {
       expect(messageName, 'spaces/AAA/messages/FFF');
       final body = jsonDecode(captured.body) as Map<String, dynamic>;
       expect(body['thread'], {'name': 'spaces/AAA/threads/CCC'});
+      expect(captured.url.queryParameters['messageReplyOption'], 'REPLY_MESSAGE_OR_FAIL');
       expect(body['text'], 'Hello again');
     });
 
@@ -205,6 +208,7 @@ void main() {
       expect(messageName, 'spaces/AAA/messages/GGG');
       final body = jsonDecode(captured.body) as Map<String, dynamic>;
       expect(body['thread'], {'name': 'spaces/AAA/threads/CCC'});
+      expect(captured.url.queryParameters['messageReplyOption'], 'REPLY_MESSAGE_OR_FAIL');
       expect(body['cardsV2'], isNotEmpty);
     });
   });

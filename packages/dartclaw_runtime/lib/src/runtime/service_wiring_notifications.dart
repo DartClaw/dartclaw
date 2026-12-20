@@ -16,6 +16,8 @@ WorkflowRunNotificationSubscriber? wireRunNotifications({
   required ThreadBindingStore? threadBindings,
   IssueApprovalInteraction? issueInteraction,
   BindApprovalPost? bindPost,
+  ChannelWorkAuthority workAuthority = const ChannelWorkAuthority.unavailable(),
+  SourceLinkSharing? sourceLinks,
 }) {
   if (channelManager == null) return null;
 
@@ -45,6 +47,8 @@ WorkflowRunNotificationSubscriber? wireRunNotifications({
     baseUrl: config.server.baseUrl,
     issueInteraction: issueInteraction,
     bindPost: bindPost,
+    authority: workAuthority,
+    sourceLinks: sourceLinks,
   )..subscribe(eventBus);
 }
 
@@ -55,8 +59,11 @@ WorkflowRunControl wireRunControl({
   required DartclawConfig config,
   required WorkflowService workflows,
   required GuardAuditLogger auditLogger,
+  ChannelWorkAuthority workAuthority = const ChannelWorkAuthority.unavailable(),
 }) => WorkflowRunControl(
   workflows: workflows,
+  workAuthority: workAuthority,
+  configuredNotifications: config.workflow.chatNotifications,
   isAdmin: config.governance.isAdmin,
   channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
     channelType: channelType,
@@ -85,23 +92,42 @@ Future<int> reconcileThreadBindings(
   );
 }
 
-void _configureBudgetWarningNotifiers({
+void _configureChannelWarningNotifiers({
   required ExecutionCoordinator executions,
-  required SessionService sessions,
   required TaskService taskService,
   required ChannelManager? channelManager,
+  required ChannelWorkAuthority workAuthority,
+  SourceLinkSharing? sourceLinks,
 }) {
   if (channelManager == null) return;
+  final delivery = ChannelNotificationDelivery(authority: workAuthority, sourceLinks: sourceLinks);
 
   void configure(TurnRunner runner) {
-    runner.budgetWarningNotifier = (sessionId, result, {required blocking}) async {
-      await _notifyChannelBudgetWarning(
+    runner.budgetWarningNotifier = (sessionId, result, {required blocking, provenance, taskId}) {
+      final suffix = blocking ? ' New turns will be blocked until the budget resets.' : '';
+      return sendNotificationToOriginChannel(
         sessionId: sessionId,
-        result: result,
-        blocking: blocking,
-        sessions: sessions,
+        text:
+            'Warning: daily token budget is at ${result.percentage}% (${result.tokensUsed}/${result.limit} tokens).$suffix',
+        label: 'budget warning',
         taskService: taskService,
         channelManager: channelManager,
+        delivery: delivery,
+        provenance: provenance,
+        taskId: taskId,
+      );
+    };
+    runner.loopDetectionNotifier = (sessionId, detection, action, {provenance, taskId}) {
+      final suffix = action == 'abort' ? ' The task has been cancelled.' : '';
+      return sendNotificationToOriginChannel(
+        sessionId: sessionId,
+        text: 'Loop detected: ${detection.message}. Action: $action.$suffix',
+        label: 'loop detection',
+        taskService: taskService,
+        channelManager: channelManager,
+        delivery: delivery,
+        provenance: provenance,
+        taskId: taskId,
       );
     };
   }
@@ -109,121 +135,27 @@ void _configureBudgetWarningNotifiers({
   _configureCurrentAndFutureRunners(executions, configure);
 }
 
-Future<void> _notifyChannelBudgetWarning({
-  required String sessionId,
-  required BudgetEvaluation result,
-  required bool blocking,
-  required SessionService sessions,
-  required TaskService taskService,
-  required ChannelManager channelManager,
-}) async {
-  final suffix = blocking ? ' New turns will be blocked until the budget resets.' : '';
-  final text =
-      'Warning: daily token budget is at ${result.percentage}% (${result.tokensUsed}/${result.limit} tokens).$suffix';
-  await sendNotificationToOriginChannel(
-    sessionId: sessionId,
-    text: text,
-    label: 'budget warning',
-    sessions: sessions,
-    taskService: taskService,
-    channelManager: channelManager,
-  );
-}
-
-/// Sends a best-effort notification to the channel that originated [sessionId].
-///
-/// Resolves the originating channel via task origin or session key fallback, and a session whose key names a
-/// thread is answered inside that thread. Failures are logged and swallowed — notifications are non-critical.
+/// Sends a warning using the admitted channel turn or the task's stored delivery origin.
 @visibleForTesting
 Future<void> sendNotificationToOriginChannel({
   required String sessionId,
   required String text,
   required String label,
-  required SessionService sessions,
   required TaskService taskService,
   required ChannelManager channelManager,
+  required ChannelNotificationDelivery delivery,
+  TurnProvenance? provenance,
+  String? taskId,
 }) async {
-  final route = await _resolveChannelRoute(sessionId: sessionId, sessions: sessions, taskService: taskService);
-  if (route == null) return;
-
-  Channel? targetChannel;
-  for (final candidate in channelManager.channels) {
-    if (candidate.type == route.channelType) {
-      targetChannel = candidate;
-      break;
-    }
-  }
-  if (targetChannel == null) return;
-
-  try {
-    await targetChannel.sendMessage(
-      route.recipientId,
-      ChannelResponse(text: text, metadata: {threadIdMetadataKey: ?route.threadId}),
-    );
-  } catch (error, stackTrace) {
-    _notificationsLog.warning(
-      'Failed to send $label notification to ${route.channelType.name}:${route.recipientId}',
-      error,
-      stackTrace,
-    );
-  }
-}
-
-Future<({ChannelType channelType, String recipientId, String? threadId})?> _resolveChannelRoute({
-  required String sessionId,
-  required SessionService sessions,
-  required TaskService taskService,
-}) async {
-  final tasks = await taskService.list();
-  for (final task in tasks) {
-    if (task.sessionId != sessionId) continue;
-
-    final origin = task.origin.chat;
-    if (origin == null) continue;
-
-    final channelType = ChannelType.values.asNameMap()[origin.channelType];
-    if (channelType != null) {
-      return (channelType: channelType, recipientId: origin.recipientId, threadId: null);
-    }
-  }
-
-  final session = await sessions.getSession(sessionId);
-  final channelKey = session?.channelKey;
-  if (channelKey == null || channelKey.isEmpty) return null;
-
-  try {
-    final route = SessionKey.parse(channelKey).channelRoute;
-    final channelType = ChannelType.values.asNameMap()[route?.channelType];
-    if (route == null || channelType == null) return null;
-    return (channelType: channelType, recipientId: route.recipientId, threadId: route.threadId);
-  } on FormatException catch (error, stackTrace) {
-    _notificationsLog.warning('Failed to parse session key for channel route: $channelKey', error, stackTrace);
-    return null;
-  }
-}
-
-void _configureLoopDetectionNotifiers({
-  required ExecutionCoordinator executions,
-  required SessionService sessions,
-  required TaskService taskService,
-  required ChannelManager? channelManager,
-}) {
-  if (channelManager == null) return;
-
-  void configure(TurnRunner runner) {
-    runner.loopDetectionNotifier = (sessionId, detection, action) async {
-      await _notifyChannelLoopDetection(
-        sessionId: sessionId,
-        detection: detection,
-        action: action,
-        sessions: sessions,
-        taskService: taskService,
-        channelManager: channelManager,
-      );
-    };
-  }
-
-  _configureCurrentAndFutureRunners(executions, configure);
+  final task = taskId == null ? null : await taskService.get(taskId);
+  if (taskId != null && task == null) return;
+  final origin = task == null
+      ? mcpCallerOrigin(provenance)
+      : task.workflowRunId == null
+      ? task.deliveryOrigin
+      : await taskService.workOrigin(task);
+  if (!origin.isChannelOrigin) return;
+  await delivery.sendTextToOrigin(channelManager, origin, text, '$label for ${task?.id ?? sessionId}');
 }
 
 void _configureCurrentAndFutureRunners(ExecutionCoordinator executions, void Function(TurnRunner runner) configure) {
@@ -236,22 +168,160 @@ void _configureCurrentAndFutureRunners(ExecutionCoordinator executions, void Fun
   });
 }
 
-Future<void> _notifyChannelLoopDetection({
-  required String sessionId,
-  required LoopDetection detection,
-  required String action,
-  required SessionService sessions,
-  required TaskService taskService,
-  required ChannelManager channelManager,
-}) async {
-  final suffix = action == 'abort' ? ' The task has been cancelled.' : '';
-  final text = 'Loop detected: ${detection.message}. Action: $action.$suffix';
-  await sendNotificationToOriginChannel(
-    sessionId: sessionId,
-    text: text,
-    label: 'loop detection',
-    sessions: sessions,
-    taskService: taskService,
-    channelManager: channelManager,
-  );
+extension _RuntimeChannelNotifications on _RuntimeAssembly {
+  Future<ThreadBindingLifecycleManager?> _wireThreadBinding(
+    _WiringContext ctx,
+    StorageWiring storage,
+    WorkflowService workflowService,
+    ChannelWiring channel,
+  ) async {
+    final threadBindingStore = channel.threadBindingStore;
+    if (threadBindingStore == null) return null;
+
+    final pruned = await reconcileThreadBindings(
+      threadBindingStore,
+      tasks: storage.taskService,
+      workflows: workflowService,
+    );
+    if (pruned > 0) {
+      _notificationsLog.info('Pruned $pruned stale thread binding(s) during startup reconciliation');
+    }
+
+    final idleTimeoutMinutes = config.features.threadBinding.idleTimeoutMinutes;
+    final lifecycleManager = ThreadBindingLifecycleManager(
+      store: threadBindingStore,
+      eventBus: ctx.eventBus,
+      idleTimeout: Duration(minutes: idleTimeoutMinutes),
+    );
+    lifecycleManager.start();
+    _notificationsLog.info('ThreadBindingLifecycleManager started (idle timeout: ${idleTimeoutMinutes}m)');
+
+    return lifecycleManager;
+  }
+
+  /// Delivers push-back feedback as a new turn on the session of the chat the task came from.
+  ///
+  /// The turn carries the origin channel as its provenance but no sender, because the review seam does not carry
+  /// who pushed back: the shared-knowledge write gate then refuses it wherever admin senders are configured,
+  /// rather than treating a channel session's turn as unattributed.
+  ///
+  /// The channels and turn manager are bound after this closure is installed.
+  PushBackFeedbackDelivery _pushBackFeedbackDelivery(
+    _WiringContext ctx,
+    StorageWiring storage,
+    SessionResetService resetService,
+    ChannelWiring? Function() channelGetter,
+  ) {
+    return ({required Task task, required String feedback}) async {
+      final taskId = task.id;
+      final origin = task.deliveryOrigin;
+      if (_channelDevelopment.workRefusal(origin) case final refusal?) throw StateError(refusal);
+      final sessionKey = origin.chat!.sessionKey;
+      final provenance = originProvenance(origin, includeSender: false)!;
+      final channel = channelGetter();
+      final ref = origin.admittingRow;
+      final dmRoute = collapsedDmRoute(sessionKey, ref, provenance.recipientId);
+      final turns = ctx.turnManagerGetter();
+      var cancelled = false;
+      StreamSubscription<TaskStatusChangedEvent>? cancellation;
+
+      void requireRevision(Task? current) {
+        if (cancelled || current?.status != TaskStatus.running || current?.version != task.version) {
+          throw StateError('The revision is no longer active.');
+        }
+      }
+
+      Future<({String sessionId, String turnId, bool deferred})> admit({required bool deferIfBusy}) =>
+          resetService.admitChannel(sessionKey, () async {
+            final current = deferIfBusy ? await storage.sessions.getByKey(sessionKey) : null;
+            if (current != null) {
+              if (turns.activeTurnId(current.id) case final active?) {
+                return (sessionId: current.id, turnId: active, deferred: true);
+              }
+            }
+            if (_channelDevelopment.workRefusal(origin) case final refusal?) throw StateError(refusal);
+            requireRevision(await storage.taskService.get(taskId));
+            final row = ref == null ? null : channel?.allowlistRows?.rowFor(ref);
+            final binding = channel?.bindingFor(row);
+            final session = await getOrCreateChannelSession(storage.sessions, sessionKey, binding, dmRoute: dmRoute);
+            if (_channelDevelopment.workRefusal(origin) case final refusal?) throw StateError(refusal);
+            final replayScope = channel?.currentReplayScope(provenance);
+            if (replayScope == null) {
+              throw StateError('Channel work requires a current replay grant on its original route.');
+            }
+            final messages = [
+              {
+                'role': 'user',
+                'content': '$feedback\n\n[DartClaw task under review: ${jsonEncode(taskId)}.]',
+                channelReplayScopeKey: replayScope,
+              },
+            ];
+            final overrides = resolveChannelTurnOverrides(sessionKey: sessionKey, config: config, row: row);
+            final turnId = binding != null
+                ? await binding.reserveTurn(
+                    turns,
+                    session.id,
+                    provenance: provenance,
+                    model: overrides.model,
+                    effort: overrides.effort,
+                  )
+                : await turns.reserveTurn(
+                    session.id,
+                    isHumanInput: false,
+                    promptScope: PromptScope.primary,
+                    provenance: provenance,
+                  );
+            var dispatched = false;
+            try {
+              // This shared session can already be running another turn while a reply waits for transport.
+              cancellation = ctx.eventBus.on<TaskStatusChangedEvent>().listen((event) async {
+                if (event.taskId != taskId || event.newStatus != TaskStatus.cancelled) return;
+                cancelled = true;
+                if (!dispatched || !turns.isActiveTurn(session.id, turnId)) return;
+                try {
+                  await turns.cancelTurn(session.id);
+                } catch (error) {
+                  _notificationsLog.warning('Could not cancel revision for task $taskId (${error.runtimeType})');
+                }
+              });
+              requireRevision(await storage.taskService.get(taskId));
+              if (_channelDevelopment.workRefusal(origin) case final refusal?) throw StateError(refusal);
+              turns.executeTurn(
+                session.id,
+                turnId,
+                messages,
+                source: 'push-back',
+                agentName: binding?.definition.id ?? 'main',
+              );
+              dispatched = true;
+            } catch (_) {
+              turns.waitForOutcome(session.id, turnId).ignore();
+              turns.releaseTurn(session.id, turnId);
+              rethrow;
+            }
+            return (sessionId: session.id, turnId: turnId, deferred: false);
+          });
+
+      try {
+        var next = await admit(deferIfBusy: true);
+        if (next.deferred) {
+          await turns.waitForOutcome(next.sessionId, next.turnId);
+          next = await admit(deferIfBusy: false);
+        }
+        final outcome = await turns.waitForOutcome(next.sessionId, next.turnId);
+        if (outcome.status != TurnStatus.completed) throw StateError('Revision did not complete.');
+        requireRevision(await storage.taskService.get(taskId));
+        final reply = outcome.responseText;
+        final manager = channel?.channelManager;
+        if (reply != null && reply.isNotEmpty && manager != null) {
+          await ChannelNotificationDelivery(
+            authority: _workAuthority,
+            sourceLinks: channel?.sourceLinks,
+          ).sendTextToOrigin(manager, origin, reply, 'push-back for task $taskId', stillActive: () => !cancelled);
+        }
+      } finally {
+        await cancellation?.cancel();
+      }
+    };
+  }
 }

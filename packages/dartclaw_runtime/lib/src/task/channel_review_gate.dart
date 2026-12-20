@@ -23,7 +23,7 @@ Future<bool> admitTaskReview(
   String? channelType,
   String? senderId,
 }) async {
-  final admin = isAdmin(senderId ?? '');
+  final admin = senderId?.isNotEmpty == true && isAdmin(senderId!);
   if (auditLogger != null) {
     try {
       await auditLogger.writeEntry(
@@ -59,7 +59,7 @@ ChannelReviewHandler adminGatedReviewHandler(
   required bool Function(String senderId) isAdmin,
   GuardAuditLogger? auditLogger,
 }) {
-  return (taskId, action, {comment, channelType, senderId}) async {
+  return (taskId, action, {comment, channelType, senderId, route}) async {
     final admitted = await admitTaskReview(
       taskId,
       action,
@@ -69,6 +69,6 @@ ChannelReviewHandler adminGatedReviewHandler(
       senderId: senderId,
     );
     if (!admitted) return const ChannelReviewError(_refusal);
-    return review(taskId, action, comment: comment, channelType: channelType, senderId: senderId);
+    return review(taskId, action, comment: comment, channelType: channelType, senderId: senderId, route: route);
   };
 }

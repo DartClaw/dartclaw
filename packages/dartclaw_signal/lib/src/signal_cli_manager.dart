@@ -164,13 +164,14 @@ class SignalCliManager extends SidecarProcessManager {
     String text, {
     required bool isGroup,
     List<String> textStyles = const [],
+    bool Function()? canDeliver,
   }) async {
     await _rpc('send', {
       'account': _registeredPhone ?? phoneNumber,
       if (isGroup) 'groupId': recipient else 'recipient': [recipient],
       'message': text,
       if (textStyles.isNotEmpty) 'textStyle': textStyles,
-    });
+    }, canDeliver: canDeliver);
   }
 
   /// Starts or stops a typing indicator for a direct recipient or group.
@@ -474,12 +475,22 @@ class SignalCliManager extends SidecarProcessManager {
   /// Send a JSON-RPC 2.0 request to signal-cli daemon.
   ///
   /// [timeout] overrides [_apiTimeout] for long-poll calls like `finishLink`.
-  Future<dynamic> _rpc(String method, Map<String, dynamic> params, {Duration? timeout}) async {
+  Future<dynamic> _rpc(
+    String method,
+    Map<String, dynamic> params, {
+    Duration? timeout,
+    bool Function()? canDeliver,
+  }) async {
     final client = HttpClient();
     final requestTimeout = timeout ?? _apiTimeout;
     try {
       return await (() async {
         final request = await client.postUrl(Uri.parse('$baseUrl/api/v1/rpc'));
+        if (canDeliver?.call() == false) {
+          request.done.ignore();
+          request.abort();
+          return null;
+        }
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode({'jsonrpc': '2.0', 'id': (++_rpcId).toString(), 'method': method, 'params': params}));
         final response = await request.close();

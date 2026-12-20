@@ -13,67 +13,76 @@ enum PromptJobRunStatus {
   static PromptJobRunStatus? tryParse(String name) => values.asNameMap()[name];
 }
 
-/// The durable record of one fire of a scheduled prompt job, retries included.
-///
-/// A record exists only for a fire that had a prompt to run. [sessionId] and [error] are the last attempt's; the
-/// token totals sum every attempt's turn outcome and stay 0 while [status] is [PromptJobRunStatus.running]. A record
-/// marked failed because the server stopped mid-fire has no [endedAt].
-final class PromptJobRun {
-  /// Creates a record; [startedAt] and [endedAt] are kept in UTC.
-  new({
-    required this.id,
-    required this.jobId,
-    required DateTime startedAt,
-    DateTime? endedAt,
-    required this.status,
-    this.sessionId,
-    this.error,
-    this.inputTokens = 0,
-    this.outputTokens = 0,
-    this.cacheReadTokens = 0,
-    this.cacheWriteTokens = 0,
-  }) : startedAt = startedAt.toUtc(),
-       endedAt = endedAt?.toUtc();
+/// Content-free outcome and metrics for an audited built-in fire.
+enum PromptJobOutcome { empty, noFindings, reviewed, deferred, refused, interrupted }
 
-  final String id;
+final class PromptJobRunDetails(
+  final PromptJobOutcome outcome, {
+  required final int calls,
+  required final int reviewed,
+  required final int proposals,
+  final int earlier = 0,
+  final int? deferred,
+  final int? inputTokens,
+  final int? outputTokens,
+  final int cacheReadTokens = 0,
+  final int cacheWriteTokens = 0,
+  final double? costUsd,
+}) {
+  Map<String, Object?> toJson() => {
+    'outcome': outcome.name,
+    'calls': calls,
+    'reviewed': reviewed,
+    'proposals': proposals,
+    'earlier': earlier,
+    'deferred': ?deferred,
+    'input_tokens': ?inputTokens,
+    'output_tokens': ?outputTokens,
+    'cache_read_tokens': cacheReadTokens,
+    'cache_write_tokens': cacheWriteTokens,
+    'cost_usd': ?costUsd,
+  };
 
-  /// The scheduled job's id, as `scheduling.jobs` names it.
-  final String jobId;
-
-  /// When the fire had its prompt.
-  final DateTime startedAt;
-
-  /// When the fire's attempts ended; `null` while running or when the server stopped first.
-  final DateTime? endedAt;
-
-  final PromptJobRunStatus status;
-
-  /// The cron session of the last attempt, when one was opened.
-  final String? sessionId;
-
-  /// The last attempt's error, or why the fire was cut off.
-  final String? error;
-
-  final int inputTokens;
-  final int outputTokens;
-  final int cacheReadTokens;
-  final int cacheWriteTokens;
+  factory fromJson(Map<String, Object?> json) => PromptJobRunDetails(
+    PromptJobOutcome.values.byName(json['outcome'] as String),
+    calls: json['calls'] as int,
+    reviewed: json['reviewed'] as int,
+    proposals: json['proposals'] as int,
+    earlier: json['earlier'] as int? ?? 0,
+    deferred: json['deferred'] as int?,
+    inputTokens: json['input_tokens'] as int?,
+    outputTokens: json['output_tokens'] as int?,
+    cacheReadTokens: json['cache_read_tokens'] as int? ?? 0,
+    cacheWriteTokens: json['cache_write_tokens'] as int? ?? 0,
+    costUsd: (json['cost_usd'] as num?)?.toDouble(),
+  );
 }
 
-/// Filters a prompt-job run listing; every set field must match, and [since] and [until] are inclusive.
-final class PromptJobRunFilter {
-  /// Creates a filter; an unset field matches every record.
-  const new({this.jobId, this.status, this.since, this.until});
-
-  /// Records of this job.
-  final String? jobId;
-
-  /// Records with this status.
-  final PromptJobRunStatus? status;
-
-  /// Records started at or after this time.
-  final DateTime? since;
-
-  /// Records started at or before this time.
-  final DateTime? until;
+/// The durable record of one admitted scheduled fire, including retries.
+/// [sessionId] and [error] belong to the last attempt. Tokens sum executed attempts.
+/// A running record has no [endedAt]. A server stop can mark it failed without an end time.
+final class PromptJobRun({
+  required final String id,
+  required final String jobId,
+  required DateTime startedAt,
+  DateTime? endedAt,
+  required final PromptJobRunStatus status,
+  final String? sessionId,
+  final String? error,
+  final int inputTokens = 0,
+  final int outputTokens = 0,
+  final int cacheReadTokens = 0,
+  final int cacheWriteTokens = 0,
+  final PromptJobRunDetails? details,
+}) {
+  final DateTime startedAt = startedAt.toUtc();
+  final DateTime? endedAt = endedAt?.toUtc();
 }
+
+/// Filters a prompt-job run listing; every set field must match, and both time bounds are inclusive.
+final class const PromptJobRunFilter({
+  final String? jobId,
+  final PromptJobRunStatus? status,
+  final DateTime? since,
+  final DateTime? until,
+});

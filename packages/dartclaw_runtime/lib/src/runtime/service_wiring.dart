@@ -58,17 +58,25 @@ import '../server.dart'
 import '../server_composition.dart';
 import '../conversation/human_command_catalog.dart';
 import '../conversation/product_conversation_search.dart';
+import '../conversation/turn_completion.dart' show channelReplayScopeKey;
 import '../knowledge/knowledge_read_authority.dart';
+import '../knowledge/publication_graph_store.dart';
+import '../knowledge/source_link_sharing.dart';
 import '../improvement/improvement_inbox.dart' show ImprovementInbox;
 import '../memory/memory_admin_service.dart';
 import '../mcp/context_research_tool.dart' show sourceLinkerFor;
+import '../mcp/conversation_lookup_tool.dart';
 import '../mcp/knowledge_write_gate.dart';
+import '../mcp/mcp_caller_origin.dart';
 import '../mcp/mcp_server.dart' show McpCallerContext, McpKnowledgeScope;
 import '../restart_service.dart' show consumeRestartPending;
+import '../task/channel_work_authority.dart';
+import '../task/channel_notification_delivery.dart';
 import '../task/delegated_turn_provenance.dart' show originProvenance;
 import '../task/workflow_run_control.dart';
 import '../task/workflow_run_notification_subscriber.dart';
 import 'channel_agent_binding.dart';
+import 'channel_development_admission.dart';
 import 'channel_wiring.dart';
 import 'harness_wiring.dart';
 import 'improvement_wiring.dart';
@@ -552,6 +560,9 @@ class DartclawRuntime {
 
 /// Composes domain wiring modules and the final server.
 class _RuntimeAssembly {
+  ChannelWiring? _channelForWork;
+  late final _workAuthority = ChannelWorkAuthority((origin) => _channelForWork?.currentWorkRowFor(origin));
+  late final _channelDevelopment = ChannelDevelopmentAdmission((origin) => _channelForWork?.currentWorkRowFor(origin));
   final DartclawConfig config;
   final String dataDir;
   final int port;
@@ -792,13 +803,27 @@ class _RuntimeAssembly {
     final agentDefs = config.agent.definitions.isNotEmpty ? config.agent.definitions : [AgentDefinition.searchAgent()];
     final security = await _wireSecurity(ctx, agentDefs);
     final harness = await _wireHarness(ctx, storage, security, workflowProviderScope);
+    // Only the serving process holds the database interlock. Reconcile before channel admission or workflow recovery.
+    if (!headless) {
+      for (final orphan in await storage.taskService.list(status: TaskStatus.running)) {
+        await storage.taskService.transition(
+          orphan.id,
+          TaskStatus.interrupted,
+          expectedVersion: orphan.version,
+          trigger: 'restart',
+        );
+      }
+    }
     final task = await _wirePreServerTasks(ctx, storage, project);
     late final ChannelWiring? channel;
     // Injected before the channels are wired: it rebuilds the review handler
     // ChannelWiring.wire captures by value, so a later injection would leave
     // the chat review path on a delivery-less service.
-    task.setPushBackFeedbackDelivery(_pushBackFeedbackDelivery(ctx, storage, () => channel));
-    channel = headless ? null : await _wireChannels(ctx, storage, task, harness);
+    task.setPushBackFeedbackDelivery(
+      _pushBackFeedbackDelivery(ctx, storage, harness.resetService, () => channel),
+      workAuthority: _workAuthority,
+    );
+    channel = _channelForWork = headless ? null : await _wireChannels(ctx, storage, task, harness);
     final alertRouter = channel == null ? null : _wireAlertRouter(ctx, storage, channel);
     _wireRestartSentinel(ctx);
     final providerStatus = await _composeProviderStatus(config, harness, _credentialRegistry(ctx));
@@ -818,7 +843,12 @@ class _RuntimeAssembly {
     // Chat, tools and HTTP resolve runs through this one gate and audit writer. A server-less build has none.
     final runControl = channel == null
         ? null
-        : wireRunControl(config: config, workflows: workflowService, auditLogger: security.auditLogger);
+        : wireRunControl(
+            config: config,
+            workflows: workflowService,
+            auditLogger: security.auditLogger,
+            workAuthority: _workAuthority,
+          );
     if (runControl != null) channel!.bindRunApprovals(runControl.handleApproval);
     final lifecycleManager = channel == null ? null : await _wireThreadBinding(ctx, storage, workflowService, channel);
     final runNotifications = channel == null
@@ -831,6 +861,8 @@ class _RuntimeAssembly {
             threadBindings: channel.threadBindingStore,
             issueInteraction: workflowService.issueApprovalInteraction,
             bindPost: workflowService.bindApprovalPost,
+            workAuthority: _workAuthority,
+            sourceLinks: channel.sourceLinks,
           );
     final credentialHealth = _wireCredentialHealth(ctx, harness, providerStatus);
     // Bound here rather than constructed with the security and harness layers:
@@ -897,6 +929,10 @@ class _RuntimeAssembly {
         configWriter,
         harnessFactory: harnessFactory,
         allowlistRows: channel.allowlistRows,
+        readerRowAllowed: channel.readerRowAllowed,
+        workAuthority: _workAuthority,
+        currentChannelRow: (origin) => _channelForWork?.currentRowFor(origin),
+        bindPublicationWriter: channel.bindPublicationWriter,
         outboundMcpTransportFactory: outboundMcpTransportFactory,
       );
     }
@@ -1028,6 +1064,7 @@ class _RuntimeAssembly {
       personalMemoryEnabled: !headless,
       serving: !headless,
       postgresInterlockFactory: postgresInterlockFactory,
+      workRefusal: _channelDevelopment.workRefusal,
     );
     await storage.wire();
     _ownedStorage = storage;
@@ -1084,6 +1121,8 @@ class _RuntimeAssembly {
       eventBus: ctx.eventBus,
       configNotifier: ctx.configNotifier,
       subscriptionCredentials: ctx.subscriptions.readAll,
+      currentChannelReplayScope: (turn) => _channelForWork?.currentReplayScope(turn),
+      workRefusal: _channelDevelopment.workRefusal,
       codexRefresh: ctx.codexRefresh,
       headless: headless,
       workflowProviderScope: workflowProviderScope,
@@ -1129,7 +1168,13 @@ class _RuntimeAssembly {
       task: task,
       resolvedConfigPath: resolvedConfigPath,
       agentBinder: ChannelAgentBinder.forHarness(harness),
+      resetService: harness.resetService,
       auditLogger: ctx.auditLogger,
+      sourceLinks: SourceLinkSharing(
+        baseUrl: config.server.baseUrl,
+        signed: config.gateway.authMode != 'none',
+        key: harness.resolvedGatewayToken,
+      ),
     );
     await channel.wire(
       serverRefGetter: ctx.composedServerGetter,
@@ -1140,17 +1185,12 @@ class _RuntimeAssembly {
       configNotifier: ctx.configNotifier,
       budgetEnforcer: harness.budgetEnforcer,
     );
-    _configureBudgetWarningNotifiers(
+    _configureChannelWarningNotifiers(
       executions: harness.executions,
-      sessions: storage.sessions,
       taskService: storage.taskService,
       channelManager: channel.channelManager,
-    );
-    _configureLoopDetectionNotifiers(
-      executions: harness.executions,
-      sessions: storage.sessions,
-      taskService: storage.taskService,
-      channelManager: channel.channelManager,
+      workAuthority: _workAuthority,
+      sourceLinks: channel.sourceLinks,
     );
     return channel;
   }
@@ -1284,6 +1324,7 @@ class _RuntimeAssembly {
         hydrateBinding: task.taskExecutor.hydrateWorkflowSharedWorktreeBinding,
       ),
       options: WorkflowServiceOptions(
+        workRefusal: _channelDevelopment.workRefusal,
         stopWorkflowTask: headless ? null : task.taskExecutor.stopWorkflowTask,
         isWorkflowTaskStopConfirmed: headless ? null : task.taskExecutor.isWorkflowTaskStopConfirmed,
         bashStepEnvAllowlist: config.security.bashStep.envAllowlist,
@@ -1372,95 +1413,6 @@ class _RuntimeAssembly {
     return workflowRegistry;
   }
 
-  Future<ThreadBindingLifecycleManager?> _wireThreadBinding(
-    _WiringContext ctx,
-    StorageWiring storage,
-    WorkflowService workflowService,
-    ChannelWiring channel,
-  ) async {
-    final threadBindingStore = channel.threadBindingStore;
-    if (threadBindingStore == null) return null;
-
-    final pruned = await reconcileThreadBindings(
-      threadBindingStore,
-      tasks: storage.taskService,
-      workflows: workflowService,
-    );
-    if (pruned > 0) {
-      _log.info('Pruned $pruned stale thread binding(s) during startup reconciliation');
-    }
-
-    final idleTimeoutMinutes = config.features.threadBinding.idleTimeoutMinutes;
-    final lifecycleManager = ThreadBindingLifecycleManager(
-      store: threadBindingStore,
-      eventBus: ctx.eventBus,
-      idleTimeout: Duration(minutes: idleTimeoutMinutes),
-    );
-    lifecycleManager.start();
-    _log.info('ThreadBindingLifecycleManager started (idle timeout: ${idleTimeoutMinutes}m)');
-
-    return lifecycleManager;
-  }
-
-  /// Delivers push-back feedback as a new turn on the session of the chat the task came from.
-  ///
-  /// The turn carries the origin channel as its provenance but no sender, because the review seam does not carry
-  /// who pushed back: the shared-knowledge write gate then refuses it wherever admin senders are configured,
-  /// rather than treating a channel session's turn as unattributed.
-  ///
-  /// The channels and turn manager are bound after this closure is installed.
-  PushBackFeedbackDelivery _pushBackFeedbackDelivery(
-    _WiringContext ctx,
-    StorageWiring storage,
-    ChannelWiring? Function() channelGetter,
-  ) {
-    return ({required String taskId, required RunOrigin origin, required String feedback}) async {
-      final sessionKey = origin.chat!.sessionKey;
-      final provenance = originProvenance(origin, includeSender: false)!;
-      final channel = channelGetter();
-      final ref = origin.admittingRow;
-      final row = ref == null ? null : channel?.allowlistRows?.rowFor(ref);
-      ChannelAgentBinding? binding;
-      if (ref != null) {
-        final key = SessionKey.parse(sessionKey);
-        if (key.scope == 'dm' || key.scope == 'group') {
-          // A stored origin can outlive its row or binding while its key still names the original agent.
-          final agent = row?.agent ?? 'main';
-          if (Uri.decodeComponent(key.agentId) != agent) {
-            throw StateError('Channel session "$sessionKey" does not belong to agent "$agent".');
-          }
-          binding = channel?.bindingFor(row);
-        }
-      }
-      final session = await getOrCreateChannelSession(storage.sessions, sessionKey, binding);
-      final messages = [
-        {'role': 'user', 'content': feedback},
-      ];
-      final turns = ctx.turnManagerGetter();
-      if (binding != null) {
-        final overrides = resolveChannelTurnOverrides(sessionKey: sessionKey, config: config, row: row);
-        await binding.startTurn(
-          turns,
-          session.id,
-          messages,
-          source: 'push-back',
-          provenance: provenance,
-          model: overrides.model,
-          effort: overrides.effort,
-        );
-        return;
-      }
-      await turns.startTurn(
-        session.id,
-        messages,
-        source: 'push-back',
-        isHumanInput: true,
-        promptScope: PromptScope.primary,
-        provenance: provenance,
-      );
-    };
-  }
-
   Future<SchedulingWiring> _wireScheduling(
     _WiringContext ctx,
     StorageWiring storage,
@@ -1504,6 +1456,8 @@ class _RuntimeAssembly {
       sessions: storage.sessions,
       eventBus: ctx.eventBus,
       channelConfigs: channel.channelGroupConfigs,
+      bind: channel.bindingForChat,
+      scope: () => channel.channelManager?.liveScopeConfig.current ?? config.sessions.scopeConfig,
       displayNameResolver: (channelType, groupId) async {
         if (channelType != 'googlechat') return null;
         final googleChatChannel = channel.googleChatChannel;

@@ -31,12 +31,15 @@ void main() {
         lexicalResult('lexical', 'alpha', 0, 1, metadata: const {'kind': 'evidence'}),
       ],
     );
-    final vectors = FakeVectorIndex(
-      matches: [
-        VectorMatch(documentId: 'nearest-hidden', chunkIndex: 0, contentHash: alphaHash, score: 1),
-        VectorMatch(documentId: 'vector-only', chunkIndex: 0, contentHash: betaHash, score: 0.9),
-      ],
-    )..labelsByDocument.addEntries(documents.map((doc) => MapEntry(doc.id, doc.labels)));
+    final vectors =
+        FakeVectorIndex(
+            matches: [
+              VectorMatch(documentId: 'nearest-hidden', chunkIndex: 0, contentHash: alphaHash, score: 1),
+              VectorMatch(documentId: 'vector-only', chunkIndex: 0, contentHash: betaHash, score: 0.9),
+            ],
+          )
+          ..labelsByDocument.addEntries(documents.map((doc) => MapEntry(doc.id, doc.labels)))
+          ..metadataByDocument.addEntries(documents.map((doc) => MapEntry(doc.id, doc.metadata)));
     final search = HybridSearch(
       lexicalIndex: lexical,
       vectorIndex: vectors,
@@ -59,7 +62,7 @@ void main() {
     final metadata = FullTextSearchScope(metadataKey: 'kind', acceptedValues: {'evidence'});
     expect(
       (await search.search('alpha', userId: 'shared', anyLabelOf: domains, scope: metadata)).map((result) => result.id),
-      ['lexical'],
+      ['vector-only', 'lexical'],
     );
   });
 
@@ -276,7 +279,7 @@ void main() {
     expect(lexical.lastSearchScope, same(scope));
     expect(vectors.lastSearchLimit, 20);
     expect(diagnostics!.candidates.map((candidate) => candidate.documentId), ['eligible-a', 'eligible-b']);
-    expect(diagnostics!.unembeddedCount, isNull);
+    expect(diagnostics!.unembeddedCount, 2);
   });
 
   test('authenticates merged candidates before returning results', () async {

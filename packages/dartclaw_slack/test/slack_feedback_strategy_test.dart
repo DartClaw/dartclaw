@@ -32,6 +32,7 @@ class _SlackWithLimits extends FakeSlackWebApi {
     String? recipientTeamId,
     String? recipientUserId,
     String? markdownText,
+    bool Function()? canDeliver,
   }) {
     _accumulate('chat.startStream', markdownText);
     return super.startStream(
@@ -40,19 +41,30 @@ class _SlackWithLimits extends FakeSlackWebApi {
       recipientTeamId: recipientTeamId,
       recipientUserId: recipientUserId,
       markdownText: markdownText,
+      canDeliver: canDeliver,
     );
   }
 
   @override
-  Future<void> appendStream({required String channel, required String ts, required String markdownText}) {
+  Future<void> appendStream({
+    required String channel,
+    required String ts,
+    required String markdownText,
+    bool Function()? canDeliver,
+  }) {
     _accumulate('chat.appendStream', markdownText);
-    return super.appendStream(channel: channel, ts: ts, markdownText: markdownText);
+    return super.appendStream(channel: channel, ts: ts, markdownText: markdownText, canDeliver: canDeliver);
   }
 
   @override
-  Future<void> stopStream({required String channel, required String ts, String? markdownText}) {
+  Future<void> stopStream({
+    required String channel,
+    required String ts,
+    String? markdownText,
+    bool Function()? canDeliver,
+  }) {
     _accumulate('chat.stopStream', markdownText);
-    return super.stopStream(channel: channel, ts: ts, markdownText: markdownText);
+    return super.stopStream(channel: channel, ts: ts, markdownText: markdownText, canDeliver: canDeliver);
   }
 
   @override
@@ -61,9 +73,10 @@ class _SlackWithLimits extends FakeSlackWebApi {
     required String ts,
     required String text,
     List<Map<String, dynamic>>? blocks,
+    bool Function()? canDeliver,
   }) {
     if (text.length > 4000) throw const SlackApiException('chat.update', errorCode: 'msg_too_long');
-    return super.updateMessage(channel: channel, ts: ts, text: text, blocks: blocks);
+    return super.updateMessage(channel: channel, ts: ts, text: text, blocks: blocks, canDeliver: canDeliver);
   }
 }
 

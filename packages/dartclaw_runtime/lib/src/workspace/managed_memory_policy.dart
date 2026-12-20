@@ -36,6 +36,7 @@ final class ManagedMemoryPolicy {
     CanonicalTool.memorySearch.stableName,
     CanonicalTool.memoryRead.stableName,
     CanonicalTool.contextResearch.stableName,
+    CanonicalTool.conversationLookup.stableName,
   };
 
   static final _writeTools = {CanonicalTool.memoryApply.stableName, CanonicalTool.memoryObserve.stableName};

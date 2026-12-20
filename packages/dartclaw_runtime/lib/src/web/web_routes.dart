@@ -7,6 +7,8 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowDefinitio
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
+import '../auth/request_auth_context.dart' show requestHasAdminAccess;
+
 import '../api/api_helpers.dart';
 import '../api/session_routes_support.dart'
     show ModelCatalogueLookup, contextModelLabel, effectiveContextView, noModelCatalogues;
@@ -43,7 +45,7 @@ import '../task/task_progress_tracker.dart';
 import '../task/task_action_service.dart';
 import '../task/task_creation_service.dart';
 import '../task/task_service.dart';
-import '../turn_manager.dart' show TurnManager;
+import '../turn_manager.dart' show TurnManager, presentContextTelemetry;
 import 'dashboard_page.dart';
 import 'page_registry.dart';
 import 'page_support.dart';
@@ -70,6 +72,7 @@ const _maxLoginFormBytes = 8 * 1024;
 Router webRoutes(
   SessionService sessions,
   MessageService messages, {
+  bool sessionSummaries = false,
   WorkerState? Function()? workerStateGetter,
   TokenService? tokenService,
   String? gatewayToken,
@@ -124,6 +127,7 @@ Router webRoutes(
     config: config,
     hasChannels: whatsAppChannel != null || signalChannel != null || googleChatChannel != null,
     hasTaskService: taskService != null,
+    hasMemoryReviews: memoryAdminService?.findings != null,
     schedulingJobs: schedulingJobs,
   );
   if (pageRegistry == null) {
@@ -279,7 +283,7 @@ Router webRoutes(
       final conversationState = await sessions.getConversationState(id);
       final effectiveContext = await effectiveContextView(
         session,
-        conversationState,
+        presentContextTelemetry(conversationState, id, turns),
         projectService,
         defaultProvider,
         contextCapabilities,
@@ -348,6 +352,7 @@ Router webRoutes(
         title: session.title,
         sessionId: id,
         sessionType: session.type,
+        resetArchives: session.channelKey != null,
         appName: appName,
         restartBannerHtml: restartBannerHtml(dataDir),
         projectId: crumb?.projectId,
@@ -400,6 +405,12 @@ Router webRoutes(
         hasTitle: session.type == SessionType.main || (session.title != null && session.title!.trim().isNotEmpty),
         chatNoticeHtml: chatNoticeHtml.toString(),
         readOnly: isArchive,
+        canSummarize:
+            sessionSummaries &&
+            session.hasSearchableOrigin &&
+            !isArchive &&
+            session.originType != SessionType.channel &&
+            requestHasAdminAccess(request),
         autofocus: messageList.isEmpty && !isArchive,
         isNewChatDraft:
             session.type == SessionType.user &&
@@ -554,7 +565,7 @@ Router webRoutes(
         appName: appName,
         effectiveContext: await effectiveContextView(
           session,
-          state,
+          presentContextTelemetry(state, id, turns),
           projectService,
           defaultProvider,
           contextCapabilities,

@@ -77,6 +77,66 @@ void main() {
     });
   });
 
+  for (final operation in ['tail', 'stream', 'clear']) {
+    test('$operation tolerates a split UTF-8 suffix before any repair', () async {
+      final id = (await sessions.createSession()).id;
+      await messages.insertMessage(sessionId: id, role: 'user', content: 'Första');
+      final file = File('${tempDir.path}/$id/messages.ndjson');
+      await file.writeAsBytes([...utf8.encode('{"content":"'), 0xc3], mode: FileMode.append);
+      final original = await file.readAsBytes();
+      if (operation == 'clear') {
+        await messages.clearMessages(id);
+        expect(await file.length(), 0);
+        return;
+      }
+      final rows = operation == 'tail'
+          ? await messages.getMessagesTail(id)
+          : await messages.scanMessages(id, maxBytes: 4096).toList();
+      expect(rows.map((row) => row.content), ['Första']);
+      expect(await file.readAsBytes(), original);
+    });
+  }
+
+  test('a cached cursor cannot hide a torn append by another writer', () async {
+    final id = (await sessions.createSession()).id;
+    await messages.insertMessage(sessionId: id, role: 'user', content: 'first');
+    final file = File('${tempDir.path}/$id/messages.ndjson');
+    await file.writeAsString('{"id":"cut', mode: FileMode.append);
+    final next = await messages.insertMessage(sessionId: id, role: 'assistant', content: 'next');
+    expect((await messages.getMessages(id)).map((row) => row.content), ['first', 'next']);
+    expect(next.cursor, 2);
+  });
+
+  for (final stable in [false, true]) {
+    for (final tail in ['partial JSON', 'partial UTF-8', 'complete without LF']) {
+      test('append with stable identity $stable preserves complete rows after $tail', () async {
+        final id = (await sessions.createSession()).id;
+        await messages.insertMessage(sessionId: id, role: 'user', content: 'Första');
+        final file = File('${tempDir.path}/$id/messages.ndjson');
+        final original = await file.readAsBytes();
+        await file.writeAsBytes(switch (tail) {
+          'partial JSON' => [...original, ...utf8.encode('{"id":"cut')],
+          'partial UTF-8' => [...original, ...utf8.encode('{"content":"'), 0xc3],
+          _ => original.sublist(0, original.length - 1),
+        });
+        final restarted = MessageService(baseDir: tempDir.path);
+        addTearDown(restarted.dispose);
+        final next = stable
+            ? await restarted.insertMessageWithIdentity(
+                sessionId: id,
+                messageId: '11111111-1111-4111-8111-111111111111',
+                role: 'assistant',
+                content: 'Andra',
+                createdAt: DateTime.utc(2026),
+              )
+            : await restarted.insertMessage(sessionId: id, role: 'assistant', content: 'Andra');
+        expect(next.cursor, 2);
+        expect((await file.readAsBytes()).take(original.length), original);
+        expect((await messages.getMessages(id)).map((row) => (row.cursor, row.content)), [(1, 'Första'), (2, 'Andra')]);
+      });
+    }
+  }
+
   group('insertMessageWithIdentity', () {
     test('reuses matching durable identity and repairs a torn final line', () async {
       final session = await sessions.createSession();

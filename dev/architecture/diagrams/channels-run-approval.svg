@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 896" width="1000" height="896" role="img" aria-labelledby="title desc">
-  <title id="title">Run approval from chat</title>
-  <desc id="desc">WorkflowRunNotificationSubscriber issues a nonce-bearing interaction through WorkflowService, posts Approve and Reject buttons, plus Request changes while the gate has revisions left, through the channel adapter and binds the sent message to the interaction. A click goes through ChannelRunApprovalHandler to WorkflowRunControl.handleApproval; a refusal answers the clicker (Slack ephemerally), and any resolution makes the subscriber edit the post once to remove the buttons.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1018" width="1000" height="1018" role="img" aria-labelledby="title desc">
+  <title id="title">Run approval and publication from chat</title>
+  <desc id="desc">A run approval binds the delivered post and route to its nonce. Publication uses the same native coordinates to confirm exact fields and saves a fact and its receipt together.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -70,6 +70,9 @@
     svg:has(#svc:hover) .edges :is(.f-svc,.t-svc) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#ad:hover) .edges :is(.f-ad,.t-ad) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#chat:hover) .edges :is(.f-chat,.t-chat) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#preview:hover) .edges :is(.f-preview,.t-preview) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#check:hover) .edges :is(.f-check,.t-check) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#fact:hover) .edges :is(.f-fact,.t-fact) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
   </style>
   <defs>
     <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
@@ -78,11 +81,11 @@
     <marker id="ah-hi" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ah-hi" d="M0,0 L10,5 L0,10 z"/></marker>
   </defs>
 
-  <rect class="bg" width="1000" height="896"/>
+  <rect class="bg" width="1000" height="1018"/>
 
-  <text class="kick" x="24" y="32">SEQUENCE · RUN APPROVAL FROM CHAT</text>
-  <text class="title" x="24" y="58">Run approval from chat</text>
-  <text class="lede" x="24" y="80">A click resolves a run through one single-use nonce and the admin gate; the subscriber, never the adapter, edits the post.</text>
+  <text class="kick" x="24" y="32">SEQUENCE · VERIFIED CHAT ACTIONS</text>
+  <text class="title" x="24" y="58">Chat approvals and publication</text>
+  <text class="lede" x="24" y="80">Both actions bind a live sender to the issuing post and thread. The host rechecks authority before writing.</text>
 
   <g class="k-neu"><rect class="band" x="24" y="176" width="952" height="258" rx="14"/><text class="kick" x="40" y="198">ISSUE AND POST</text></g>
   <g class="k-neu"><rect class="band" x="24" y="446" width="952" height="220" rx="14"/><text class="kick" x="40" y="468">CLICK AND RESOLVE</text></g>
@@ -97,24 +100,24 @@
     <g class="e  f-sub t-svc"><path d="M144,272 H398"/><text class="el" x="180" y="264" text-anchor="start">issueApprovalInteraction (nonce)</text><g class="step k-host"><circle cx="164" cy="272" r="10"/><text x="164" y="276">2</text></g></g>
     <g class="e  f-sub t-ad"><path d="M144,318 H663"/><text class="el" x="180" y="296" text-anchor="start">post + nonce: Approve / Reject /</text><text class="el" x="180" y="310" text-anchor="start">Request changes (revisions left)</text><g class="step k-host"><circle cx="164" cy="318" r="10"/><text x="164" y="322">3</text></g></g>
     <g class="e  f-ad t-chat"><path d="M665,364 H891"/><text class="el" x="701" y="356" text-anchor="start">approval post with buttons</text><g class="step k-host"><circle cx="685" cy="364" r="10"/><text x="685" y="368">4</text></g></g>
-    <g class="e  f-sub t-svc"><path d="M144,410 H398"/><text class="el" x="180" y="402" text-anchor="start">bindApprovalPost: message id</text><g class="step k-host"><circle cx="164" cy="410" r="10"/><text x="164" y="414">5</text></g></g>
+    <g class="e  f-sub t-svc"><path d="M144,410 H398"/><text class="el" x="180" y="402" text-anchor="start">bind message, recipient and thread</text><g class="step k-host"><circle cx="164" cy="410" r="10"/><text x="164" y="414">5</text></g></g>
     <g class="e  f-chat t-ad"><path d="M893,500 H667"/><text class="el" x="857" y="478" text-anchor="end">click Approve, Reject</text><text class="el" x="857" y="492" text-anchor="end">or Request changes</text><g class="step k-host"><circle cx="873" cy="500" r="10"/><text x="873" y="504">6</text></g></g>
-    <g class="e  f-ad t-svc"><path d="M665,546 H402"/><text class="el" x="629" y="538" text-anchor="end">ChannelRunApprovalHandler(request)</text><g class="step k-host"><circle cx="645" cy="546" r="10"/><text x="645" y="550">7</text></g></g>
+    <g class="e  f-ad t-svc"><path d="M665,546 H402"/><text class="el" x="629" y="538" text-anchor="end">handler checks sender and route</text><g class="step k-host"><circle cx="645" cy="546" r="10"/><text x="645" y="550">7</text></g></g>
     <g class="e  f-svc t-ad"><path d="M400,592 H663"/><text class="el" x="436" y="584" text-anchor="start">Resolved | Refused | Failed</text><g class="step k-host"><circle cx="420" cy="592" r="10"/><text x="420" y="596">8</text></g></g>
     <g class="e dash bad f-ad t-chat"><path d="M665,638 H891"/><text class="el" x="701" y="630" text-anchor="start">refused or failed: answered to the clicker</text><g class="step k-sec"><circle cx="685" cy="638" r="10"/><text x="685" y="642">9</text></g></g>
     <g class="e dash f-svc t-sub"><path d="M400,732 H146"/><text class="el" x="364" y="724" text-anchor="end">WorkflowApprovalResolvedEvent</text><g class="step k-host"><circle cx="380" cy="732" r="10"/><text x="380" y="736">10</text></g></g>
-    <g class="e  f-sub t-ad"><path d="M144,778 H663"/><text class="el" x="180" y="770" text-anchor="start">ThreadedNotifications.edit</text><g class="step k-host"><circle cx="164" cy="778" r="10"/><text x="164" y="782">11</text></g></g>
+    <g class="e  f-sub t-ad"><path d="M144,778 H663"/><text class="el" x="180" y="770" text-anchor="start">edit original post after recheck</text><g class="step k-host"><circle cx="164" cy="778" r="10"/><text x="164" y="782">11</text></g></g>
     <g class="e  f-ad t-chat"><path d="M665,824 H891"/><text class="el" x="701" y="816" text-anchor="start">post edited: Approved by &lt;name&gt;</text><g class="step k-host"><circle cx="685" cy="824" r="10"/><text x="685" y="828">12</text></g></g>
   </g>
 
   <a href="../channel-messaging-architecture.md#61-delivery"><g class="n tint k-host" id="sub">
-    <title>task/workflow_run_notification_subscriber.dart. Renders the post, issues the interaction, binds the sent message, and edits the post once on resolution.</title>
+    <title>task/workflow_run_notification_subscriber.dart. Renders the post, issues the interaction, binds the sent message and route, and rechecks access before editing the post on resolution.</title>
     <rect class="box" x="24" y="100" width="240" height="64" rx="9"/>
     <text class="name" x="36" y="123">subscriber</text>
     <text class="sub" x="36" y="141">WorkflowRunNotificationSubscriber</text>
   </g></a>
   <a href="../channel-messaging-architecture.md#62-run-approvals-from-chat"><g class="n solid k-host" id="svc">
-    <title>issueApprovalInteraction checks the pending step and any execution-surface candidate displayed by the subscriber. bindApprovalPost associates a message with the single-use nonce. WorkflowRunControl.handleApproval checks the admin and nonce and audits the resolution. It records the round as a review_feedback row (resolver admin when governance.admin_senders lists the sender, else channel) in the run update's transaction.</title>
+    <title>issueApprovalInteraction checks the pending step and any execution-surface candidate displayed by the subscriber. bindApprovalPost associates a message and route with the single-use nonce. WorkflowRunControl.handleApproval checks the live sender, stored origin and bound coordinates and audits the resolution. It records the round as a review_feedback row (resolver admin when governance.admin_senders lists the sender, else channel) in the run update's transaction.</title>
     <rect class="box" x="290" y="100" width="220" height="64" rx="9"/>
     <text class="name mono-name" x="302" y="123">WorkflowService</text>
     <text class="sub" x="302" y="141">+ WorkflowRunControl</text>
@@ -131,7 +134,30 @@
     <text class="name" x="822" y="123">chat user</text>
     <text class="sub" x="822" y="141">admin sender</text>
   </g></a>
-  <g transform="translate(24,862)">
+  <g class="k-neu"><rect class="band" x="24" y="856" width="952" height="116" rx="14"/><text class="kick" x="40" y="878">EXPLICIT THREAD PUBLICATION</text></g>
+  <g class="edges">
+    <g class="e f-preview t-check"><path d="M288,925 H372"/><text class="el" x="330" y="915" text-anchor="middle">Confirm</text></g>
+    <g class="e f-check t-fact"><path d="M628,925 H710"/><text class="el" x="669" y="915" text-anchor="middle">one write</text></g>
+  </g>
+  <a href="../channel-messaging-architecture.md#63-explicit-thread-publication"><g class="n tint k-chan" id="preview">
+    <title>The sender reviews the exact fields and audience in the source thread, then separately confirms or cancels.</title>
+    <rect class="box" x="40" y="899" width="248" height="53" rx="9"/>
+    <text class="name" x="52" y="921">Exact publication preview</text>
+    <text class="sub" x="52" y="940">Sender, graph fields and domains</text>
+  </g></a>
+  <a href="../channel-messaging-architecture.md#63-explicit-thread-publication"><g class="n tint k-sec" id="check">
+    <title>ChannelPublication verifies the authenticated click, live source, reviewed completion and destination base. An authorized repeat checks the saved witness first.</title>
+    <rect class="box" x="372" y="899" width="256" height="53" rx="9"/>
+    <text class="name" x="384" y="921">Check live authority</text>
+    <text class="sub" x="384" y="940">Actor, post, thread, originals and graph</text>
+  </g></a>
+  <a href="../channel-messaging-architecture.md#63-explicit-thread-publication"><g class="n solid k-store" id="fact">
+    <title>One PostgreSQL transaction saves the fact and the opaque decision witness. Supporting originals stay in the thread.</title>
+    <rect class="box" x="710" y="899" width="250" height="53" rx="9"/>
+    <text class="name" x="722" y="921">Fact and receipt</text>
+    <text class="sub" x="722" y="940">One PostgreSQL transaction</text>
+  </g></a>
+  <g transform="translate(24,992)">
     <g class="tint k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">DartClaw component</text>
     <g class="tint k-chan"><rect class="box" x="155.60000000000002" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="177.60000000000002" y="10">chat platform side</text>
     <g class="e "><path d="M311.20000000000005,6 H343.20000000000005"/></g><text class="lg" x="351.20000000000005" y="10">call or post</text>

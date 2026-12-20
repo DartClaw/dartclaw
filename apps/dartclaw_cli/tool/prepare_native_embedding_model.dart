@@ -9,7 +9,7 @@ Future<void> main(List<String> arguments) async {
     exitCode = 64;
     return;
   }
-  final manifest = await NativeArtifactManifest.load('dev/native_artifacts.json');
+  final manifest = await NativeArtifactManifest.load('dev/config/native_artifacts.json');
   final destination = arguments[index + 1];
   if (File(destination).uri.pathSegments.last != manifest.model.basename) {
     throw ArgumentError('Embedding model destination must retain ${manifest.model.basename}');

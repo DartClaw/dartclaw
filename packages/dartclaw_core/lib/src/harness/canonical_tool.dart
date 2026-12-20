@@ -38,6 +38,7 @@ enum CanonicalTool {
 
   /// Synthesized, cited read across owner knowledge.
   contextResearch('context_research'),
+  conversationLookup('conversation_lookup'),
 
   /// Create a new logical-agent session.
   sessionsSpawn('sessions_spawn'),

@@ -1,6 +1,6 @@
 part of 'knowledge_read_matrix_postgres_live_test.dart';
 
-Future<void> _proveSourceLinks({
+Future<Uri> _proveSourceLinks({
   required DartclawRuntime runtime,
   required DartclawConfig config,
   required TemporalKnowledgeGraphService graph,
@@ -209,5 +209,27 @@ Future<void> _proveSourceLinks({
   expect(sourceOpens.map((entry) => (entry.reader, entry.decision)), unorderedEquals(expectedAudits));
   for (final entry in sourceOpens) {
     expect((entry.guard, entry.hook, entry.principal), ('KnowledgeReadAuthority', 'knowledge_read', null));
+  }
+  return minted.singleWhere((link) => link.$1.reader == clientReader && link.$1.layer == 'kg').$2;
+}
+
+Future<void> _proveSourceLinkReaderRemoval(
+  Future<DartclawRuntime> Function(DartclawConfig, DatabaseBackend) build,
+  DartclawConfig config,
+  String namespace,
+  Uri source,
+) async {
+  final reopened = await PostgresBackend.open(
+    dsn: Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!,
+    namespace: namespace,
+    poolSize: 3,
+  );
+  final restarted = await build(config.copyWith(gateway: const GatewayConfig(token: _gatewayToken)), reopened);
+  try {
+    final link = await restarted.server!.handler(Request('GET', source, headers: {'host': 'localhost'}));
+    expect(link.statusCode, 404);
+    expect(await link.readAsString(), contains('This source is no longer available.'));
+  } finally {
+    await restarted.shutdown();
   }
 }

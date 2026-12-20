@@ -9,6 +9,8 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:test/test.dart';
 
+import 'channel_notification_test_support.dart';
+
 /// Task notifications on Google Chat, driven through a real `GoogleChatChannel` over its REST fake: what the
 /// subscriber hands the channel's declared capability is what reaches the API.
 void main() {
@@ -24,7 +26,7 @@ void main() {
     restClient = FakeGoogleChatRestClient();
     manager = ChannelManager(queue: RecordingMessageQueue(), config: const ChannelConfig.defaults())
       ..registerChannel(GoogleChatChannel(config: const GoogleChatConfig(enabled: true), restClient: restClient));
-    subscriber = TaskNotificationSubscriber(tasks: tasks, channelManager: manager);
+    subscriber = TaskNotificationSubscriber(authority: loadedNotificationOrigin, tasks: tasks, channelManager: manager);
     subscriber.subscribe(eventBus);
   });
 
@@ -101,7 +103,8 @@ void main() {
     await subscriber.dispose();
     manager = ChannelManager(queue: RecordingMessageQueue(), config: const ChannelConfig.defaults())
       ..registerChannel(GoogleChatChannel(config: const GoogleChatConfig(enabled: true), restClient: restClient));
-    subscriber = TaskNotificationSubscriber(tasks: tasks, channelManager: manager)..subscribe(eventBus);
+    subscriber = TaskNotificationSubscriber(authority: loadedNotificationOrigin, tasks: tasks, channelManager: manager)
+      ..subscribe(eventBus);
     final task = await _createChannelTask(tasks, recipientId: 'spaces/AAA', title: 'Fix login');
     await tasks.transition(task.id, TaskStatus.running);
     final review = await tasks.transition(task.id, TaskStatus.review);
@@ -238,8 +241,11 @@ void main() {
     final whatsapp = FakeChannel(type: ChannelType.whatsapp, ownsAllJids: true);
     final whatsappManager = ChannelManager(queue: RecordingMessageQueue(), config: const ChannelConfig.defaults())
       ..registerChannel(whatsapp);
-    final whatsappSubscriber = TaskNotificationSubscriber(tasks: tasks, channelManager: whatsappManager)
-      ..subscribe(eventBus);
+    final whatsappSubscriber = TaskNotificationSubscriber(
+      authority: loadedNotificationOrigin,
+      tasks: tasks,
+      channelManager: whatsappManager,
+    )..subscribe(eventBus);
     addTearDown(() async {
       await whatsappSubscriber.dispose();
       await whatsappManager.dispose();

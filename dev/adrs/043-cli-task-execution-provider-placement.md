@@ -51,12 +51,12 @@ TD-070 remains in the backlog, annotated with this ADR and the trigger below.
 
 ## Implementation Notes
 
-No code change. Keep TD-070 open in `dev/state/TECH-DEBT-BACKLOG.md` with a pointer to this ADR.
+No code change. Keep TD-070 open in `dev/TECH-DEBT-BACKLOG.md` with a pointer to this ADR.
 
 **Reopen trigger:** a second production consumer of the cluster, a dependency-cycle pressure that forces the seam, or a broader task-execution/harness-layer refactor that makes the relocation incidental rather than standalone churn. At that point, prefer the dedicated-package option and accept the ceiling bump.
 
 ## References
 
-- TD-070 — `dev/state/TECH-DEBT-BACKLOG.md`
+- TD-070 — `dev/TECH-DEBT-BACKLOG.md`
 - [ADR-034](034-enforced-package-dependency-direction.md) — enforced package dependency direction
 - [ADR-033](033-architectural-governance-via-fitness-functions.md) — fitness-function governance (package-count ceiling)

@@ -65,7 +65,6 @@
     .band.inner { fill: none; stroke-dasharray: 3 4; }
     .mono-name { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 13.5px; }
     svg:has(#c_run:hover) .edges :is(.f-c_run,.t-c_run) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
-    svg:has(#c_task:hover) .edges :is(.f-c_task,.t-c_task) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#c_bind:hover) .edges :is(.f-c_bind,.t-c_bind) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#run:hover) .edges :is(.f-run,.t-run) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#task:hover) .edges :is(.f-task,.t-task) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
@@ -92,7 +91,7 @@
 
   <text class="kick" x="24" y="32">LIFECYCLE · ThreadBindingStore</text>
   <text class="title" x="24" y="58">Thread binding lifecycle</text>
-  <text class="lede" x="24" y="80">A task binding adds context to channel replies. A run binding holds a thread for workflow notifications.</text>
+  <text class="lede" x="24" y="80">A task binding adds context to replies. A run binding tracks a configured notification thread.</text>
 
   <text class="kick" x="24" y="116" text-anchor="start">CREATE</text>
   <text class="kick" x="744" y="116" text-anchor="start">REMOVE</text>
@@ -101,7 +100,6 @@
 
   <g class="edges">
     <g class="e main f-c_run t-run"><path d="M264,171 H344"/><text class="el" x="272" y="164" text-anchor="start">run-&lt;id&gt;</text></g>
-    <g class="e main f-c_task t-task"><path d="M264,303 H344"/><text class="el" x="272" y="296" text-anchor="start">task-&lt;id&gt;</text></g>
     <g class="e main f-c_bind t-task"><path d="M264,407 H344"/><text class="el" x="272" y="400" text-anchor="start">explicit</text></g>
     <g class="e  f-r_run t-run"><path d="M744,163 H656"/><text class="el" x="666" y="156" text-anchor="start">run ends</text></g>
     <g class="e  f-r_term t-task"><path d="M744,296 H656"/><text class="el" x="666" y="289" text-anchor="start">terminal</text></g>
@@ -117,17 +115,9 @@
     <rect class="box" x="24" y="130" width="240" height="82" rx="9"/>
     <text class="name" x="36" y="153">run notification</text>
     <text class="sub" x="36" y="171">WorkflowRunNotificationSubscriber</text>
-    <text class="sub" x="36" y="187">first post opens thread run-&lt;id&gt;</text>
+    <text class="sub" x="36" y="187">outside-chat run opens run-&lt;id&gt;</text>
     <text class="sub" x="36" y="203">no features flag needed</text>
-    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">run notification</tspan> · task/workflow_run_notification_subscriber.dart; writes ThreadBinding.run for a run on chat_notifications</text><text class="p2" x="36" y="714">Not written for a run posted into its origin thread. The store exists when workflow.chat_notifications is configured even with thread_binding off.</text></g>
-  </g></a>
-  <a href="../channel-messaging-architecture.md#53-reply-context-and-lifecycle"><g class="n tint k-host" id="c_task">
-    <rect class="box" x="24" y="262" width="240" height="82" rx="9"/>
-    <text class="name" x="36" y="285">task notification</text>
-    <text class="sub" x="36" y="303">TaskNotificationSubscriber</text>
-    <text class="sub" x="36" y="319">first post (queued to running)</text>
-    <text class="sub" x="36" y="335">opens thread task-&lt;id&gt;</text>
-    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">task notification</tspan> · task/task_notification_subscriber.dart; the flag on, a channel-originated task first post writes the binding</text><text class="p2" x="36" y="714">The binding carries the task ID. Only a channel that declares ThreadedNotifications can hold one.</text></g>
+    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">run notification</tspan> · task/workflow_run_notification_subscriber.dart; writes ThreadBinding.run for a run on chat_notifications</text><text class="p2" x="36" y="714">Chat-origin runs post into their original conversation. The configured destination works with thread_binding off.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#54-writers-and-conflicts"><g class="n tint k-host" id="c_bind">
     <rect class="box" x="24" y="366" width="240" height="82" rx="9"/>
@@ -135,7 +125,7 @@
     <text class="sub" x="36" y="407">/bind &lt;taskId&gt; in the thread</text>
     <text class="sub" x="36" y="423">task_bind tool, names the thread</text>
     <text class="sub" x="36" y="439">POST /api/tasks/&lt;id&gt;/bindings</text>
-    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">explicit bind (admin)</tspan> · reserved_command_handler.dart, mcp/task_tools.dart, api/task_routes.dart; one thread key via the capability</text><text class="p2" x="36" y="714">Each refuses a terminal or unknown task, a thread bound to another task, and a thread held by a run binding.</text></g>
+    <g class="d"><text class="p1" x="36" y="694"><tspan class="b">explicit bind (admin)</tspan> · reserved_command_handler.dart, mcp/task_tools.dart, api/task_routes.dart; one thread key via the capability</text><text class="p2" x="36" y="714">Chat writers require an admin sender, the task’s original conversation and its thread. Operators can manage other destinations.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#52-model-and-store"><g class="n tint k-store" id="run">
     <rect class="box" x="346" y="136" width="308" height="100" rx="9"/>

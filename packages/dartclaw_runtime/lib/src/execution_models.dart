@@ -7,7 +7,7 @@ enum ExecutionLane { primary, worker }
 enum ExecutionAdmission { wait, failFast }
 
 /// Identifies the product surface requesting execution.
-enum ExecutionSurface { interactive, temporary, channel, task, workflow, logicalAgent, scheduler }
+enum ExecutionSurface { interactive, temporary, channel, task, workflow, logicalAgent, scheduler, recovery }
 
 /// Describes one post-governance execution allocation.
 final class ExecutionRequest {
@@ -20,6 +20,7 @@ final class ExecutionRequest {
     this.admission = ExecutionAdmission.wait,
     this.isHumanInput = false,
     this.taskId,
+    this.provenance,
     this.logicalAgentId,
     this.workspace,
     this.directory,
@@ -27,6 +28,7 @@ final class ExecutionRequest {
     this.artifactsDir,
     this.spawnEnvironment,
     this.onWorkerTeardown,
+    this.yieldToForeground,
   });
 
   final ExecutionSurface surface;
@@ -43,6 +45,7 @@ final class ExecutionRequest {
   final ExecutionAdmission admission;
   final bool isHumanInput;
   final String? taskId;
+  final TurnProvenance? provenance;
 
   /// The logical agent this execution runs as, when one owns the turn.
   ///
@@ -81,6 +84,9 @@ final class ExecutionRequest {
   /// Receives the worker's teardown result, including teardown before acquisition returns.
   final void Function(TurnRunner runner, bool quarantined)? onWorkerTeardown;
 
+  /// Signals a preemptible, worker-only background request.
+  final void Function()? yieldToForeground;
+
   bool get hasExecutionScopedConstructionInputs =>
       surface == ExecutionSurface.workflow || allowedTools != null || artifactsDir != null || spawnEnvironment != null;
 
@@ -94,6 +100,7 @@ final class ExecutionRequest {
       admission: admission,
       isHumanInput: isHumanInput,
       taskId: taskId,
+      provenance: provenance,
       logicalAgentId: logicalAgentId,
       workspace: workspace,
       directory: directory,
@@ -101,6 +108,7 @@ final class ExecutionRequest {
       artifactsDir: artifactsDir,
       spawnEnvironment: spawnEnvironment,
       onWorkerTeardown: onWorkerTeardown,
+      yieldToForeground: yieldToForeground,
     );
   }
 }

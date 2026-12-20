@@ -183,7 +183,7 @@ void main() {
   );
 
   Future<WorkflowRun> start(DartclawRuntime runtime, WorkflowDefinition definition) =>
-      runtime.workflowService.start(definition, const {'PROJECT': 'app'}, origin: RunOrigin.unknown);
+      runtime.workflowService.start(definition, const {'PROJECT': 'app'}, origin: const RunOrigin(surface: 'cli'));
 
   Future<WorkflowRun> settled(String runId, Set<WorkflowRunStatus> statuses) async {
     WorkflowRun? current;

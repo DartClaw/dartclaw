@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 750" width="1000" height="750" role="img" aria-labelledby="title desc">
   <title id="title">Memory corpus commit and crash recovery</title>
-  <desc id="desc">A multi-file memory corpus write stages new and old bytes, writes a journal atomically, replaces each member with MEMORY.md last, records the manifest and cleans up. After a crash, recovery compares the MEMORY.md revision with the journal target: equal rolls forward from the stage files, otherwise it rolls back from the backups. A missing backup or a corpus that does not verify raises MemoryCorpusRecoveryRequired and the corpus stays unavailable.</desc>
+  <desc id="desc">A multi-file memory corpus write stages new and old bytes, writes a journal atomically, replaces each member with MEMORY.md last, records the manifest and cleans up. Private approvals and reversals store an opaque decision digest in the commit journal. After a crash, recovery compares the MEMORY.md revision with the journal target: equal rolls forward from the stage files, otherwise it rolls back from the backups. A missing backup or a corpus that does not verify raises MemoryCorpusRecoveryRequired and the corpus stays unavailable.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -92,7 +92,7 @@
 
   <text class="kick" x="24" y="32">PIPELINE · MemoryCorpusService COMMIT AND RECOVERY</text>
   <text class="title" x="24" y="58">Memory corpus commit and crash recovery</text>
-  <text class="lede" x="24" y="80">A multi-file write is journaled; MEMORY.md is replaced last, so its revision tells recovery which way to go.</text>
+  <text class="lede" x="24" y="80">One journal covers each whole-set approval or reversal. MEMORY.md is replaced last and controls recovery.</text>
 
   <g class="k-host"><rect class="band" x="16" y="100" width="968" height="142" rx="14"/><text class="kick" x="32" y="122">COMMIT · MemoryCorpusService, UNDER THE WORKSPACE LOCK</text></g>
   <g class="k-neu"><rect class="band" x="16" y="272" width="968" height="340" rx="14"/><text class="kick" x="32" y="294">RECOVERY</text></g>
@@ -129,8 +129,8 @@
     <g class="badge"><rect x="334" y="145" width="54" height="16" rx="8"/><text x="361" y="157">ATOMIC</text></g>
     <text class="mono" x="260" y="175">.dartclaw-memory-</text>
     <text class="mono" x="260" y="191">transaction.json</text>
-    <text class="sub" x="260" y="207">revisions, entries</text>
-    <g class="d"><text class="p1" x="36" y="702"><tspan class="b">journal</tspan> · written atomically only after every stage and backup file exists: collectionId, base and target revision and fingerprint, entries</text><text class="p2" x="36" y="722">Its presence is what makes recovery run after a crash. Before it exists there is nothing to roll either way.</text></g>
+    <text class="sub" x="260" y="207">revisions, proof digest</text>
+    <g class="d"><text class="p1" x="36" y="702"><tspan class="b">journal</tspan> · written atomically only after every stage and backup file exists: collectionId, base and target revision and fingerprint, entries</text><text class="p2" x="36" y="722">It can carry an approval or reversal digest. Protected values and receipts stay in session storage.</text></g>
   </g></a>
   <a href="../data-model.md#memory-corpus"><g class="n solid k-host" id="replace">
     <rect class="box" x="412" y="134" width="176" height="96" rx="9"/>
@@ -147,8 +147,8 @@
     <text class="name mono-name" x="640" y="157">manifest</text>
     <text class="mono" x="640" y="175">.dartclaw-memory-</text>
     <text class="mono" x="640" y="191">corpus.json</text>
-    <text class="sub" x="640" y="207">digests, record ids</text>
-    <g class="d"><text class="p1" x="36" y="702"><tspan class="b">manifest</tspan> · the manifest is rewritten after the members: revision, fingerprint, member digests and record ids</text><text class="p2" x="36" y="722">Coordination state only: a missing manifest is rebuilt from the Markdown.</text></g>
+    <text class="sub" x="640" y="207">digests, decision proof</text>
+    <g class="d"><text class="p1" x="36" y="702"><tspan class="b">manifest</tspan> · the manifest is rewritten after the members: revision, fingerprint, member digests and record ids</text><text class="p2" x="36" y="722">The manifest retains decision proof. Markdown can rebuild member metadata. Only the digest proves a decision.</text></g>
   </g></a>
   <a href="../data-model.md#memory-corpus"><g class="n tint k-host" id="cleanup">
     <rect class="box" x="792" y="134" width="176" height="96" rx="9"/>
@@ -193,7 +193,7 @@
     <text class="name" x="728" y="383">verify and rewrite manifest</text>
     <text class="sub" x="728" y="401">collectionId + fingerprint</text>
     <text class="sub" x="728" y="417">must match the journal</text>
-    <g class="d"><text class="p1" x="36" y="702"><tspan class="b">verify and rewrite manifest</tspan> · recomputes member descriptors and compares collectionId and fingerprint with the journal</text><text class="p2" x="36" y="722">Then it rewrites the manifest and cleans up. A MEMORY.md revision matching neither side, or an identity mismatch, throws; nothing is guessed.</text></g>
+    <g class="d"><text class="p1" x="36" y="702"><tspan class="b">verify and rewrite manifest</tspan> · recomputes member descriptors and compares collectionId and fingerprint with the journal</text><text class="p2" x="36" y="722">It retains the decision digest only after verified roll-forward. A revision or identity mismatch stops recovery.</text></g>
   </g></a>
   <a href="../data-model.md#memory-corpus"><g class="n tint k-sec" id="fail">
     <rect class="box" x="486" y="536" width="482" height="60" rx="9"/>

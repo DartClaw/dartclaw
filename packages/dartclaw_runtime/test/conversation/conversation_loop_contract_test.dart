@@ -9,6 +9,7 @@ import 'package:dartclaw_runtime/src/api/session_attachment_routes.dart' show Pr
 import 'package:dartclaw_runtime/src/concurrency/session_mutation_coordinator.dart';
 import 'package:dartclaw_runtime/src/governance/budget_exhausted_exception.dart';
 import 'package:dartclaw_runtime/src/conversation/conversation_service.dart';
+import 'package:dartclaw_runtime/src/conversation/turn_completion.dart';
 import 'package:dartclaw_runtime/src/runtime_tool_history.dart';
 import 'package:dartclaw_runtime/src/turn_manager.dart' show TurnAdmissionClosedException;
 import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness;
@@ -16,6 +17,7 @@ import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
 import '../session_turn_manager_test_support.dart';
+import 'admitted_history_fixture.dart';
 
 void main() {
   late Directory temporaryDirectory;
@@ -86,6 +88,13 @@ void main() {
     expect(queued.submission.workState, ConversationWorkState.queued);
     expect(Directory('${temporaryDirectory.path}/${temporary.id}').existsSync(), isFalse);
 
+    await TurnCompletion.persistSuccess(
+      messages,
+      sessionId: temporary.id,
+      requestId: first.submission.messageId,
+      turnId: first.submission.turnId!,
+      answer: 'Completed input',
+    );
     turns.complete(temporary.id, first.submission.turnId!);
     await turns.secondDispatch;
     await _waitForWorkState(processConversation, temporary.id, 'temporary-queued', ConversationWorkState.running);
@@ -265,10 +274,20 @@ void main() {
   });
 
   test('queue edit remove release and dispatch races converge without stale execution', () async {
+    final fixture = AdmittedHistoryFixture()..open();
+    addTearDown(() async {
+      fixture.harness.completeError(StateError('Test teardown'));
+      await fixture.dispose();
+    });
+    final conversation = fixture.conversation;
+    final sessionId = (await fixture.sessions.createSession()).id;
+    final provider = fixture.harness;
     final active = await _submit(conversation, sessionId, 'active', 'Run the first turn');
+    await provider.turnInvoked.timeout(const Duration(seconds: 3));
+    expect(provider.lastMessages!.map((entry) => entry['content']), ['Run the first turn']);
     final firstQueued = await _submit(conversation, sessionId, 'queued-1', 'First queued message');
     final secondQueued = await _submit(conversation, sessionId, 'queued-2', 'Second queued message');
-    expect(turns.executeCount, 1);
+    expect(provider.turnCallCount, 1);
     expect(firstQueued.submission.workState, ConversationWorkState.queued);
     expect(secondQueued.submission.workState, ConversationWorkState.queued);
 
@@ -299,15 +318,16 @@ void main() {
       throwsA(isA<ConversationMutationException>().having((error) => error.code, 'code', 'DISPATCH_ACTIVE')),
     );
 
-    turns.complete(sessionId, active.submission.turnId!);
-    await turns.secondDispatch;
+    provider.completeSuccess(TurnResult(finalText: 'Completed input'));
+    await provider.turnInvoked.timeout(const Duration(seconds: 3));
     final settled = await conversation.snapshot(sessionId);
-    expect(turns.executeCount, 2);
-    expect(turns.executedMessages.last.last['content'], 'Second queued message');
-    expect(
-      turns.executedMessages.last.where((message) => message['role'] == 'user').map((message) => message['content']),
-      ['Run the first turn', 'Second queued message'],
-    );
+    expect(provider.turnCallCount, 2);
+    expect(provider.lastMessages!.map((entry) => (entry['role'], entry['content'])), [
+      ('user', 'Run the first turn'),
+      ('assistant', 'Completed input'),
+      ('user', 'Second queued message'),
+    ]);
+    expect(settled.findSubmission(active.submission.submissionId)?.workState, ConversationWorkState.completed);
     expect(settled.findSubmission('queued-1')?.workState, ConversationWorkState.removed);
     expect(settled.findSubmission('queued-2')?.workState, ConversationWorkState.running);
     await expectLater(
@@ -321,6 +341,26 @@ void main() {
     final passiveSnapshot = await conversation.snapshot(sessionId);
     expect(passiveSnapshot.revision, settled.revision);
     expect(passiveSnapshot.queue.map((item) => item.submissionId), settled.queue.map((item) => item.submissionId));
+    await fixture.finish(sessionId, settled.findSubmission('queued-2')!.turnId!, 'Second answer');
+    final completed = await conversation.snapshot(sessionId);
+    await expectLater(
+      conversation.removeQueueItem(
+        sessionId: sessionId,
+        queueId: secondQueued.submission.queueId!,
+        expectedRevision: completed.revision,
+      ),
+      throwsA(isA<ConversationMutationException>().having((error) => error.code, 'code', 'QUEUE_ITEM_ALREADY_SENT')),
+    );
+    expect(
+      (await conversation.snapshot(sessionId)).findSubmission('queued-2')?.workState,
+      ConversationWorkState.completed,
+    );
+    expect((await conversation.visibleMessages(sessionId)).map((message) => message.content), [
+      'Run the first turn',
+      'Second queued message',
+      'Completed input',
+      'Second answer',
+    ]);
   });
 
   test('queue edit recovers through the same preparing to committed sequence', () async {
@@ -1008,6 +1048,7 @@ final class _CompletingTurnManager extends FakeTurnManager {
     List<Map<String, dynamic>> messages, {
     String? source,
     String agentName = 'main',
+    LogicalAgentResponseCheck? checkResponse,
   }) {
     if (_waiting[turnId]?.isCompleted ?? true) _waiting[turnId] = Completer<TurnOutcome>();
     executedMessages.add(messages);

@@ -305,6 +305,9 @@ must exist. See [Editor support](configuration.md#editor-support) for attaching 
 
 ## Jobs
 
+`jobs list` and `jobs show` read the current YAML configuration. Built-in jobs such as
+[Dreaming](scheduling.md#dreaming) appear in **Scheduling** when loaded.
+
 ### `jobs list`
 
 ```bash
@@ -343,7 +346,8 @@ dartclaw jobs run daily-summary
 dartclaw jobs run daily-summary --json
 ```
 
-Starts a configured prompt job immediately on the running server. Observe its configured delivery and server logs for
+Starts a runnable job in the active scheduler. For example, `dartclaw jobs run dreaming` runs the loaded
+Dreaming job even while its timer is paused. Observe configured delivery and server logs for
 the outcome. A job created or edited through the API, the tool or the Scheduling page is loaded live, so it is runnable
 as soon as that write returns.
 

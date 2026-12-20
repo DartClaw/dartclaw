@@ -223,6 +223,20 @@ void _runLockingTests(TaskRepository Function() repoFactory) {
     expect(task.version, 3);
   });
 
+  test('edits return the committed version and stale calls cannot act on newer work', () async {
+    final queued = makeTask(status: TaskStatus.queued);
+    await repo.insert(queued);
+    final running = await service.transition(queued.id, TaskStatus.running);
+    final edited = await service.updateFields(queued.id, title: 'edited');
+    expect([running.version, edited.version], [2, 3]);
+    expect(await repo.updateMutableFieldsIfStatus(running, expectedStatus: running.status), isFalse);
+    await expectLater(
+      service.transition(running.id, TaskStatus.review, expectedVersion: running.version),
+      throwsA(isA<VersionConflictException>()),
+    );
+    expect((await service.get(queued.id))!.toJson(), edited.toJson());
+  });
+
   test('version conflict: throws VersionConflictException when version is stale', () async {
     // Use InMemoryTaskRepository-specific helper only for this test variant
     if (repo is InMemoryTaskRepository) {

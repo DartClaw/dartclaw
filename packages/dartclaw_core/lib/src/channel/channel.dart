@@ -115,6 +115,11 @@ class ChannelResponse {
   /// empty [text] may deliver a generic placeholder rather than nothing.
   final Map<String, dynamic>? structuredPayload;
 
+  final bool Function()? _canDeliver;
+
+  /// Whether this reply can still be emitted to its admitted destination.
+  bool get mayDeliver => _canDeliver?.call() ?? true;
+
   /// Creates a channel response chunk ready for delivery.
   const new({
     required this.text,
@@ -122,7 +127,8 @@ class ChannelResponse {
     this.metadata = const {},
     this.replyToMessageId,
     this.structuredPayload,
-  });
+    bool Function()? canDeliver,
+  }) : _canDeliver = canDeliver;
 }
 
 /// Metadata key used to retain the originating inbound message id per response.
@@ -156,6 +162,9 @@ abstract class Channel {
   ///
   /// The default implementation is a no-op for integrations without typing support.
   Future<void> startTyping(String recipientJid) async {}
+
+  /// Starts typing for the actual turn, including the message a threaded reply targets.
+  Future<void> startReplyTyping(String recipientJid, ChannelMessage message) => startTyping(recipientJid);
 
   /// Attempts to clear the typing indicator for [recipientJid].
   ///

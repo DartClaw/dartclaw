@@ -75,6 +75,31 @@ void main() {
     expect(settled.findSubmission('stranded')?.detail, contains('never confirmed'));
   });
 
+  test('recovery reads past a split UTF-8 suffix before the next submission', () async {
+    await messages.insertMessage(sessionId: sessionId, role: 'user', content: 'First');
+    await messages.insertMessage(sessionId: sessionId, role: 'assistant', content: 'Earlier answer');
+    await strandADispatch();
+    final file = File('${temporaryDirectory.path}/$sessionId/messages.ndjson');
+    await file.writeAsBytes([...'{"content":"'.codeUnits, 0xc3], mode: FileMode.append);
+    await messages.dispose();
+    messages = MessageService(baseDir: temporaryDirectory.path);
+    addTearDown(messages.dispose);
+    final turns = _turnManager(messages);
+    final restarted = buildService(turns);
+    final recovered = await restarted.snapshot(sessionId);
+    expect(recovered.findSubmission('stranded')?.workState, ConversationWorkState.uncertain);
+    expect(turns.executeCallCount, 0);
+    final next = await _submit(restarted, sessionId, 'after-restart', 'Next');
+    expect(next.submission.workState, ConversationWorkState.running);
+    expect(turns.executeCallCount, 1);
+    expect((await messages.getMessages(sessionId)).map((row) => row.content), [
+      'First',
+      'Earlier answer',
+      'The turn that did not survive',
+      'Next',
+    ]);
+  });
+
   test('a restarted server releases the queue item the restart held', () async {
     await strandADispatch(withQueuedItem: true);
     final turns = _turnManager(messages);

@@ -4,7 +4,7 @@ How DartClaw creates, schedules, executes, reviews, and observes tasks: the task
 
 Execution allocation (`ExecutionCoordinator`) and the turn lifecycle (`TurnManager`/`TurnRunner`) belong to [Control Protocol](control-protocol.md); this document covers only how tasks use them. Workflow-owned tasks are summarized where they share the task path; the workflow engine is in [Workflow Architecture](workflow-architecture.md). For *using* tasks (creating them, review flow, budgets, scheduling examples) read [`docs/guide/tasks.md`](../../docs/guide/tasks.md).
 
-**Current through**: 0.30.0
+**Current through**: 0.31.0
 
 ---
 
@@ -14,7 +14,7 @@ A **task** is a background unit of work run by an agent harness. Any surface can
 
 Design invariants:
 
-- **Creation and execution are decoupled.** `TaskService` writes a row; `TaskExecutor` polls for `queued` rows.
+- **Creation and execution are decoupled.** `TaskService` writes a row; `TaskExecutor` polls for `queued` rows and pending non-chat revisions (§6.3).
 - **Optimistic locking.** Every status change is a compare-and-set on status and version.
 - **One execution authority.** Task code requests a provider-neutral lease from `ExecutionCoordinator` and never manages worker pools, caches, or containers.
 - **Budgets fail open on error.** A throwing pre-turn budget check lets the turn proceed (see [Budgets](#10-budgets)).
@@ -82,9 +82,11 @@ The figure and the table carry the same edges; a chip inside a box is an edge dr
 | `cancelled` | `failed` (only the workflow race correction, below) |
 | `accepted`, `rejected` | none |
 
-`TaskStatus.terminal` is true for `accepted`, `rejected`, `cancelled`, and `failed`, even though `failed` has a retry edge. `updateFields` refuses terminal tasks, so retry bookkeeping is written while the task is still `running`. No production code enters `interrupted` today, and nothing settles a `running` task left without a turn; the producer-or-delete decision is TD-150.
+`TaskStatus.terminal` is true for `accepted`, `rejected`, `cancelled`, and `failed`, even though `failed` has a retry edge. `updateFields` refuses terminal tasks, so retry bookkeeping is written while the task is still `running`.
 
-`cancelled → failed` exists for one case: a workflow turn failure that raced a dispose-cancel must win over the cancel. Only `TaskFailureHandler` calls it, gated by `correctCancelled`; generic cancellation is never rewritten.
+The serving process holds the PostgreSQL interlock and moves orphaned `running` tasks to `interrupted` before channel admission or workflow recovery. The timeline records `restart` as the trigger. Checkout proves neither dispatch nor completion, so recovery leaves the completion time unset and never requeues the task. [Workflow recovery](workflow-architecture.md#55-crash-recovery) holds an affected run before dispatch. Headless clients leave server work alone.
+
+`cancelled → failed` exists for one case: a workflow turn failure that raced a dispose-cancel must win over the cancel. `TaskFailureHandler` checks the version at each retry write. Only `correctCancelled` allows a fresh read to correct a cancellation after a conflict. That correction never schedules a retry.
 
 ### 2.5 TaskArtifact and Goal
 
@@ -94,7 +96,9 @@ The figure and the table carry the same edges; a chip inside a box is an edge dr
 
 ### 2.6 Optimistic locking
 
-`TaskRepository.updateIfStatus` runs `UPDATE … WHERE id = ? AND status = ? AND version = ?` and increments `version`. `TaskService.transition` reads the task, applies `Task.transition`, writes, and on a miss re-reads to classify the failure: `VersionConflictException` when the version moved, `StateError` when only the status moved, `ArgumentError` when the task is gone. Callers (`TaskActionService`, `TaskReviewService`) map these to 409/404 results.
+`TaskRepository.updateIfStatus` and `updateMutableFieldsIfStatus` match the task ID, status and version. Each write increments the version, including a config merge under a row lock. PostgreSQL takes the execution write's input from the task write's `RETURNING` rows, so a failed condition leaves both records unchanged. The standalone store checks the same preconditions in its checkpoint draft.
+
+`TaskService.transition` can also require the caller's version. On a missed write, it re-reads to classify the failure as `VersionConflictException` when the version moved, `StateError` when only the status moved, or `ArgumentError` when the task is gone. Callers (`TaskActionService`, `TaskReviewService`) map these to 409/404 results.
 
 ---
 
@@ -118,14 +122,14 @@ Create and link of the `AgentExecution` row share one `ExecutionRepositoryTransa
 
 ### 3.3 TaskExecutor
 
-`TaskExecutor` (`task/task_executor.dart`, helpers in `task_executor_helpers.dart`) polls every `pollInterval` (2 s). One poll (`_pollOnceInner`), per queued task in `createdAt` then `id` order:
+`TaskExecutor` (`task/task_executor.dart`, helpers in `task_executor_helpers.dart`) polls every `pollInterval` (2 s). One poll (`_pollOnceInner`), per queued task or pending revision in `createdAt` then `id` order:
 
 1. Fail legacy-category rows (`TaskLegacyRefusal`), non-retryably.
 2. `_prepareQueuedTask`: unknown project fails, `cloning` waits (task stays queued), `error` fails.
 3. Hydrate the `WorkflowStepExecution`; create the task session with `SessionKey.taskSession(taskId:)` (or continue `_continueSessionId`; a missing or archived session fails the task) and link it to the `AgentExecution`.
 4. Resolve provider (task, then `agent.provider`, then the primary runner's) and execution policy from `securityProfile` through `ExecutionPolicyResolver`; a policy refusal fails the task.
 5. `ExecutionCoordinator.acquire` with `ExecutionAdmission.failFast`. Capacity is taken first and admission second (daily budget, session lock, loop pre-check, rate window), so a full lane leaves no admission side effects. A `null` lease (provider lane full) leaves the task queued; `BusyTurnException` (global session cap) leaves it queued and ends the pass; `LoopDetectedException` and `BudgetExhaustedException` fail the task non-retryably; worker-creation failures record a `taskError` event once and leave it queued.
-6. `_checkout` (queued → running). If it loses the race, the lease is released.
+6. `_checkout` conditionally moves queued work to running or claims a pending revision at its current version. A lost race releases the lease.
 7. Run `_executeCore` unawaited, tracked in `_activeExecutionTasks`; `finally` releases the lease.
 
 `workflowOnly: true` (zero-server workflow runs) restricts polling to workflow-owned tasks. `stop()` stops the timer, cancels active tasks (transition to `cancelled`, then `cancelTurn`), and drains.
@@ -256,7 +260,7 @@ A workflow pull request from an AndThen `pull-request.json` handoff carries atta
 | `reject` | `rejected` | Clean up the worktree |
 | `push_back` | `running` | Requires a comment; see 6.3 |
 
-Review actions on one task are serialized by a per-task async lock (`_reviewLocks`). `ReviewResult` distinguishes a success, an execution-surface hold, a merge conflict, an action failure, and an invalid or missing task or request.
+Review actions require `review` and commit against the version being reviewed. Only the executor's automatic policy can accept directly from `running`. A per-task async lock (`_reviewLocks`) serializes review actions. `ReviewResult` distinguishes a success, an execution-surface hold, a merge conflict, an action failure, and an invalid or missing task or request.
 
 **Review feedback.** Every review hands `TaskService.transition` one `ReviewFeedback` row, built by `taskReviewFeedback`: the action's resolution (`accept`, `reject`, `push_back`), the trimmed comment or empty text, `taskProjectId`, the task's workflow run id, the resolver and the transition time. `resolver` is required on `TaskReviewService.review`, `reviewForChannel` and `TaskActionService.review`, and every surface's `ReviewResolver` is built in `task/review_resolvers.dart`, the one home of the admin-sender rule, except `system`, which is `dartclaw_core`'s `systemReviewResolver` so gates record the same value:
 
@@ -280,15 +284,19 @@ Which path runs is decided by `taskTargetsExternalProject(task)`: `taskProjectId
 
 ### 6.3 Push-back
 
-1. Reject an empty comment.
-2. Transition `review → running` with `pushBackComment` set in `configJson`. `pushBackCount` is incremented only on `review → queued`, so push-back leaves it unchanged.
-3. Record a `pushBack` event (the feedback row already committed with step 2).
-4. `PushBackFeedbackDelivery` tries to start a human-input turn on the chat origin's session, carrying its channel
-   provenance without a sender. It resolves any stored `admittingRow` to restore the named agent's workspace,
-   provider and policy pins and passes the row on to the turn. A stale named binding refuses before session creation.
-   Historical origins without a row cannot restore a named binding. Delivery failures are logged.
+A nonempty comment moves the reviewed version from `review` to `running` (D19). The transaction records
+`pushBackComment`, increments `pushBackCount`, and appends the feedback row and both status and push-back events.
+The worktree stays attached.
 
-The worktree is kept. `TaskExecutor` dispatches `queued` tasks only and nothing in it picks up a task that is already `running`, so a pushed-back task is not re-run by the executor on its own, and nothing returns it to `review` after the delivered turn. `pushBackComment` is consumed by the prompt composer only when the task is next dispatched. Keeping 0.12's `review → running` (D19) with a completion path, or reverting to `review → queued`, is TD-149.
+- For work outside chat, `TaskService` registers one pending revision in this process. `TaskExecutor` claims it
+  after acquiring a worker and runs the task with the feedback in its task session. Neither a stale comment nor
+  an unconfirmed completion authorizes another dispatch. A restart interrupts the running task.
+- For chat work, the review returns before `PushBackFeedbackDelivery` waits for any active turn on the original
+  conversation. After reserving its own turn, the revision rechecks running status, task version and channel
+  authority. It uses the original Reader and agent binding and runs as delegated work without a human sender.
+  Cancellation stops only the reserved turn and blocks unsent replies even if the session has moved on.
+  `TaskReviewService` returns the same version to `review` on completion or marks it `interrupted` if dispatch
+  or the turn fails. A failed or refused post logs a body-free delivery warning separately.
 
 ### 6.4 Review mode
 
@@ -325,7 +333,7 @@ The worktree is kept. `TaskExecutor` dispatches `queued` tasks only and nothing 
 
 ### 7.2 Persistence and recorder
 
-`TaskEventService.insert` completes before it returns (append-only `task_events`; schema in [Data Model](data-model.md)). `TaskEventRecorder._record` builds the event, awaits the insert, and only then fires `TaskEventCreatedEvent` on the `EventBus`; an insert failure propagates to the caller. The synchronous workflow callback that records `structuredOutputFallbackUsed` wraps the call and logs failures.
+`TaskEventRecorder` awaits the append to `task_events` ([Data Model](data-model.md)). `TaskService` commits each status event with the task, execution and any review feedback and push-back event. This includes auto-start creation. `EventBus.publishAfterCommit` holds timeline and execution notifications until the transaction succeeds. A failed insert rolls back the writes and drops those notifications. The synchronous workflow callback that records `structuredOutputFallbackUsed` wraps the call and logs failures.
 
 ### 7.3 Observability pipeline
 

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DatabaseBackend;
 
 import '../task/review_feedback.dart';
@@ -15,6 +17,7 @@ final class ReviewFeedbackFilter {
     this.resolverKind,
     this.since,
     this.until,
+    this.workScope,
   });
 
   /// Rows for this project.
@@ -40,6 +43,17 @@ final class ReviewFeedbackFilter {
 
   /// Rows created at or before this time.
   final DateTime? until;
+
+  /// A scoped row must name only tasks and runs proven visible to the caller.
+  final ({Set<String> taskIds, Set<String> runIds})? workScope;
+
+  /// Checks the scope against [row] without projecting its contents.
+  bool includesWork(ReviewFeedback row) {
+    final scope = workScope;
+    if (scope == null) return true;
+    return (row.taskId == null || scope.taskIds.contains(row.taskId)) &&
+        (row.runId == null || scope.runIds.contains(row.runId));
+  }
 }
 
 /// The append-only review feedback record on the shared task backend.
@@ -96,6 +110,11 @@ class ReviewFeedbackRepository {
     match('step_id', filter.stepId);
     match('resolution', filter.resolution?.wireName);
     match('resolver_kind', filter.resolverKind?.name);
+    if (filter.workScope case final scope?) {
+      where.add('(task_id IS NULL OR task_id IN (SELECT jsonb_array_elements_text(?::jsonb)))');
+      where.add('(run_id IS NULL OR run_id IN (SELECT jsonb_array_elements_text(?::jsonb)))');
+      params.addAll([jsonEncode(scope.taskIds.toList()), jsonEncode(scope.runIds.toList())]);
+    }
     if (filter.since case final since?) {
       where.add('created_at >= ?');
       params.add(storedUtcTime(since));

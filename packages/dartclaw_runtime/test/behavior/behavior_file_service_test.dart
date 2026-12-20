@@ -76,7 +76,11 @@ List<CanonicalMemoryError> _errorRecords(int count, {String summary = 'GUARD_BLO
       content: 'body $index ${'x' * contentLength}',
       created: DateTime.utc(2026, 8, 12).subtract(Duration(minutes: count - index)),
       updated: DateTime.utc(2026, 8, 12).subtract(Duration(minutes: count - index)),
-      provenance: MemorySourceRef(sourceLocator: 'runtime-error', sessionRef: 'sess-$index'),
+      provenance: MemorySourceRef(
+        sourceLocator: 'runtime-error',
+        sessionRef: 'sess-$index',
+        audiencePrincipal: 'owner',
+      ),
     ),
 ];
 
@@ -1027,7 +1031,9 @@ void main() {
       await initial.close();
       final corpus = MemoryCorpusService(
         workspaceDir: globalDir.path,
-        readObserver: (path) => throw StateError('whole document read: $path'),
+        readObserver: (path) {
+          if (path == 'MEMORY.md') throw StateError('whole index read: $path');
+        },
       );
       addTearDown(corpus.close);
       final service = BehaviorFileService(workspaceDir: globalDir.path, memoryCorpus: corpus, maxMemoryBytes: 1024);

@@ -78,6 +78,39 @@ void main() {
     });
   });
 
+  for (final (defect, replacement) in [
+    ('missing', null),
+    ('unvalidated', 'tasks(id) ON DELETE CASCADE NOT VALID'),
+    ('misdirected', 'agent_executions(id) ON DELETE CASCADE'),
+    ('wrong delete rule', 'tasks(id) ON DELETE RESTRICT'),
+  ]) {
+    test('prepare and reopen reject a $defect task artifact foreign key', () async {
+      await withPostgresBackend((backend, _) async {
+        final identity = backend.databaseIdentity;
+        await PostgresSchemaGate.prepare(backend, databaseIdentity: identity);
+        const constraint = 'task_artifacts_task_id_fkey';
+        await backend.execute('ALTER TABLE task_artifacts DROP CONSTRAINT $constraint');
+        if (replacement != null) {
+          await backend.execute(
+            'ALTER TABLE task_artifacts ADD CONSTRAINT $constraint FOREIGN KEY (task_id) REFERENCES $replacement',
+          );
+        }
+        for (final check in [PostgresSchemaGate.prepare, PostgresSchemaGate.validateCurrent]) {
+          await expectLater(
+            check(backend, databaseIdentity: identity),
+            throwsA(
+              isA<SchemaIncompatibleException>().having(
+                (e) => e.differences,
+                'differences',
+                contains('missing or mismatched foreign key task_artifacts.task_id'),
+              ),
+            ),
+          );
+        }
+      });
+    });
+  }
+
   test('every bootstrap prefix rolls back to an object-free catalog', () async {
     var statementCount = 0;
     await withPostgresBackend((backend, _) async {
@@ -183,56 +216,65 @@ void main() {
     });
   });
 
-  group('released 0.29 schema transition', () {
-    test(
-      'adds domains and empty evidence storage once, keeping existing tasks, facts, and Factory Loop records',
-      () async {
-        await withPostgresBackend((backend, _) async {
-          await _prepareReleasedStore(backend);
-          final rowsBefore = await _unlabelledFactRows(backend);
-          expect(rowsBefore, hasLength(2));
-          final tasksBefore = await backend.query('SELECT * FROM tasks ORDER BY id');
-          final factoryRowsBefore = await _factoryRows(backend);
-          expect(factoryRowsBefore.values.map((rows) => rows.length), everyElement(1));
-          final memoryBefore = await backend.query('SELECT id, text, content_tsv::text FROM memory_chunks ORDER BY id');
-          final conversationBefore = await backend.query(
-            'SELECT id, text, content_tsv::text FROM conversation_chunks ORDER BY id',
-          );
-          expect(memoryBefore, hasLength(1));
-          expect(conversationBefore, hasLength(1));
-          expect(tasksBefore, hasLength(1));
-          final marker = await backend.query('SELECT id, epoch FROM dartclaw_schema');
+  group('released 0.30 schema transition', () {
+    test('adds audited fire details once and preserves existing tasks, facts and scheduled runs', () async {
+      await withPostgresBackend((backend, _) async {
+        await _prepareReleasedStore(backend);
+        final rowsBefore = await _unlabelledFactRows(backend);
+        expect(rowsBefore, hasLength(2));
+        final tasksBefore = await backend.query('SELECT * FROM tasks ORDER BY id');
+        final factoryRowsBefore = await _factoryRows(backend);
+        final evidenceBefore = await backend.query('SELECT * FROM evidence_records');
+        expect(factoryRowsBefore.values.map((rows) => rows.length), everyElement(1));
+        final memoryBefore = await backend.query('SELECT id, text, content_tsv::text FROM memory_chunks ORDER BY id');
+        final conversationBefore = await backend.query(
+          'SELECT id, text, content_tsv::text FROM conversation_chunks ORDER BY id',
+        );
+        expect(memoryBefore, hasLength(1));
+        expect(conversationBefore, hasLength(1));
+        expect(tasksBefore, hasLength(1));
+        final marker = await backend.query('SELECT id, epoch FROM dartclaw_schema');
 
-          await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+        await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
 
-          expect(await backend.query('SELECT id, epoch FROM dartclaw_schema'), marker);
-          expect(await _unlabelledFactRows(backend), rowsBefore);
-          expect(await backend.query('SELECT * FROM tasks ORDER BY id'), tasksBefore);
-          expect(await _factoryRows(backend), factoryRowsBefore);
-          expect(
-            await backend.query('SELECT id, text, content_tsv::text FROM memory_chunks ORDER BY id'),
-            memoryBefore,
-          );
-          expect(
-            await backend.query('SELECT id, text, content_tsv::text FROM conversation_chunks ORDER BY id'),
-            conversationBefore,
-          );
-          expect(await backend.query('SELECT source, external_id FROM evidence_records'), isEmpty);
-          expect(await backend.query('SELECT id FROM evidence_chunks'), isEmpty);
-          expect(await backend.query("SELECT id FROM kg_facts WHERE domains <> '{}'::text[]"), isEmpty);
+        expect(await backend.query('SELECT id, epoch FROM dartclaw_schema'), marker);
+        expect(await _unlabelledFactRows(backend), rowsBefore);
+        expect(await backend.query('SELECT * FROM tasks ORDER BY id'), tasksBefore);
+        final factoryAfter = await _factoryRows(backend);
+        expect(factoryAfter, factoryRowsBefore);
+        expect(await backend.query('SELECT details FROM prompt_job_runs'), [
+          {'details': null},
+        ]);
+        expect(await backend.query('SELECT publication_witness FROM kg_facts ORDER BY id'), [
+          {'publication_witness': null},
+          {'publication_witness': null},
+        ]);
+        expect(await backend.query('SELECT * FROM evidence_records'), evidenceBefore);
+        expect(await backend.query('SELECT id, text, content_tsv::text FROM memory_chunks ORDER BY id'), memoryBefore);
+        expect(
+          await backend.query('SELECT id, text, content_tsv::text FROM conversation_chunks ORDER BY id'),
+          conversationBefore,
+        );
+        expect(await backend.query('SELECT source, external_id FROM evidence_records'), isEmpty);
+        expect(await backend.query('SELECT id FROM evidence_chunks'), isEmpty);
+        expect(await backend.query("SELECT id FROM kg_facts WHERE domains <> '{}'::text[]"), isEmpty);
 
-          final repeat = FailingDatabaseBackend(backend, failAt: 1);
-          await PostgresSchemaGate.prepare(repeat, databaseIdentity: backend.databaseIdentity);
-          expect(repeat.executeCount, 0);
-          await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
-        });
-      },
-    );
+        final repeat = FailingDatabaseBackend(backend, failAt: 1);
+        await PostgresSchemaGate.prepare(repeat, databaseIdentity: backend.databaseIdentity);
+        expect(repeat.executeCount, 0);
+        await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
+      });
+    });
 
     test('every other shape refuses and leaves the catalog unchanged', () async {
       const invalidMarkers = {'absent marker', 'empty marker', 'non-1 marker', 'duplicated marker', 'malformed marker'};
       final refusedShapes = <String, List<String>>{
         'released 0.28.1': _dropFactoryTables,
+        'released 0.29': [
+          'DROP TABLE evidence_chunks',
+          'DROP TABLE evidence_records',
+          'ALTER TABLE kg_facts DROP COLUMN domains',
+        ],
         'released 0.27': [..._dropFactoryTables, 'ALTER TABLE workflow_runs DROP COLUMN origin_json'],
         'legacy plus another missing column': ['ALTER TABLE workflow_runs DROP COLUMN workflow_worktree_json'],
         'legacy plus another missing table': ['DROP TABLE kg_facts'],
@@ -240,9 +282,9 @@ void main() {
         'legacy plus a mismatched column': [
           'ALTER TABLE workflow_runs ALTER COLUMN error_message TYPE bigint USING NULL',
         ],
-        'domains of a different array type': ["ALTER TABLE kg_facts ADD COLUMN domains bigint[] NOT NULL DEFAULT '{}'"],
-        'domains without a default': ['TRUNCATE kg_facts', 'ALTER TABLE kg_facts ADD COLUMN domains TEXT[] NOT NULL'],
-        'nullable domains': ["ALTER TABLE kg_facts ADD COLUMN domains TEXT[] DEFAULT '{}'"],
+        'details of a different type': ['ALTER TABLE prompt_job_runs ADD COLUMN details bigint'],
+        'required details': ["ALTER TABLE prompt_job_runs ADD COLUMN details TEXT NOT NULL DEFAULT '{}'"],
+        'details with a default': ["ALTER TABLE prompt_job_runs ADD COLUMN details TEXT DEFAULT '{}'"],
         'absent marker': ['DROP TABLE dartclaw_schema'],
         'empty marker': ['DELETE FROM dartclaw_schema'],
         'non-1 marker': ['UPDATE dartclaw_schema SET epoch = 2'],
@@ -275,6 +317,7 @@ void main() {
     test('a legacy store with a conflicting evidence index refuses before applying any DDL', () async {
       await withPostgresBackend((backend, _) async {
         await _prepareReleasedStore(backend);
+        await backend.execute('DROP INDEX evidence_chunks_content_tsv_idx');
         await backend.execute(
           'CREATE INDEX evidence_chunks_content_tsv_idx ON conversation_chunks USING gin (content_tsv)',
         );
@@ -298,7 +341,7 @@ void main() {
       });
     });
 
-    test('validateCurrent refuses the exact 0.29 shape without writing and names dartclaw serve', () async {
+    test('validateCurrent refuses the exact 0.30 shape without writing and names dartclaw serve', () async {
       await withPostgresBackend((backend, _) async {
         await _prepareReleasedStore(backend);
         final before = await _fullCatalog(backend);
@@ -308,15 +351,10 @@ void main() {
 
         expect(
           error.differences,
-          unorderedEquals([
-            'missing column kg_facts.domains',
-            'missing table evidence_records',
-            'missing table evidence_chunks',
-            'missing or mismatched index evidence_chunks_content_tsv_idx',
-          ]),
+          unorderedEquals(['missing column prompt_job_runs.details', 'missing column kg_facts.publication_witness']),
         );
         expect(error.action, contains('dartclaw serve'));
-        expect(error.action, contains('released 0.29 shape'));
+        expect(error.action, contains('released 0.30 shape'));
         expect(error.action, isNot(contains(_upgradeGuidance)));
         expect(error.action, isNot(contains('reset')));
         expect(error.action, isNot(contains('recreate')));
@@ -333,7 +371,7 @@ void main() {
         await PostgresSchemaGate.prepare(recording, databaseIdentity: backend.databaseIdentity);
         statementCount = recording.executeCount;
       });
-      expect(statementCount, 4);
+      expect(statementCount, 2);
 
       for (var failAt = 1; failAt <= statementCount; failAt++) {
         await withPostgresBackend((backend, _) async {
@@ -360,11 +398,11 @@ void main() {
       }
     });
 
-    test('a failure while re-validating rolls the column and table back', () async {
+    test('a failure while re-validating rolls the audited fire column back', () async {
       await withPostgresBackend((backend, _) async {
         await _prepareReleasedStore(backend);
         final before = await _fullCatalog(backend);
-        final failing = FailingDatabaseBackend(backend, failAt: 1000, failQueryAfterExecutes: 4);
+        final failing = FailingDatabaseBackend(backend, failAt: 1000, failQueryAfterExecutes: 1);
 
         await expectLater(
           () => PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity),
@@ -415,8 +453,8 @@ Future<SchemaIncompatibleException> _validateRefusal(DatabaseBackend backend) as
 
 Future<void> _prepareReleasedStore(PostgresBackend backend) async {
   await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-  await backend.execute('DROP TABLE evidence_chunks');
-  await backend.execute('DROP TABLE evidence_records');
+  await backend.execute('ALTER TABLE prompt_job_runs DROP COLUMN details');
+  await backend.execute('ALTER TABLE kg_facts DROP COLUMN publication_witness');
   await backend.execute('''
     INSERT INTO memory_chunks (text, source, chunk_index, content_tsv)
     VALUES ('memory row', 'fixture', 0, to_tsvector('simple', 'memory row'))
@@ -425,7 +463,6 @@ Future<void> _prepareReleasedStore(PostgresBackend backend) async {
     INSERT INTO conversation_chunks (message_id, user_id, text, chunk_index, session_id, role, created_at, content_tsv)
     VALUES ('message', 'owner', 'conversation row', 0, 'session', 'user', '2026-01-01', to_tsvector('simple', 'conversation row'))
   ''');
-  await backend.execute('ALTER TABLE kg_facts DROP COLUMN domains');
   await _seedFactoryRows(backend);
   await backend.execute("""
     INSERT INTO tasks (id, title, description, type, created_at)
@@ -453,9 +490,9 @@ Future<List<Map<String, Object?>>> _fullCatalog(PostgresBackend backend) => back
   ORDER BY kind, name
 ''');
 
-const _upgradeGuidance = 'If this database was last opened by DartClaw 0.28.1, open it once with a 0.29.x build first.';
+const _upgradeGuidance = 'If this database was last opened before DartClaw 0.30, upgrade it with a 0.30.x build first.';
 
-// The 0.29 upgrade fixture derives its 0.28.x shape by removing these five objects and their indexes.
+// Removing the prior milestone's Factory Loop tables also makes a store incompatible.
 const _factoryTables = [
   'review_feedback',
   'prompt_job_runs',
@@ -467,7 +504,12 @@ const _factoryTables = [
 final _dropFactoryTables = [for (final table in _factoryTables) 'DROP TABLE $table'];
 
 Future<Map<String, List<Map<String, Object?>>>> _factoryRows(PostgresBackend backend) async => {
-  for (final table in _factoryTables) table: await backend.query('SELECT * FROM $table'),
+  for (final table in _factoryTables)
+    table: await backend.query(
+      table == 'prompt_job_runs'
+          ? 'SELECT id, job_id, status, input_tokens FROM prompt_job_runs'
+          : 'SELECT * FROM $table',
+    ),
 };
 
 Future<void> _seedFactoryRows(PostgresBackend backend) async {

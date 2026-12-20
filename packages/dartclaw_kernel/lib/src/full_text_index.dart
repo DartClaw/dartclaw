@@ -65,22 +65,29 @@ final class SearchResult {
   }
 }
 
-/// Restricts a full-text query to documents whose metadata value is accepted.
+/// Restricts retrieval to a metadata value or to exact document identities.
 final class FullTextSearchScope {
   /// Creates an immutable any-of metadata scope.
-  new({required this.metadataKey, required Iterable<String> acceptedValues})
+  new({required String this.metadataKey, required Iterable<String> acceptedValues})
     : acceptedValues = Set.unmodifiable(acceptedValues) {
-    if (metadataKey.isEmpty) throw ArgumentError.value(metadataKey, 'metadataKey', 'must not be empty');
+    if (metadataKey!.isEmpty) throw ArgumentError.value(metadataKey, 'metadataKey', 'must not be empty');
     if (this.acceptedValues.any((value) => value.isEmpty)) {
       throw ArgumentError.value(acceptedValues, 'acceptedValues', 'must not contain empty values');
     }
   }
 
-  /// Metadata key to constrain.
-  final String metadataKey;
+  /// Matches only the supplied document identities within the current principal.
+  new documents(Iterable<String> ids) : metadataKey = null, acceptedValues = Set.unmodifiable(ids);
 
-  /// Accepted values for [metadataKey]. An empty set matches nothing.
+  /// Metadata key to constrain, or null when matching document identities.
+  final String? metadataKey;
+
+  /// Accepted values. An empty set matches nothing.
   final Set<String> acceptedValues;
+
+  /// Tests a row using the same subject as a storage query.
+  bool matches(String documentId, Map<String, String> metadata) =>
+      acceptedValues.contains(metadataKey == null ? documentId : metadata[metadataKey]);
 }
 
 /// Corpus-agnostic full-text document index.

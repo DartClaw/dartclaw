@@ -15,16 +15,7 @@ extension _ConversationServiceBranching on ConversationService {
         return retained;
       }
     }
-    late final ResolvedConversationDestination resolved;
-    try {
-      resolved = turns.resolveConversationDestination(source);
-    } catch (_) {
-      throw const ConversationMutationException(
-        409,
-        'BRANCH_DESTINATION_UNAVAILABLE',
-        'The configured destination is no longer available. Create a new conversation to use the current workspace.',
-      );
-    }
+    final resolved = _resolveBranchDestination(source);
     final context = claim?.admittedContext ?? state.currentContext ?? state.nextContext;
     return _validatedContext(
       projectId: context?.projectId,
@@ -35,83 +26,105 @@ extension _ConversationServiceBranching on ConversationService {
     );
   }
 
-  Future<Map<String, Object?>> _continueBranch({
+  ResolvedConversationDestination _resolveBranchDestination(Session source) {
+    try {
+      return turns.resolveConversationDestination(source);
+    } catch (_) {
+      throw const ConversationMutationException(
+        409,
+        'BRANCH_DESTINATION_UNAVAILABLE',
+        'The configured destination is no longer available. Create a new conversation to use the current workspace.',
+      );
+    }
+  }
+
+  Future<void> _ensureBranchDestination(Session sourceSession, String id) async {
+    if (await sessions.getSession(id) != null) return;
+    final resolved = _resolveBranchDestination(sourceSession);
+    await sessions.createSessionWithIdentity(
+      id: id,
+      retention: sourceSession.retention,
+      provider: resolved.provider,
+      securityProfile: resolved.securityProfile,
+      executionMode: resolved.executionMode,
+      workspace: resolved.workspace,
+    );
+  }
+
+  Future<Map<String, Object?>> _continueBranchLocked({
     required EffectiveConversationContext destinationContext,
     required Session sourceSession,
     required ConversationState sourceState,
-    required List<Message> sourceMessages,
+    required Message sourceMessage,
     required ConversationSubmissionClaim? sourceClaim,
-    required List<ConversationSubmissionClaim> copiedClaims,
-    required int copyThrough,
+    required List<Map<String, dynamic>> editedReferences,
+    required List<AdmittedExchange> prefix,
     required String? editedMessage,
     required ConversationBranchLink branch,
   }) async {
-    var destination = await sessions.getSession(branch.destinationSessionId);
-    if (destination == null) {
-      late final ResolvedConversationDestination resolved;
-      try {
-        resolved = turns.resolveConversationDestination(sourceSession);
-      } catch (_) {
-        throw const ConversationMutationException(
-          409,
-          'BRANCH_DESTINATION_UNAVAILABLE',
-          'The configured destination is no longer available. Create a new conversation to use the current workspace.',
-        );
-      }
-      destination = await sessions.createSessionWithIdentity(
-        id: branch.destinationSessionId,
-        retention: sourceSession.retention,
-        provider: resolved.provider,
-        securityProfile: resolved.securityProfile,
-        executionMode: resolved.executionMode,
-        workspace: resolved.workspace,
+    final destination = requireSession(await sessions.getSession(branch.destinationSessionId), writable: true);
+    final destinationStateBeforeCopy = await sessions.getConversationState(destination.id);
+    // A branch reserves a new session. Any later lifetime belongs to a cleared chat.
+    if (destinationStateBeforeCopy.clearing || destinationStateBeforeCopy.lifetime != 0) {
+      throw const ConversationMutationException(
+        409,
+        'STALE_CONVERSATION_LIFETIME',
+        'The branch destination was cleared. Start a new branch.',
       );
     }
-    final destinationStateBeforeCopy = await sessions.getConversationState(destination.id);
     if (destinationStateBeforeCopy.nextContext == null) {
       await _persistSnapshot(destination.id, destinationStateBeforeCopy.stageContext(destinationContext));
     }
     await branchFailpoint?.call('branch_destination', branch);
-    final manifests = branch.kind == ConversationBranchKind.edit
-        ? sourceClaim?.attachments ?? const <ConversationAttachmentManifest>[]
-        : copiedClaims.expand((claim) => claim.attachments).toSet().toList(growable: false);
-    await _copyAcceptedAttachments(sourceSession.id, destination.id, manifests);
-    for (var index = 0; index <= copyThrough; index++) {
-      final message = sourceMessages[index];
-      if (!sourceState.includesMessage(message.id)) continue;
-      await messages.insertMessageWithIdentity(
-        sessionId: destination.id,
-        messageId: message.id,
-        role: message.role,
-        content: message.content,
-        metadata: message.metadata,
-        createdAt: message.createdAt,
-      );
+    final editedAttachments = branch.kind == ConversationBranchKind.edit
+        ? sourceClaim?.attachments ?? originalAttachments(sourceMessage)
+        : const <ConversationAttachmentManifest>[];
+    final existing = branch.kind == ConversationBranchKind.edit
+        ? destinationStateBeforeCopy.findSubmission(branch.mutationId)
+        : null;
+    // An admitted edit already owns its files and follows a completed prefix copy.
+    if (existing == null) {
+      final manifests = <String, ConversationAttachmentManifest>{
+        for (final exchange in prefix)
+          for (final attachment in originalAttachments(exchange.request)) attachment.id: attachment,
+        for (final attachment in editedAttachments) attachment.id: attachment,
+      };
+      await _copyAcceptedAttachments(sourceSession.id, destination.id, manifests.values.toList(growable: false));
+      for (final exchange in prefix) {
+        for (final message in [exchange.request, exchange.answer]) {
+          await messages.insertMessageWithIdentity(
+            sessionId: destination.id,
+            messageId: message.id,
+            role: message.role,
+            content: message.content,
+            metadata: message.metadata,
+            createdAt: message.createdAt,
+          );
+        }
+      }
+      await branchFailpoint?.call('branch_history_copied', branch);
     }
-    await branchFailpoint?.call('branch_history_copied', branch);
     late final String destinationMessageId;
     String? destinationAttemptId;
     if (branch.kind == ConversationBranchKind.edit) {
-      final existing = (await sessions.getConversationState(destination.id)).findSubmission(branch.mutationId);
       if (existing != null) {
         destinationMessageId = existing.messageId;
         destinationAttemptId = existing.attemptId;
       } else {
-        final admission = await submit(
+        final admission = await _submitLocked(
           sessionId: destination.id,
           submissionId: branch.mutationId,
           revisionId: '${branch.mutationId}-edit',
           message: editedMessage!,
-          attachments: manifests.map((attachment) => {'id': attachment.id}).toList(growable: false),
-          references: sourceClaim?.references ?? const [],
+          attachments: editedAttachments.map((attachment) => {'id': attachment.id}).toList(growable: false),
+          references: editedReferences,
         );
         destinationMessageId = admission.submission.messageId;
         destinationAttemptId = admission.submission.attemptId;
         await branchFailpoint?.call('branch_edit_admitted', branch);
       }
     } else {
-      final copied = await messages.getMessages(destination.id);
-      destinationMessageId = copied.last.id;
+      destinationMessageId = prefix.last.answer.id;
     }
     final link = branch.copyWith(
       destinationMessageId: destinationMessageId,
@@ -153,3 +166,8 @@ extension _ConversationServiceBranching on ConversationService {
     }
   }
 }
+
+List<Map<String, dynamic>> _originalReferences(Message request) => [
+  if (originalMetadata(request)?['references'] case final List<Object?> references)
+    ...references.whereType<Map<String, dynamic>>(),
+];

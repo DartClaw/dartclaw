@@ -34,6 +34,10 @@ class TurnOutcome {
 
   /// Failure detail, or the breached budget for a limit-attributed cancellation.
   final String? errorMessage;
+
+  /// Whether the caller's response contract refused a provider-completed answer.
+  final bool responseRefused;
+
   final String? responseText; // non-null when completed
 
   /// Budget breach that caused cancellation, if any.
@@ -77,6 +81,7 @@ class TurnOutcome {
     required this.sessionId,
     required this.status,
     this.errorMessage,
+    this.responseRefused = false,
     this.responseText,
     this.limitBreach,
     this.structuredOutput,

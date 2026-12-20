@@ -25,6 +25,8 @@ import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../mcp/mcp_test_support.dart' show checkedLogicalAgentReply;
+
 import '../runtime/harness_wiring_fixture.dart';
 import 'container_integration_support.dart';
 
@@ -149,10 +151,18 @@ agent:
     final dispatched = <String>[];
     final service = LogicalAgentSessionService(
       agents: definitions,
-      dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-        dispatched.add(agentId);
-        return '$agentId response';
-      },
+      dispatch:
+          ({
+            required sessionId,
+            required message,
+            required agentId,
+            required createSession,
+            required provenance,
+            required checkResponse,
+          }) async {
+            dispatched.add(agentId);
+            return checkedLogicalAgentReply('$agentId response', checkResponse);
+          },
     );
 
     final unsafe = await service.handleSessionsSpawn({'agent': 'unsafe', 'message': 'run'});
@@ -438,6 +448,7 @@ agent:
     absentWorker.completeSuccess();
     await absentSpawn;
 
+    await _waitFor(() => harnessWiring.executions.snapshot.activeWorkers == 0);
     final capacityBefore = harnessWiring.executions.snapshot.availableWorkers;
     await expectLater(
       harnessWiring.executions.acquire(

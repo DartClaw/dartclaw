@@ -129,20 +129,24 @@ class CodexProtocolAdapter extends BaseProtocolAdapter {
   /// text item, carried as a `data:` URL so the process needs no file it can see.
   ///
   /// Replay [history] in the text input because `turn/start` has no history field.
+  /// [onReplayPrepared] receives whether all supplied history fit before encoding.
   @override
   Map<String, dynamic> buildTurnRequest({
     required String message,
     String? systemPrompt,
     String? threadId,
     List<Map<String, dynamic>>? history,
+    bool admittedHistory = false,
+    void Function(bool complete)? onReplayPrepared,
     Map<String, dynamic>? settings,
     Map<String, dynamic>? outputSchema,
     List<Map<String, dynamic>>? images,
   }) {
-    final replay = history == null ? '' : buildReplaySafeHistory(history, _historyConfig);
+    final replay = prepareReplaySafeHistory(history ?? const [], _historyConfig, admitted: admittedHistory);
+    onReplayPrepared?.call(replay.complete);
     final params = <String, dynamic>{
       'input': [
-        {'type': 'text', 'text': replay.isEmpty ? message : '$replay\n\n$message'},
+        {'type': 'text', 'text': replay.text.isEmpty ? message : '${replay.text}\n\n$message'},
         for (final image in images ?? const <Map<String, dynamic>>[])
           {'type': 'image', 'url': 'data:${image['mediaType']};base64,${image['data']}'},
       ],

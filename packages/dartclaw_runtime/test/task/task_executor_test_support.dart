@@ -585,6 +585,11 @@ class FakeTaskWorker implements AgentHarness {
     await Future<void>.microtask(() {});
     return TurnResult(
       providerSessionId: this.providerSessionId,
+      providerInput: this.providerSessionId == null
+          ? null
+          : providerSessionId == null
+          ? ProviderTurnInput.fresh
+          : ProviderTurnInput.resumed,
       structuredOutput: structuredOutput,
       inputTokens: inputTokens,
       outputTokens: outputTokens,
@@ -806,6 +811,7 @@ final class _CapturingTurnRunner extends TurnRunner {
     List<Map<String, dynamic>> messages, {
     String? source,
     String agentName = 'main',
+    LogicalAgentResponseCheck? checkResponse,
   }) {}
 
   @override
@@ -877,6 +883,7 @@ class BusyOnceTurnManager extends TurnManager {
     List<Map<String, dynamic>> messages, {
     String? source,
     String agentName = 'main',
+    LogicalAgentResponseCheck? checkResponse,
   }) {}
 
   @override

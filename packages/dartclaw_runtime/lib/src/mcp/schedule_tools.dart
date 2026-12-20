@@ -1,4 +1,5 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show SchedulingConfig;
 
 import '../knowledge/knowledge_reader.dart';
 import '../scheduling/schedule_mutation.dart';
@@ -77,6 +78,9 @@ class ScheduleUpsertTool extends ContextualMcpTool {
   Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
     if (_restrictedReaderFor(context.turn) case final reader?) {
       return ToolResult.error('$name is refused for reader ${reader.id}');
+    }
+    if (context.turn?.channelType != null) {
+      return ToolResult.error('Channel work cannot be scheduled because the schedule cannot retain its origin.');
     }
     return _upsert(args, requester: context.authorityId);
   }
@@ -197,7 +201,7 @@ class ScheduleListTool implements McpTool {
 
     final rows = <Map<String, Object?>>[];
     for (final job in configured) {
-      final id = (job['id'] ?? job['name']) as String? ?? '';
+      final id = SchedulingConfig.configuredJobId(job) as String? ?? '';
       final entry = loaded[id];
       rows.add({
         'id': id,
@@ -218,7 +222,7 @@ class ScheduleListTool implements McpTool {
     // A loaded job with no config entry is built-in: the runtime registers it
     // itself, so `scheduling.jobs` cannot address it and schedule_upsert cannot
     // edit it.
-    final configuredIds = {for (final job in configured) (job['id'] ?? job['name']) as String? ?? ''};
+    final configuredIds = {for (final job in configured) SchedulingConfig.configuredJobId(job) as String? ?? ''};
     for (final entry in loaded.values.where((entry) => !configuredIds.contains(entry.id))) {
       rows.add({
         'id': entry.id,

@@ -2,7 +2,7 @@
 
 How messages from WhatsApp, Signal, Google Chat and Slack are normalized, access-gated, routed to agent turns and answered through channel adapters, including thread binding, task and workflow-run notifications, run approvals from chat, and the governance around shared channels. Session keys and scoping belong to [session-state-architecture.md](session-state-architecture.md), turn execution to [control-protocol.md](control-protocol.md), guards, audit and emergency enforcement to [security-architecture.md](security-architecture.md), the task lifecycle to [task-execution-architecture.md](task-execution-architecture.md), and config keys to [configuration-architecture.md](configuration-architecture.md).
 
-**Current through**: 0.30.0
+**Current through**: 0.31.0
 
 ---
 
@@ -35,16 +35,16 @@ Chat-side behavior is model-first: no host code parses chat prose into task, rev
 
 | Channel | Metadata keys |
 |---------|---------------|
-| Google Chat | `spaceName`, `spaceType`, `spaceDisplayName`, `senderDisplayName`, `senderAvatarUrl`, `messageName`, `messageCreateTime`, `threadName` |
+| Google Chat | `spaceName`, `spaceType`, `spaceDisplayName`, `senderDisplayName`, `senderAvatarUrl`, `messageName`, `messageCreateTime`, `threadId` for webhook or `threadName` for Space Events |
 | WhatsApp | `pushname`, `repliedToId` |
 | Signal | `sourceName`, `sourceUuid` |
 | Slack | `spaceName` (conversation ID), `threadId`, `senderDisplayName`, `messageTs` |
 
 `senderDisplayName` reads `senderDisplayName`, then `pushname`, then `sourceName`.
 
-**Thread key.** `threadId` (`threadIdMetadataKey`) is the one platform-neutral thread key. Only Slack stamps it today. `ChannelManager.deriveSessionKey` adds it to the session key under every scope, so each Slack thread is its own session, and `MessageQueue`, the reserved-command handler, the bridge's rate-limit reply and the pause acknowledgement copy it onto every reply so the adapter answers in the same thread. Google Chat stamps `threadName` instead, which feeds thread binding (§5) but not the session key: a Chat space is one session. A message without `threadId` derives the key it always did and its replies carry no extra metadata.
+**Thread key.** `threadId` (`threadIdMetadataKey`) is the platform-neutral thread key. Slack and the Google Chat webhook set it. `ChannelManager.deriveSessionKey` adds it to the session key under every scope. The queue and its early acknowledgements copy it to reply metadata for the adapter. Google Chat Space Events still supplies its native name as `threadName` for bindings, and that path retains its space key. A message without `threadId` uses its unthreaded key.
 
-**Attachments.** `ChannelAttachment` (filename, media type, bytes) is a file the adapter has already downloaded; only Slack fills it. The bytes ride in memory through the queue: `MessageQueue`'s debounce flush and `PauseController`'s replay merge every coalesced message's attachments in arrival order. Any code that builds a new `ChannelMessage` from an old one must copy them or they drop silently.
+**Attachments.** Slack and Google Chat download files after access checks. Each `ChannelMessage` keeps its own ordered attachments through debounce and pause. Channel dispatch stages the files per source and records a manifest for each source even when several share one turn.
 
 ### 2.2 ChannelResponse
 
@@ -120,8 +120,8 @@ No host grammar turns chat text into tasks or reviews. The surfaces are:
 |---------|----------|-------|
 | `/new <description>` slash command | Google Chat | creates and auto-starts a task (`trigger: slash_command`), no admin check beyond the access gate |
 | `task_create` MCP tool | any channel turn | the model decides; the calling turn's `TurnProvenance` is recorded as the task's run origin (§4.4) |
-| `task_review` MCP tool (`accept`, `reject`, `push_back`) | any channel turn | model-invoked; a chat caller must be an admin sender and is audited, a delegated turn is refused |
-| Accept / Reject card buttons | Google Chat (`task_accept`, `task_reject` in `CARD_CLICKED`) | `ChannelReviewHandler` wrapped by `adminGatedReviewHandler`, audited as guard `TaskReviewGate` (`task/channel_review_gate.dart`). The clicker is recorded as resolver `admin` when `governance.admin_senders` lists it, else `channel` (empty list: every sender may act, none recorded as admin), on a `review_feedback` row committed with the status change; a row that cannot be written leaves the task in review |
+| `task_review` MCP tool (`accept`, `reject`, `push_back`) | any channel turn | model-invoked. A chat caller needs a live admin sender and a task from its admitted conversation. A delegated turn cannot review |
+| Accept / Reject card buttons | Google Chat (`task_accept`, `task_reject` in `CARD_CLICKED`) | `ChannelReviewHandler` wrapped by `adminGatedReviewHandler`, audited as guard `TaskReviewGate` (`task/channel_review_gate.dart`). The card route must match the admitted task origin. The clicker is recorded as resolver `admin` when `governance.admin_senders` lists it, else `channel` (empty list: every sender may act, none recorded as admin), on a `review_feedback` row committed with the status change; a row that cannot be written leaves the task in review |
 | `task_bind`, `task_unbind` tools; `/bind`, `/unbind` | threaded channels | admin-gated twins (§5.4) |
 
 The review-ready notification tells the reader to open the web UI "or tell me here to accept or reject it"; the latter reaches the agent as an ordinary turn.
@@ -131,19 +131,21 @@ The review-ready notification tells the reader to open the web UI "or tell me he
 Every task records one **run origin** (`RunOrigin` in `dartclaw_core/lib/src/task/run_origin.dart`, shared with
 workflow runs) under `task.configJson['origin']`. The host sets it at creation. `TaskService.create(origin:)` removes any
 `origin` a client puts in `configJson`, and `Task.origin` is the typed reader. A chat start records its channel type,
-recipient, thread, session key, sender and admitting allowlist row when available. `task_create` and `workflow_run`
-copy the row from the calling turn. `/new` finds it through the same row resolver as channel dispatch. Delegated turns
-restore the reference verbatim so the knowledge read authority can resolve the loaded row.
+recipient, thread, session key, sender and admitting allowlist row when available. The channel binder records a
+proof of the resolved agent, provider, execution mode, profile and workspace. `task_create` and `workflow_run` copy
+both the row and proof from the calling turn. `/new` resolves both through channel wiring. Delegation carries the
+origin forward.
 
 Other task origins include `web` (with the session key for web chat), `api` (`cli` for the connected CLI),
 `cron` and `mcp` (for `task_create` without a calling turn). An absent origin reads as `unknown`, and a 0.28.1 chat
 origin without a `surface` key decodes as its channel.
 
-A channel type identifies a delegated channel turn even when an earlier origin has no reply destination.
-Task notifications use `RunOrigin.chat`, which requires the channel type, recipient and session key. Workflow run
-notifications can use the origin's channel type and recipient without a session key, with the thread ID for an
-in-thread post on a threaded channel (§6.1). Budget and loop notices use the task's `RunOrigin.chat` and fall back to
-`SessionKey.channelRoute`, posting into the thread when the fallback key names one.
+Chat work requires a complete `RunOrigin.chat`, a current admitting row and matching execution binding evidence.
+`ChannelWorkAuthority` checks the stored target against the conversation and thread of the authenticated caller.
+Work with missing or incompatible binding evidence stays available for operator inspection.
+Delegated workflow steps use their parent run's origin. Budget and loop notices for task execution use the task ID
+captured at turn admission. A direct conversational turn uses its live `TurnProvenance`.
+
 
 ---
 
@@ -159,7 +161,7 @@ Task binding is opt-in through `features.thread_binding.enabled` (default off). 
 
 | Operation | Role |
 |-----------|------|
-| `extractThread(metadata)` | Thread identity of an inbound message, or null. Google Chat: `metadata['threadName']` (`spaces/X/threads/Y`). Slack: `<conversationId>:<thread_ts>` from `spaceName` and `threadId` |
+| `extractThread(metadata)` | Thread identity of an inbound message, or null. Google Chat: the webhook’s `threadId` or the Space Events adapter’s `threadName` (`spaces/X/threads/Y`). Slack: `<conversationId>:<thread_ts>` from `spaceName` and `threadId` |
 | `render(ChannelNotification)` | Turns a semantic notification (kind `task` or `run`, text, title, status, body, error, facts, `reviewActions`, labelled `actions` with `actionData`) into the channel's native card or blocks beside its plain text |
 | `sendToNewThread(recipient, response, threadKey:)` | First message of a thread; returns `ThreadedPost(threadId, messageId)` or null |
 | `sendToThread(recipient, response, threadId:)` | Message into an existing thread; same return |
@@ -171,7 +173,7 @@ WhatsApp and Signal declare nothing and receive plain `sendMessage` calls. Slack
 
 `ThreadBinding` (`thread_binding.dart`) is immutable: `channelType`, `threadId`, `kind` (`task` or `run`), `targetId`, `createdAt`, `lastActivity`. The compound key is `<channelType>::<threadId>`. `ThreadBinding.task(...)` and `ThreadBinding.run(...)` are the constructors. JSON keeps `taskId` for a task, uses `runId` for a run and adds `kind`. A row without `kind` reads as a task. The decoder ignores `sessionKey` in older rows.
 
-`ThreadBindingStore` is an in-memory map backed by `<dataDir>/thread-bindings.json` (atomic temp-file-and-rename writes). Lookups are synchronous; only writes touch disk. `load()` keeps every well-formed row, because it runs before channels register and cannot tell an unresolvable row from one whose channel is still starting. Retirement is left to the idle sweep and `reconcile`.
+`ThreadBindingStore` is an in-memory map backed by `<dataDir>/thread-bindings.json` (atomic temp-file-and-rename writes). Writes serialize by path and publish the new map to synchronous lookups only after the rename succeeds. Under the same lock, task writers check the current task status before claiming a free thread. Removal compares kind, target and creation time at the selected key, so a reply can refresh activity without invalidating the removal. For a chat caller, `task_unbind` checks every destination under the lock and leaves all bindings intact if any falls outside the caller's thread. `load()` keeps every well-formed row, because it runs before channels register and cannot tell an unresolvable row from one whose channel is still starting. Retirement is left to the idle sweep and `reconcile`.
 
 ### 5.3 Reply context and lifecycle
 
@@ -181,7 +183,7 @@ At channel dispatch, `ThreadBindingStore.recordTaskReply` looks up the current t
 
 | Phase | Mechanism |
 |-------|-----------|
-| Creation | The first task notification (queued to running) opens a thread keyed `task-<id>` and writes a task binding (flag on, channel threads). Explicit writers: `/bind`, `task_bind`, `POST /api/tasks/<id>/bindings`. A run binding is written by `WorkflowRunNotificationSubscriber` (§6) |
+| Creation | Task bindings come from `/bind`, `task_bind` and `POST /api/tasks/<id>/bindings`. A run binding is written for a run started outside chat that opens a thread at its configured destination (§6) |
 | Active | Dispatch looks up the current task binding and refreshes `lastActivity` |
 | Removal | `ThreadBindingLifecycleManager` subscribes to `TaskStatusChangedEvent` and deletes a task's bindings when the task reaches a terminal state. A periodic sweep (every 5 minutes) removes task bindings idle longer than `features.thread_binding.idle_timeout_minutes` (default 60). `/unbind` and `DELETE /api/tasks/<id>/bindings/...` remove one binding. `task_unbind` removes all bindings for the task. The run subscriber deletes a run binding after its terminal post. The sweep skips run bindings so an approval can wait longer than the timeout |
 | Startup | `reconcileThreadBindings` (`runtime/service_wiring_notifications.dart`) passes the non-terminal task IDs and run IDs to `ThreadBindingStore.reconcile`, dropping bindings of terminal or unknown targets, then `ThreadBindingLifecycleManager` starts (`ServiceWiring._wireThreadBinding`) |
@@ -190,7 +192,7 @@ The manager serializes its cleanup operations; `dispose()` cancels new work and 
 
 ### 5.4 Writers and conflicts
 
-Besides the notification subscribers, three explicit writers create or remove bindings: `/bind` and `/unbind`, `task_bind` and `task_unbind` (MCP tools), and the `/api/tasks/<id>/bindings` routes. All resolve the thread through the capability, so the read and write sides agree on the key. Each bind writer refuses a terminal or unknown task and a thread already bound to another task. A thread held by a run binding answers a conflict naming the run, and no writer can remove it. The `channel_type` enum of `task_bind` is the registered channels that declare the capability, read at each call; the API route answers 400 for a channel without it and 409 for a terminal task. `/bind` and `/unbind` act on the thread the message was typed in, so Slack registers neither as a slash command (a slash payload carries no thread).
+Three explicit writers create or remove task bindings: `/bind` and `/unbind`, `task_bind` and `task_unbind` (MCP tools), and the `/api/tasks/<id>/bindings` routes. All resolve the thread through the capability, so the read and write sides agree on the key. Each bind writer refuses a terminal or unknown task and a thread already bound to another task. An operator managing bindings sees a conflict when the thread has a run binding. Chat writers can only act on work from their own admitted conversation. A writer cannot remove a run binding. The `channel_type` enum of `task_bind` is the registered channels that declare the capability, read at each call; the API route answers 400 for a channel without it and 409 for a terminal task. `/bind` and `/unbind` act on the thread the message was typed in, so Slack registers neither as a slash command (a slash payload carries no thread).
 
 ---
 
@@ -198,9 +200,19 @@ Besides the notification subscribers, three explicit writers create or remove bi
 
 ### 6.1 Delivery
 
-`TaskNotificationSubscriber` and `WorkflowRunNotificationSubscriber` (`dartclaw_runtime/lib/src/task/`) build a `ChannelNotification` and deliver it through `ChannelNotificationDelivery`, which imports no channel package and branches on no `ChannelType`. It offers a plain send, a new-thread send and an existing-thread send. A new-thread send that returns no thread identity falls back to one plain send and one warning per subject (task or run). A failed send into an existing thread is dropped with one warning per subject, never repeated as plain text. A delivery never throws into its caller. Every post that lands is logged at INFO with the event-to-post delay.
+`TaskNotificationSubscriber` and `WorkflowRunNotificationSubscriber` (`dartclaw_runtime/lib/src/task/`) build a
+`ChannelNotification` and deliver it through `ChannelNotificationDelivery`. Channel work uses its stored Run Origin.
+The delivery helper verifies the current allowlist row, execution binding, recipient and native thread, then passes
+that check to the adapter for each write, including a retry or approval edit. A revoked Reader, unavailable channel, missing required
+thread or failed post stops delivery. Logs record the refusal or failure separately from work status and omit the
+notification body. Revocation stops future writes. Recipients can still see bytes already delivered.
 
-**Task notifications.** A task with a chat origin (§4.4) posts on `queued -> running`, `running -> review`, `review -> accepted`, `review -> rejected` and `running -> failed`. A channel with the capability renders natively even with the binding flag off (Google Chat keeps its cards). With the flag on, the first notification opens the `task-<id>` thread and writes the task binding; later ones post into the bound thread. A channel without the capability gets plain `sendMessage`.
+**Task notifications.** A chat-origin task posts the running, review, accepted, rejected and failed notices in its
+original thread or unthreaded conversation. The channel renderer chooses cards or text. The thread binding flag
+controls whether a conversation can carry bound task context. Task push-back rechecks work authority before transition
+and revalidates the origin before creating the feedback turn and before delivering its reply. The delegated turn
+carries the task ID and original Reader. Cancelling the task stops its own revision turn and blocks unsent reply
+chunks, including queued retries. Budget and loop notices use the same return route.
 
 **Run notifications.** `WorkflowRunNotificationSubscriber` listens to `WorkflowLifecycleEvent`s:
 
@@ -212,39 +224,59 @@ Besides the notification subscribers, three explicit writers create or remove bi
 | failed | failed; error cut at 1,000 characters |
 | step completed | optional, one line per step |
 
-`workflow.chat_notifications.events` selects which post (default: the first four). The destination is the first match:
+`workflow.chat_notifications.events` selects which events post (default: the first four).
 
-1. Origin surface `unknown`, or the run is missing: nothing.
-2. Chat origin (channel type and recipient recorded) whose channel is not registered: nothing, with a warning.
-3. Chat origin on a channel without the capability: plain posts to the origin recipient.
-4. Chat origin on a threaded channel with a recorded thread: posts into that thread; no new thread, no binding, nothing to the configured channel.
-5. Otherwise `workflow.chat_notifications`: one new thread per run (keyed `run-<id>`, tracked by a `ThreadBinding.run`) when that channel threads, plain posts when it does not, nothing when unconfigured. This includes a chat-origin run on a threaded channel that recorded no thread.
+- A chat-origin run posts into its original authorized thread or as plain messages in its original unthreaded conversation.
+- A run started outside chat uses `workflow.chat_notifications` when configured. Threaded destinations open one
+  `run-<id>` thread and track it with a `ThreadBinding.run`. Unthreaded destinations receive plain messages.
+- An unknown or incomplete origin with no provable route produces no post.
 
-Events are chained per run ID, so one run's posts keep event order and the first opens the thread before a later one looks for it; other runs never wait. A failed post never blocks the run. `wireRunNotifications` builds the subscriber after channels register and warns when `workflow.chat_notifications` names an unregistered channel or a recipient the channel does not own. The inbound thread a turn arrived in (`TurnProvenance.channel(threadId:)`, read through the originating channel's capability) becomes a run's origin thread.
+Events are chained per run ID. One run's posts keep event order, including opening a configured thread before later
+posts use it. Other runs can post independently. `wireRunNotifications` warns when `workflow.chat_notifications`
+names an unregistered channel or a recipient the channel does not own.
 
 ### 6.2 Run approvals from chat
 
-An approval post on a threaded channel carries **Approve** (`run_approve`) and **Reject** (`run_reject`) buttons; at a gate that names a `revise` step with rounds left it also carries **Request changes** (`run_request_changes`). A click resolves the run on behalf of a chat sender, so it carries a single-use nonce and passes the admin gate. The nonce and interaction state live in `dartclaw_workflow` ([workflow-architecture.md § 8.2](workflow-architecture.md#82-approval)), the policy in `dartclaw_runtime` (`WorkflowRunControl.handleApproval`), and core holds only the port.
+An approval post on a threaded channel carries **Approve** (`run_approve`) and **Reject** (`run_reject`) buttons; at a gate that names a `revise` step with rounds left it also carries **Request changes** (`run_request_changes`). A click resolves the run on behalf of a chat sender, so it carries a single-use nonce and passes the admin and work authority checks. The stored origin establishes scope. The current authenticated action supplies the sender, recipient and thread. The nonce and interaction state live in `dartclaw_workflow` ([workflow-architecture.md § 8.2](workflow-architecture.md#82-approval)), the policy in `dartclaw_runtime` (`WorkflowRunControl.handleApproval`), and core holds only the port.
 
 [![Run approval from chat: issue, post, click, resolve, edit](diagrams/channels-run-approval.svg)](diagrams/channels-run-approval.svg)
 
-**Port** (`dartclaw_core`, `channel_run_approval.dart`, a sibling of `ChannelReviewHandler` that names no workflow type). `ChannelRunApprovalHandler` takes a `ChannelRunApprovalRequest`: the action, `runId`, `stepId`, `nonce`, the clicker's `senderId` in the exact form the inbound path uses (Slack user ID, Google Chat `users/<id>`), display name, `channelType`, `postMessageId`, and `feedback` for a change request. The sealed result is `Resolved`, `Permitted`, `Refused(reason, message)` or `Failed(message)`. An adapter parses the click, calls the handler and answers only the clicker with the result text. It never edits the post and never checks admin status.
+**Port** (`dartclaw_core`, `channel_run_approval.dart`, a sibling of `ChannelReviewHandler` that names no workflow type). `ChannelRunApprovalHandler` takes a `ChannelRunApprovalRequest`: the action, `runId`, `stepId`, `nonce`, the clicker's `senderId` in the exact form the inbound path uses (Slack user ID, Google Chat `users/<id>`), display name, authenticated channel, recipient and thread, `postMessageId`, and `feedback` for a change request. The sealed result is `Resolved`, `Permitted`, `Refused(reason, message)` or `Failed(message)`. An adapter parses the click, calls the handler and answers only the clicker with the result text. It never edits the post and never checks admin status.
 
-**Issue and bind.** The subscriber asks the workflow service to issue an interaction for the pending approval step, renders the post with the actions and the nonce in `actionData`, sends it, and binds the returned message identity to the interaction. WhatsApp and Signal, an approval the policy auto-resolved, and a failed issue send the post without buttons. A click that lands between send and bind matches no post and is refused as invalid; the next click works.
+**Issue and bind.** The subscriber asks the workflow service to issue an interaction for the pending approval step, renders the post with the actions and the nonce in `actionData`, sends it, and binds the returned message identity and route to the interaction. The runtime checks the original conversation for a chat-started run and the current configured destination for a run started outside chat. A historical post without a recorded route cannot authorize a resolution. Unthreaded conversations receive plain notices, including when their adapter supports threads. An approval the policy auto-resolved or could not issue also posts without buttons. A click that lands between send and bind matches no post and is refused as invalid; the next click works.
 For an execution-surface hold, the subscriber reads the message and candidate from the same persisted run snapshot. Issuance checks that candidate against the current hold before adding buttons.
 
 **Late-bound handler.** `ChannelWiring` hands both interactive adapters a forwarding handler at construction, because channels are built before the workflow service. `bindRunApprovals` points it at the control once `service_wiring.dart` has built it. Until then, and in a headless build, a click is answered "Run approvals are unavailable".
 
-**Answers.** A refusal or failure leaves the post and its buttons unchanged and the nonce live. Slack answers as an ephemeral reply through the interaction's `response_url`. Google Chat answers in the click response text; whether Google shows it only to the clicker is confirmed in live qualification only. A resolved click answers nothing itself, because the post is edited by the subscriber. Every refusal and resolution writes one `RunApprovalGate` audit entry; the `checkRequestChanges` check writes none. A resolving Slack or Google Chat click records its sender as resolver `admin` when `governance.admin_senders` lists it, else `channel` (empty list: every sender may act, none recorded as admin), on a `review_feedback` row committed with the run's status change; a row that cannot be written leaves the gate unresolved.
+**Answers.** A refusal or failure leaves the post and its buttons unchanged and the nonce live. Slack answers as an ephemeral reply through the interaction's `response_url`. Google Chat addresses the response to the clicker through `privateMessageViewer` (§10.7). Actual visibility requires live qualification. A resolved click answers nothing itself, because the post is edited by the subscriber. Every refusal and resolution writes one `RunApprovalGate` audit entry; the `checkRequestChanges` check writes none. A resolving Slack or Google Chat click records its sender as resolver `admin` when `governance.admin_senders` lists it, else `channel` (empty list: every sender may act, none recorded as admin), on a `review_feedback` row committed with the run's status change; a row that cannot be written leaves the gate unresolved.
 
 **Request changes** is a two-step form. The click is `checkRequestChanges`: the handler answers `Permitted` only for an admin at a live gate that offers it (no audit entry then), and the adapter opens its form only on `Permitted`, so a refused sender never types text that is thrown away. The submission is `requestChanges` with `feedback`.
-- Slack opens a modal with `views.open` inside the click's handling (multiline `plain_text_input`, `max_length` 3,000; run, step, nonce and post in `private_metadata`). A refused sender or an expired `trigger_id` gets an ephemeral message. The `view_submission` is the one interaction whose handler returns an acknowledgement body, on both transports: `{"response_action":"clear"}` closes the modal, `{"response_action":"errors",...}` shows the refusal on the field. It is sent after the handler within 2.5 s, else empty while the handler finishes (Slack's deadline is 3 s). Socket Mode carries the body in the acknowledge frame's `payload`; that is an assumption confirmed only against a live workspace.
-- Google Chat opens a dialog (`OPEN_DIALOG`) with a text input and submit button carrying run, step and nonce, and answers the submission with `OK` to close or `INVALID_ARGUMENT` plus `userFacingMessage`; that the dialog stays open and shows the message is an assumption.
+- Slack opens a modal with `views.open` inside the click's handling (multiline `plain_text_input`, `max_length` 3,000; run, step, nonce, post and route in `private_metadata`). A refused sender or an expired `trigger_id` gets an ephemeral message. The `view_submission` is the one interaction whose handler returns an acknowledgement body, on both transports: `{"response_action":"clear"}` closes the modal, `{"response_action":"errors",...}` shows the refusal on the field. It is sent after the handler within 2.5 s, else empty while the handler finishes (Slack's deadline is 3 s). Socket Mode carries the body in the acknowledge frame's `payload`; that is an assumption confirmed only against a live workspace.
+- Google Chat opens a dialog (`OPEN_DIALOG`) with a text input and submit button carrying run, step, nonce, post and route, and answers the submission with `OK` to close or `INVALID_ARGUMENT` plus `userFacingMessage`; that the dialog stays open and shows the message is an assumption.
 - WhatsApp and Signal use the `workflow_request_changes` tool.
 
-**Post editing.** On `WorkflowApprovalResolvedEvent`, for every resolution source (button, `workflow_resume` / `workflow_cancel`, run page or API), the subscriber edits the bound post once through `ThreadedNotifications.edit` with a notification that has no actions, so the buttons disappear. The text names the resolver and time ("Approved by <name> at HH:MM UTC"; "in chat" for a tool; "from the web UI or API" for web or an unrecorded resolver; "Changes requested by <resolver> (n/max)"). A run that ends with the approval unresolved (an approval timeout cancels the run) edits it to "No longer pending: run <status> at HH:MM UTC". A failed edit logs one warning per run and never undoes the resolution; a returned gate is a new message. Task review cards are unchanged by this.
+**Post editing.** On `WorkflowApprovalResolvedEvent`, for every resolution source (button, `workflow_resume` / `workflow_cancel`, run page or API), the subscriber edits the bound post once through `ThreadedNotifications.edit` with a notification that has no actions, so the buttons disappear. The text names the resolver and time ("Approved by <name> at HH:MM UTC"; "in chat" for a tool; "from the web UI or API" for web or an unrecorded resolver; "Changes requested by <resolver> (n/max)"). A run that ends with the approval unresolved (an approval timeout cancels the run) edits it to "No longer pending: run <status> at HH:MM UTC". A refused or failed edit logs one warning per run. A returned gate posts a new message. Work resolution persists even when its edit cannot be delivered.
 
 ---
+
+### 6.3 Explicit thread publication
+
+The `/session-summary saved` command lists retained handoff IDs and exchange ranges in the current Reader
+scope. Opening one rechecks the originals and cannot offer publication. A fresh Session summary can offer
+**Review publication** only when the authenticated destination and thread match the route reconstructed for clicks. Slack
+block actions and Google Chat card clicks supply their authenticated sender, recipient, thread and clicked post.
+Their action value is only a lookup. `ChannelPublication` binds it to the original route, sender, live Reader,
+session lifetime, evidence versions, reviewed completion position and the exact displayed fields.
+
+The controller uses the conversation mutation and completion boundaries and the same contextual graph write as
+`kg_add`. `PostgresPublicationGraphStore` compares the entity and predicate timeline under a lock shared with
+ordinary writes and invalidations. It persists the fact and a digest of the decision in one transaction. An
+authorized repeat resolves the digest before checking freshness for a new write. The fact's public source field
+describes the attribution in the preview. Neither the digest nor the fact exposes private originals.
+
+Supporting excerpts and receipts go privately to the same sender in the same thread, with current route access
+checked again before delivery. A failed private reply never goes to the space or another binding. Knowledge
+Reader and work access are independent, including when a later thread cites the saved fact before starting work.
 
 ## 7. Message Queue and Turn Dispatch
 
@@ -252,13 +284,13 @@ For an execution-surface hold, the subscriber reads the message and candidate fr
 
 `MessageQueue` (`message_queue.dart`) is the last stage before a turn. Parameters from `channels:` and `governance:`: `debounceWindow` (`channels.debounce_window_ms`, 1 s), `maxQueueDepth` (`channels.max_queue_depth`, 100 per session), `maxQueued` (`governance.rate_limits.per_sender.max_queued`, 0 = unlimited, admins exempt), `queueStrategy` (`governance.queue_strategy`), `maxConcurrentTurns` (`concurrency.max_parallel_turns`) and `defaultRetryPolicy` (`channels.retry_policy`: 3 attempts, 1 s base, 0.2 jitter).
 
-- **Debounce.** Messages from the same sender in the same channel thread and session are joined with newlines inside the window, with attachments merged. Distinct threads stay separate even when they share a session.
+- **Debounce.** A contiguous batch can share one turn when sender, channel, destination, thread and session match. A change to any of them seals the pending batch in arrival order. A zero window starts one turn per message.
 - **Order.** Per session, one turn at a time, FIFO. `fair` rotates across senders so one user cannot monopolize a shared session's queue.
 - **Concurrency.** A global slot cap with a `Completer` wait queue; a released slot is handed to the next waiter at release. `MessageQueueReconfigurer` (registered by `ChannelWiring.wire`) applies `concurrency.max_parallel_turns` reloads: a raise admits waiters at once, a lowering admits nothing new until in-flight turns drop below it, nothing is cancelled.
-- **Backpressure.** A full session queue or per-sender limit sends a "busy" or "queue full" reply (in the originating thread). `BudgetExhaustedError` (an interface in core, implemented in runtime) sends a polite budget notice instead of an error.
+- **Backpressure.** Each original pending message counts towards its session and sender limits, including during debounce. A full session queue or per-sender limit sends a "busy" or "queue full" reply (in the originating thread). `BudgetExhaustedError` (an interface in core, implemented in runtime) sends a polite budget notice instead of an error.
 - **No turn retry.** A turn is dispatched once. A failed turn is never re-run, because a re-dispatch would persist the inbound message again and start a second agent turn: the sender gets one error reply and the failure is logged severe. Only reply delivery retries: each chunk's `sendMessage` is retried with `baseDelay * attempt * (1 + random * jitterFactor)` up to `maxAttempts` while the session keeps its slot, and an exhausted chunk dead-letters the reply with a severe log and drops its remaining chunks. The queue sees only failures a channel throws. WhatsApp and Signal throw on a failed text send (WhatsApp sends media first and swallows media errors, so a retried chunk resends its media); Google Chat and Slack log and return, so the queue never retries their replies (Slack retries a rate-limited post once itself).
-- **Typing.** Before dispatch the queue calls `Channel.startTyping`, and clears it in a bounded (3 s) cleanup before delivery, including failures. Failures never block the turn. WhatsApp and Signal implement typing through core's `TypingLeaseTracker` (per-recipient lease counting, serialized updates, one START retry); Signal refreshes every 10 s, WhatsApp does not refresh.
-- **Feedback.** `ChannelFeedbackStrategy` is the richer progress interface: Google Chat placeholder edits (§10.8) and Slack agent session status and streamed replies (§13.4). `FeedbackObserverFactory` fills the queue's single `TurnObserver` slot, bridging `TurnRunner.progressEvents` to the strategy of the channel the turn arrived on. When the observer reports it delivered the whole reply, the queue skips its own send.
+- **Typing.** Before dispatch the queue calls `Channel.startReplyTyping` for the originating message, and clears it in a bounded (3 s) cleanup before delivery, including failures. Failures never block the turn. WhatsApp and Signal implement typing through core's `TypingLeaseTracker` (per-recipient lease counting, serialized updates, one START retry); Signal refreshes every 10 s, WhatsApp does not refresh.
+- **Feedback.** `ChannelFeedbackStrategy` is the richer progress interface: Google Chat placeholder edits (§10.8) and Slack agent session status and streamed replies (§13.4). `FeedbackObserverFactory` fills the queue's single `TurnObserver` slot, bridging `TurnRunner.progressEvents` to the strategy of the channel the turn arrived on. When the observer reports it delivered the whole reply, the queue skips its own send. Both ask `ChannelManager.canDeliver` before sending. A revoked recipient, invalid thread or changed route produces a refusal log. Bytes already sent stay visible.
 
 ### 7.2 dispatchChannelTurn
 
@@ -266,7 +298,7 @@ The queue's dispatcher (built in `ChannelWiring._buildChannelManager`) resolves 
 
 1. Get or create the session by channel key (`SessionType.channel`). A row with `agent: <name>` makes `ChannelAgentBinder` resolve that agent through `ExecutionPolicyResolver`, and the session is created pinned to its provider, security profile, execution mode and workspace.
 2. Stage attachments into the session's `attachments/` directory through the same writer and context builder the web composer uses, so text types and eligible images reach the turn the same way (control-protocol owns the provider image forms).
-3. Persist the user message, set the session title on first message and load channel history. Supply any bound task ID to the active message as host-generated context, preserving the stored message text.
+3. Persist the user input with the trusted sender ID and display label. For a coalesced turn, retain each source’s ID, sender, text and staged attachment manifest with the request. Set the title on first message. Build cold history from assistant originals whose typed successful outcome names the request original and turn. The active input is appended by its own ID, with its files and any bound task context. `TurnRunner` frames speaker identity as user input and keeps the channel instructions independent of the speaker.
 4. Start the turn: `TurnManager.startTurn` with `source: 'channel'`, `isHumanInput: true`, `PromptScope.primary` for an unbound conversation. A bound conversation uses `reserveTurn` then `executeTurn` under the agent's name with the agent's persona and prompt scope.
 5. If the global turn cap refuses the start (`BusyTurnException`, not same-session), wait on `TurnManager.whenAdmissionCapacityAvailable()` and retry the start only. The inbound message is already persisted, so a caller-level retry would duplicate it.
 6. Wait for the outcome and return its response text.
@@ -289,7 +321,7 @@ Model and effort resolve per turn (`runtime/model_resolver.dart`): allowlist row
 
 **Recipient.** `resolveRecipientId` (`recipient_resolver.dart`): `metadata['spaceName']` if present (Google Chat space, Slack conversation), else `groupJid`, else `senderJid`.
 
-**Reply metadata.** A reply to an inbound message carries `sourceMessageId` (the message's `id`) and, when it had one, `threadId`. `MessageQueue` and the reserved-command handler set both, so an adapter knows which message a reply answers and where it belongs. Slack turns `sourceMessageId` into the ephemeral `response_url` answer for slash commands and `threadId` into `thread_ts`; Google Chat uses `sourceMessageId` for placeholder replacement and native quoting.
+**Reply metadata.** A reply to an inbound message carries `sourceMessageId` (the message's `id`) and, when it had one, `threadId`. `MessageQueue` and the reserved-command handler set both, so an adapter knows which message a reply answers and where it belongs. Slack turns `sourceMessageId` into the ephemeral `response_url` answer for slash commands and `threadId` into `thread_ts`; Google Chat uses `sourceMessageId` for placeholder replacement and native quoting, and `threadId` for the native thread in its asynchronous reply.
 
 **Formatting and chunking.** `standard_markdown_converter.dart` converts standard Markdown to a platform's native markup with a per-platform link renderer; `text_chunking.dart` splits at paragraph, line, sentence, then word boundaries and labels multi-part replies `(n/total)`. Channels use `chunkNativeChatMarkup`, which also protects code fences and markup spans. Scheduled announcements pass through `formatResponse` too.
 
@@ -329,7 +361,7 @@ Pause is checked first (non-reserved traffic stops there), then the bridge runs 
 
 ### 9.3 Pause and resume
 
-`PauseController` (`governance/pause_controller.dart`) is in-memory and resets on restart. While paused, reserved commands still run; every other message is queued (capacity 200, plus the per-sender `max_pause_queued`, admins exempt) and the sender gets "Agent is paused by <admin>. Your message has been queued and will be delivered on resume.", or a queue-full notice. `/resume` drains the queue and unpauses atomically. Messages are grouped by session key, channel, conversation and thread. Each group becomes one `ChannelMessage` whose text is "While paused, N participants sent messages:" with one `- <name>: <texts>` line per sender, carrying the group's merged attachments, and is enqueued directly on `MessageQueue` with the session key captured before the pause. Dispatch uses the current task binding when the turn runs.
+`PauseController` (`governance/pause_controller.dart`) is in-memory and resets on restart. Reserved commands still run during a pause. Before acknowledging another message, `ChannelManager` checks room in `MessageQueue` including debounce and previously held originals. The pause queue also caps all sessions together at 200 and applies `max_pause_queued` per non-admin sender. Either queue can refuse the message before acknowledgement. `/resume` drains the queue and unpauses atomically. The drain returns the original messages with their captured session keys in admission order. Both resume paths hand them to `MessageQueue` for contiguous batching and the configured scheduling policy. Dispatch uses the current task binding when the turn runs.
 
 ---
 
@@ -339,11 +371,14 @@ Pause is checked first (non-reserved traffic stops there), then the bridge runs 
 
 [![Google Chat ingest: webhook and Pub/Sub paths meeting at one deduplicator](diagrams/channels-google-chat-ingest.svg)](diagrams/channels-google-chat-ingest.svg)
 
-**Webhook.** `GoogleChatWebhookHandler` verifies the JWT (`GoogleChatJwtVerifier`; 401 and a failed-auth event on failure), reads a bounded body, normalizes Workspace Add-on payloads to the legacy shape, and handles `MESSAGE`, `ADDED_TO_SPACE` (welcome, auto-subscribe to space events), `REMOVED_FROM_SPACE` (unsubscribe), `CARD_CLICKED` and `APP_COMMAND`. It gates, deduplicates on the message resource name, sends a typing indicator and hands the message to `ChannelManager`. The reply is delivered asynchronously through the REST client, not in the webhook response.
+**Webhook.** `GoogleChatWebhookHandler` verifies the JWT (`GoogleChatJwtVerifier`; 401 and a failed-auth event on failure), reads a bounded body, normalizes Workspace Add-on payloads to the legacy shape, and handles `MESSAGE`, `ADDED_TO_SPACE` (welcome, auto-subscribe to space events), `REMOVED_FROM_SPACE` (unsubscribe), `CARD_CLICKED` and `APP_COMMAND`. For an ordinary message in a threaded conversation, it validates `message.thread.name` against the space and refuses a missing or invalid required thread with HTTP 400 before dispatch. It applies the inbound gate, deduplicates on the message resource name, fetches admitted attachments and hands the message to `ChannelManager`. The queue starts one typing placeholder or reaction for the dispatched batch. The same native name reaches the session key, admitted turn provenance and asynchronous REST delivery. Delivery uses `thread.name` in the body and `messageReplyOption=REPLY_MESSAGE_OR_FAIL` in the query, so a failed existing-thread send cannot open a new thread. [Google Chat REST reply options](https://developers.google.com/workspace/chat/api/reference/rest/v1/spaces.messages/create#messagereplyoption)
 
-**Pub/Sub.** `PubSubClient` polls a Cloud Pub/Sub subscription (REST pull) that Workspace Events fills with `message.v1.created` and `message.v1.batchCreated` CloudEvents, so the bot sees un-mentioned space traffic. `CloudEventAdapter` converts them into `AdapterResult` variants (`MessageResult`, `Filtered`, `LogOnly`, `Acknowledged`), accepting structured CloudEvents and the Pub/Sub binding format. `GoogleChatSpaceEventsWiring.processMessage` gates (mention stage off, refusals acked), deduplicates, resolves the sender's display name through the members API (1 h cache, 500 entries; none rather than a raw ID on failure), and forwards. It returns `true` to ack and `false` to nack.
+**Pub/Sub.** `PubSubClient` polls a Cloud Pub/Sub subscription (REST pull) that Workspace Events fills with `message.v1.created` and `message.v1.batchCreated` CloudEvents, so the bot sees un-mentioned space traffic. `CloudEventAdapter` converts them into `AdapterResult` variants (`MessageResult`, `Filtered`, `LogOnly`, `Acknowledged`), accepting structured CloudEvents and the Pub/Sub binding format. It uses the webhook’s thread validator and acknowledges a missing or invalid required thread without dispatch. `GoogleChatSpaceEventsWiring.processMessage` gates (mention stage off, refusals acked), deduplicates, resolves the sender's display name through the members API (1 h cache, 500 entries; none rather than a raw ID on failure), fetches the admitted attachments and forwards. It returns `true` to ack and `false` to nack.
 
 ### 10.2 Authentication
+
+The inbound verifier follows the standalone app contract in [Webhook authentication](security-architecture.md#webhooks).
+An add-on payload normalizer does not grant the add-on service account access.
 
 Service account (`GcpAuthService`) for Chat REST calls and Pub/Sub pull; user OAuth (`UserOAuthAuthService`, credentials in `UserOAuthCredentialStore`) for Workspace Events subscriptions, with no service-account fallback, and optionally for reactions (`reactions_auth: user`).
 
@@ -368,7 +403,7 @@ Pull every 2 s, 100 messages per pull (`PubSubConfig`). Transient errors (429, 5
 
 ### 10.7 CARD_CLICKED
 
-`task_accept` / `task_reject` go to the admin-gated review handler; run actions go to the run-approval handler (§6.2) with the clicker's `users/<id>`, display name and the clicked message name. A resolved run click answers with an empty response; a refusal or failure answers with response text.
+`task_accept` / `task_reject` go to the admin-gated review handler. Run actions go to the run-approval handler (§6.2) with the clicker's `users/<id>`, display name and the clicked message name. A resolved run click answers with an empty response. Ordinary task and run errors set `privateMessageViewer.name` to the verified event's user and omit the response body content if that identity is unavailable. Dialog errors use `dialogAction`. Only a dialog submission without a message may reuse the post identity echoed by its submit button. The runtime compares the route and post with the pending approval.
 
 ### 10.8 Typing and feedback
 

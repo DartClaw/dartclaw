@@ -46,15 +46,19 @@ void main() {
   }
 
   group('extractThread', () {
-    test('reads the threadName the webhook and Pub/Sub adapter stamp', () {
-      expect(threaded.extractThread({'threadName': 'spaces/AAA/threads/T1'}), 'spaces/AAA/threads/T1');
+    test('reads the canonical thread for the originating space', () {
+      expect(
+        threaded.extractThread({'spaceName': 'spaces/AAA', 'threadId': 'spaces/AAA/threads/T1'}),
+        'spaces/AAA/threads/T1',
+      );
+      expect(threaded.extractThread({'spaceName': 'spaces/BBB', 'threadId': 'spaces/AAA/threads/T1'}), isNull);
     });
 
-    test('is null without a non-empty threadName', () {
+    test('is null without a thread identity', () {
       expect(threaded.extractThread({}), isNull);
-      expect(threaded.extractThread({'threadName': ''}), isNull);
-      expect(threaded.extractThread({'threadName': 42}), isNull);
       expect(threaded.extractThread({'threadId': 'spaces/AAA/threads/T1'}), isNull);
+      expect(threaded.extractThread({'threadId': 42}), isNull);
+      expect(threaded.extractThread({'threadId': ''}), isNull);
     });
   });
 

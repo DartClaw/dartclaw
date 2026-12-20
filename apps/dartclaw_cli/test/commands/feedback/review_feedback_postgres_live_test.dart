@@ -128,18 +128,17 @@ Future<void> _withReviewStack(Future<void> Function(_ReviewStack stack) body) =>
     withPostgresBackend((backend, namespace) async {
       await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
       final events = TaskEventService(backend);
-      final recorder = TaskEventRecorder(eventService: events);
       final feedback = ReviewFeedbackRepository(backend);
       final tasks = TaskService(
         DatabaseTaskRepository(backend),
         agentExecutionRepository: DatabaseAgentExecutionRepository(backend),
         executionTransactor: DatabaseExecutionRepositoryTransactor(backend),
-        eventRecorder: recorder,
+        eventRecorder: TaskEventRecorder(eventService: events),
         reviewFeedback: feedback,
       );
       final actions = TaskActionService(
         tasks: tasks,
-        reviewService: TaskReviewService(tasks: tasks, eventRecorder: recorder),
+        reviewService: TaskReviewService(tasks: tasks),
       );
       final server = await shelf_io.serve(reviewFeedbackRoutes(feedback).call, InternetAddress.loopbackIPv4, 0);
       try {

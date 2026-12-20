@@ -246,13 +246,19 @@ void main() {
   }
 
   group('unhardened primary on channel ingress', () {
-    const warningFragment = 'the primary agent runs on the host with every tool while a channel is enabled';
+    const warningFragment =
+        'the primary agent runs on the host with every tool while a channel grants development access';
 
     void configureChannelDeployment({
       ExecutionMode? execution,
       List<String> disallowedTools = const [],
       Map<String, Map<String, dynamic>> channelConfigs = const {
-        'signal': {'enabled': true},
+        'signal': {
+          'enabled': true,
+          'dm_allowlist': [
+            {'id': 'alice', 'development': true},
+          ],
+        },
       },
     }) {
       config = config.copyWith(
@@ -264,7 +270,7 @@ void main() {
     Future<List<String>> wireWithContainerCapableHost() =>
         wireAndCollectHarnessMessages(['claude'], containerCapable: true);
 
-    test('warns for a host primary with no deny list while a channel is enabled', () async {
+    test('warns for a host primary with no deny list when a channel grants development access', () async {
       configureChannelDeployment();
 
       final messages = await wireWithContainerCapableHost();
@@ -272,7 +278,7 @@ void main() {
       final warning = messages.singleWhere((message) => message.contains(warningFragment));
       expect(warning, contains('agent.execution: container'));
       expect(warning, contains('agent.disallowed_tools'));
-      expect(warning, contains('docs/guide/security.md § Hardening the primary agent for untrusted channels'));
+      expect(warning, contains('docs/guide/security.md § Hardening the primary agent for channel work'));
     });
 
     test('stays silent when the primary already runs in a container', () async {

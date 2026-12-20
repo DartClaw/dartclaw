@@ -178,6 +178,7 @@ void main() {
         currentStepIndex: 1,
         startedAt: startedAt,
         updatedAt: startedAt,
+        origin: const RunOrigin(surface: 'api'),
       ),
     );
     await tasks.insert(
@@ -668,7 +669,7 @@ final class _ConnectedFixture {
     ),
     {},
     projectId: '_local',
-    origin: RunOrigin.unknown,
+    origin: const RunOrigin(surface: 'api'),
   );
 
   Future<Response> control(String runId, String operation) => Future.sync(

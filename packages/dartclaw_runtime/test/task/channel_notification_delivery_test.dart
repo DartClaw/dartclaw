@@ -7,6 +7,8 @@ import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRu
 import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
+import 'channel_notification_test_support.dart';
+
 void main() {
   late ChannelNotificationDelivery delivery;
   late FakeThreadedNotifications threads;
@@ -49,6 +51,30 @@ void main() {
       expect(publicPageUrl(null, '/tasks/t1'), isNull);
       expect(publicPageUrl('  ', '/tasks/t1'), isNull);
     });
+  });
+
+  test('push-back sends the channel formatter’s chunks only to the original thread', () async {
+    channel = FakeChannel(
+      type: ChannelType.slack,
+      ownsAllJids: true,
+      threadedNotifications: threads,
+      responseFormatter: (text) => [
+        const ChannelResponse(text: 'First chunk'),
+        ChannelResponse(text: 'Second chunk: ${text.replaceAll('<', '&lt;')}'),
+      ],
+    );
+    final manager = ChannelManager(queue: RecordingMessageQueue(), config: const ChannelConfig.defaults())
+      ..registerChannel(channel);
+    final origin = testWorkOrigin(ChannelType.slack, 'C1', threadId: 'C1:1');
+    delivery = ChannelNotificationDelivery(authority: loadedNotificationOrigin);
+
+    await delivery.sendTextToOrigin(manager, origin, '<!channel>', 'push-back for task 1');
+
+    expect(threads.sends.map((send) => (send.recipientId, send.threadId, send.response.text)), [
+      ('C1', 'C1:1', 'First chunk'),
+      ('C1', 'C1:1', 'Second chunk: &lt;!channel>'),
+    ]);
+    expect(channel.sentMessages, isEmpty);
   });
 
   group('sendInNewThread', () {
@@ -124,7 +150,10 @@ void main() {
 
       expect(post, isNull);
       expect(channel.sentMessages, hasLength(1));
-      expect(warnings.single.message, allOf(contains('workflow run 1'), contains('disconnected')));
+      expect(
+        warnings.single.message,
+        allOf(contains('workflow run 1'), contains('StateError'), isNot(contains('disconnected'))),
+      );
     });
   });
 

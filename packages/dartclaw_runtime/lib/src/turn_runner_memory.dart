@@ -1,14 +1,5 @@
 part of 'turn_runner.dart';
 
-const _flushPrompt =
-    'You are approaching your context limit. Before context compression '
-    'occurs, record important information from this conversation with memory_observe '
-    "using role='observation'. Focus on:\n"
-    '1. Key facts, decisions, or preferences mentioned by the user\n'
-    '2. Important context about ongoing tasks\n'
-    '3. Any information that would be lost during compression\n\n'
-    'Save concisely. Do not ask for confirmation — just save what\'s important.';
-
 const _dailyLogSessionTypes = {SessionType.main, SessionType.user, SessionType.channel};
 const _dailyLogToolsTruncated = '[truncated: tool events]';
 
@@ -16,12 +7,15 @@ extension _TurnRunnerMemory on TurnRunner {
   Future<void> _appendDailyLog({
     required String sessionId,
     required String? source,
+    required ConversationMemoryAudience audience,
+    required String turnId,
     required String? userMessage,
+    required String? admittedRequestId,
     required List<ToolUseEvent> toolEvents,
     required int toolEventCount,
     required String result,
   }) async {
-    if (toolEventCount == 0 || toolEvents.isEmpty) return;
+    if (!audience.canWritePrivateCorpus || toolEventCount == 0 || toolEvents.isEmpty) return;
     final agentName = _activeTurns[sessionId]?.agentName;
 
     final now = DateTime.now();
@@ -32,10 +26,11 @@ extension _TurnRunnerMemory on TurnRunner {
     try {
       final session = await sessions.getSession(sessionId);
       if (session == null || !_dailyLogSessionTypes.contains(session.type)) return;
-      if (!(_dailyLogEligible?.call(session) ?? true)) return;
-      final memFile =
-          _memoryFileForSession?.call(session, agentName) ??
-          (agentName == null || agentName == 'main' ? _memoryFile : null);
+      if (!(_dailyLogEligible?.call(session) ?? ConversationMemoryAudience.canRetainSource(session))) return;
+      final resolver = _memoryFileForSession;
+      final memFile = resolver != null
+          ? resolver(session, agentName)
+          : (agentName == null || agentName == 'main' ? _memoryFile : null);
       if (memFile == null) return;
       final t = session.title;
       if (t != null && t.isNotEmpty) title = t;
@@ -45,6 +40,16 @@ extension _TurnRunnerMemory on TurnRunner {
         sessionId: sessionId,
         source: source,
         userMessage: userMessage,
+        admittedRequestId: admittedRequestId,
+        captureSource: admittedRequestId == null
+            ? null
+            : MemorySourceRef(
+                originKind: MemoryOriginKind.dailyLog,
+                sourceLocator: 'session:$sessionId/request:$admittedRequestId',
+                sourceEvent: 'turn:$turnId',
+                sessionRef: sessionId,
+                audiencePrincipal: session.workspace?.storagePrincipal ?? 'owner',
+              ),
         toolEvents: toolEvents,
         toolEventCount: toolEventCount,
         result: result,
@@ -61,6 +66,8 @@ extension _TurnRunnerMemory on TurnRunner {
     required String sessionId,
     required String? source,
     required String? userMessage,
+    required String? admittedRequestId,
+    required MemorySourceRef? captureSource,
     required List<ToolUseEvent> toolEvents,
     required int toolEventCount,
     required String result,
@@ -69,18 +76,12 @@ extension _TurnRunnerMemory on TurnRunner {
   }) async {
     var loggedUserMessage = userMessage;
     if (source == 'web') {
-      try {
-        final persisted = await _messages.getMessagesTail(sessionId, count: 2);
-        final userMessages = persisted.where((message) => message.role == 'user');
-        if (userMessages.isEmpty) {
-          TurnRunner._log.fine('Skipping daily log because the persisted Web message is unavailable');
-          return;
-        }
-        loggedUserMessage = userMessages.last.content;
-      } catch (e) {
-        TurnRunner._log.fine('Failed to fetch persisted user message for daily log: $e');
+      final original = admittedRequestId == null ? null : await _messages.getMessage(sessionId, admittedRequestId);
+      if (original == null || original.role != 'user') {
+        TurnRunner._log.fine('Skipping daily log because the admitted web original is unavailable');
         return;
       }
+      loggedUserMessage = original.content;
     }
 
     final redactor = _redactor ?? MessageRedactor();
@@ -128,42 +129,7 @@ extension _TurnRunnerMemory on TurnRunner {
         toolSummaries: toolSummaries,
         result: result,
       ),
+      source: captureSource,
     );
-  }
-
-  Future<void> _runFlushTurn(String sessionId) async {
-    final messageHash = await _computeFlushHash(sessionId);
-    if (_contextMonitor.shouldSkipFlush(messageHash)) {
-      TurnRunner._log.info('Pre-compaction flush skipped (dedup) for session $sessionId');
-      return;
-    }
-
-    _contextMonitor.markFlushStarted();
-    try {
-      final systemPrompt = await _buildSystemPrompt(sessionId);
-      final flushMessage = <String, dynamic>{'role': 'user', 'content': _flushPrompt};
-      final agentName = _activeTurns[sessionId]?.agentName;
-      await _worker.turn(
-        sessionId: sessionId,
-        agentId: TurnRunner._harnessAgentId(agentName),
-        messages: [flushMessage],
-        systemPrompt: systemPrompt,
-      );
-      _contextMonitor.markFlushed(messageHash);
-      TurnRunner._log.info('Pre-compaction flush completed for session $sessionId');
-    } finally {
-      _contextMonitor.markFlushCompleted();
-    }
-  }
-
-  Future<String> _computeFlushHash(String sessionId) async {
-    try {
-      final messages = await _messages.getMessagesTail(sessionId, count: 3);
-      final content = messages.map((m) => m.content).join('\n');
-      return sha256.convert(utf8.encode(content)).toString();
-    } catch (e) {
-      TurnRunner._log.warning('Failed to compute flush hash for $sessionId — proceeding with flush', e);
-      return '';
-    }
   }
 }

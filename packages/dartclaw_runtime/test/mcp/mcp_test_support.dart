@@ -1,6 +1,7 @@
 import 'dart:convert';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show McpToolAccess, ToolResult, TurnProvenance;
+import 'package:dartclaw_core/dartclaw_core.dart'
+    show LogicalAgentResponseCheck, McpToolAccess, ToolResult, TurnProvenance;
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
 import 'package:test/test.dart';
 
@@ -72,3 +73,9 @@ McpCaller harnessRunning(TurnProvenance? Function() turn, {String? sessionId}) =
   identity: () => McpCallerIdentity(authorityId: mcpStewardPrincipal, sessionId: sessionId),
   turn: turn,
 );
+
+/// Applies the logical-agent response contract to a test dispatch's synthetic reply.
+Future<ToolResult> checkedLogicalAgentReply(String response, LogicalAgentResponseCheck checkResponse) async {
+  final refusal = await checkResponse(response);
+  return refusal == null ? ToolResult.text(response) : ToolResult.error(refusal.error);
+}

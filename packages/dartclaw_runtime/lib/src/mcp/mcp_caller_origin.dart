@@ -13,7 +13,9 @@ RunOrigin mcpCallerOrigin(TurnProvenance? turn, {String? starter}) => turn == nu
         recipientId: turn.recipientId,
         threadId: turn.threadId,
         sessionKey: turn.sessionKey,
-        senderId: turn.senderId,
+        senderId: turn.initiatingSenderId ?? turn.senderId,
         starter: starter,
         admittingRow: turn.admittingRow,
+        requestId: turn.requestId,
+        workBindingProof: turn.workBindingProof,
       );

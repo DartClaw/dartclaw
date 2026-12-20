@@ -99,6 +99,49 @@ void main() {
     });
   });
 
+  test('Dreaming writes a content-free empty fire and reports its interrupted predecessor', () async {
+    await _withServe((backend, serve) async {
+      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+      final records = PromptJobRunRepository(backend);
+      final earlier = PromptJobRun(
+        id: 'interrupted-dreaming',
+        jobId: 'dreaming',
+        startedAt: DateTime.utc(2026, 12, 14),
+        status: PromptJobRunStatus.running,
+      );
+      await records.insert(earlier);
+      final runtime = await serve.start(dreaming: true);
+      final interrupted = (await records.getById(earlier.id))!;
+      expect(interrupted.status, PromptJobRunStatus.failed);
+      expect(interrupted.endedAt, isNull);
+      expect(interrupted.details, isNull);
+
+      final response = await runtime.server!.handler(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/scheduling/jobs/dreaming/run'),
+          headers: const {'host': 'localhost'},
+        ),
+      );
+      expect(response.statusCode, 202, reason: await response.readAsString());
+      final latest = await _eventuallyFinished(backend, ignoring: {earlier.id});
+      expect(latest.details?.outcome, PromptJobOutcome.empty);
+      expect(latest.details?.calls, 0);
+      expect(latest.details?.reviewed, 0);
+      expect(latest.details?.deferred, 0);
+      expect(latest.details?.costUsd, 0);
+      expect(latest.sessionId, isNull);
+      expect(latest.error, isNull);
+      await serve.stop();
+      final reopened = await serve.start(dreaming: true);
+      final schedule = await reopened.server!.handler(Request('GET', Uri.parse('http://localhost/scheduling')));
+      expect(await schedule.readAsString(), contains('No new exchanges'));
+      final runs = await reopened.server!.handler(Request('GET', Uri.parse('http://localhost/runs?background=1')));
+      expect(await runs.readAsString(), contains('Interrupted, resumes from saved progress'));
+      expect((await records.getById(latest.id))?.details?.outcome, PromptJobOutcome.empty);
+    });
+  });
+
   test('a fire cut off by a server stop reads failed after the restart', () async {
     await _withServe((backend, serve) async {
       final harness = serve.harness;
@@ -177,11 +220,11 @@ final class _Serve {
   final harness = FakeAgentHarness(supportsCachedTokens: true);
   DartclawRuntime? _current;
 
-  Future<DartclawRuntime> start() async {
+  Future<DartclawRuntime> start({bool dreaming = false}) async {
     final uri = Uri.parse(Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!);
     final dsn = uri.replace(queryParameters: {...uri.queryParameters, 'sslmode': 'disable'}).toString();
     final backend = await PostgresBackend.open(dsn: dsn, poolSize: 3, namespace: _namespace);
-    return _current = await _build(backend, dataDir, harness);
+    return _current = await _build(backend, dataDir, harness, dreaming: dreaming);
   }
 
   Future<void> stop() async {
@@ -191,13 +234,19 @@ final class _Serve {
   }
 }
 
-Future<DartclawRuntime> _build(PostgresBackend backend, Directory dataDir, FakeAgentHarness harness) async {
+Future<DartclawRuntime> _build(
+  PostgresBackend backend,
+  Directory dataDir,
+  FakeAgentHarness harness, {
+  required bool dreaming,
+}) async {
   final config = DartclawConfig(
     agent: const AgentConfig(provider: 'claude'),
     credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')}),
     providers: ProvidersConfig(
       entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 0)},
     ),
+    memory: MemoryConfig(dreamingEnabled: dreaming),
     gateway: const GatewayConfig(authMode: 'none'),
     database: const DatabaseConfig(url: _injectedDsn, urlEnvVars: ['DARTCLAW_TEST_POSTGRES_URL'], poolSize: 3),
     server: ServerConfig(dataDir: dataDir.path, claudeExecutable: Platform.resolvedExecutable),

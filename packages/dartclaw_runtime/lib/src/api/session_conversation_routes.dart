@@ -5,7 +5,7 @@ import 'package:shelf_router/shelf_router.dart';
 
 import '../auth/request_auth_context.dart';
 import '../conversation/conversation_service.dart';
-import '../turn_manager.dart' show TurnManager;
+import '../turn_manager.dart' show TurnManager, presentContextTelemetry;
 import 'api_helpers.dart';
 import 'session_routes_support.dart' show ModelCatalogueLookup, effectiveContextView, noModelCatalogues;
 
@@ -87,14 +87,15 @@ void registerSessionConversationRoutes(
       );
       final session = await sessions.getSession(id);
       if (session == null) return errorResponse(404, 'SESSION_NOT_FOUND', 'Session not found');
+      final snapshot = presentContextTelemetry(state, id, turns);
       return jsonResponse(
         200,
         _snapshotJson(
           id,
-          state,
+          snapshot,
           effectiveContext: await effectiveContextView(
             session,
-            state,
+            snapshot,
             projects,
             defaultProvider,
             contextCapabilities,

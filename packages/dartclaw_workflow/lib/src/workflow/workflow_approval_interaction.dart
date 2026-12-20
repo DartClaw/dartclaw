@@ -1,6 +1,6 @@
 import 'dart:math' show Random;
 
-import 'package:dartclaw_core/dartclaw_core.dart' show ReviewResolver;
+import 'package:dartclaw_core/dartclaw_core.dart' show ChannelActionRoute, ReviewResolver;
 
 import 'workflow_run.dart' show WorkflowRun;
 
@@ -104,18 +104,39 @@ class WorkflowApprovalPost {
   /// Identity of the posted message.
   final String messageId;
 
+  /// The canonical native thread, when the post uses one.
+  final String? threadId;
+
+  /// Old posts did not record whether they used a thread.
+  final bool routeRecorded;
+
   /// Creates a post record.
-  const new({required this.channelType, required this.recipientId, required this.messageId});
+  const new({
+    required this.channelType,
+    required this.recipientId,
+    required this.messageId,
+    this.threadId,
+    this.routeRecorded = true,
+  });
+
+  ChannelActionRoute get route => (channelType: channelType, recipientId: recipientId, threadId: threadId);
 
   /// Reads a post from its persisted form.
   factory fromJson(Map<String, dynamic> json) => WorkflowApprovalPost(
     channelType: json['channelType'] as String,
     recipientId: json['recipientId'] as String,
     messageId: json['messageId'] as String,
+    threadId: json['threadId'] as String?,
+    routeRecorded: json.containsKey('threadId'),
   );
 
   /// The persisted form.
-  Map<String, dynamic> toJson() => {'channelType': channelType, 'recipientId': recipientId, 'messageId': messageId};
+  Map<String, dynamic> toJson() => {
+    'channelType': channelType,
+    'recipientId': recipientId,
+    'messageId': messageId,
+    if (routeRecorded) 'threadId': threadId,
+  };
 }
 
 /// The durable record that lets one chat post resolve one pending approval once.
@@ -207,12 +228,24 @@ class WorkflowApprovalExpectation {
   /// Identity of the message the click landed on.
   final String messageId;
 
+  /// The authenticated adapter's destination, when invoked from a channel.
+  final ChannelActionRoute? route;
+
   /// Creates an expectation.
-  const new({required this.stepId, required this.nonce, required this.channelType, required this.messageId});
+  const new({
+    required this.stepId,
+    required this.nonce,
+    required this.channelType,
+    required this.messageId,
+    this.route,
+  });
 }
 
 /// Why a resolution carrying a resolver or an expectation was refused.
 enum WorkflowApprovalRefusal {
+  /// The original work no longer has a current development grant.
+  originRefused,
+
   /// Execution-surface holds require an explicit person resolution.
   personRequired,
 

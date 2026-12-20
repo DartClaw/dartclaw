@@ -233,8 +233,7 @@ the buttons stay. See [Approving from chat](../workflows.md#approving-from-chat)
   app commands.
 - `/stop` cancels active turns and every running or queued task. All five bridge-reserved commands are admin-only when
   `admin_senders` is non-empty.
-- `/pause` holds new messages in a queue instead of starting turns; `/resume` replays them as one collapsed prompt per
-  session.
+- `/pause` holds new messages in memory and reserves space in the conversation queue. A full queue rejects the message immediately. `/resume` returns accepted messages in arrival order with their source, sender and thread intact.
 - `/status` reports the current runtime state, `/new` creates and starts a Google Chat task, and `/reset` starts a fresh
   shared session context.
 

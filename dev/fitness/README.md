@@ -139,7 +139,7 @@ _FakeHarness  # migrate to FakeAgentHarness or package-local harness test suppor
 
 **What it enforces**: The production dependency graph of workspace packages must be a directed acyclic graph (DAG). Zero cycles are permitted; the allowlist `test/allowlist/package_cycles.txt` must remain empty.
 
-**Why**: Cycles cause build instability, break incremental compilation, and signal a failure to maintain clean architectural layers. The tier order in `dev/package_tiers.txt` defines the intended DAG; this test catches deviations at PR time.
+**Why**: Cycles cause build instability, break incremental compilation, and signal a failure to maintain clean architectural layers. The tier order in `dev/config/package_tiers.txt` defines the intended DAG; this test catches deviations at PR time.
 
 ### How to resolve a failure
 
@@ -147,7 +147,7 @@ Cycles must be **broken**, not allowlisted. Identify which import is the "wrong 
 
 1. Extract a shared interface into a lower-level package (e.g. `dartclaw_core`) and depend on the interface.
 2. Remove the dependency entirely if the coupling is incidental.
-3. Reference `dev/package_tiers.txt` for the intended dependency DAG — a cycle always means at least one edge points at the wrong tier.
+3. Reference `dev/config/package_tiers.txt` for the intended dependency DAG — a cycle always means at least one edge points at the wrong tier.
 
 Do **not** add cycle entries to `test/allowlist/package_cycles.txt`.
 
@@ -248,7 +248,7 @@ the concrete production use that justifies its public contract.
 
 ## `dependency_direction_test.dart`
 
-**What it enforces**: Four things, all derived from the declared tier order in `dev/package_tiers.txt`:
+**What it enforces**: Four things, all derived from the declared tier order in `dev/config/package_tiers.txt`:
 
 1. every workspace member in the root pubspec's `workspace:` list carries a tier, and every name in the tier file is a member;
 2. every production `import`/`export` of a DartClaw package points at a **strictly lower** tier — same-tier edges included;
@@ -268,7 +268,7 @@ re-legalises one of them fails here instead of passing with the suite green.
 
 ### How to resolve a failure
 
-There is **no allowlist**. A wrong-direction or same-tier edge means the shared type is in the wrong place: move it down to a package both sides already depend on, or split a tier in `dev/package_tiers.txt` if the edge really does describe a new layer. An exception entry would recreate the table this gate deleted.
+There is **no allowlist**. A wrong-direction or same-tier edge means the shared type is in the wrong place: move it down to a package both sides already depend on, or split a tier in `dev/config/package_tiers.txt` if the edge really does describe a new layer. An exception entry would recreate the table this gate deleted.
 
 A declared-but-unimported edge is a dead dependency — delete it from the pubspec. An imported-but-undeclared one needs the declaration added, then its direction re-checked. An unassigned member needs a tier.
 

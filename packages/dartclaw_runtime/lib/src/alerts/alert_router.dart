@@ -98,7 +98,7 @@ class AlertRouter implements Reconfigurable {
         _log.warning('AlertRouter: task ${event.taskId} not found — skipping alert');
         return;
       }
-      if (!shouldAlertTaskFailure(task.origin)) {
+      if (!shouldAlertTaskFailure(task.deliveryOrigin)) {
         _log.fine('AlertRouter: suppressing task-failure alert for channel-originated task ${event.taskId}');
         return;
       }

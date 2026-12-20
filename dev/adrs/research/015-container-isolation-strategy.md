@@ -18,9 +18,5 @@ The strategy stages isolation: use containers as the operational baseline while 
 The comparative research found no single isolation runtime met portability, simplicity, and high-assurance security simultaneously for the early product.
 
 ## Sources (private)
-- `docs/research/container-isolation-tradeoff/recommendation.md`
-- `docs/research/container-isolation-tradeoff/research.md`
-- `docs/research/firecracker-microvm/firecracker-microvm-evaluation.md`
-- `docs/research/gvisor-container-isolation/research.md`
-- `docs/research/kata-containers-cloud-hypervisor/research.md`
-- `docs/research/sdk-security-architecture/research.md`
+
+Container isolation recommendation and comparison of Firecracker, gVisor, Kata Containers and Cloud Hypervisor, with the SDK security architecture study.

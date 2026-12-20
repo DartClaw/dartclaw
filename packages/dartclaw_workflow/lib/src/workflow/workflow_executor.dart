@@ -90,6 +90,7 @@ class WorkflowExecutor {
   final String _dataDir;
   final Uuid _uuid;
   final WorkflowRoleDefaults _roleDefaults;
+  final String? Function(RunOrigin origin)? _workRefusal;
   WorkflowSkillPreflightResult _skillPreflightResult = WorkflowSkillPreflightResult.empty;
   final Map<String, String>? _hostEnvironment;
   final List<String> _bashStepEnvAllowlist;
@@ -109,6 +110,7 @@ class WorkflowExecutor {
     BashStepPolicy bashStepPolicy = const BashStepPolicy(),
     Duration serializeRemainingSettleTimeout = const Duration(seconds: 30),
     Uuid? uuid,
+    String? Function(RunOrigin origin)? workRefusal,
   }) {
     final effectivePromptConfiguration = promptConfiguration ?? StepPromptConfiguration();
     final effectiveRoleDefaults = roleDefaults ?? const WorkflowRoleDefaults();
@@ -121,6 +123,7 @@ class WorkflowExecutor {
       bashStepPolicy: bashStepPolicy,
       serializeRemainingSettleTimeout: serializeRemainingSettleTimeout,
       uuid: effectiveUuid,
+      workRefusal: workRefusal,
     );
   }
 
@@ -132,6 +135,7 @@ class WorkflowExecutor {
     BashStepPolicy bashStepPolicy = const BashStepPolicy(),
     required Duration serializeRemainingSettleTimeout,
     required Uuid uuid,
+    required String? Function(RunOrigin origin)? workRefusal,
   }) : _executionContext = executionContext.configured(
          dataDir: dataDir,
          promptConfiguration: promptConfiguration,
@@ -162,7 +166,8 @@ class WorkflowExecutor {
        _projectService = executionContext.projectService,
        _defaultWorkspaceRoot = executionContext.defaultWorkspaceRoot,
        _serializeRemainingSettleTimeout = serializeRemainingSettleTimeout,
-       _uuid = uuid;
+       _uuid = uuid,
+       _workRefusal = workRefusal;
 
   void _logRun(WorkflowRun run, String msg, {Level level = Level.FINE}) {
     _log.log(level, "Workflow '${run.id}': $msg");
@@ -179,6 +184,10 @@ class WorkflowExecutor {
     WorkflowExecutionCursor? startCursor,
     bool Function()? isCancelled,
   }) async {
+    if (_workRefusal?.call(run.origin) case final refusal?) {
+      await _failRun(run, refusal);
+      return;
+    }
     final runtimeArtifactsDir = await _initializeRuntimeArtifactsDir(run.id);
     context.mergeSystemVariables({'workflow.runtime_artifacts_dir': runtimeArtifactsDir});
     final hadPendingAccounting = run.contextJson['_accounting.pendingTaskId'] is String;

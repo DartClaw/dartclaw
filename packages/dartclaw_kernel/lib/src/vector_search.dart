@@ -1,4 +1,5 @@
 import 'domain_labels.dart';
+import 'full_text_index.dart';
 import 'models.dart';
 
 /// Stable identity of one document chunk in an owner-scoped vector index.
@@ -115,6 +116,7 @@ abstract interface class VectorIndex {
     required String modelFingerprint,
     int limit = 20,
     DomainLabels? anyLabelOf,
+    FullTextSearchScope? scope,
   });
 
   /// Lists all records by document identity and then chunk position.

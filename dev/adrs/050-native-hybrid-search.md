@@ -15,9 +15,9 @@ ADR-004 (2026-02) chose the QMD outpost for semantic memory search because no in
 
 Meanwhile ADR-045's 0.26 Phase A creates the retrieval seams (`FullTextIndex`; `tsvector` language-aware keyword search on PostgreSQL) and deferred `pgvector` (former Phase 3) solely on the missing embedding source. The remaining gap for built-in hybrid search is: embedding generation, ~50 lines of RRF fusion, and vector storage per backend.
 
-The full landscape analysis (embedding sources, QMD v2.6.3 internals, hybrid-search architecture survey) is in the private research `dartclaw-private/docs/research/dart-native-hybrid-search/research.md`; a frozen public synthesis is in the [research appendix](research/050-native-hybrid-search.md).
+The full landscape analysis (embedding sources, QMD v2.6.3 internals, hybrid-search architecture survey) is summarized in the [research appendix](research/050-native-hybrid-search.md).
 
-**Validation spike (2026-07-25, passed; full record in the private research dir):**
+**Validation spike (2026-07-25, passed):**
 - macOS arm64 `dart build cli`: 6 MB binary + 10 MB `libllamadart.dylib`, ADR-048 shape; max RSS ≈ 477 MB with embeddinggemma-300M resident; ~7 ms/doc embed.
 - Linux (Docker `dart:stable`): works; needs `libgomp1` at runtime. The historical 0.8.17 native-library
   refusal motivated the lifecycle investigation; it is not evidence about the selected dependency.
@@ -125,7 +125,7 @@ bytes before atomic publication. HTTP embedding requests continue to refuse ever
 
 ## References
 
-- Private research (canonical): `dartclaw-private/docs/research/dart-native-hybrid-search/research.md` (landscape + design + trade-offs), `spike-llamadart-embeddings.md` (spike record); consolidated requirements: `dartclaw-private/docs/specs/0.26/prd.md`
+- Dart-native hybrid search study, llamadart embedding experiment and the 0.26 PRD.
 - Public frozen synthesis: [research appendix](research/050-native-hybrid-search.md)
 - llamadart: https://pub.dev/packages/llamadart · https://github.com/leehack/llamadart
 - Model: https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF

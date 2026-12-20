@@ -23,6 +23,7 @@ const _captureContext = MemoryCaptureContext(
   sourceEvent: 'message:1',
   caller: 'memory_observe',
   sessionRef: 'alpha',
+  audiencePrincipal: 'owner',
 );
 
 const _gatewayContext = MemoryCaptureContext(
@@ -133,6 +134,7 @@ void main() {
     expect(observation.id, response['locator']);
     expect(observation.provenance.sourceLocator, 'session:alpha');
     expect(observation.provenance.sourceEvent, 'message:1');
+    expect(observation.provenance.audiencePrincipal, 'owner');
     expect(observation.trustLabel, 'untrusted-agent-observation');
     expect((await searchMemory(memory, '"Falcon"')).single.locator, observation.id);
   });

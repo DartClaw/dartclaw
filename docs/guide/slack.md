@@ -155,7 +155,18 @@ An empty `dm_allowlist` with the default mode admits nobody: add your own member
 
 Invite the bot to a channel first (`/invite @dartclaw`); a public channel needs `channels:history` and a private one `groups:history`, both in the manifest.
 
-Each Slack thread is one session. In a channel, a message that names the bot (`@dartclaw …`) opens a thread and the reply is posted into it. Replies inside a thread the bot already took part in need no further mention; the bot checks Slack once per thread after a restart. With `require_mention: false` every message in an admitted channel opens a thread. In a DM no mention is needed, and a top-level message starts its own thread, so reply inside the thread to continue a conversation. Replies are Slack mrkdwn, chunked at 4,000 characters, and a failed chunk is logged and dropped. Because every DM message is its own thread, a scheduled job's `delivery: announce`, which goes to a conversation and skips thread sessions, does not reach Slack DMs.
+For workflow and task starts, grant [development access](configuration.md#channel-development-access) on the Slack group or DM row. A knowledge-only row can bind a restricted container agent for chat.
+
+A Slack root and its replies use the same thread key. With `sessions.group_scope: per-member`, each participant gets a separate history within that thread. The posted replies remain visible to the thread’s members. In a channel, a message that names the bot (`@dartclaw …`) opens a thread and the reply is posted into it. Replies inside a thread the bot already took part in need no further mention; the bot checks Slack once per thread after a restart. With `require_mention: false` every message in an admitted channel opens a thread. In a DM no mention is needed, and a top-level message starts its own thread, so reply inside the thread to continue a conversation. Replies are Slack mrkdwn, chunked at 4,000 characters, and a failed chunk is logged and dropped. Because every DM message is its own thread, a scheduled job's `delivery: announce`, which goes to a conversation and skips thread sessions, does not reach Slack DMs. Removing a channel or DM sender through DartClaw’s channel access controls withholds subsequent direct replies to that route.
+
+### Session summary
+
+Mention the bot with `/session-summary` in an existing thread on an admitted Slack row. The bot posts
+source-only notes to that thread when its audience matches the conversation. To reopen an original, mention
+the bot with the accompanying `/session-source …` command in the same thread. A sibling thread cannot use
+the command to open your evidence. Per-member group histories are too narrow for a thread-wide reply.
+An unavailable summary or original can return an ephemeral notice visible only to you in the requesting thread.
+The selected provider must support schema-bound output and an empty tool grant.
 
 ## History Feed
 
@@ -182,6 +193,11 @@ The first run imports messages from the last 14 days. Later runs import after a 
 
 Each channel gets an append drop in the [knowledge inbox](recipes/04-knowledge-inbox.md#evidence-drops). The feed saves its cursor after the drop is published. Replaying a drop after a restart preserves one record per Slack message. The inbox imports the records with their message URL, author and timestamp, without starting a model turn.
 
+The append feed can retain an earlier version after a Slack edit or deletion. Check the date of an imported Slack
+proposal alongside the effective dates of any [published decision](context-engine.md#read-decisions-and-research-coverage).
+Research treats the import as third-party evidence.
+Ordinary Slack conversation indexing stays on the conversation search surface.
+
 ## Streaming and Status
 
 With `channels.slack.streaming` on (the default), a reply in a thread or DM is written into Slack as the agent produces it and ends as one message holding exactly the turn's reply. Text written before a tool call streams too. Text goes out only through the last complete word and after secrets are masked, in appends of at most 12,000 characters, a second apart. Slack edits a message only up to 4,000 characters and stops a stream at 12,000 in total, so a longer reply that differs from what streamed is split: its first chunk is written over the stream message and the rest are posted as further messages in the thread. When the stream cannot start or fails midway, DartClaw edits the message into the complete reply or posts it, so the reply arrives once and whole. With `streaming: false` the reply is posted in chunks when the turn ends. A slash command carries no thread, so nothing streams there.
@@ -205,14 +221,15 @@ workflow:
     recipient: C0123ABCDEF       # Slack channel ID
 ```
 
-Run threads need only this block. `features.thread_binding.enabled` lets task notifications open a thread and enables `task_bind`. Replies in a bound thread keep the Slack conversation session and give the channel agent the task ID. An approval post links the run page, `<base_url>/workflows/<runId>`, when the top-level `base_url` is set. Posts to one channel go out at least a second apart.
+A Slack conversation that started a task or run receives its notices on the original authorized route. The
+binding flag `features.thread_binding.enabled` enables `task_bind`. Replies in a bound thread keep the Slack conversation session and give the channel agent the task ID. An approval post links the run page, `<base_url>/workflows/<runId>`, when the top-level `base_url` is set. Posts to one channel go out at least a second apart.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `workflow.chat_notifications.channel` | `enum` | `none` | `googlechat`, `signal`, `slack` or `whatsapp`; required with `recipient`, or runs started outside chat post nothing |
 | `workflow.chat_notifications.recipient` | `string` | `none` | The conversation identifier on that channel; for Slack, a channel ID |
 | `workflow.chat_notifications.events` | `list` | `started`, `awaiting_approval`, `finished`, `failed` | Add `step_completed` for one line per step |
-| `features.thread_binding.enabled` | `boolean` | `false` | Task threading only; see above |
+| `features.thread_binding.enabled` | `boolean` | `false` | Task context in bound threads |
 
 The generated entries are [`workflow.chat_notifications.*`](configuration.md#workflow-run-notifications) and [`features.thread_binding.enabled`](configuration.md#full-config-reference); the rule that decides where a run's posts go is in [Workflow run notifications](configuration.md#workflow-run-notifications).
 
@@ -281,7 +298,7 @@ The manifests register three slash commands, all admin-only (`governance.admin_s
 | `/pause` | Pause message processing |
 | `/resume` | Resume queued message processing |
 
-Slash commands run the same access checks as ordinary messages but skip `require_mention`, and each is answered ephemerally to the sender. Slack's slash payload carries no thread, so `/bind` and `/unbind` are not registered on Slack (they exist on [Google Chat](google-chat.md#thread-binding)); a Slack thread is bound by a task notification that opens it, or by the agent's `task_bind` tool naming the thread.
+Slash commands run the same access checks as ordinary messages but skip `require_mention`, and each is answered ephemerally to the sender. Slack's slash payload carries no thread, so `/bind` and `/unbind` are not registered on Slack (they exist on [Google Chat](google-chat.md#thread-binding)); Bind a Slack thread with the agent's `task_bind` tool or the operator API.
 
 ## Socket Mode Setup to First DM
 

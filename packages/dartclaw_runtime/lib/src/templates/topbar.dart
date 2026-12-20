@@ -1,6 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import '../session/session_display_title.dart';
+import '../session/session_reset_service.dart' show sessionResetConfirmation;
 import 'loader.dart';
 import 'restart_banner.dart';
 
@@ -21,6 +22,7 @@ String topbarTemplate({
   String? title,
   String? sessionId,
   SessionType? sessionType,
+  bool resetArchives = false,
   String appName = 'DartClaw',
   String restartBannerHtml = '',
   String? projectId,
@@ -62,6 +64,7 @@ String topbarTemplate({
         'isEditable': !isWorkspace && !isArchive,
         'showResume': isArchive,
         'showReset': !isArchive,
+        'resetConfirmation': sessionResetConfirmation(archives: resetArchives),
         'infoHref': '/sessions/$sessionId/info',
         'hasCrumb': hasCrumb,
         'hasProject': projectId != null && projectId.isNotEmpty,

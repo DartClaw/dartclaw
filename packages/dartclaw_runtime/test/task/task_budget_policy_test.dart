@@ -11,7 +11,55 @@ import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTaskReposit
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+class _CancelDuringFailure extends InMemoryTaskRepository {
+  Future<void> Function()? afterRead;
+  Future<void> Function()? afterRetryUpdate;
+
+  @override
+  Future<Task?> getById(String id) async {
+    final snapshot = await super.getById(id);
+    final hook = afterRead;
+    afterRead = null;
+    await hook?.call();
+    return snapshot;
+  }
+
+  @override
+  Future<bool> updateMutableFieldsIfStatus(Task task, {required TaskStatus expectedStatus}) async {
+    final updated = await super.updateMutableFieldsIfStatus(task, expectedStatus: expectedStatus);
+    if (updated) await afterRetryUpdate?.call();
+    return updated;
+  }
+}
+
 void main() {
+  for (final correct in [false, true]) {
+    for (final retry in [false, true]) {
+      test('failure processing follows the cancellation policy (retry: $retry, correction: $correct)', () async {
+        final repo = _CancelDuringFailure();
+        final service = TaskService(repo);
+        addTearDown(service.dispose);
+        final task = await service.create(id: 'race', title: 'work', description: 'do', autoStart: true, maxRetries: 1);
+        final running = await service.transition(task.id, TaskStatus.running);
+        Future<void> cancel() => service.transition(task.id, TaskStatus.cancelled);
+        if (retry) {
+          repo.afterRetryUpdate = cancel;
+        } else {
+          repo.afterRead = cancel;
+        }
+        final handler = TaskFailureHandler(tasks: service);
+        await handler.markFailedOrRetry(
+          running,
+          errorSummary: 'late',
+          kind: TaskFailureReason.turnFailure,
+          retryable: retry,
+          correctCancelled: correct,
+        );
+        expect((await service.get(task.id))!.status, correct ? TaskStatus.failed : TaskStatus.cancelled);
+      });
+    }
+  }
+
   late Directory tempDir;
   late TaskService tasks;
   late KvService kv;

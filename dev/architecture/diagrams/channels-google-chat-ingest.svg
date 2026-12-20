@@ -124,10 +124,10 @@
     <rect class="box" x="40" y="210" width="240" height="120" rx="9"/>
     <text class="name mono-name" x="52" y="233">GoogleChatWebhookHandler</text>
     <text class="sub" x="52" y="251">verify JWT, bounded body, normalize</text>
-    <text class="sub" x="52" y="267">MESSAGE: gate (full), dedup, typing</text>
-    <text class="sub" x="52" y="283">then hand to ChannelManager</text>
-    <text class="sub" x="52" y="299">reply goes out later via REST</text>
-    <g class="d"><text class="p1" x="36" y="886"><tspan class="b">GoogleChatWebhookHandler</tspan> · google_chat_webhook.dart; MESSAGE gates, dedups on the resource name, sends typing and hands off</text><text class="p2" x="36" y="906">The reply goes out later through the REST client. ADDED_TO_SPACE welcomes and subscribes the space; REMOVED_FROM_SPACE unsubscribes.</text></g>
+    <text class="sub" x="52" y="267">MESSAGE: gate, dedup and files</text>
+    <text class="sub" x="52" y="283">validates required native thread</text>
+    <text class="sub" x="52" y="299">REST replies to that thread</text>
+    <g class="d"><text class="p1" x="36" y="886"><tspan class="b">GoogleChatWebhookHandler</tspan> · validates the native thread against the destination space before dispatch</text><text class="p2" x="36" y="906">A missing required thread returns HTTP 400. The REST reply fails if the original thread is unavailable.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#106-slash-commands"><g class="n tint k-host" id="own">
     <rect class="box" x="40" y="360" width="240" height="96" rx="9"/>
@@ -186,7 +186,7 @@
     <text class="name mono-name" x="716" y="505">GoogleChatSpaceEventsWiring</text>
     <text class="sub" x="716" y="523">gate: mention stage off, refusal acked</text>
     <text class="sub" x="716" y="539">dedup, then sender name (members API)</text>
-    <text class="sub" x="716" y="555">typing indicator, then forward</text>
+    <text class="sub" x="716" y="555">validated thread and uploads</text>
     <text class="sub" x="716" y="571">true acks, false nacks</text>
     <g class="d"><text class="p1" x="36" y="886"><tspan class="b">GoogleChatSpaceEventsWiring</tspan> · processMessage gates with the mention stage off, dedups, resolves the sender name, forwards</text><text class="p2" x="36" y="906">Display names are cached 1 h (500 entries), none rather than a raw ID on failure. A thrown error nacks and Pub/Sub redelivers.</text></g>
   </g></a>
@@ -200,8 +200,8 @@
   <a href="../channel-messaging-architecture.md#3-inbound-pipeline"><g class="n tint k-host" id="cm">
     <rect class="box" x="380" y="730" width="240" height="62" rx="9"/>
     <text class="name mono-name" x="392" y="753">ChannelManager</text>
-    <text class="sub" x="392" y="771">handleInboundMessage, then bridge</text>
-    <g class="d"><text class="p1" x="36" y="886"><tspan class="b">ChannelManager</tspan> · common entry for both ingest paths; continues as in the inbound pipeline figure</text><text class="p2" x="36" y="906">The Chat session is one per space: Chat stamps threadName, which feeds thread binding but not the session key.</text></g>
+    <text class="sub" x="392" y="771">both paths use native threadId</text>
+    <g class="d"><text class="p1" x="36" y="886"><tspan class="b">ChannelManager</tspan> · common entry for both ingest paths; continues as in the inbound pipeline figure</text><text class="p2" x="36" y="906">The native thread determines the session and reply destination. The turn queue opens the typing indicator.</text></g>
   </g></a>
   <g transform="translate(24,812)">
     <g class="tint k-chan"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">Google service</text>

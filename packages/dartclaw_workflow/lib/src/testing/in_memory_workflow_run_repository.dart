@@ -44,7 +44,7 @@ base class InMemoryWorkflowRunRepository implements WorkflowRunRepository {
         (expectedUpdatedAt != null && existing.updatedAt != expectedUpdatedAt)) {
       return false;
     }
-    _runs[run.id] = run;
+    _runs[run.id] = run.copyWith(workflowWorktrees: existing.workflowWorktrees);
     return true;
   }
 

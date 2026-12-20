@@ -32,7 +32,7 @@ void refuseUnusableSlackConfig(DartclawConfig config, {required bool storedCrede
     const field = 'channels.slack.history_feed';
     if (!config.knowledge.inbox.enabled) problems.add('$field: requires knowledge.inbox.enabled.');
     const feedJobId = SlackHistoryFeed.jobId;
-    if (config.scheduling.jobs.any((job) => (job['id'] ?? job['name']) == feedJobId)) {
+    if (config.scheduling.jobs.any((job) => SchedulingConfig.configuredJobId(job) == feedJobId)) {
       problems.add('$field: built-in job "$feedJobId" conflicts with scheduling.jobs.');
     }
     final seen = <String>{};

@@ -33,7 +33,10 @@ ScheduledJob buildMemoryCurationJob({
   allowedTools: const ['memory_apply'],
   workspace: workspace,
   composePrompt: (sessionId) async {
-    final snapshot = await corpus.curationSnapshot(maxIndexBytes: maxIndexBytes);
+    final snapshot = await corpus.curationSnapshot(
+      maxIndexBytes: maxIndexBytes,
+      principal: workspace?.storagePrincipal ?? 'owner',
+    );
     // Claim the scope only once the prompt exists: a scope registered before a throwing
     // composition would never be released, and its stale ID set would block or misbind
     // the next fire on the same cron session.

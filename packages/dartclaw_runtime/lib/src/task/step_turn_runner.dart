@@ -15,6 +15,8 @@ final class StepTurnRunner {
 
   AgentHarness get harness => _runner.harness;
 
+  String? channelReplayGrantFor(TurnProvenance? provenance) => _runner.channelReplayGrantFor(provenance);
+
   static TurnOutcome cancelledOutcome(String sessionId) => TurnOutcome(
     turnId: 'workflow-oneshot-cancelled',
     sessionId: sessionId,

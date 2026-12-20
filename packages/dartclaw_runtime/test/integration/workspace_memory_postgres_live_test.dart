@@ -128,10 +128,20 @@ void main() {
         }
 
         final contextA = await wiring.memoryContextForCaller(sessionId: agentASession.id, agentId: 'a');
-        await contextA.file.appendDailyLog('agent-a-postgres-incremental-marker');
+        await contextA.file.appendDailyLog(
+          'agent-a-postgres-incremental-marker',
+          source: MemorySourceRef(
+            originKind: MemoryOriginKind.dailyLog,
+            sourceLocator: 'test/agent-a-postgres-incremental-marker',
+            sourceEvent: 'turn:fixture',
+            caller: 'agent:a',
+            sessionRef: agentASession.id,
+            audiencePrincipal: contextA.principal,
+          ),
+        );
         expect(
-          (await memory.search('agent-a-postgres-incremental-marker', userId: 'agent:a')).single.chunk,
-          contains('agent-a-postgres-incremental-marker'),
+          (await memory.search('agent-a-postgres-incremental-marker', userId: 'agent:a')).map((hit) => hit.chunk),
+          ['agent-a-postgres-incremental-marker'],
         );
         expect(await memory.search('agent-a-postgres-incremental-marker', userId: 'owner'), isEmpty);
         expect(await memory.search('agent-a-postgres-incremental-marker', userId: 'agent:b'), isEmpty);
@@ -168,7 +178,7 @@ void main() {
             mcpClients: const [],
             wiki: WikiSearchSource(workspaceDir: config.workspaceDir),
           ),
-          synthesizer: (request) async {
+          synthesizer: ContextResearchSynthesizer.fromText((request) async {
             candidates[activeCaller] = request.candidates;
             final ref = request.candidates.first.sourceRef;
             return jsonEncode({
@@ -181,7 +191,7 @@ void main() {
                 },
               ],
             });
-          },
+          }),
         );
         for (final caller in [
           (name: 'owner', authority: 'agent:main', session: ownerSession.id, agent: 'main'),

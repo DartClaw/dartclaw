@@ -295,6 +295,39 @@ void main() {
     expect(totals.interventions, (sum: 2, counted: 5, excluded: 0));
   });
 
+  test('audited Dreaming metrics use reported usage and preserve unknown values', () {
+    final report = _report(
+      fires: [
+        PromptJobRun(
+          id: 'measured',
+          jobId: 'dreaming',
+          startedAt: _at(8),
+          status: PromptJobRunStatus.completed,
+          details: PromptJobRunDetails(
+            PromptJobOutcome.reviewed,
+            calls: 1,
+            reviewed: 1,
+            proposals: 0,
+            inputTokens: 34,
+            outputTokens: 12,
+            costUsd: 0.0012,
+          ),
+        ),
+        PromptJobRun(
+          id: 'unmeasured',
+          jobId: 'dreaming',
+          startedAt: _at(8),
+          status: PromptJobRunStatus.completed,
+          details: PromptJobRunDetails(PromptJobOutcome.deferred, calls: 1, reviewed: 0, proposals: 0),
+        ),
+      ],
+    );
+    expect(_row(report, 'measured').tokens, (input: 34, output: 12, cacheRead: 0, cacheWrite: 0));
+    expect(_row(report, 'measured').usd?.estimate, 0.0012);
+    expect(_row(report, 'unmeasured').tokens, isNull);
+    expect(_row(report, 'unmeasured').usd?.estimate, isNull);
+  });
+
   test('a prompt-job fire shows tokens only, and none while it is running', () {
     final report = _report(
       fires: [

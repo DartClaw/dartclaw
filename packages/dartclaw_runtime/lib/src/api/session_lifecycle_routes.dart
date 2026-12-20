@@ -8,6 +8,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import '../concurrency/session_mutation_coordinator.dart';
+import '../conversation/conversation_service.dart' show ConversationMutationException;
 import '../session/session_reset_service.dart';
 import '../templates/sidebar.dart' show NavItem, SidebarData;
 import '../turn_manager.dart' show TurnManager;
@@ -164,33 +165,12 @@ void registerSessionLifecycleRoutes(
 
   // POST /api/sessions/<id>/reset
   router.post('/api/sessions/<id>/reset', (Request request, String id) async {
+    if (resetService == null) return errorResponse(501, 'NOT_IMPLEMENTED', 'Reset service not available');
     try {
-      return await sessionMutations.run(id, () async {
-        final session = await sessions.getSession(id);
-        if (session == null) {
-          return errorResponse(404, 'SESSION_NOT_FOUND', 'Session not found');
-        }
-        if (session.type == SessionType.archive) {
-          return errorResponse(403, 'FORBIDDEN', 'Cannot reset archived session');
-        }
-        if (session.type == SessionType.task) {
-          return errorResponse(403, 'FORBIDDEN', 'Task sessions are managed via the task API');
-        }
-        if (turns.isActive(id)) {
-          return errorResponse(409, 'SESSION_BUSY', 'Cannot reset: turn in progress');
-        }
-        final rs = resetService;
-        if (rs == null) {
-          return errorResponse(501, 'NOT_IMPLEMENTED', 'Reset service not available');
-        }
-        try {
-          await turns.resetSessionContinuity(id);
-        } on BusyTurnException {
-          return errorResponse(409, 'SESSION_BUSY', 'Cannot reset: turn in progress');
-        }
-        await rs.resetSession(id, resetContinuity: false);
-        return jsonResponse(200, {'status': 'reset'});
-      });
+      await resetService.resetSession(id);
+      return jsonResponse(200, {'status': 'reset'});
+    } on ConversationMutationException catch (error) {
+      return errorResponse(error.statusCode, error.code, error.message);
     } catch (e) {
       _log.warning('Failed to reset session $id: $e', e);
       return errorResponse(500, 'INTERNAL_ERROR', 'Failed to reset session');

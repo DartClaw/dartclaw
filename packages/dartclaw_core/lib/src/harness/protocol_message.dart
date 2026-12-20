@@ -148,18 +148,8 @@ final class BackgroundTasksChanged extends ProtocolMessage {
 }
 
 /// Context compaction completed signal from the provider.
-final class CompactBoundary extends ProtocolMessage {
-  /// Trigger source: `"auto"` or `"manual"`.
-  final String trigger;
-
-  /// Token count before compaction. May be null if omitted by the provider.
-  final int? preTokens;
-
-  const new({required this.trigger, this.preTokens});
-
-  @override
-  String toString() => 'CompactBoundary(trigger: $trigger, preTokens: $preTokens)';
-}
+final class CompactBoundary({required final String trigger, final int? preTokens, final int? postTokens})
+    extends ProtocolMessage;
 
 /// System/session initialization metadata.
 final class SystemInit extends ProtocolMessage {

@@ -12,6 +12,7 @@ import 'package:uuid/uuid.dart';
 
 import '../session/session_display_title.dart';
 import '../concurrency/session_mutation_coordinator.dart';
+import '../conversation/admitted_exchanges.dart';
 import '../conversation/conversation_service.dart';
 import '../conversation/turn_attachments.dart';
 import 'api_helpers.dart';
@@ -79,26 +80,47 @@ void registerSessionAttachmentRoutes(
   // POST /api/sessions/<id>/attachments
   router.post('/api/sessions/<id>/attachments', (Request request, String id) async {
     try {
-      final session = await sessions.getSession(id);
-      if (session == null) {
-        return errorResponse(404, 'SESSION_NOT_FOUND', 'Session not found');
-      }
-      if (session.retention == ConversationRetention.process && sessions.temporaryEndState(id) != 'active') {
-        return errorResponse(409, 'TEMPORARY_ENDING', 'Temporary conversation is ending');
-      }
+      final lifetime = await sessionMutations.run(id, () async {
+        if (await sessions.getSession(id) == null) return null;
+        return (await sessions.getConversationState(id)).lifetime;
+      });
+      if (lifetime == null) return errorResponse(404, 'SESSION_NOT_FOUND', 'Session not found');
       final parsed = await parseJsonObjectBody(request, maxBytes: _maxAttachmentJsonBytes);
       if (parsed.error != null) return parsed.error!;
       final metadata = _validateAttachmentPayload(parsed.json, attachmentIdFactory: attachmentIdFactory);
       if (metadata.error != null) return metadata.error!;
 
-      final attachment = metadata.attachment!;
-      final bytes = metadata.bytes!;
-      if (session.retention == ConversationRetention.process) {
-        processAttachments.put(id, attachment, bytes);
+      return await sessionMutations.run(id, () async {
+        final session = await sessions.getSession(id);
+        if (session == null) return errorResponse(404, 'SESSION_NOT_FOUND', 'Session not found');
+        final state = await sessions.getConversationState(id);
+        if (state.lifetime != lifetime) {
+          return errorResponse(
+            409,
+            'STALE_CONVERSATION_LIFETIME',
+            'Conversation was cleared before the file was accepted',
+          );
+        }
+        if (session.type == SessionType.archive || state.clearing) {
+          return errorResponse(409, 'ATTACHMENT_SESSION_UNAVAILABLE', 'Conversation is unavailable for new files');
+        }
+        final attachment = metadata.attachment!;
+        final bytes = metadata.bytes!;
+        if (session.retention == ConversationRetention.process) {
+          if (sessions.temporaryEndState(id) != 'active') {
+            return errorResponse(409, 'TEMPORARY_ENDING', 'Temporary conversation is ending');
+          }
+          processAttachments.put(id, attachment, bytes);
+        } else {
+          await writeStagedAttachment(
+            p.join(messages.baseDir, id, 'attachments'),
+            attachment,
+            bytes,
+            failpoint: failpoint,
+          );
+        }
         return jsonResponse(201, attachment);
-      }
-      await writeStagedAttachment(p.join(messages.baseDir, id, 'attachments'), attachment, bytes, failpoint: failpoint);
-      return jsonResponse(201, attachment);
+      });
     } catch (e) {
       _log.warning('Failed to add attachment for $id: $e', e);
       return errorResponse(500, 'INTERNAL_ERROR', 'Failed to add attachment');
@@ -130,7 +152,10 @@ void registerSessionAttachmentRoutes(
         final claimed = state.submissions.any(
           (submission) => submission.attachments.any((attachment) => attachment.id == attachmentId),
         );
-        if (claimed) {
+        if (claimed ||
+            selectAdmittedExchanges(await messages.getMessages(id)).any(
+              (exchange) => originalAttachments(exchange.request).any((attachment) => attachment.id == attachmentId),
+            )) {
           return errorResponse(409, 'ATTACHMENT_ACCEPTED', 'Accepted attachment cannot be removed from a draft');
         }
         if (session.retention == ConversationRetention.process) {

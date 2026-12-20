@@ -74,6 +74,7 @@ ChannelManager _buildChannelManager({
           recipientId,
           threadId,
           attachments = const [],
+          originals = const [],
         }) async {
           final dispatched = ChannelMessage(
             id: sessionKey,
@@ -227,6 +228,29 @@ void main() {
       expect(channelManager.received.lastOrNull!.metadata['spaceName'], 'spaces/AAAA');
     });
 
+    test('a DM session routes by event thread while an ordinary DM stays flat', () async {
+      const thread = {'name': 'spaces/AAAA/threads/DM1'};
+      const space = {'name': 'spaces/AAAA', 'spaceType': 'DIRECT_MESSAGE'};
+      final event = {..._payload(), 'space': space, 'thread': thread};
+      await _post(handler, body: event);
+      expect(channelManager.received.single.threadId, isNull);
+      final session = {
+        ...event,
+        'space': {...space, 'sessionState': 'THREAD'},
+      };
+      await _post(handler, body: session);
+      expect(channelManager.received.last.threadId, thread['name']);
+      final invalid = await _post(
+        handler,
+        body: {
+          ...session,
+          'thread': {'name': 'spaces/OTHER/threads/DM1'},
+        },
+      );
+      expect(invalid.statusCode, 400);
+      expect(channelManager.received, hasLength(2));
+    });
+
     test('captures thread and avatar metadata from webhook ingress', () async {
       await _post(
         handler,
@@ -239,7 +263,21 @@ void main() {
 
       expect(channelManager.received.lastOrNull, isNotNull);
       expect(channelManager.received.lastOrNull!.metadata['senderAvatarUrl'], 'https://example.com/avatar.png');
-      expect(channelManager.received.lastOrNull!.metadata['threadName'], 'spaces/AAAA/threads/CCCC');
+      expect(channelManager.received.lastOrNull!.threadId, 'spaces/AAAA/threads/CCCC');
+    });
+
+    test('refuses missing thread when a legacy room declares threaded messages', () async {
+      final payload = _payload(spaceType: 'ROOM');
+      final space = Map<String, dynamic>.from(payload['space'] as Map<String, String>);
+      space['threaded'] = true;
+      payload['space'] = space;
+
+      final refusal = await _post(handler, body: payload);
+
+      expect(refusal.statusCode, 400);
+      expect(await refusal.readAsString(), contains('thread'));
+      expect(channelManager.received, isEmpty);
+      expect(restClient.sentMessages, isEmpty);
     });
 
     test('captures space display name from webhook ingress', () async {
@@ -314,43 +352,47 @@ void main() {
       expect(channelManager.received.lastOrNull, isNull);
     });
 
-    test('routes through ChannelManager when one is provided', () async {
-      ChannelMessage? queuedMessage;
-      final disabledChannel = GoogleChatChannel(
-        config: const GoogleChatConfig(
-          webhookPath: '/integrations/googlechat',
-          typingIndicatorMode: TypingIndicatorMode.disabled,
-          dmAccess: DmAccessMode.open,
-          groupAccess: GroupAccessMode.open,
-        ),
-        restClient: restClient,
-      );
-      final manager = _buildChannelManager(
-        channel: disabledChannel,
-        onDispatch: (message) async {
-          queuedMessage = message;
-          return 'Queued reply';
-        },
-      );
-      handler = GoogleChatWebhookHandler(
-        channel: disabledChannel,
-        jwtVerifier: jwtVerifier,
-        config: const GoogleChatConfig(
-          webhookPath: '/integrations/googlechat',
-          typingIndicatorMode: TypingIndicatorMode.disabled,
-        ),
-        channelManager: manager,
-      );
+    for (final spaceType in ['DM', 'GROUP_CHAT']) {
+      test('routes an unthreaded Google Chat $spaceType through ChannelManager', () async {
+        ChannelMessage? queuedMessage;
+        final disabledChannel = GoogleChatChannel(
+          config: const GoogleChatConfig(
+            webhookPath: '/integrations/googlechat',
+            typingIndicatorMode: TypingIndicatorMode.disabled,
+            dmAccess: DmAccessMode.open,
+            groupAccess: GroupAccessMode.open,
+          ),
+          restClient: restClient,
+        );
+        final manager = _buildChannelManager(
+          channel: disabledChannel,
+          onDispatch: (message) async {
+            queuedMessage = message;
+            return 'Queued reply';
+          },
+        );
+        handler = GoogleChatWebhookHandler(
+          channel: disabledChannel,
+          jwtVerifier: jwtVerifier,
+          config: disabledChannel.config,
+          channelManager: manager,
+        );
 
-      final response = await _post(handler, body: _payload());
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+        final payload = _payload(spaceType: spaceType);
+        (payload['space'] as Map<String, Object?>)['spaceThreadingState'] = 'UNTHREADED_MESSAGES';
+        final response = await _post(handler, body: payload);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
 
-      expect(response.statusCode, 200);
-      expect(await response.readAsString(), '{}');
-      expect(queuedMessage, isNotNull);
-      expect(queuedMessage!.senderJid, 'users/123');
-      expect(restClient.sentMessages, [('spaces/AAAA', 'Queued reply')]);
-    });
+        expect(response.statusCode, 200);
+        expect(await response.readAsString(), '{}');
+        expect(queuedMessage, isNotNull);
+        expect(queuedMessage!.senderJid, 'users/123');
+        final key = SessionKey.parse(queuedMessage!.id);
+        expect(key.scope, spaceType == 'DM' ? 'dm' : 'group');
+        expect(key.channelRoute?.threadId, isNull);
+        expect(restClient.sentMessages, [('spaces/AAAA', 'Queued reply')]);
+      });
+    }
   });
 
   group('ADDED_TO_SPACE', () {
@@ -398,6 +440,7 @@ void main() {
 
       expect(response.statusCode, 200);
       expect(await response.readAsString(), '{}');
+      await pumpEventQueue();
       expect(restClient.sentMessages, [('spaces/AAAA', '_DartClaw is typing..._')]);
 
       completer.complete('Final answer');
@@ -458,6 +501,7 @@ void main() {
 
       expect(response.statusCode, 200);
       expect(await response.readAsString(), '{}');
+      await pumpEventQueue();
       expect(restClient.addedReactions, [('spaces/AAAA/messages/BBBB', '\u{1F440}')]);
     });
   });

@@ -23,12 +23,16 @@ final class _CurrentCorpusInventory {
     );
   }
 
-  Future<_CorpusSnapshot> complete({required String userId}) async {
+  Future<_CorpusSnapshot> complete({required String userId, FullTextSearchScope? scope}) async {
     final expectedCount = await _lexicalIndex.count(userId: userId);
     if (expectedCount == 0) {
       return const _CorpusSnapshot(chunks: [], isComplete: true, expectedCount: 0);
     }
-    final recent = await _lexicalIndex.listRecent(userId: userId, limit: expectedCount);
+    final all = await _lexicalIndex.listRecent(userId: userId, limit: expectedCount);
+    final recent = scope == null
+        ? all
+        : all.where((row) => scope.matches(row.id, row.metadata)).toList(growable: false);
+    final selectedCount = recent.length;
     final ids = <String>[];
     final seenIds = <String>{};
     for (final result in recent) {
@@ -47,15 +51,19 @@ final class _CurrentCorpusInventory {
     });
     return _CorpusSnapshot(
       chunks: chunks,
-      isComplete: recent.length == expectedCount && chunks.length == expectedCount && recentIsCurrent,
-      expectedCount: expectedCount,
+      isComplete: all.length == expectedCount && chunks.length == selectedCount && recentIsCurrent,
+      expectedCount: selectedCount,
     );
   }
 
   Future<List<VectorRecord>> records({required String userId}) => _vectorIndex.list(userId: userId);
 
-  Future<int> missingCount({required String userId, required String modelFingerprint}) async {
-    final snapshot = await complete(userId: userId);
+  Future<int> missingCount({
+    required String userId,
+    required String modelFingerprint,
+    FullTextSearchScope? scope,
+  }) async {
+    final snapshot = await complete(userId: userId, scope: scope);
     if (!snapshot.isComplete) return snapshot.expectedCount;
     List<VectorRecord> records;
     try {
@@ -71,10 +79,15 @@ final class _CurrentCorpusInventory {
     return snapshot.chunks.where((chunk) => !chunk.matches(eligible[chunk.identity], modelFingerprint)).length;
   }
 
-  Future<int?> diagnosticMissingCount({required String userId, required String modelFingerprint}) async {
+  Future<int?> diagnosticMissingCount({
+    required String userId,
+    required String modelFingerprint,
+    FullTextSearchScope? scope,
+  }) async {
     try {
-      return await missingCount(userId: userId, modelFingerprint: modelFingerprint);
+      return await missingCount(userId: userId, modelFingerprint: modelFingerprint, scope: scope);
     } on Object {
+      if (scope != null) return null;
       try {
         return await _lexicalIndex.count(userId: userId);
       } on Object {

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/src/task/task_event_recorder.dart';
 import 'package:dartclaw_runtime/src/task/task_service.dart';
@@ -192,8 +194,17 @@ void main() {
       await eventService.close();
     });
 
+    test('a recorder without a transaction boundary is refused', () {
+      expect(() => TaskService(repo, eventRecorder: recorder), throwsArgumentError);
+    });
+
     test('transition() records statusChanged event via eventRecorder', () async {
-      final serviceWithRecorder = TaskService(repo, eventBus: eventBus, eventRecorder: recorder);
+      final serviceWithRecorder = TaskService(
+        repo,
+        eventBus: eventBus,
+        eventRecorder: recorder,
+        executionTransactor: const InMemoryExecutionRepositoryTransactor(),
+      );
       addTearDown(serviceWithRecorder.dispose);
 
       await repo.insert(makeTask(status: TaskStatus.queued));
@@ -207,27 +218,37 @@ void main() {
       expect(events[0].details['trigger'], 'system');
     });
 
-    test('transition publishes no status event when durable event recording fails', () async {
-      final serviceWithRecorder = TaskService(repo, eventBus: eventBus, eventRecorder: recorder);
-      addTearDown(serviceWithRecorder.dispose);
-
-      await repo.insert(makeTask(status: TaskStatus.queued));
+    Future<TaskService> withFailedRecorder({Task? seed}) async {
+      final directory = await Directory.systemTemp.createTemp('task-events-');
+      addTearDown(() => directory.delete(recursive: true));
+      final store = await FileExecutionStore.open('${directory.path}/execution.json');
+      addTearDown(store.close);
       await eventService.close();
+      final repository = FileTaskRepository(store);
+      if (seed != null) await repository.insert(seed);
+      return TaskService(
+        repository,
+        agentExecutionRepository: FileAgentExecutionRepository(store, eventBus: eventBus),
+        executionTransactor: store,
+        eventBus: eventBus,
+        eventRecorder: recorder,
+      );
+    }
+
+    test('transition publishes no status event when durable event recording fails', () async {
+      final serviceWithRecorder = await withFailedRecorder(seed: makeTask(status: TaskStatus.queued));
 
       await expectLater(
         serviceWithRecorder.transition('task-1', TaskStatus.running, trigger: 'system'),
         throwsA(isA<StateError>()),
       );
 
-      expect((await repo.getById('task-1'))?.status, TaskStatus.running);
+      expect((await serviceWithRecorder.get('task-1'))?.status, TaskStatus.queued);
       expect(eventBus.eventsOfType<TaskStatusChangedEvent>(), isEmpty);
     });
 
     test('auto-start creation publishes no status event when durable event recording fails', () async {
-      final serviceWithRecorder = TaskService(repo, eventBus: eventBus, eventRecorder: recorder);
-      addTearDown(serviceWithRecorder.dispose);
-
-      await eventService.close();
+      final serviceWithRecorder = await withFailedRecorder();
 
       await expectLater(
         serviceWithRecorder.create(
@@ -241,12 +262,17 @@ void main() {
         throwsA(isA<StateError>()),
       );
 
-      expect((await repo.getById('task-2'))?.status, TaskStatus.queued);
+      expect(await serviceWithRecorder.get('task-2'), isNull);
       expect(eventBus.eventsOfType<TaskStatusChangedEvent>(), isEmpty);
     });
 
     test('create(autoStart: true) records statusChanged event via eventRecorder', () async {
-      final serviceWithRecorder = TaskService(repo, eventBus: eventBus, eventRecorder: recorder);
+      final serviceWithRecorder = TaskService(
+        repo,
+        eventBus: eventBus,
+        eventRecorder: recorder,
+        executionTransactor: const InMemoryExecutionRepositoryTransactor(),
+      );
       addTearDown(serviceWithRecorder.dispose);
 
       await serviceWithRecorder.create(

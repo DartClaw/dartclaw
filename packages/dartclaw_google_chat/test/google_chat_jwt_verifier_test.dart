@@ -1,9 +1,12 @@
 import 'dart:convert';
 
 import 'package:dart_jsonwebtoken/dart_jsonwebtoken.dart';
+import 'package:dartclaw_core/dartclaw_core.dart' show ChannelRunApprovalRefusal, ChannelRunApprovalRefused;
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
+import 'package:dartclaw_google_chat/testing.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
 const _kid = 'kid-1';
@@ -97,6 +100,55 @@ XuvEp37vMYPgdk+bNV5iOQUi
 ''';
 
 void main() {
+  test('a signed Chat callback identifies the service separately from the private click recipient', () async {
+    const url = 'https://example.com/integrations/googlechat';
+    const config = GoogleChatConfig();
+    final clicks = <String>[];
+    final webhook = GoogleChatWebhookHandler(
+      channel: GoogleChatChannel(config: config, restClient: FakeGoogleChatRestClient()),
+      jwtVerifier: _buildVerifier(),
+      config: config,
+      runApprovalHandler: (request) async {
+        clicks.add(request.senderId);
+        return const ChannelRunApprovalRefused(ChannelRunApprovalRefusal.notAdmin, 'Admin required');
+      },
+    );
+    Future<Response> click(String email) {
+      final token = _signToken(audience: url, issuer: GoogleChatJwtVerifier.oidcIssuer, email: email);
+      return webhook.handle(
+        Request(
+          'POST',
+          Uri.parse(url),
+          headers: {'authorization': 'Bearer $token'},
+          body: jsonEncode({
+            'type': 'CARD_CLICKED',
+            'space': {'name': 'spaces/AAA', 'spaceType': 'SPACE', 'type': 'ROOM'},
+            'user': {'name': 'users/234', 'type': 'HUMAN'},
+            'message': {
+              'name': 'spaces/AAA/messages/BBB.CCC',
+              'thread': {'name': 'spaces/AAA/threads/BBB'},
+              'sender': {'name': 'users/123', 'type': 'BOT'},
+            },
+            'common': {
+              'invokedFunction': 'run_approve',
+              'parameters': {'runId': 'one', 'stepId': 'gate', 'nonce': 'n1'},
+            },
+          }),
+        ),
+      );
+    }
+
+    expect((await click('other@example.com')).statusCode, 401);
+    expect(clicks, isEmpty);
+    final response = await click(GoogleChatJwtVerifier.expectedIssuer);
+    expect(response.statusCode, 200);
+    expect(clicks, ['users/234']);
+    expect(jsonDecode(await response.readAsString()), {
+      'text': 'Admin required',
+      'privateMessageViewer': {'name': 'users/234'},
+    });
+  });
+
   group('GoogleChatJwtVerifier.verify', () {
     test('valid JWT with correct claims returns true', () async {
       final verifier = _buildVerifier();
@@ -132,13 +184,11 @@ void main() {
       expect(await verifier.verify('Bearer $token'), isFalse);
     });
 
-    test('OIDC token with accounts.google.com issuer returns true', () async {
+    test('OIDC token with verified Chat service account returns true', () async {
       final verifier = _buildVerifier();
       final token = _signToken(
         audience: 'https://example.com/integrations/googlechat',
         issuer: GoogleChatJwtVerifier.oidcIssuer,
-        email: null,
-        emailVerified: null,
       );
       expect(await verifier.verify('Bearer $token'), isTrue);
     });
@@ -284,20 +334,30 @@ void main() {
       expect(await verifier.verify('Bearer $token'), isTrue);
     });
 
-    test('OIDC token in app-url mode skips email claim check', () async {
+    for (final (label, email, verified) in [
+      ('missing identity', null, null),
+      ('different account', 'other@example.com', true),
+      ('unverified account', GoogleChatJwtVerifier.expectedIssuer, false),
+      ('missing verification', GoogleChatJwtVerifier.expectedIssuer, null),
+    ]) {
+      test('app-url mode rejects an OIDC token with $label', () async {
+        final verifier = _buildVerifier();
+        final token = _signToken(
+          audience: 'https://example.com/integrations/googlechat',
+          issuer: GoogleChatJwtVerifier.oidcIssuer,
+          email: email,
+          emailVerified: verified,
+        );
+        expect(await verifier.verify('Bearer $token'), isFalse);
+      });
+    }
+
+    test('project-number mode requires the Chat service account issuer', () async {
       final verifier = _buildVerifier(
-        audience: const GoogleChatAudienceConfig(
-          mode: GoogleChatAudienceMode.appUrl,
-          value: 'https://example.com/integrations/googlechat',
-        ),
+        audience: const GoogleChatAudienceConfig(mode: GoogleChatAudienceMode.projectNumber, value: '123456789'),
       );
-      final token = _signToken(
-        audience: 'https://example.com/integrations/googlechat',
-        issuer: GoogleChatJwtVerifier.oidcIssuer,
-        email: null,
-        emailVerified: null,
-      );
-      expect(await verifier.verify('Bearer $token'), isTrue);
+      final token = _signToken(audience: '123456789', issuer: GoogleChatJwtVerifier.oidcIssuer);
+      expect(await verifier.verify('Bearer $token'), isFalse);
     });
 
     test('OIDC token fetches certs from v3 endpoint and parses JWK', () async {
@@ -312,8 +372,6 @@ void main() {
       final token = _signToken(
         audience: 'https://example.com/integrations/googlechat',
         issuer: GoogleChatJwtVerifier.oidcIssuer,
-        email: null,
-        emailVerified: null,
       );
 
       expect(await verifier.verify('Bearer $token'), isTrue);
@@ -374,7 +432,7 @@ String _signToken({
   String? email = GoogleChatJwtVerifier.expectedIssuer,
   bool? emailVerified = true,
 }) {
-  final exp = (expiresAt ?? DateTime.utc(2027, 3, 10, 1, 0, 0)).millisecondsSinceEpoch ~/ 1000;
+  final exp = (expiresAt ?? DateTime.now().add(const Duration(hours: 1))).millisecondsSinceEpoch ~/ 1000;
   final claims = <String, Object>{'iss': issuer, 'aud': audience, 'exp': exp};
   if (email != null) {
     claims['email'] = email;

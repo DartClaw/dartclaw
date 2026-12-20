@@ -2,10 +2,19 @@
 .agent_temp/
 .deslop/
 
+# Only the active milestone belongs in the public checkout. Change the exception at kickoff.
+/dev/specs/*
+/dev/ROADMAP.md
+/dev/PRODUCT-BACKLOG.md
+/dev/INSPIRATION-BACKLOG.md
+/dev/bundle/
+/dev/mockups/
+/dev/research/
+
 # Review files: process output, always date-stamped. The date anchor is what
 # separates them from canonical story specs, which live in the same directory
 # and may legitimately be named "*review*" (e.g. s20-review-grammar-...).
-dev/bundle/docs/specs/**/*-review*-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.md
+dev/specs/**/*-review*-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.md
 
 # Dart
 .dart_tool/
@@ -22,7 +31,7 @@ pubspec.lock
 *.iml
 .vscode/
 
-# Claude Code (local instructions symlinked from dartclaw-private)
+# Claude Code (machine-local instructions)
 CLAUDE.local.md
 .claude/worktrees/
 .claude/scheduled_tasks.lock
@@ -72,4 +81,4 @@ packages/dartclaw_workflow/lib/src/generated/embedded_assets.g.dart
 packages/dartclaw_runtime/lib/src/static/tokens.css
 packages/dartclaw_runtime/lib/src/static/design-system.css
 packages/dartclaw_runtime/lib/src/static/icons.css
-dev/bundle/docs/wireframes/screenshots
+dev/wireframes/screenshots

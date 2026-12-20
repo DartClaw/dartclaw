@@ -17,4 +17,5 @@ Isolation and explicit channel boundaries mattered more than hiding WhatsApp com
 The research supported a channel-specific integration surface with explicit credentials, message normalization, and failure handling.
 
 ## Sources (private)
-- `docs/research/whatsapp-integration`
+
+WhatsApp integration options for DartClaw.

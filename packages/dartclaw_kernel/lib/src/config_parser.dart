@@ -586,7 +586,7 @@ ReloadConfig _parseReloadConfig(Map<dynamic, dynamic>? gMap, ReloadConfig defaul
 }
 
 SessionConfig _parseSessions(Map<String, dynamic> yaml, SessionConfig defaults, List<String> warns) {
-  var resetHour = defaults.resetHour;
+  int? resetHour;
   var idleTimeoutMinutes = defaults.idleTimeoutMinutes;
   var autoSettleIdleDays = defaults.autoSettleIdleDays;
   var scopeConfig = defaults.scopeConfig;
@@ -594,7 +594,12 @@ SessionConfig _parseSessions(Map<String, dynamic> yaml, SessionConfig defaults, 
 
   final sessionsMap = _sectionMap('sessions', yaml, warns);
   if (sessionsMap != null) {
-    resetHour = readInt('reset_hour', sessionsMap, warns, defaultValue: defaults.resetHour) ?? defaults.resetHour;
+    resetHour = readInt('reset_hour', sessionsMap, warns);
+    if (resetHour != null &&
+        ConfigNumericBounds.isOutOfRange('sessions.reset_hour', resetHour, requireMin: true, requireMax: true)) {
+      warns.add('Invalid value for sessions.reset_hour: $resetHour — using default');
+      resetHour = null;
+    }
     idleTimeoutMinutes =
         readInt('idle_timeout_minutes', sessionsMap, warns, defaultValue: defaults.idleTimeoutMinutes) ??
         defaults.idleTimeoutMinutes;
@@ -883,10 +888,12 @@ SchedulingConfig _parseScheduling(Map<String, dynamic> yaml, SchedulingConfig de
     if (typeStr == 'task') {
       final taskRaw = jobMap['task'];
       if (taskRaw is! Map) {
-        warns.add('Scheduling job "${jobMap['id'] ?? jobMap['name']}" (type: task) missing "task" section — skipping');
+        warns.add(
+          'Scheduling job "${SchedulingConfig.configuredJobId(jobMap)}" (type: task) missing "task" section — skipping',
+        );
         continue;
       }
-      final id = (jobMap['id'] ?? jobMap['name']) as String? ?? '';
+      final id = SchedulingConfig.configuredJobId(jobMap) as String? ?? '';
       final scheduleRaw = jobMap['schedule'];
       final String cronExpr;
       if (scheduleRaw is String) {
@@ -1040,7 +1047,9 @@ MemoryConfig _parseMemory(
     curationSchedule = curationMap!['schedule'] as String;
   }
 
+  final dreaming = readMap('dreaming', memoryMap ?? const {}, warns);
   return MemoryConfig(
+    dreamingEnabled: _parseBool('memory.dreaming.enabled', null, dreaming?['enabled'], defaults.dreamingEnabled, warns),
     maxBytes: maxBytes,
     pruningEnabled: pruningEnabled,
     archiveAfterDays: archiveAfterDays,

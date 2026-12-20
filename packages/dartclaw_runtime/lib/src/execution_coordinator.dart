@@ -160,6 +160,21 @@ final class ExecutionCoordinator {
     if (_admitExecution == null) {
       throw StateError('Every execution requires coordinator-owned admission');
     }
+    if (lane == ExecutionLane.worker && (routedRequest.yieldToForeground != null || routedRequest.isHumanInput)) {
+      final competing = [
+        for (final execution in _active.values)
+          if (execution.lane == lane && execution.request.providerId == routedRequest.providerId) execution.request,
+        for (final acquisition in _acquiring.values)
+          if (acquisition.lane == lane && acquisition.request.providerId == routedRequest.providerId)
+            acquisition.request,
+      ];
+      if (routedRequest.yieldToForeground != null && competing.any((request) => request.isHumanInput)) return null;
+      if (routedRequest.isHumanInput) {
+        for (final request in competing) {
+          request.yieldToForeground?.call();
+        }
+      }
+    }
     final acquisitionId = _nextAcquisitionId++;
     _acquiring[acquisitionId] = (request: routedRequest, lane: lane);
     try {
@@ -172,7 +187,9 @@ final class ExecutionCoordinator {
       // keep admission before the permit.
       WorkerCapacityPermit? permit;
       if (routedRequest.admission == ExecutionAdmission.failFast &&
-          (routedRequest.surface == ExecutionSurface.task || routedRequest.surface == ExecutionSurface.workflow)) {
+          (routedRequest.surface == ExecutionSurface.task ||
+              routedRequest.surface == ExecutionSurface.workflow ||
+              routedRequest.surface == ExecutionSurface.recovery)) {
         permit = await _acquirePermit(_gateFor(lane, routedRequest), routedRequest, lane);
         if (permit == null) return null;
       }
@@ -225,7 +242,7 @@ final class ExecutionCoordinator {
           : ExecutionLane.primary,
     ExecutionSurface.temporary => ExecutionLane.worker,
     ExecutionSurface.channel => ExecutionLane.primary,
-    ExecutionSurface.workflow || ExecutionSurface.logicalAgent => ExecutionLane.worker,
+    ExecutionSurface.workflow || ExecutionSurface.logicalAgent || ExecutionSurface.recovery => ExecutionLane.worker,
     ExecutionSurface.task ||
     ExecutionSurface.scheduler => allowsPrimaryBackgroundFallback ? ExecutionLane.primary : ExecutionLane.worker,
   };

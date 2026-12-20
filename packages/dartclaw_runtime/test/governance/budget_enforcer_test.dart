@@ -44,6 +44,34 @@ void main() {
     await kvService.set(dateKey, jsonEncode(aggregate));
   }
 
+  test('concurrent checks consume the daily warning once and include earlier pending records', () async {
+    final at = DateTime.utc(2026, 3, 15);
+    final tracker = UsageTracker(dataDir: tempDir.path, kv: kvService);
+    await seedTokens(tracker.dailyKeyFor(at), input: 700, output: 0);
+    final admitted = await Future.wait([for (var i = 0; i < 2; i++) buildEnforcer().check(now: at)]);
+    expect(admitted.map((result) => result.tokensUsed), everyElement(700));
+    expect(admitted.map((result) => result.outcome), everyElement(BudgetOutcome.under));
+    final pending = Future.wait([
+      for (final session in ['a', 'b'])
+        tracker.record(
+          UsageEvent(
+            timestamp: at,
+            sessionId: session,
+            agentName: 'main',
+            inputTokens: 200,
+            outputTokens: 0,
+            durationMs: 1,
+          ),
+        ),
+    ]);
+    final checks = await Future.wait([for (var i = 0; i < 10; i++) buildEnforcer().check(now: at)]);
+    await pending;
+    expect(checks.where((result) => result.warningIsNew), hasLength(1));
+    expect(checks.map((result) => result.tokensUsed), everyElement(1100));
+    expect(checks.map((result) => result.outcome), everyElement(BudgetOutcome.exceeded));
+    expect((await buildEnforcer().check(now: at)).warningIsNew, isFalse);
+  });
+
   group('BudgetEnforcer reads the day usage was recorded in', () {
     test('a turn recorded across the server-local and budget-zone midnight counts against the budget day', () async {
       // 13:00 UTC is already the next day in UTC+12, but not on a server in any zone west of UTC+11.

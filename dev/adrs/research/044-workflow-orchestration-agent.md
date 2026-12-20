@@ -28,8 +28,5 @@ Safety-and-boundary-first weighted criteria (owner-confirmed): guardrail enforce
 - The orchestration behavior file is a bundled asset (like `definitions/*.yaml`), outside the ADR-041 no-coupling scan; the verdict schema/safety filter read routing/severity from skill output rather than re-deriving it.
 
 ## Sources (private)
-- `docs/research/workflow-orchestration-agent`
-- `docs/research/workflow-orchestration-agent/design-tree.md`
-- `docs/research/workflow-orchestration-agent/research.md`
-- `docs/research/workflow-orchestration-agent/tradeoff-matrix.md`
-- `docs/research/workflow-orchestration-agent/recommendation.md`
+
+Workflow orchestration agent study, including the design tree, trade-off matrix and recommendation.

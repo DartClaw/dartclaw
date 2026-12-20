@@ -1,1 +1,1 @@
-const dartclawVersion = '0.30.0';
+const dartclawVersion = '0.31.0';

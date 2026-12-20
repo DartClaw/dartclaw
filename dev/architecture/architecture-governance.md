@@ -6,7 +6,7 @@ is in [System Architecture](system-architecture.md); the rationale for the mecha
 [ADR-033](../adrs/033-architectural-governance-via-fitness-functions.md). Per-gate failure guidance lives in
 [`dev/fitness/README.md`](../fitness/README.md).
 
-**Current through**: 0.30.0
+**Current through**: 0.31.0
 
 ---
 
@@ -31,7 +31,7 @@ The scripts complement the analyzer and tests; they do not replace them.
 
 ## Dependency Direction
 
-Dependency direction is governed by the tier order in [`dev/package_tiers.txt`](../package_tiers.txt), not by
+Dependency direction is governed by the tier order in [`dev/config/package_tiers.txt`](../config/package_tiers.txt), not by
 `arch_check.dart`:
 
 [![Package topology: tier order](diagrams/system-package-topology.svg)](diagrams/system-package-topology.svg)

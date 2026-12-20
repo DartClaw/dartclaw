@@ -173,6 +173,7 @@ void main() {
         String? recipientId,
         String? threadId,
         List<ChannelAttachment> attachments = const [],
+        List<ChannelMessage> originals = const [],
       }) async => 'ok',
     );
 
@@ -224,22 +225,20 @@ void main() {
       expect(monitor.warningThreshold, 90);
     });
 
-    test('shouldFlush uses updated reserveTokens', () {
+    test('capture uses the reloaded reserve', () {
       final monitor = ContextMonitor(reserveTokens: 20000);
-      monitor.update(contextWindow: 200000, contextTokens: 185000);
-      expect(
-        monitor.shouldFlushForCompactionSignal(compactionSignalAvailable: false),
-        isTrue,
-      ); // 185000 > 200000 - 20000
-
-      // Increase reserve so same token count no longer triggers flush
+      final reading = SessionContextTelemetry(
+        sessionId: 'session',
+        source: 'codex',
+        observedAt: DateTime.utc(2026, 12, 15),
+        availability: ContextMeasurementAvailability.measured,
+        usedTokens: 185000,
+        contextWindowTokens: 200000,
+      );
+      expect(monitor.withinReserve(reading), isTrue);
       final newConfig = DartclawConfig(context: const ContextConfig(reserveTokens: 10000));
       monitor.reconfigure(_delta(newConfig, {'context.*'}));
-      monitor.markFlushCompleted(); // reset pending flag
-      expect(
-        monitor.shouldFlushForCompactionSignal(compactionSignalAvailable: false),
-        isFalse,
-      ); // 185000 < 200000 - 10000 = 190000
+      expect(monitor.withinReserve(reading), isFalse);
     });
   });
 

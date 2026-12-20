@@ -23,6 +23,7 @@ class FakeChannelManager extends ChannelManager {
             recipientId,
             threadId,
             attachments = const [],
+            originals = const [],
           }) async => '',
           maxConcurrentTurns: 1,
         ),

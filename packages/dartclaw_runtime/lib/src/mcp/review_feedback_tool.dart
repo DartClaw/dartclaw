@@ -1,5 +1,11 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
 
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowService;
+
+import '../task/channel_work_authority.dart';
+import '../task/task_service.dart';
+import 'mcp_server.dart';
+import 'mcp_work_scope.dart';
 import 'tool_schema.dart';
 
 const _feedbackListDefaultLimit = 50;
@@ -9,10 +15,21 @@ const _feedbackListMaxLimit = 200;
 ///
 /// It registers whatever the store; a runtime without a feedback repository (the standalone file store) answers
 /// `feedback_not_enabled` at call time, so the tool list does not change with the store.
-class FeedbackListTool implements McpTool {
-  new({required ReviewFeedbackRepository? feedback}) : _feedback = feedback;
+class FeedbackListTool extends ContextualMcpTool {
+  new({
+    required ReviewFeedbackRepository? feedback,
+    TaskService? tasks,
+    WorkflowService? workflows,
+    ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable(),
+  }) : _feedback = feedback,
+       _tasks = tasks,
+       _workflows = workflows,
+       _authority = authority;
 
   final ReviewFeedbackRepository? _feedback;
+  final TaskService? _tasks;
+  final WorkflowService? _workflows;
+  final ChannelWorkAuthority _authority;
 
   @override
   String get name => 'feedback_list';
@@ -50,7 +67,7 @@ class FeedbackListTool implements McpTool {
   McpToolAccess get access => McpToolAccess.read;
 
   @override
-  Future<ToolResult> call(Map<String, dynamic> args) async {
+  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext caller) async {
     final invalid = validateToolArguments(inputSchema, args);
     if (invalid != null) return invalid;
 
@@ -68,6 +85,22 @@ class FeedbackListTool implements McpTool {
       return toolError('feedback_not_enabled', 'Review feedback is recorded only on a PostgreSQL-backed deployment');
     }
 
+    ({Set<String> taskIds, Set<String> runIds})? scope;
+    if (!hasOwnerWorkScope(caller)) {
+      final origin = channelWorkCaller(caller, _authority);
+      final tasks = _tasks;
+      final workflows = _workflows;
+      if (origin == null || tasks == null || workflows == null) return noWorkReadScope;
+      final visible = await visibleTasks(tasks, await tasks.list(), _authority, origin);
+      scope = (
+        taskIds: {for (final task in visible) task.id},
+        runIds: {
+          for (final run in await workflows.list())
+            if (_authority.allows(run.origin, origin)) run.id,
+        },
+      );
+    }
+
     final resolution = args['resolution'] as String?;
     final resolverKind = args['resolver_kind'] as String?;
     final limit = args['limit'] as int? ?? _feedbackListDefaultLimit;
@@ -82,9 +115,11 @@ class FeedbackListTool implements McpTool {
         resolverKind: resolverKind == null ? null : ReviewResolverKind.tryParse(resolverKind),
         since: times['since'],
         until: times['until'],
+        workScope: scope,
       ),
       limit: limit + 1,
     );
+    if (scope != null && channelWorkCaller(caller, _authority) == null) return noWorkReadScope;
     return toolJson({
       'feedback': rows.take(limit).map((row) => row.toJson()).toList(growable: false),
       'truncated': rows.length > limit,

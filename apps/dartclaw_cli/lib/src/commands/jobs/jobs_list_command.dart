@@ -1,3 +1,5 @@
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show SchedulingConfig;
+
 import '../connected_command_support.dart';
 
 class JobsListCommand extends ConnectedCommand {
@@ -25,7 +27,7 @@ class JobsListCommand extends ConnectedCommand {
     writeLine('  ${'ID'.padRight(20)}  ${'SCHEDULE'.padRight(16)}  TYPE');
     for (final raw in jobs) {
       final job = Map<String, dynamic>.from(raw as Map);
-      final id = (job['id'] ?? job['name'])?.toString() ?? '';
+      final id = SchedulingConfig.configuredJobId(job)?.toString() ?? '';
       final schedule = _formatSchedule(job['schedule']);
       final type = job['type']?.toString() ?? 'prompt';
       writeLine('  ${truncate(id, 20).padRight(20)}  ${truncate(schedule, 16).padRight(16)}  $type');

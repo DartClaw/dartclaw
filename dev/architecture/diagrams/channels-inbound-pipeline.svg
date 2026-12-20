@@ -117,7 +117,7 @@
     <g class="e bad f-mgr t-dropped"><path d="M670,480 H800 V404"/><text class="el" x="808" y="440" text-anchor="start">no owning channel</text></g>
     <g class="e  f-mgr t-pause"><path d="M290,480 H236"/><text class="el" x="242" y="473" text-anchor="start">paused</text></g>
     <g class="e  f-bridge t-consumed"><path d="M670,602 H738"/><text class="el" x="678" y="595" text-anchor="start">handled</text></g>
-    <g class="e  f-pause t-queue"><path d="M129,532 V708 H288"/><text class="el" x="138" y="604" text-anchor="start">on /resume:</text><text class="el" x="138" y="618">grouped replay,</text><text class="el" x="138" y="632">bridge skipped</text></g>
+    <g class="e  f-pause t-queue"><path d="M129,532 V708 H288"/><text class="el" x="138" y="604" text-anchor="start">on /resume:</text><text class="el" x="138" y="618">original messages,</text><text class="el" x="138" y="632">bridge skipped</text></g>
   </g>
 
   <a href="../channel-messaging-architecture.md#3-inbound-pipeline"><g class="n tint k-chan" id="wa">
@@ -191,9 +191,9 @@
     <rect class="box" x="290" y="672" width="380" height="72" rx="9"/>
     <g class="step"><circle cx="310" cy="694" r="10"/><text x="310" y="698">5</text></g>
     <text class="name mono-name" x="328" y="695">MessageQueue</text>
-    <text class="sub" x="328" y="713">debounce 1 s per session, sender and thread</text>
+    <text class="sub" x="328" y="713">join consecutive messages on the same route</text>
     <text class="sub" x="328" y="729">per-session FIFO, global turn cap</text>
-    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">MessageQueue</tspan> · messages from distinct threads stay separate during debounce even when they share a session</text><text class="p2" x="36" y="956">A turn dispatches once. The queue retries reply delivery.</text></g>
+    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">MessageQueue</tspan> · each original keeps its sender and files through debounce and resume</text><text class="p2" x="36" y="956">A turn dispatches once. The queue retries reply delivery.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#72-dispatchchannelturn"><g class="n tint k-host" id="disp">
     <rect class="box" x="290" y="770" width="380" height="72" rx="9"/>
@@ -224,8 +224,8 @@
     <text class="name mono-name" x="36" y="451">PauseController</text>
     <text class="sub" x="36" y="469">in-memory, resets on restart</text>
     <text class="sub" x="36" y="485">queues non-reserved traffic</text>
-    <text class="sub" x="36" y="501">cap 200; sender told it is held</text>
-    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">PauseController</tspan> · governance/pause_controller.dart; /resume drains the queue and unpauses atomically</text><text class="p2" x="36" y="956">Replay groups messages by session, channel, conversation and thread, using the session key captured before the pause.</text></g>
+    <text class="sub" x="36" y="501">200 total plus session limits</text>
+    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">PauseController</tspan> · governance/pause_controller.dart; /resume drains the queue and unpauses atomically</text><text class="p2" x="36" y="956">Held messages reserve space in the session queue. Replay keeps each sender, destination and thread.</text></g>
   </g></a>
   <g transform="translate(24,862)">
     <g class="tint k-chan"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">platform adapter</text>

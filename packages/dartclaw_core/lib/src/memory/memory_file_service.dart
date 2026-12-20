@@ -36,13 +36,19 @@ class MemoryFileService {
   MemoryCorpusService get corpusService => _corpusService;
 
   /// Appends an entry to the daily log file (`memory/YYYY-MM-DD.md`).
-  Future<void> appendDailyLog(String entry) {
+  Future<void> appendDailyLog(String entry, {MemorySourceRef? source}) {
     final now = DateTime.now();
     final dateStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     final path = 'memory/$dateStr.md';
     if (!_ownsCorpusService) {
       final canonicalDate = now.toUtc().toIso8601String().substring(0, 10);
-      return _appendCanonicalDailyLog(entry: entry, now: now, date: canonicalDate, path: 'memory/$canonicalDate.md');
+      return _appendCanonicalDailyLog(
+        entry: entry,
+        now: now,
+        date: canonicalDate,
+        path: 'memory/$canonicalDate.md',
+        source: source,
+      );
     }
     return _corpusService
         .updateFiles<int>(
@@ -64,7 +70,7 @@ class MemoryFileService {
               content: bounded,
               trustLabel: 'untrusted-user-content',
               isTruncated: bounded != entry.trim(),
-              provenance: MemorySourceRef(sourceLocator: 'daily-log'),
+              provenance: source ?? MemorySourceRef(sourceLocator: 'daily-log'),
             );
             final observations = [...corpus.observations];
             final documentIndex = observations.indexWhere((document) => document.date == canonicalDate);
@@ -99,6 +105,7 @@ class MemoryFileService {
     required DateTime now,
     required String date,
     required String path,
+    required MemorySourceRef? source,
   }) async {
     while (true) {
       final manifest = await _corpusService.manifest();
@@ -115,7 +122,7 @@ class MemoryFileService {
             content: bounded,
             trustLabel: 'untrusted-user-content',
             isTruncated: bounded != entry.trim(),
-            provenance: MemorySourceRef(sourceLocator: 'daily-log'),
+            provenance: source ?? MemorySourceRef(sourceLocator: 'daily-log'),
           );
           MemoryObservationDocument? prior;
           for (final document in corpus.observations) {

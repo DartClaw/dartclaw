@@ -133,6 +133,7 @@ void main() {
           id: 'owner-after-clients',
           title: 'Serving owner remains active',
           description: 'Sanctioned clients did not take or release its lock.',
+          origin: const RunOrigin(surface: 'web'),
         );
         expect((await owner.taskService.get(task.id))?.title, task.title);
         expect(await _lockHolderCount(ownerBackend, key), 1);

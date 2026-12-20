@@ -34,6 +34,22 @@ CanonicalMemoryEntry entry({
 
 void main() {
   group('canonical values', () {
+    test('only the legacy deployment apply tuple proves an owner grant without an audience', () {
+      MemorySourceRef legacy({String tool = 'memory_apply', String? session, String locator = 'authority:system'}) =>
+          MemorySourceRef(
+            originKind: MemoryOriginKind.turn,
+            sourceLocator: locator,
+            sourceEvent: 'legacy-call',
+            caller: 'mcp-bridge:$tool',
+            sessionRef: session,
+          );
+      expect(legacy().canReuseIn('owner'), isTrue);
+      expect(legacy().canReuseIn('agent:named'), isFalse);
+      expect(legacy(tool: 'memory_observe').canReuseIn('owner'), isFalse);
+      expect(legacy(session: 'some-session').canReuseIn('owner'), isFalse);
+      expect(legacy(locator: 'session:some-session').canReuseIn('owner'), isFalse);
+    });
+
     test('preserve separate identities, revisions, provenance, and locators', () {
       final metadata = MemoryCollectionMetadata(collectionId: collectionId, revision: 7);
       final value = entry();

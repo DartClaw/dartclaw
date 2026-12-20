@@ -25,7 +25,11 @@ void main() {
   test('session scope is applied before total and page limit', () async {
     final service = ConversationSearchService(index: index, userIds: const {'owner', 'agent:a'});
 
-    final outcome = await service.searchAdministrative('marker', sessionIds: const {'agent-session'}, limit: 1);
+    final outcome = await service.searchAdministrative(
+      'marker',
+      conversationLifetimes: const {'agent-session': 0},
+      limit: 1,
+    );
 
     expect(outcome.total, 1);
     expect(outcome.hits.single.sessionId, 'agent-session');
@@ -53,12 +57,12 @@ void main() {
 
     final outcome = await service.searchAdministrative(
       'bounded marker',
-      sessionIds: const {'eligible-session'},
+      conversationLifetimes: const {'eligible-session': 0},
       limit: 2,
     );
 
-    expect(receivedScope!.acceptedValues, {'eligible-session'});
-    expect(receivedLimit, 2);
+    expect(receivedScope!.acceptedValues, {'eligible-session/0'});
+    expect(receivedLimit, 103);
     expect(outcome.total, 3);
     expect(outcome.hits, hasLength(2));
     expect(outcome.hits.every((hit) => hit.sessionId == 'eligible-session'), isTrue);
@@ -94,7 +98,7 @@ void main() {
 SearchDocument _message(String id, String sessionId, String content) => SearchDocument(
   id: id,
   chunks: [content],
-  metadata: {'session_id': sessionId, 'role': 'user'},
+  metadata: {'session_id': ConversationIndexProjection.scopeId(sessionId, 0), 'role': 'user'},
   timestamp: DateTime.utc(2026, 9, 14),
 );
 

@@ -28,6 +28,8 @@ class _FakeRestClient extends GoogleChatRestClient {
     String? quotedMessageLastUpdateTime,
     String? textWithoutQuote,
     bool fallbackOnQuoteFailure = true,
+    bool Function()? canDeliver,
+    String? privateViewer,
   }) async => (messageName: null, threadName: null, usedQuotedMessageMetadata: false);
   @override
   Future<void> testConnection() async {}

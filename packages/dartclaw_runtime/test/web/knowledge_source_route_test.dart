@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,6 +9,7 @@ import 'package:dartclaw_runtime/src/auth/hmac_signature.dart';
 import 'package:dartclaw_runtime/src/auth/session_token.dart' show createSessionToken, sessionTtl;
 import 'package:dartclaw_runtime/src/auth/source_link_token.dart';
 import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
+import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTemporalKnowledgeGraphService;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
@@ -54,14 +56,17 @@ void main() {
       AuthRateLimiter? rateLimiter,
       List<McpClientConfig> clients = const [],
       bool withAuthority = true,
+      KnowledgeReadAuthority? authorityOverride,
     }) {
-      final authority = withAuthority
-          ? KnowledgeReadAuthority(
-              kg: kg,
-              mcpClients: clients,
-              wiki: WikiSearchSource(workspaceDir: '${tempDir.path}/workspace'),
-            )
-          : null;
+      final authority =
+          authorityOverride ??
+          (withAuthority
+              ? KnowledgeReadAuthority(
+                  kg: kg,
+                  mcpClients: clients,
+                  wiki: WikiSearchSource(workspaceDir: '${tempDir.path}/workspace'),
+                )
+              : null);
       return webRoutes(
         sessions,
         messages,
@@ -86,6 +91,7 @@ void main() {
       AuthRateLimiter? rateLimiter,
       List<McpClientConfig> clients = const [],
       bool withAuthority = true,
+      KnowledgeReadAuthority? authorityOverride,
     }) {
       final router = sourceRouter(
         gatewayToken: gatewayToken,
@@ -94,6 +100,7 @@ void main() {
         rateLimiter: rateLimiter,
         clients: clients,
         withAuthority: withAuthority,
+        authorityOverride: authorityOverride,
       );
       if (authMode == 'none') return router.call;
       return const Pipeline()
@@ -137,6 +144,152 @@ void main() {
         Request('GET', Uri.parse('http://localhost/knowledge/source${token == null ? '' : '?t=$token'}'));
 
     Request wikiViewGet(String locator) => Request('GET', Uri.parse('http://localhost/knowledge/wiki/$locator'));
+
+    test('reauthorizes published links after revoking the reader during an in-flight fact open', () async {
+      final graph = _PausedFactLookup(kg);
+      var active = true;
+      const row = AllowlistRowRef(ChannelType.slack, AllowlistKind.group, 'CENG');
+      final authority = KnowledgeReadAuthority(
+        kg: graph,
+        mcpClients: const [],
+        readerRowAllowed: (_) => active,
+        allowlistRows: GroupConfigResolver.fromChannelEntries({
+          ChannelType.slack: [GroupEntry(id: row.rowId, domains: eng.domains)],
+        }),
+      );
+      final id = await kg.addFact(
+        entity: 'release',
+        predicate: 'day',
+        value: 'Monday',
+        source: 'fixture',
+        validFrom: '2026-01-01',
+        domains: eng.domains!,
+      );
+      final handler = sourceHandler(gatewayToken: key, authorityOverride: authority);
+      final token = createSourceLinkToken(layer: 'kg', locator: '$id', reader: row.id, key: key);
+      final pending = handler(get(token));
+      await graph.entered.future;
+      active = false;
+      graph.released.complete();
+      final response = await pending;
+      expect(response.statusCode, 404);
+      expect(await response.readAsString(), await (await handler(get(token))).readAsString());
+    });
+
+    test('reauthorizes published links across source changes and reader restart', () async {
+      final page = File('${tempDir.path}/workspace/wiki/release.md');
+      void writeWiki(String label) => page.writeAsStringSync('---\ndomains: [$label]\n---\n# Release\nRelease wiki');
+      final origin = await sessions.createSession(type: SessionType.user);
+      final original = await messages.insertMessage(sessionId: origin.id, role: 'user', content: 'PRIVATE-THREAD');
+      Future<int> publish(String value, String from) => kg.addFact(
+        entity: 'release',
+        predicate: 'day',
+        value: value,
+        validFrom: from,
+        source: 'PRIVATE-THREAD/${origin.id}/${original.id}',
+        domains: eng.domains!,
+      );
+      final monday = await publish('Monday', '2026-01-01');
+      writeWiki('eng');
+      var issueAt = DateTime.now();
+      final authority = KnowledgeReadAuthority(
+        kg: kg,
+        mcpClients: [eng],
+        wiki: WikiSearchSource(workspaceDir: '${tempDir.path}/workspace'),
+      );
+      final research = ContextResearchTool(
+        authority: authority,
+        scopeResolver: (_) async => const ContextResearchScope.sharedOnly(),
+        synthesisToolless: true,
+        sourceLinker: (layer, locator, reader) =>
+            'http://localhost$sourceLinkPath?t=${createSourceLinkToken(layer: layer.wireName, locator: locator, reader: reader.id, key: key, now: issueAt)}',
+        synthesizer: ContextResearchSynthesizer.fromText(
+          (input) async => jsonEncode({
+            'statements': [
+              for (final candidate in input.candidates)
+                {
+                  'text': candidate.text,
+                  'sourceRefs': [
+                    {
+                      'layer': candidate.sourceRef.layer.wireName,
+                      'role': candidate.sourceRef.role,
+                      'locator': candidate.sourceRef.locator,
+                    },
+                  ],
+                },
+            ],
+          }),
+        ),
+      );
+      Future<Map<String, String>> mint() async {
+        final result = await research.callWithContext(
+          {'query': 'release'},
+          const McpCallerContext(
+            authorityId: 'mcp-client:eng',
+            sourceEvent: 'test',
+            knowledgeScope: McpKnowledgeScope.sharedOnly,
+          ),
+        ) as ToolResultText;
+        final refs = ((jsonDecode(result.content) as Map)['packet'] as Map)['sourceList'] as List;
+        return {
+          for (final ref in refs.cast<Map<String, dynamic>>())
+            ref['locator'] as String: Uri.parse(ref['url'] as String).queryParameters['t']!,
+        };
+      }
+
+      final links = await mint();
+      final oldWiki = links['wiki/release.md']!;
+      final oldFact = links['$monday']!;
+      final handler = sourceHandler(gatewayToken: key, clients: [eng]);
+      expect(await (await handler(get(oldWiki))).readAsString(), contains('Release wiki'));
+      expect(await (await handler(get(oldFact))).readAsString(), contains('Monday'));
+
+      writeWiki('sales');
+      final narrowed = await handler(get(oldWiki));
+      expect(narrowed.statusCode, 404);
+      final refusal = await narrowed.readAsString();
+      writeWiki('eng');
+      final publicOnly = sourceHandler(
+        gatewayToken: key,
+        clients: const [McpClientConfig(name: 'eng', tokenReference: 'ENG', token: 'eng', domains: DomainLabels.empty)],
+      );
+      for (final token in [oldWiki, oldFact]) {
+        final denied = await publicOnly(get(token));
+        expect(denied.statusCode, 404);
+        expect(await denied.readAsString(), refusal);
+      }
+      writeWiki('public');
+      expect(await (await publicOnly(get(oldWiki))).readAsString(), contains('Release wiki'));
+      writeWiki('eng');
+      issueAt = issueAt.subtract(sessionTtl + const Duration(days: 1));
+      final expired = (await mint())['wiki/release.md']!;
+      expect(await (await handler(get(expired))).readAsString(), refusal);
+      page.deleteSync();
+      expect(await (await handler(get(oldWiki))).readAsString(), refusal);
+
+      expect(await kg.invalidate(id: monday, invalidatedAt: '2026-01-05', reason: 'Corrected'), isTrue);
+      final thursday = await publish('Thursday', '2026-01-05');
+      await sessions.deleteSession(origin.id);
+      expect(await sessions.getSession(origin.id), isNull);
+      issueAt = DateTime.now();
+      final corrected = await mint();
+      expect(corrected.keys, containsAll(['$monday', '$thursday']));
+      final history = await handler(get(oldFact));
+      expect(history.statusCode, 200);
+      expect(
+        await history.readAsString(),
+        allOf(contains('Monday'), contains('Invalidated'), isNot(contains('PRIVATE-THREAD'))),
+      );
+      final current = await handler(get(corrected['$thursday']));
+      expect(current.statusCode, 200);
+      expect(await current.readAsString(), allOf(contains('Thursday'), isNot(contains(origin.id))));
+      final restarted = sourceHandler(gatewayToken: key);
+      for (final token in [oldFact, corrected['$thursday']]) {
+        final revoked = await restarted(get(token));
+        expect(revoked.statusCode, 404);
+        expect(await revoked.readAsString(), refusal);
+      }
+    });
 
     test('a link opens the cited wiki page read-only with no session and sets no cookie', () async {
       final res = await sourceHandler(gatewayToken: key)(get(wikiToken('wiki/onboarding.md')));
@@ -497,4 +650,20 @@ void main() {
       expect((await keyless(get(wikiToken('wiki/onboarding.md', signedWith: null)))).statusCode, 404);
     });
   });
+}
+
+final class _PausedFactLookup(final TemporalKnowledgeGraphService graph) implements TemporalKnowledgeGraphService {
+  final entered = Completer<void>();
+  final released = Completer<void>();
+
+  @override
+  Future<KnowledgeFact?> factById(int id, {DomainLabels? anyLabelOf}) async {
+    final fact = await graph.factById(id, anyLabelOf: anyLabelOf);
+    entered.complete();
+    await released.future;
+    return fact;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

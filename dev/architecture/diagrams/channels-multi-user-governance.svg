@@ -130,9 +130,9 @@
     <rect class="box" x="40" y="286" width="480" height="56" rx="9"/>
     <g class="step"><circle cx="60" cy="314.0" r="10"/><text x="60" y="318.0">2</text></g>
     <text class="name mono-name" x="78" y="305">PauseController</text>
-    <text class="sub" x="78" y="321">holds non-reserved traffic until /resume</text>
+    <text class="sub" x="78" y="321">reserves queue space until /resume</text>
     <g class="chip k-sec"><rect x="403" y="293" width="107" height="16" rx="8"/><text x="410" y="305">→ held, cap 200</text></g>
-    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">PauseController</tspan> · held messages replay on /resume as one collapsed message per conversation</text><text class="p2" x="36" y="810">In-memory, so a restart resets it. Capacity 200 plus max_pause_queued per sender (admins exempt); the bridge is skipped on replay.</text></g>
+    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">PauseController</tspan> · held messages enter the ordinary queue on /resume in arrival order</text><text class="p2" x="36" y="810">In-memory, so a restart resets it. Session limits apply alongside max_pause_queued. Admins bypass sender caps.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#42-reserved-commands"><g class="n tint k-sec" id="cmd">
     <rect class="box" x="40" y="366" width="480" height="56" rx="9"/>
@@ -156,7 +156,7 @@
     <text class="name mono-name" x="78" y="545">MessageQueue</text>
     <text class="sub" x="78" y="561">fifo or fair; max_queued per sender, admins exempt</text>
     <g class="chip k-host"><rect x="422" y="533" width="88" height="16" rx="8"/><text x="429" y="545">→ busy reply</text></g>
-    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">MessageQueue</tspan> · governance.queue_strategy: fifo, or fair to rotate across senders so one user cannot monopolize a shared session</text><text class="p2" x="36" y="810">A full session queue or per-sender limit answers busy or queue full in the originating thread; the per-session cap is channels.max_queue_depth.</text></g>
+    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">MessageQueue</tspan> · governance.queue_strategy: fifo, or fair to rotate across senders so one user cannot monopolize a shared session</text><text class="p2" x="36" y="810">Only consecutive messages from the same sender and route share a turn. Per-session and sender limits count each original.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#72-dispatchchannelturn"><g class="n tint k-host" id="model">
     <rect class="box" x="40" y="606" width="480" height="56" rx="9"/>
@@ -187,7 +187,7 @@
     <text class="name mono-name" x="668" y="379">RunOrigin</text>
     <text class="sub" x="668" y="397">the host records the channel, sender</text>
     <text class="sub" x="668" y="413">and admitting row for a chat start</text>
-    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">RunOrigin</tspan> · run_origin.dart: surface, channel, recipient, thread, session key, sender and admitting row</text><text class="p2" x="36" y="810">Notifications use the origin conversation. Delegated turns carry its sender and admitting row.</text></g>
+    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">RunOrigin</tspan> · channel route, sender, admitting row and execution binding proof</text><text class="p2" x="36" y="810">Continuations and delivery require the current binding to match the recorded proof.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#61-delivery"><g class="n tint k-host" id="notif">
     <rect class="box" x="656" y="452" width="304" height="72" rx="9"/>

@@ -23,6 +23,7 @@ Future<String> _noopChannelDispatch(
   String? recipientId,
   String? threadId,
   List<ChannelAttachment> attachments = const [],
+  List<ChannelMessage> originals = const [],
 }) async => '';
 
 DeliveryService _defaultDeliveryService(SessionService sessions) {
@@ -74,8 +75,10 @@ class ScheduleService {
   final DateTime Function() _now;
   final Future<void> Function(String jobId)? _onOneTimeComplete;
   final PromptJobRunRepository? _runRecords;
+  final Set<String> _reservedJobIds;
 
-  final Map<String, Timer> _timers = {};
+  final _timers = <String, ({Timer timer, DateTime fireAt})>{};
+  final _auditStops = <String, Completer<void>>{};
   final Set<String> _running = {};
   final Set<String> _paused = {};
   bool _started = false;
@@ -93,9 +96,10 @@ class ScheduleService {
     DateTime Function()? now,
     Future<void> Function(String jobId)? onOneTimeComplete,
     PromptJobRunRepository? runRecords,
+    Set<String> reservedJobIds = const {},
   }) : _turns = turns,
        _sessions = sessions,
-       _jobs = _withoutShadowedBuiltIns(jobs),
+       _jobs = _withoutShadowedBuiltIns(jobs, reservedJobIds),
        _delivery = delivery ?? _defaultDeliveryService(sessions),
        _eventBus = eventBus,
        _workerProviderId = workerProviderId,
@@ -103,18 +107,16 @@ class ScheduleService {
        _timerFactory = timerFactory ?? Timer.new,
        _now = now ?? DateTime.now,
        _onOneTimeComplete = onOneTimeComplete,
-       _runRecords = runRecords;
+       _runRecords = runRecords,
+       _reservedJobIds = Set.unmodifiable(reservedJobIds);
 
   /// Drops any config-declared job whose id a built-in already owns.
   ///
   /// The same rule [replaceConfigJobs] applies, enforced here too because a
   /// shadowing entry would otherwise take the built-in's place in [_loadedJob]
   /// and leave the built-in's timer un-armed for the life of the process.
-  static List<ScheduledJob> _withoutShadowedBuiltIns(List<ScheduledJob> jobs) {
-    final builtIns = {
-      for (final job in jobs)
-        if (!job.isConfigDeclared) job.id,
-    };
+  static List<ScheduledJob> _withoutShadowedBuiltIns(List<ScheduledJob> jobs, Set<String> reserved) {
+    final builtIns = _builtInJobIds(jobs, reserved);
     final loadable = <ScheduledJob>[];
     for (final job in jobs) {
       if (job.isConfigDeclared && builtIns.contains(job.id)) {
@@ -146,11 +148,13 @@ class ScheduleService {
 
   /// Cancel all timers and stop scheduling.
   void stop() {
-    for (final timer in _timers.values) {
-      timer.cancel();
+    for (final entry in _timers.values) {
+      entry.timer.cancel();
     }
     _timers.clear();
-    _running.clear();
+    for (final stopped in _auditStops.values) {
+      if (!stopped.isCompleted) stopped.complete();
+    }
     _started = false;
   }
 
@@ -167,8 +171,7 @@ class ScheduleService {
     _paused.add(id);
     final job = _loadedJob(id);
     if (job != null && _armsWhilePaused(job)) return;
-    _timers[id]?.cancel();
-    _timers.remove(id);
+    _timers.remove(id)?.timer.cancel();
   }
 
   /// Whether [job] keeps a timer while it is paused.
@@ -194,6 +197,13 @@ class ScheduleService {
   /// Whether [id] is currently paused.
   bool isJobPaused(String id) => _paused.contains(id);
 
+  bool isJobRunning(String id) => _running.contains(id);
+
+  DateTime? nextFireFor(String id) => _timers[id]?.fireAt;
+
+  Future<PromptJobRun?> latestFireFor(String id) async =>
+      (await _runRecords?.list(PromptJobRunFilter(jobId: id), limit: 1))?.firstOrNull;
+
   /// Every job this service currently has loaded, with its schedule text and
   /// pause state.
   ///
@@ -208,8 +218,11 @@ class ScheduleService {
 
   /// The ids the runtime registered itself, which no `scheduling.jobs` entry
   /// may claim and no live application may replace or unload.
-  Set<String> get builtInJobIds => {
-    for (final job in _jobs)
+  Set<String> get builtInJobIds => _builtInJobIds(_jobs, _reservedJobIds);
+
+  static Set<String> _builtInJobIds(List<ScheduledJob> jobs, Set<String> reserved) => {
+    ...reserved,
+    for (final job in jobs)
       if (!job.isConfigDeclared) job.id,
   };
 
@@ -247,7 +260,7 @@ class ScheduleService {
   }
 
   void _unloadConfigJob(String id, {bool keepPauseState = false}) {
-    _timers.remove(id)?.cancel();
+    _timers.remove(id)?.timer.cancel();
     _jobs.removeWhere((job) => job.id == id && job.isConfigDeclared);
     if (!keepPauseState) _paused.remove(id);
   }
@@ -334,7 +347,7 @@ class ScheduleService {
   /// entry would make the next start warn about a job nothing will ever run.
   void _completeOneTime(ScheduledJob job) {
     if (job.scheduleType != ScheduleType.once || !identical(_loadedJob(job.id), job)) return;
-    _timers.remove(job.id)?.cancel();
+    _timers.remove(job.id)?.timer.cancel();
     if (!job.isConfigDeclared) return;
     _log.info('Job "${job.id}": one-time fire is over — unloading and removing its entry');
     _unloadConfigJob(job.id);
@@ -351,8 +364,7 @@ class ScheduleService {
     // A job a live application removed or replaced must not re-arm: the
     // in-flight fire that reaches here still holds the object it started with.
     if (!identical(_loadedJob(job.id), job)) return;
-    _timers[job.id]?.cancel();
-
+    _timers.remove(job.id)?.timer.cancel();
     final now = _now();
     late final DateTime fireAt;
     late final Duration delay;
@@ -407,14 +419,16 @@ class ScheduleService {
   }
 
   void _armTimer(ScheduledJob job, DateTime fireAt, Duration delay, {required bool guardBoundary}) {
-    _timers[job.id] = _timerFactory(delay.isNegative ? Duration.zero : delay, () {
+    final timer = _timerFactory(delay.isNegative ? Duration.zero : delay, () {
       final remaining = fireAt.difference(_now());
       if (guardBoundary && remaining > Duration.zero) {
         _armTimer(job, fireAt, remaining, guardBoundary: true);
         return;
       }
+      _timers.remove(job.id);
       unawaited(_executeJob(job, scheduledFor: guardBoundary ? fireAt : null));
     });
+    _timers[job.id] = (timer: timer, fireAt: fireAt);
   }
 
   Future<void> _executeJob(ScheduledJob job, {DateTime? scheduledFor}) async {
@@ -441,9 +455,25 @@ class ScheduleService {
   }
 
   Future<void> _executeWithRetry(ScheduledJob job) async {
-    final maxAttempts = job.retryAttempts + 1;
     final runRecords = _runRecords;
     final record = runRecords == null ? null : _FireRecord(job.id, runRecords, _now);
+    if (job.auditedFire case final fire?) {
+      final stopped = _auditStops[job.id] = Completer<void>();
+      try {
+        if (record == null || !await record.begin()) {
+          _log.warning('Job "${job.id}": deferred because the run record could not be opened');
+          return;
+        }
+        if (stopped.isCompleted) return;
+        final details = await fire(stopped.future);
+        await record.finish(null, details: details);
+        _log.info('Job "${job.id}": ${details.outcome.name}, ${details.reviewed} reviewed, ${details.calls} calls');
+      } finally {
+        _auditStops.remove(job.id);
+      }
+      return;
+    }
+    final maxAttempts = job.retryAttempts + 1;
     Object? lastError;
 
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -601,8 +631,8 @@ final class _FireRecord {
   var _cacheWriteTokens = 0;
 
   /// Stores the `running` record the first time an attempt has a prompt to run.
-  Future<void> begin() async {
-    if (_started != null) return;
+  Future<bool> begin() async {
+    if (_started != null) return true;
     final run = _started = PromptJobRun(
       id: const Uuid().v4(),
       jobId: _jobId,
@@ -615,6 +645,7 @@ final class _FireRecord {
       _started = null;
       _log.warning('Job "$_jobId": could not store its run record: $error');
     }
+    return _started != null;
   }
 
   void addTokens(TurnOutcome outcome) {
@@ -625,7 +656,7 @@ final class _FireRecord {
   }
 
   /// Ends a begun record: `completed` without [lastError], `failed` with it.
-  Future<void> finish(Object? lastError) async {
+  Future<void> finish(Object? lastError, {PromptJobRunDetails? details}) async {
     final started = _started;
     if (started == null) return;
     _started = null;
@@ -636,7 +667,13 @@ final class _FireRecord {
           jobId: _jobId,
           startedAt: started.startedAt,
           endedAt: _now(),
-          status: lastError == null ? PromptJobRunStatus.completed : PromptJobRunStatus.failed,
+          status:
+              lastError != null ||
+                  details?.outcome == PromptJobOutcome.refused ||
+                  details?.outcome == PromptJobOutcome.interrupted
+              ? PromptJobRunStatus.failed
+              : PromptJobRunStatus.completed,
+          details: details,
           sessionId: sessionId,
           error: lastError?.toString(),
           inputTokens: _inputTokens,

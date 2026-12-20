@@ -45,7 +45,9 @@ final class FakeFullTextIndex implements ScopedFullTextIndex {
     lastSearchLabels = anyLabelOf;
     if (failSearch) throw StateError('lexical failed');
     return searchResults
-        .where((result) => (scope == null || _allows(result.metadata, scope)) && _hasLabel(result.id, anyLabelOf))
+        .where(
+          (result) => (scope == null || scope.matches(result.id, result.metadata)) && _hasLabel(result.id, anyLabelOf),
+        )
         .take(limit)
         .toList(growable: false);
   }
@@ -90,7 +92,7 @@ final class FakeFullTextIndex implements ScopedFullTextIndex {
     return [
       for (final id in ids)
         if (documents[id] case final document?
-            when (scope == null || _allows(document.metadata, scope)) && _hasLabel(id, anyLabelOf))
+            when (scope == null || scope.matches(document.id, document.metadata)) && _hasLabel(id, anyLabelOf))
           document,
     ];
   }
@@ -114,7 +116,9 @@ final class FakeFullTextIndex implements ScopedFullTextIndex {
     countCalls++;
     if (failCount) throw StateError('count failed');
     return searchResults
-        .where((result) => (scope == null || _allows(result.metadata, scope)) && _hasLabel(result.id, anyLabelOf))
+        .where(
+          (result) => (scope == null || scope.matches(result.id, result.metadata)) && _hasLabel(result.id, anyLabelOf),
+        )
         .length;
   }
 
@@ -145,11 +149,6 @@ final class FakeFullTextIndex implements ScopedFullTextIndex {
 
   @override
   Future<void> verifyIntegrity() async {}
-
-  static bool _allows(Map<String, String> metadata, FullTextSearchScope scope) {
-    final value = metadata[scope.metadataKey];
-    return value != null && scope.acceptedValues.contains(value);
-  }
 }
 
 final class VectorMutation {
@@ -179,6 +178,7 @@ final class FakeVectorIndex implements VectorIndex {
   bool failList = false;
 
   final labelsByDocument = <String, DomainLabels>{};
+  final metadataByDocument = <String, Map<String, String>>{};
   DomainLabels? lastSearchLabels;
 
   @override
@@ -188,6 +188,7 @@ final class FakeVectorIndex implements VectorIndex {
     required String modelFingerprint,
     int limit = 20,
     DomainLabels? anyLabelOf,
+    FullTextSearchScope? scope,
   }) async {
     (owners['search'] ??= []).add(userId);
     searchCalls++;
@@ -198,8 +199,9 @@ final class FakeVectorIndex implements VectorIndex {
     return matches
         .where(
           (match) =>
-              anyLabelOf == null ||
-              (labelsByDocument[match.documentId]?.values.any(anyLabelOf.values.contains) ?? false),
+              (anyLabelOf == null ||
+                  (labelsByDocument[match.documentId]?.values.any(anyLabelOf.values.contains) ?? false)) &&
+              (scope == null || scope.matches(match.documentId, metadataByDocument[match.documentId] ?? const {})),
         )
         .take(limit)
         .toList(growable: false);

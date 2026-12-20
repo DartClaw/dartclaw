@@ -39,6 +39,7 @@ class SelfImprovementService {
 
   final String workspaceDir;
   final int maxEntries;
+  final String principal;
   final MemoryCorpusService _corpusService;
   final bool _ownsCorpusService;
   final String Function() _createId;
@@ -50,6 +51,7 @@ class SelfImprovementService {
   new({
     required this.workspaceDir,
     this.maxEntries = 50,
+    this.principal = 'owner',
     MemoryCorpusService? corpusService,
     String Function()? createId,
   }) : _corpusService = corpusService ?? MemoryCorpusService(workspaceDir: workspaceDir),
@@ -131,7 +133,11 @@ class SelfImprovementService {
       content: body.isEmpty ? summary : body,
       created: recordedAt,
       updated: recordedAt,
-      provenance: MemorySourceRef(sourceLocator: 'runtime-error', sessionRef: session.isEmpty ? null : session),
+      provenance: MemorySourceRef(
+        sourceLocator: 'runtime-error',
+        sessionRef: session.isEmpty ? null : session,
+        audiencePrincipal: principal,
+      ),
     );
     final prior = corpus.errors?.entries ?? const <CanonicalMemoryError>[];
     final existingLimit = maxEntries - 1;
@@ -214,7 +220,7 @@ class SelfImprovementService {
       content: content,
       created: writtenAt,
       updated: writtenAt,
-      provenance: MemorySourceRef(sourceLocator: 'runtime-learning'),
+      provenance: MemorySourceRef(sourceLocator: 'runtime-learning', audiencePrincipal: principal),
     );
     final existingLimit = maxEntries - 1;
     final retained = maxEntries <= 0

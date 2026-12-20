@@ -38,6 +38,12 @@ class RunOrigin {
   /// The host-captured allowlist row for work delegated by a channel turn.
   final AllowlistRowRef? admittingRow;
 
+  /// Host-captured identity of the initiating channel message.
+  final String? requestId;
+
+  /// Host proof of the effective execution binding of the admitting channel.
+  final String? workBindingProof;
+
   /// Creates an origin for [surface]. Only [fromJson] checks that it is a listed surface name.
   const new({
     required this.surface,
@@ -48,10 +54,18 @@ class RunOrigin {
     this.senderId,
     this.starter,
     this.admittingRow,
+    this.requestId,
+    this.workBindingProof,
   });
 
   /// The origin of work whose start was not recorded.
   static const unknown = RunOrigin(surface: 'unknown');
+
+  /// Whether this origin identifies a channel, including incomplete historical records.
+  bool get isChannelOrigin =>
+      channelType != null ||
+      admittingRow != null ||
+      (surface != ChannelType.web.name && _channelSurfaces.contains(surface));
 
   /// The channel reply destination when channel type, recipient and session key are all set.
   /// Delegated work can inherit [admittingRow] even when the reply destination is incomplete.
@@ -65,7 +79,6 @@ class RunOrigin {
         _ => null,
       };
 
-  /// Omits [starter] and [admittingRow] from the serialized origin when absent.
   Map<String, dynamic> toJson() => {
     'surface': surface,
     'channelType': channelType,
@@ -75,6 +88,8 @@ class RunOrigin {
     'senderId': senderId,
     'starter': ?starter,
     'admittingRow': ?admittingRow?.id,
+    'requestId': ?requestId,
+    'workBindingProof': ?workBindingProof,
   };
 
   /// Reconstructs an origin from [json].
@@ -104,6 +119,8 @@ class RunOrigin {
       sessionKey: sessionKey,
       senderId: _optionalString(json, 'senderId'),
       starter: _optionalString(json, 'starter'),
+      requestId: _optionalString(json, 'requestId'),
+      workBindingProof: _optionalString(json, 'workBindingProof'),
       admittingRow: switch (json) {
         {'admittingRow': final String id} => _parseAdmittingRow(id),
         {'admittingRow': final value} => throw FormatException('Run origin "admittingRow" must be a string', value),
@@ -122,11 +139,23 @@ class RunOrigin {
       other.sessionKey == sessionKey &&
       other.senderId == senderId &&
       other.starter == starter &&
-      other.admittingRow == admittingRow;
+      other.admittingRow == admittingRow &&
+      other.requestId == requestId &&
+      other.workBindingProof == workBindingProof;
 
   @override
-  int get hashCode =>
-      Object.hash(surface, channelType, recipientId, threadId, sessionKey, senderId, starter, admittingRow);
+  int get hashCode => Object.hash(
+    surface,
+    channelType,
+    recipientId,
+    threadId,
+    sessionKey,
+    senderId,
+    starter,
+    admittingRow,
+    requestId,
+    workBindingProof,
+  );
 
   @override
   String toString() => 'RunOrigin(${toJson()})';

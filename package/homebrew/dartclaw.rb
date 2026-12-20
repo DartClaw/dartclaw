@@ -1,7 +1,7 @@
 class Dartclaw < Formula
   desc "Security-conscious AI agent runtime"
   homepage "https://github.com/DartClaw/dartclaw"
-  version "0.30.0"
+  version "0.31.0"
   license "MIT"
 
   # The server stores its data in PostgreSQL 14+; `dartclaw init` provisions this local install. Recommended rather

@@ -35,7 +35,7 @@
 ## Testing
 - Inject `ProcessFactory`/`DelayFactory`/`HealthProbe` for `GowaManager` tests; use `dartclaw_testing` fakes for channel-manager wiring.
 - See `test/gowa_manager_test.dart` for the canonical sidecar lifecycle/restart pattern, and `test/whatsapp_channel_test.dart` for webhook-payload normalization fixtures.
-- Real GOWA E2E lives in `docs/testing/channel-e2e-manual.md` (private repo) — do not gate unit tests on it.
+- Real GOWA E2E lives in `dev/testing/channel-e2e-manual.md` — do not gate unit tests on it.
 
 ## Key files
 - `lib/dartclaw_whatsapp.dart` — barrel.

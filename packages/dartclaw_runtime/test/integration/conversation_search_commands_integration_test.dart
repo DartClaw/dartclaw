@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/conversation/turn_completion.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show SkillIntrospector;
 import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight;
@@ -14,6 +15,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../api/api_test_helpers.dart';
+import '_fixtures/conversation_search_fixture.dart';
 import '../test_utils.dart';
 import '_fixtures/conversation_loop_browser_process.dart' show seedSearchCommandFixture;
 
@@ -21,6 +23,144 @@ void main() {
   const gatewayToken = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
   setUpAll(() async => initTemplates(await resolveTemplatesDir()));
   tearDownAll(resetTemplates);
+
+  test('preserves original and fork targets across archive and rebuild', () async {
+    final fixture = await ConversationSearchFixture.create();
+    final source = await fixture.sessions.createSession(provider: 'claude');
+    final timestamp = DateTime.utc(2026, 12, 14, 12);
+    final original = await fixture.messages.insertMessageWithIdentity(
+      sessionId: source.id,
+      messageId: '00000000-0000-4000-8000-000000000081',
+      content: 'Thursday release provenance',
+      role: 'user',
+      metadata: '{"senderId":"alex","senderDisplayName":"Alex"}',
+      createdAt: timestamp,
+    );
+    await fixture.messages.insertMessage(
+      sessionId: source.id,
+      role: 'assistant',
+      content: 'Thursday remains the release day.',
+      metadata: TurnCompletion.encode(original.id, 'release-attempt', TurnStatus.completed, position: 1),
+    );
+    final client = fixture.client;
+    final action = await _action(
+      client,
+      await _catalog(client, source.id),
+      'built-in:fork',
+      source.id,
+      extra: {'source_message_id': original.id, 'mutation_id': 'search-provenance-fork'},
+    );
+    final forkId = Uri.parse(action['href'] as String).pathSegments.last;
+    final fork = (await fixture.sessions.getSession(forkId))!;
+    expect((await fixture.messages.getMessages(fork.id)).first.id, original.id);
+    final state = await fixture.sessions.getConversationState(source.id);
+    await fixture.sessions.updateInboxMetadata(
+      id: source.id,
+      expectedConversationRevision: state.revision,
+      settledAt: timestamp,
+    );
+    final settled = await client.expectJsonObject('GET', '/api/conversation-search?q=provenance&lifecycle=settled');
+    expect((settled['results'] as List).single, containsPair('session_id', source.id));
+    await fixture.sessions.updateInboxMetadata(
+      id: source.id,
+      expectedConversationRevision: (await fixture.sessions.getConversationState(source.id)).revision,
+      clearSettledAt: true,
+    );
+    expect((await fixture.sessions.getSession(source.id))!.settledAt, isNull);
+    await fixture.sessions.updateSessionType(source.id, SessionType.archive);
+    await fixture.restart();
+    await fixture.rebuild();
+
+    final both = await client.expectJsonObject('GET', '/api/conversation-search?q=provenance');
+    expect(both['total'], 2);
+    expect((both['results'] as List).map((row) => (row as Map)['session_id']), unorderedEquals([source.id, fork.id]));
+    for (final session in [source, fork]) {
+      final result = await client.expectJsonObject(
+        'GET',
+        '/api/conversation-search?q=provenance&scope=current&session_id=${session.id}',
+      );
+      expect(result['total'], 1);
+      expect((result['results'] as List).single, containsPair('message_id', original.id));
+      final target = await client.expectJsonObject(
+        'GET',
+        '/api/conversation-search/target?session_id=${session.id}&message_id=${original.id}',
+      );
+      expect(target['href'], '/sessions/${session.id}?message=${original.id}#message-${original.id}');
+      expect(target['snippet'], original.content);
+      expect(target['sender_id'], 'alex');
+      expect(target['sender_display_name'], 'Alex');
+      expect(target['created_at'], timestamp.toIso8601String());
+    }
+    final replacement = await fixture.sessions.createSession();
+    final isolated = await client.expectJsonObject(
+      'GET',
+      '/api/conversation-search?q=provenance&scope=current&session_id=${replacement.id}',
+    );
+    expect(isolated['total'], 0);
+  });
+
+  test('retires cleared and deleted originals during index failure', () async {
+    final fixture = await ConversationSearchFixture.create();
+    for (final clearParent in [true, false]) {
+      final parent = await fixture.sessions.createSession();
+      final fork = await fixture.sessions.createSession();
+      final original = await fixture.messages.insertMessage(
+        sessionId: parent.id,
+        role: 'user',
+        content: 'retirementneedle ${clearParent ? 'parentfirst' : 'forkfirst'}',
+      );
+      await fixture.messages.insertMessageWithIdentity(
+        sessionId: fork.id,
+        messageId: original.id,
+        content: original.content,
+        role: original.role,
+        createdAt: original.createdAt,
+      );
+      await fixture.rebuild();
+      final client = fixture.client;
+      Future<Map<String, dynamic>> find() =>
+          client.expectJsonObject('GET', '/api/conversation-search?q=retirementneedle');
+      expect((await find())['total'], 2);
+      fixture.retirementUnavailable = true;
+      final (retired, retained) = clearParent ? (parent, fork) : (fork, parent);
+      if (clearParent) {
+        expect((await client.request('POST', '/api/sessions/${retired.id}/reset')).statusCode, 200);
+      } else {
+        expect((await client.request('POST', '/api/sessions/${retired.id}/archive')).statusCode, 200);
+        expect((await client.request('DELETE', '/api/sessions/${retired.id}')).statusCode, 204);
+      }
+      expect(await fixture.index.count(userId: 'owner'), 2);
+      final target = await client.request(
+        'GET',
+        '/api/conversation-search/target?session_id=${retired.id}&message_id=${original.id}',
+      );
+      expect(target.statusCode, 404);
+      if (clearParent) {
+        expect(await fixture.messages.getMessages(retired.id), isEmpty);
+      } else {
+        expect(await fixture.sessions.getSession(retired.id), isNull);
+      }
+      final current = await find();
+      expect(current['total'], 1);
+      expect((current['results'] as List).single, containsPair('session_id', retained.id));
+      await fixture.restart();
+      expect((await find())['total'], 1);
+      expect(
+        (await client.request(
+          'GET',
+          '/api/conversation-search/target?session_id=${retired.id}&message_id=${original.id}',
+        )).statusCode,
+        404,
+      );
+      await fixture.rebuild();
+      expect(await fixture.index.count(userId: 'owner'), 1);
+      expect((await find())['total'], 1);
+      fixture.retirementUnavailable = false;
+      expect((await client.request('DELETE', '/api/sessions/${retained.id}')).statusCode, 204);
+      await fixture.rebuild();
+    }
+    expect(fixture.turnCallCount, 0);
+  });
 
   test('production runtime wires scoped search, refreshed skills, typed actions, and exact navigation', () async {
     final root = Directory.systemTemp.createTempSync('conversation_search_commands_production_');
@@ -197,7 +337,7 @@ void main() {
     expect(introspector.calls, greaterThanOrEqualTo(3));
 
     final forkCatalog = await _catalog(client, seeded.forkActionSessionId);
-    final forkSource = (await runtime.messageService.getMessages(seeded.forkActionSessionId)).single;
+    final forkSource = (await runtime.messageService.getMessages(seeded.forkActionSessionId)).first;
     final forked = await _action(
       client,
       forkCatalog,
@@ -358,7 +498,17 @@ _seedProductionState(DartclawConfig config, Directory root) async {
     attentionReadEventId: 'submission:settle-fixture',
   );
   final forkAction = await sessions.createSession(provider: 'claude');
-  await messages.insertMessage(sessionId: forkAction.id, role: 'assistant', content: 'fork action fixture');
+  final forkRequest = await messages.insertMessage(
+    sessionId: forkAction.id,
+    role: 'user',
+    content: 'fork action fixture',
+  );
+  await messages.insertMessage(
+    sessionId: forkAction.id,
+    role: 'assistant',
+    content: 'Ready to fork.',
+    metadata: TurnCompletion.encode(forkRequest.id, 'fixture-fork-attempt', TurnStatus.completed, position: 1),
+  );
   final resetAction = await sessions.createSession(provider: 'claude');
   await messages.insertMessage(sessionId: resetAction.id, role: 'assistant', content: 'reset action fixture');
   await messages.dispose();

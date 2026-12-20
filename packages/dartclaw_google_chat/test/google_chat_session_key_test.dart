@@ -132,6 +132,7 @@ class _NoopMessageQueue extends MessageQueue {
           recipientId,
           threadId,
           attachments = const [],
+          originals = const [],
         }) async => '',
       );
 

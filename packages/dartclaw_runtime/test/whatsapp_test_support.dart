@@ -59,7 +59,8 @@ class FakeGowaManager extends GowaManager {
   Future<void> reset() async {}
 
   @override
-  Future<void> sendText(String jid, String text) async {
+  Future<void> sendText(String jid, String text, {bool Function()? canDeliver}) async {
+    if (canDeliver?.call() == false) return;
     sentTexts.add((jid, text));
     outboundEvents.add('text:$jid');
     if (!_firstSentCompleter.isCompleted) _firstSentCompleter.complete();

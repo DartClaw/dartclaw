@@ -650,8 +650,8 @@ void main() {
       final calls = <List<String>>[];
       final manager = _manager(
         containerName: restrictedContainerName,
-        profileId: 'restricted',
-        workspaceMounts: const [],
+        profileId: SecurityProfile.restricted.id,
+        workspaceMounts: SecurityProfile.restricted.workspaceMounts,
         workingDir: '/tmp',
         run: (executable, arguments) async {
           calls.add([executable, ...arguments]);
@@ -668,6 +668,8 @@ void main() {
       final createCommand = create.join(' ');
       expect(createCommand, isNot(contains('/workspace:rw')));
       expect(createCommand, isNot(contains('/project:ro')));
+      expect(createCommand, isNot(contains('/projects:')));
+      expect(create.any((argument) => argument.startsWith('--pid')), isFalse);
       expect(
         create,
         containsAll([

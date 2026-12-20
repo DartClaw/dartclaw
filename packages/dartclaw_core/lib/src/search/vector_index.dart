@@ -3,27 +3,26 @@ import 'dart:typed_data';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
-import '../storage/postgres_domain_labels.dart';
 import 'postgres_fts_index.dart';
 
 /// Selects one fixed vector corpus prepared by the storage schema gate.
 final class VectorTable {
   /// Memory-chunk vector projection.
-  static final memoryChunks = VectorTable._('memory_vectors');
+  static final memoryChunks = VectorTable._('memory_vectors', PostgresFtsTable.memoryChunks);
 
   /// Conversation-chunk vector projection.
-  static final conversationChunks = VectorTable._('conversation_vectors');
+  static final conversationChunks = VectorTable._('conversation_vectors', PostgresFtsTable.conversationChunks);
 
   /// Evidence-chunk vector projection, with labels stored on its lexical chunks.
   static final evidenceChunks = VectorTable._('evidence_vectors', PostgresFtsTable.evidenceChunks);
 
-  const new _(this.tableName, [this.labelledBy]);
+  const new _(this.tableName, this.chunks);
 
   /// Fixed database table name selected by this descriptor.
   final String tableName;
 
-  /// Labelled lexical table that authenticates candidate visibility.
-  final PostgresFtsTable? labelledBy;
+  /// Lexical table that authenticates candidate visibility.
+  final PostgresFtsTable chunks;
 }
 
 /// PostgreSQL pgvector implementation of [VectorIndex].
@@ -41,12 +40,11 @@ final class PostgresVectorIndex implements VectorIndex {
     required String modelFingerprint,
     int limit = 20,
     DomainLabels? anyLabelOf,
+    FullTextSearchScope? scope,
   }) async {
-    final labelledBy = _table.labelledBy;
-    if (anyLabelOf != null && labelledBy == null) {
-      throw ArgumentError.value(anyLabelOf, 'anyLabelOf', 'this corpus does not store labels');
-    }
-    final scope = anyLabelOf == null ? '' : _labelClause(labelledBy!);
+    final filter = _table.chunks.scopeClause(scope, anyLabelOf, prefix: 'chunk.');
+    if (filter == null) return const [];
+    final matchingChunks = filter.clause.isEmpty ? '' : 'AND ${_linkedChunk(_table.tableName, filter.clause)}';
     final query = _validatedQuery(queryVector, modelFingerprint: modelFingerprint, limit: limit);
     if (_norm(query) == 0) return const [];
     final literal = _vectorLiteral(query);
@@ -59,7 +57,7 @@ final class PostgresVectorIndex implements VectorIndex {
           FROM ${_table.tableName}
           WHERE user_id = ? AND model_fingerprint = ? AND dimension = ?
             AND public.vector_dims(embedding) = ? AND public.vector_norm(embedding) > 0
-            $scope
+            $matchingChunks
         )
         SELECT document_id, chunk_index, content_hash,
                1 - (candidates.embedding OPERATOR(public.<=>) query_vector.embedding) AS score
@@ -67,29 +65,41 @@ final class PostgresVectorIndex implements VectorIndex {
         ORDER BY score DESC, document_id, chunk_index
         LIMIT ?
       ''',
-      [
-        literal,
-        userId,
-        modelFingerprint,
-        query.length,
-        query.length,
-        if (anyLabelOf != null) PostgresDomainLabels.parameter(anyLabelOf),
-        limit,
-      ],
+      [literal, userId, modelFingerprint, query.length, query.length, ...filter.parameters, limit],
     );
     return List.unmodifiable(rows.map((row) => _postgresMatch(row, _table)));
   }
 
-  String _labelClause(PostgresFtsTable chunks) =>
-      '''
-    AND EXISTS (
+  /// Whether this optional projection is installed in the active schema.
+  Future<bool> isInstalled() async {
+    final rows = await _backend.query(
+      "SELECT to_regclass(format('%I.%I', current_schema(), ?::text)) IS NOT NULL AS available",
+      [_table.tableName],
+    );
+    return rows.single['available'] == 1;
+  }
+
+  /// Deletes vectors whose corresponding lexical chunks are absent.
+  Future<void> deleteUnlinked({String? userId}) async {
+    await _backend.execute(
+      '''DELETE FROM ${_table.tableName} AS vector
+         WHERE NOT ${_linkedChunk('vector', '')} ${userId == null ? '' : 'AND vector.user_id = ?'}''',
+      [?userId],
+    );
+  }
+
+  String _linkedChunk(String vector, String predicate) {
+    final chunks = _table.chunks;
+    return '''
+    EXISTS (
       SELECT 1 FROM ${chunks.baseTable} AS chunk
-      WHERE chunk.${chunks.userColumn} = ${_table.tableName}.user_id
-        AND chunk.${chunks.idColumn} = ${_table.tableName}.document_id
-        AND chunk.${chunks.chunkIndexColumn} = ${_table.tableName}.chunk_index
-        AND ${PostgresDomainLabels.overlap('chunk.${chunks.labelsColumn}')}
+      WHERE chunk.${chunks.userColumn} = $vector.user_id
+        AND chunk.${chunks.idColumn} = $vector.document_id
+        AND chunk.${chunks.chunkIndexColumn} = $vector.chunk_index
+        $predicate
     )
   ''';
+  }
 
   @override
   Future<List<VectorRecord>> list({required String userId}) async {

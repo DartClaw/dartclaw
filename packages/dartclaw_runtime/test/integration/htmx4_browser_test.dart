@@ -10,6 +10,8 @@ import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/api/api_helpers.dart' show errorResponse;
+import 'package:dartclaw_runtime/src/conversation/session_findings.dart';
+import 'package:dartclaw_runtime/src/conversation/turn_completion.dart';
 import 'package:dartclaw_runtime/src/server.dart'
     show ServerCoreDeps, ServerObservabilityDeps, ServerTaskDeps, ServerTurnDeps, ServerWebDeps;
 import 'package:dartclaw_runtime/src/server_composition.dart';
@@ -26,6 +28,12 @@ import 'package:test/test.dart';
 import '../api/workflow_test_support.dart';
 import '../execution_coordinator_test_support.dart';
 import '../guard_audit_test_support.dart';
+
+import '../web/pages/memory_review_page_support.dart';
+import 'memory_review_fixture.dart';
+
+part 'session_summary_browser_cases.dart';
+part 'memory_review_browser_cases.dart';
 
 const _chromeCandidates = [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -283,6 +291,8 @@ void main() {
     initTemplates(templatesDir);
   });
   tearDownAll(resetTemplates);
+  _testSessionSummaryBrowser(() => staticDir);
+  _testMemoryReviewBrowser(() => staticDir);
 
   test('shipped HTMX 4 UI completes critical browser journeys', () async {
     final tempDir = Directory.systemTemp.createTempSync('dartclaw_htmx4_server_');
@@ -1293,9 +1303,16 @@ agent:
       final beforeCancel = page.requestCount(resetPath);
       await page.evaluate("document.querySelector('.btn-reset').click()");
       await page.waitFor("document.querySelector('dialog[open]')");
+      expect(
+        await page.evaluate("document.querySelector('dialog[open]').textContent"),
+        contains('Remove the messages, queued work and attachments'),
+      );
       await page.evaluate('document.fonts.ready');
       await Future<void>.delayed(const Duration(milliseconds: 350));
       await page.screenshot(File(p.join(artifactDir.path, 'htmx4-reset-confirm-mobile.png')));
+      await page.setViewport(1280, 800);
+      await page.screenshot(File(p.join(artifactDir.path, 'htmx4-reset-confirm-desktop.png')));
+      await page.setViewport(375, 812);
       await page.evaluate(
         "[...document.querySelectorAll('dialog[open] button')].find((button) => button.textContent === 'Cancel').click()",
       );
@@ -1313,9 +1330,13 @@ agent:
         reason: 'Confirm did not issue exactly one reset request',
       );
       await page.waitFor(
-        "document.readyState === 'complete' && document.querySelectorAll('#messages .msg').length === 0",
+        "document.readyState === 'complete' && location.pathname === '/sessions/${session.id}' && document.querySelectorAll('#messages .msg').length === 0",
       );
       expect(page.requestCount(resetPath), beforeCancel + 1);
+      await page.evaluate('document.fonts.ready');
+      await page.screenshot(File(p.join(artifactDir.path, 'htmx4-reset-cleared-mobile.png')));
+      await page.setViewport(1280, 800);
+      await page.screenshot(File(p.join(artifactDir.path, 'htmx4-reset-cleared-desktop.png')));
       expect(page.exceptions, isEmpty, reason: 'Uncaught browser exceptions: ${page.exceptions.join('\n')}');
       expect(page.consoleErrors, isEmpty, reason: 'Browser console errors: ${page.consoleErrors.join('\n')}');
 

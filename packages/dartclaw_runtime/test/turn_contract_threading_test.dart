@@ -24,7 +24,6 @@ void main() {
 
   TurnRunner buildRunner({
     GuardChain? guardChain,
-    ContextMonitor? contextMonitor,
     AgentHarness? harness,
     TaskToolFilterGuard? taskToolFilterGuard,
     String providerId = 'claude',
@@ -39,8 +38,39 @@ void main() {
     kv: kvService,
     guardChain: guardChain,
     taskToolFilterGuard: taskToolFilterGuard,
-    contextMonitor: contextMonitor,
   );
+
+  Future<TurnOutcome> runOriginal(
+    TurnRunner runner,
+    Session session,
+    TurnResult result, {
+    String? resume,
+    Map<String, dynamic>? schema,
+    String request = 'Continue',
+    String response = 'Completed',
+  }) async {
+    final original = await messages.insertMessage(sessionId: session.id, role: 'user', content: request);
+    final turn = await runner.reserveTurn(
+      session.id,
+      outputSchema: schema,
+      providerSessionId: resume,
+      requestProviderSessionResume: resume != null || result.providerSessionId != null,
+    );
+    scheduleTurnCompletion(worker, responseText: response, result: result);
+    runner.executeTurn(session.id, turn, [
+      {'role': 'user', 'content': request, admittedRequestIdKey: original.id},
+    ]);
+    return runner.waitForOutcome(session.id, turn);
+  }
+
+  Future<void> establishCoverage(TurnRunner runner, Session session) async {
+    final initial = await runOriginal(
+      runner,
+      session,
+      const TurnResult(providerSessionId: 'provider-session-x', providerInput: ProviderTurnInput.fresh),
+    );
+    expect(initial.providerSessionId, 'provider-session-x');
+  }
 
   /// Runs a schema-bearing turn on [harness] under an empty session allowlist and
   /// asks the installed tool filter how it would rule on Claude's
@@ -131,23 +161,22 @@ void main() {
     await worker.dispose();
     worker = FakeAgentHarness(supportsProviderSessionResume: true);
     final session = await sessions.getOrCreateMainSession();
-    TurnResult snapshot(int output, double cost, int rootOutput) => TurnResult(
+    TurnResult snapshot(int output, double cost, int rootOutput, bool resume) => TurnResult(
       outputTokens: rootOutput,
+      providerSessionId: 'native-1',
+      providerInput: resume ? ProviderTurnInput.resumed : ProviderTurnInput.fresh,
       claudeUsageSnapshot: ClaudeUsageSnapshot(
         nativeSessionId: 'native-1',
         models: {'model': ClaudeModelUsage(input: 0, output: output, cacheRead: 0, cacheWrite: 0)},
         totalCostUsd: cost,
       ),
     );
-    Future<TurnOutcome> run(int output, double cost, int rootOutput, {bool resume = false}) async {
-      final runner = buildRunner();
-      scheduleTurnCompletion(worker, result: snapshot(output, cost, rootOutput));
-      final turnId = await runner.reserveTurn(session.id, providerSessionId: resume ? 'native-1' : null);
-      runner.executeTurn(session.id, turnId, [
-        {'role': 'user', 'content': 'Continue'},
-      ]);
-      return runner.waitForOutcome(session.id, turnId);
-    }
+    Future<TurnOutcome> run(int output, double cost, int rootOutput, {bool resume = false}) => runOriginal(
+      buildRunner(),
+      session,
+      snapshot(output, cost, rootOutput, resume),
+      resume: resume ? 'native-1' : null,
+    );
 
     expect((await run(408, 0.0504705, 408)).outputTokens, 408);
     expect((await run(537, 0.0619837, 129, resume: true)).outputTokens, 129);
@@ -170,23 +199,18 @@ void main() {
     kvService = _FailingAccountingKv(filePath: path);
     final failingKv = kvService as _FailingAccountingKv;
     final session = await sessions.getOrCreateMainSession();
-    TurnResult snapshot(int output, int rootOutput) => TurnResult(
+    TurnResult snapshot(int output, int rootOutput, bool resume) => TurnResult(
       outputTokens: rootOutput,
+      providerSessionId: 'native-1',
+      providerInput: resume ? ProviderTurnInput.resumed : ProviderTurnInput.fresh,
       claudeUsageSnapshot: ClaudeUsageSnapshot(
         nativeSessionId: 'native-1',
         models: {'model': ClaudeModelUsage(input: 0, output: output, cacheRead: 0, cacheWrite: 0)},
         totalCostUsd: output / 1000,
       ),
     );
-    Future<TurnOutcome> run(int output, int rootOutput, {bool resume = false}) async {
-      final runner = buildRunner();
-      scheduleTurnCompletion(worker, result: snapshot(output, rootOutput));
-      final turnId = await runner.reserveTurn(session.id, providerSessionId: resume ? 'native-1' : null);
-      runner.executeTurn(session.id, turnId, [
-        {'role': 'user', 'content': 'Continue'},
-      ]);
-      return runner.waitForOutcome(session.id, turnId);
-    }
+    Future<TurnOutcome> run(int output, int rootOutput, {bool resume = false}) =>
+        runOriginal(buildRunner(), session, snapshot(output, rootOutput, resume), resume: resume ? 'native-1' : null);
 
     final first = await run(100, 100);
     failingKv.failWriteNumber = 4;
@@ -224,23 +248,20 @@ void main() {
       'additionalProperties': false,
     };
     const payload = {'answer': 'guarded'};
-    scheduleTurnCompletion(
-      worker,
-      responseText: 'guarded',
-      result: const TurnResult(structuredOutput: payload, providerSessionId: 'provider-session-x'),
-    );
     final session = await sessions.getOrCreateMainSession();
-
-    final turnId = await runner.reserveTurn(
-      session.id,
-      outputSchema: schema,
-      providerSessionId: 'provider-session-x',
-      requestProviderSessionResume: true,
+    await establishCoverage(runner, session);
+    final outcome = await runOriginal(
+      runner,
+      session,
+      const TurnResult(
+        structuredOutput: payload,
+        providerSessionId: 'provider-session-x',
+        providerInput: ProviderTurnInput.resumed,
+      ),
+      resume: 'provider-session-x',
+      schema: schema,
+      request: 'Return structured output',
     );
-    runner.executeTurn(session.id, turnId, const [
-      {'role': 'user', 'content': 'Return structured output'},
-    ]);
-    final outcome = await runner.waitForOutcome(session.id, turnId);
 
     expect(worker.lastOutputSchema, same(schema));
     expect(worker.lastProviderSessionId, 'provider-session-x');
@@ -265,23 +286,20 @@ void main() {
         ],
       ),
     );
-    const schema = {'type': 'object'};
-    scheduleTurnCompletion(
-      worker,
-      result: const TurnResult(structuredOutput: payload, providerSessionId: 'provider-session-x'),
-    );
     final session = await sessions.getOrCreateMainSession();
-
-    final turnId = await runner.reserveTurn(
-      session.id,
-      outputSchema: schema,
-      providerSessionId: 'provider-session-x',
-      requestProviderSessionResume: true,
+    await establishCoverage(runner, session);
+    final outcome = await runOriginal(
+      runner,
+      session,
+      const TurnResult(
+        structuredOutput: payload,
+        providerSessionId: 'provider-session-x',
+        providerInput: ProviderTurnInput.resumed,
+      ),
+      resume: 'provider-session-x',
+      schema: const {'type': 'object'},
+      request: 'Return blocked output',
     );
-    runner.executeTurn(session.id, turnId, const [
-      {'role': 'user', 'content': 'Return blocked output'},
-    ]);
-    final outcome = await runner.waitForOutcome(session.id, turnId);
 
     expect(outcome.status, TurnStatus.failed);
     expect(outcome.structuredOutput, isNull);
@@ -304,78 +322,67 @@ void main() {
         ],
       ),
     );
-    scheduleTurnCompletion(
-      worker,
-      result: const TurnResult(structuredOutput: payload, providerSessionId: 'provider-session-x'),
-    );
     final session = await sessions.getOrCreateMainSession();
 
-    final turnId = await runner.reserveTurn(session.id, outputSchema: const {'type': 'object'});
-    runner.executeTurn(session.id, turnId, const [
-      {'role': 'user', 'content': 'Return structured output'},
-    ]);
-    final outcome = await runner.waitForOutcome(session.id, turnId);
+    final outcome = await runOriginal(
+      runner,
+      session,
+      const TurnResult(
+        structuredOutput: payload,
+        providerSessionId: 'provider-session-x',
+        providerInput: ProviderTurnInput.fresh,
+      ),
+      schema: const {'type': 'object'},
+      request: 'Return structured output',
+      response: '',
+    );
     final transcript = await messages.getMessages(session.id);
     final encodedPayload = jsonEncode(payload);
 
     expect(guardedContent, encodedPayload);
-    expect(transcript.single.content, encodedPayload);
+    expect(transcript.singleWhere((message) => message.role == 'assistant').content, encodedPayload);
     expect(outcome.status, TurnStatus.completed);
     expect(outcome.responseText, encodedPayload);
     expect(outcome.structuredOutput, same(payload));
     expect(outcome.providerSessionId, 'provider-session-x');
   });
 
-  test('S04 provider failure retains the provider session id', () async {
+  test('provider failure returns its error without a reusable session id', () async {
     worker = FakeAgentHarness(supportsProviderSessionResume: true);
     final runner = buildRunner();
-    scheduleTurnCompletion(
-      worker,
-      result: const TurnResult(stopReason: 'error', error: 'provider failure', providerSessionId: 'provider-session-x'),
-    );
     final session = await sessions.getOrCreateMainSession();
-
-    final turnId = await runner.reserveTurn(
-      session.id,
-      providerSessionId: 'provider-session-x',
-      requestProviderSessionResume: true,
+    await establishCoverage(runner, session);
+    final outcome = await runOriginal(
+      runner,
+      session,
+      const TurnResult(stopReason: 'error', error: 'provider failure', providerSessionId: 'provider-session-x'),
+      resume: 'provider-session-x',
     );
-    runner.executeTurn(session.id, turnId, const [
-      {'role': 'user', 'content': 'Continue'},
-    ]);
-    final outcome = await runner.waitForOutcome(session.id, turnId);
 
     expect(outcome.status, TurnStatus.failed);
     expect(outcome.errorMessage, 'provider failure');
-    expect(outcome.providerSessionId, 'provider-session-x');
+    expect(outcome.providerSessionId, isNull);
     expect(outcome.structuredOutput, isNull);
   });
 
-  test('TI03 provider cancellation retains the provider session id but no payload', () async {
+  test('provider cancellation returns neither reusable session id nor payload', () async {
     worker = FakeAgentHarness(supportsProviderSessionResume: true);
     final runner = buildRunner();
-    scheduleTurnCompletion(
-      worker,
-      result: const TurnResult(
+    final session = await sessions.getOrCreateMainSession();
+    await establishCoverage(runner, session);
+    final outcome = await runOriginal(
+      runner,
+      session,
+      const TurnResult(
         stopReason: 'cancelled',
         providerSessionId: 'provider-session-x',
         structuredOutput: {'answer': 'incomplete'},
       ),
+      resume: 'provider-session-x',
     );
-    final session = await sessions.getOrCreateMainSession();
-
-    final turnId = await runner.reserveTurn(
-      session.id,
-      providerSessionId: 'provider-session-x',
-      requestProviderSessionResume: true,
-    );
-    runner.executeTurn(session.id, turnId, const [
-      {'role': 'user', 'content': 'Continue'},
-    ]);
-    final outcome = await runner.waitForOutcome(session.id, turnId);
 
     expect(outcome.status, TurnStatus.cancelled);
-    expect(outcome.providerSessionId, 'provider-session-x');
+    expect(outcome.providerSessionId, isNull);
     expect(outcome.structuredOutput, isNull);
   });
 
@@ -534,59 +541,6 @@ void main() {
     expect(worker.lastRequestProviderSessionResume, isFalse);
     expect(outcome.structuredOutput, isNull);
     expect(outcome.providerSessionId, isNull);
-  });
-
-  test('S06 pre-compaction flush inherits neither provider input', () async {
-    worker = FakeAgentHarness(supportsStructuredOutput: true, supportsProviderSessionResume: true);
-    final contextMonitor = ContextMonitor(reserveTokens: 20)..update(contextWindow: 100);
-    final runner = buildRunner(contextMonitor: contextMonitor);
-    const schema = {'type': 'object'};
-    Map<String, dynamic>? mainSchema;
-    String? mainProviderSessionId;
-    bool? mainRequestedResume;
-    Map<String, dynamic>? flushSchema;
-    String? flushProviderSessionId;
-    bool? flushRequestedResume;
-    unawaited(() async {
-      await worker.turnInvoked;
-      mainSchema = worker.lastOutputSchema;
-      mainProviderSessionId = worker.lastProviderSessionId;
-      mainRequestedResume = worker.lastRequestProviderSessionResume;
-      worker.emit(DeltaEvent('structured'));
-      worker.completeSuccess(
-        const TurnResult(
-          structuredOutput: {'answer': 'guarded'},
-          providerSessionId: 'provider-session-x',
-          inputTokens: 90,
-        ),
-      );
-      await worker.turnInvoked;
-      flushSchema = worker.lastOutputSchema;
-      flushProviderSessionId = worker.lastProviderSessionId;
-      flushRequestedResume = worker.lastRequestProviderSessionResume;
-      worker.completeSuccess();
-    }());
-    final session = await sessions.getOrCreateMainSession();
-
-    final turnId = await runner.reserveTurn(
-      session.id,
-      outputSchema: schema,
-      providerSessionId: 'provider-session-x',
-      requestProviderSessionResume: true,
-    );
-    runner.executeTurn(session.id, turnId, const [
-      {'role': 'user', 'content': 'Return structured output'},
-    ]);
-    final outcome = await runner.waitForOutcome(session.id, turnId);
-
-    expect(mainSchema, same(schema));
-    expect(mainProviderSessionId, 'provider-session-x');
-    expect(mainRequestedResume, isTrue);
-    expect(flushSchema, isNull);
-    expect(flushProviderSessionId, isNull);
-    expect(flushRequestedResume, isFalse);
-    expect(outcome.structuredOutput, {'answer': 'guarded'});
-    expect(outcome.providerSessionId, 'provider-session-x');
   });
 }
 

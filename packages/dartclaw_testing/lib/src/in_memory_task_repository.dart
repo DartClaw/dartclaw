@@ -74,8 +74,8 @@ class InMemoryTaskRepository implements TaskRepository {
   @override
   Future<void> update(Task task) async {
     final current = _tasks[task.id];
-    if (current == null) {
-      throw ArgumentError('Task not found: ${task.id}');
+    if (current == null || current.version != task.version) {
+      throw ArgumentError('Task not found or version changed: ${task.id}');
     }
     _tasks[task.id] = task.copyWith(version: current.version + 1);
   }
@@ -136,11 +136,12 @@ class InMemoryTaskRepository implements TaskRepository {
       return false;
     }
 
-    if (current.status != expectedStatus) {
+    if (current.status != expectedStatus || current.version != task.version) {
       return false;
     }
 
     _tasks[task.id] = current.copyWith(
+      version: task.version + 1,
       title: task.title,
       description: task.description,
       acceptanceCriteria: task.acceptanceCriteria,
@@ -172,7 +173,7 @@ class InMemoryTaskRepository implements TaskRepository {
       return true;
     }
     final merged = TaskRepository.mergeConfigJsonPatch(current.configJson, patch);
-    _tasks[taskId] = current.copyWith(configJson: merged);
+    _tasks[taskId] = current.copyWith(version: current.version + 1, configJson: merged);
     return true;
   }
 

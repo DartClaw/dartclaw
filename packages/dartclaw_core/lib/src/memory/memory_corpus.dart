@@ -52,6 +52,17 @@ final class CanonicalMemoryCorpus {
   final MemoryAuditDocument? audit;
   final List<VerbatimMemoryMember> verbatimMembers;
 
+  /// Finds the source of a canonical entry in an authenticated selection.
+  MemorySourceRef? reuseSource(String id) =>
+      topics.expand((document) => document.entries).where((entry) => entry.id == id).firstOrNull?.provenance ??
+      archive?.entries.where((entry) => entry.id == id).firstOrNull?.provenance ??
+      observations
+          .expand((document) => document.observations)
+          .where((entry) => entry.id == id)
+          .firstOrNull
+          ?.provenance ??
+      learnings?.entries.where((entry) => entry.id == id).firstOrNull?.provenance;
+
   /// Returns a new lexicographically ordered canonical and verbatim byte inventory.
   SplayTreeMap<String, Uint8List> byteInventory([MemoryMarkdownCodec codec = const MemoryMarkdownCodec()]) {
     final inventory = SplayTreeMap<String, Uint8List>();

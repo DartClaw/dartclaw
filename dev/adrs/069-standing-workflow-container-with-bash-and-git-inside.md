@@ -24,6 +24,7 @@ Two findings from this decision's research shaped the result:
 
 ### D1 – One standing container, optional per run
 
+- **Channel admission (2026-12-15).** [ADR-071](071-channel-development-access.md) limits the shared development environment to explicitly trusted channels. The same check applies to primary chat and to the optional per-run lifetime with D6's owner mounts.
 - One workspace-profile container per instance, created on first need and kept for the life of the process. Every workflow run uses it, and so does the primary agent's container-mode development work.
 - Optionally, one config key gives each run its own container instead. It is the same code with a different key: the run id instead of the instance, released when the run ends. If planning finds per-run needs more than that key and that release, it is cut.
 - Per-step workflow containers are deleted.
@@ -53,7 +54,7 @@ Every `type: bash` step runs in the container through `docker exec`, with the st
 
 The operator extends `container.image` using the recipes in `docs/guide/security.md`. A missing tool fails its gate. ADR-067's gates treat exit codes 126 and 127 like −1: unfixable, with no triage attempt.
 
-### D6 – Workspace and task mounts (TD-151, for 0.31)
+### D6 – Workspace and task mounts (TD-151)
 
 The standing container and the task containers use one layout decision. Today the owner profile binds the workspace read-write, and the task manager creates linked worktrees under its `.dartclaw/worktrees`. A check in `runHostWorktreeGit` precedes each requested worktree command. It cannot establish exclusive access while a container still has a writable path to that tree.
 
@@ -80,7 +81,7 @@ Running every Git command on the host would require a separate, race-safe way to
 ## Consequences
 
 - **Simpler lifecycle.** There is one container instead of one per step, with no per-run creation in the default mode and no container-count cap. Dependency caches survive across steps and runs.
-- **Concurrent runs and stories share processes and `/tmp`.** Files were already shared, because every per-step container mounts the whole `<workspaceDir>` read-write. For this one container, ADR-012's "never cross principals" is amended: team-channel requesters' runs share it with the operator's work. Per-step MCP limits, delegated provenance and knowledge gates stay host-enforced per bearer. A step that deliberately reads a sibling step's bearer from inside the container is out of scope under the Completeness bar: it has not occurred, and it crosses no instance boundary.
+- **Concurrent runs and stories share processes and `/tmp`.** Files were already shared, because every per-step container mounts the whole `<workspaceDir>` read-write. For this one container, ADR-012's "never cross principals" is amended. Runs from channels admitted under [ADR-071](071-channel-development-access.md) share it with the operator's work. Per-step MCP limits, delegated provenance and knowledge gates stay host-enforced per bearer. A step that deliberately reads a sibling step's bearer from inside the container is out of scope under the Completeness bar: it has not occurred, and it crosses no instance boundary.
 - **Objections the decision was kept over:**
   - *A lease gate on provider pipes.* The second-opinion reviewer showed that a leftover process or a bash step could call a granted provider with no lease, unmetered. The owner accepted this as the normal access of a long-running development container.
   - *A cap on run containers.* The reviewer counted dropping it as a lost bound. The standing container removes the question. Per-run mode is uncapped by owner decision.
@@ -102,7 +103,7 @@ Running every Git command on the host would require a separate, race-safe way to
 
 ## Implementation Notes
 
-Its own milestone (0.31), planned with `andthen:plan` after ADR-067 ships in 0.29.1. Planning needs to resolve how required AndThen skills become visible to the standing container's preflight so the built-ins can reach their gates.
+Scheduled for 0.32 by the owner on 2026-12-15. ADR-067 shipped in 0.29.1. Planning needs to resolve how required AndThen skills become visible to the standing container's preflight so the built-ins can reach their gates.
 
 - **`dartclaw_runtime`, container and gateway:**
   - Container owner keyed by instance, or by run in the optional mode.

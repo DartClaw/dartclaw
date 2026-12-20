@@ -2,7 +2,7 @@
 
 How DartClaw holds conversation state: the session model and its keys, per-session conversation state and admission, the locks and global cap that gate turns, the event bus, and session reset, maintenance and crash recovery. It does not cover the harness side of a turn ([Control Protocol](control-protocol.md)), channel adapters and thread binding ([Channel Messaging](channel-messaging-architecture.md)), runtime governance and emergency controls ([Security Architecture](security-architecture.md)), or store schemas and write safety ([Data Model](data-model.md)).
 
-**Current through**: 0.30.0
+**Current through**: 0.31.0
 
 ---
 
@@ -101,7 +101,12 @@ A `Message` is `cursor`, `id`, `sessionId`, `role`, `content`, `metadata`, `crea
 
 ### Logical-agent sessions
 
-`sessions_spawn` creates a `logicalAgent` session through `getOrCreateByKey` with the key from `SessionKey.logicalAgentSession`. The key string is the external handle that `sessions_send` takes; the session UUID stays internal. The session is pinned to the agent's provider, security profile, execution mode and workspace. Persisted user and assistant messages provide replay across worker replacement or restart. A failed spawn (blocked content, schema violation, turn failure) is discarded: continuity reset, session archived, key mapping removed. Lifecycle decisions never infer logical-agent behavior from a key prefix.
+`sessions_spawn` creates a `logicalAgent` session keyed by `SessionKey.logicalAgentSession`. The external handle
+passed to `sessions_send` identifies that key. The UUID stays internal. The session pins the provider, security
+profile, execution mode and workspace. Proven completed exchanges support replay after worker replacement or
+restart. The logical-agent response check runs before successful persistence and provider context settlement.
+Rejections retain a failed original for inspection, using a refusal marker for guard-blocked content. A failed
+spawn resets continuity, archives the session and removes the handle. Lifecycle decisions use the session type.
 
 ### Named-agent workspace pin
 
@@ -180,7 +185,7 @@ The sequence before `committed`: persist the claim as `preparing` in `meta.json`
 Rules that matter when changing this code:
 
 - **Verification before dispatch.** `_dispatch` revalidates the admitted context and checks the transcript message, record files and attachment manifest against the claim. A mismatch sets `integrityFailed` and `held` (`SUBMISSION_INTEGRITY_FAILED`).
-- **Queue order.** Input is queued whenever a turn is active, a dispatch is in flight, or any item is already `queued`, so a capacity-deferred message is never overtaken. A turn that completes releases the oldest `queued` item (`_observeOutcome` then `_dispatchFirstQueued`); a failed or cancelled turn, or shutdown, holds the remaining queue (`held`) instead. `steer` first confirms cancellation of the displayed turn, then admits ordinarily.
+- **Queue order.** Input is queued whenever a turn is active, a dispatch is in flight, or any item is already `queued`, so a capacity-deferred message is never overtaken. A turn that completes releases the oldest `queued` item (`_observeOutcome` then `_dispatchFirstQueued`); a failed or cancelled turn, or shutdown, holds the remaining queue (`held`) instead. Only a `queued` or `held` item can be removed. `steer` first confirms cancellation of the displayed turn, then admits ordinarily.
 - **Global-cap deferral.** A dispatch refused with `BusyTurnException` (web turns use waiting admission, so in practice the global turn cap or provider capacity) returns to `queued` and waits on `TurnManager.whenAdmissionCapacityAvailable()` outside the tracked background work, so shutdown never waits for capacity. When a slot frees, the session's mutation chain redispatches the oldest `queued` item unless a turn is active, whose settlement releases the queue instead. Losing the race for the slot re-defers the item.
 - **Idempotence.** Resubmitting a `submissionId` with the same revision and digest replays recovery; a different payload is `SUBMISSION_CONFLICT`.
 
@@ -190,9 +195,41 @@ An admitted attempt captures one complete `EffectiveConversationContext`: nullab
 
 Moving a chat between General and a project (`_updateContext`) requires an idle, durable `user` session with no key and no pinned workspace (`CONTEXT_MOVE_UNAVAILABLE`, `CONTEXT_MOVE_BUSY`). It resets provider continuity, changes future context only, and appends one `contextChange` record without rewriting past attempts. The session's `AgentWorkspace` and storage principal never change. Project semantics: [ADR-017](../adrs/017-multi-project-architecture.md).
 
+### Eligible exchanges
+
+Web submission, direct web send and channel dispatch identify the active original by message ID. Only that original
+supplies active file bytes. The daily log resolves the web request by the same ID. `TurnCompletion` persists the final
+assistant original with the request ID, turn ID and outcome. A successful write assigns the next completion position
+inside the session, independent of transcript cursors and conversation revisions. Queue release follows settlement.
+After restart, a matching successful original proves completion even if the web claim still says running.
+
+`selectAdmittedExchanges` joins those exact originals for replay and branch cutoffs. The provider formats the selected
+pairs and sends the active request separately. Channel replies to a coalesced request cover its ordered
+`channelSources` with each sender and file manifest. Ambiguous older links, incomplete pairs and unsuccessful outcomes
+stay inspectable without entering cold input. When a channel original lacks the trusted sender ID, its speaker is unknown.
+
+Private recovery state shares the session's metadata lock. It records an attempted input range and, when validated,
+a cited summary of an eligible prefix. Its coverage digest names the originals under the same continuity scope,
+including lifetime, workspace, agent and Reader grant. Before committing or reusing a summary, the runner rechecks
+those originals and the current authority. Clear and archive retire this state. Deletion removes it with metadata
+and originals. Archive retains originals for authorized search. A temporary conversation has no durable recovery
+state. Searches, transcripts and memory projections read the originals and exclude the recovery record.
+
+Session summaries and pending memory change sets use the same metadata lock and lifetime check as recovery.
+Their artifact stores source versions, covered completion positions and generated findings separately from
+`messages.ndjson`. A clear or archive removes it, while deletion removes the session directory. Opens verify
+source versions and current audience before showing any content. Temporary conversations retain no artifact.
+
 ### Branches
 
-Retry, edit and fork (refused for `channel`, `cron`, `task`, `logicalAgent` and `archive` sources with `BRANCH_UNAVAILABLE`) create a new destination session with a pre-reserved UUID (`createSessionWithIdentity`, source retention), copy visible messages by identity, and link both snapshots with a `ConversationBranchLink`. The destination provider, profile and workspace come from `TurnManager.resolveConversationDestination`, which is what fails with `BRANCH_DESTINATION_UNAVAILABLE`. Reserved identities make a crashed branch resumable.
+Retry stays in its source conversation and links a fresh attempt to the original input and files.
+Admission and link persistence both check the lifetime captured when reading the source attempt. Edit and fork reserve
+a new session ID and resolve its current configured provider, profile and workspace through
+`TurnManager.resolveConversationDestination`. Fork copies through the selected successful exchange. Edit copies the
+prefix before that exchange and admits the revised request. Copies preserve original IDs inside the new session and
+carry the relevant files. Both branches start with independent provider context and exclude later parent work.
+A reserved `ConversationBranchLink` makes interrupted copies resumable only in the destination's initial lifetime.
+The parent mutation takes the child lock for copying, admission and linking. The parent retires `creationPending` before copying. A clear or deletion then prevents replay, including when an older reservation lacks proof that creation is pending.
 
 ### Shutdown
 
@@ -213,17 +250,22 @@ All three live in `packages/dartclaw_core/lib/src/storage/`.
 | Method | Behavior |
 |---|---|
 | `createSession` / `createSessionWithIdentity` | New UUID directory with `meta.json`; fires `SessionCreatedEvent`. The identity variant is idempotent for an identical request and throws `StateError` if the id is already used differently |
-| `getOrCreateByKey` | Key to UUID via `.session_keys.json` under `RepoLock`. A stale or archived mapping is dropped and a new session created. For a live session it lazy-migrates `type`, `channelKey`, `provider`, `securityProfile` and `executionMode` when they differ from the request (a null `executionMode` never clears a pinned one) |
+| `getOrCreateByKey` | Resolves a key to a UUID via `.session_keys.json` under `RepoLock`. A missing session or archived target gets a fresh session. Reuse requires both the UUID and the key in live metadata to match. It can update `type`, `provider`, `securityProfile` and `executionMode` (a null `executionMode` never clears a pinned one) |
 | `getByKey` / `removeKeyMapping` | Lookup without creation; unmap without deleting |
 | `updateSessionType` | Used for archive; notifies the observer |
 | `updateConversationState` / `updateInboxMetadata` | Replace the nested snapshot atomically; the inbox variant checks the expected revision |
 | `deleteSession` | Rejects protected types; removes directory and key mappings; fires `SessionEndedEvent` |
 
+A missing key register can be reconstructed from unique active main, channel, cron and task metadata.
+Archived sessions, resumed user sessions and potentially revoked logical-agent handles cannot establish a route.
+Conflicting claims stop reconstruction. An unreadable register blocks writes to it and session deletion.
+Restore the register with its matching session files before retrying.
+
 A single `SessionServiceObserver` (`onSessionTypeChanged`, `onSessionDeleting`) feeds the derived conversation index; `MessageServiceObserver` (`onMessageAppended`, `onMessagesCleared`) feeds the index and the inbox.
 
 ### MessageService
 
-Append-only NDJSON with cursor reads (`getMessages`, `getMessagesAfterCursor`, `getMessagesTail`, `getMessagesBefore`, filtered variants). `insertMessage` and `clearMessages` run through a `BoundedWriteQueue`, so appends never interleave. Malformed lines are skipped with a warning on read; identity writes repair a torn final line first (`_repairTornFinalLine`).
+Append-only NDJSON with cursor reads (`getMessages`, `getMessagesAfterCursor`, `getMessagesTail`, `getMessagesBefore`, filtered variants). `insertMessage` and `clearMessages` run through a `BoundedWriteQueue`, so appends never interleave. Reads skip malformed JSON rows and tolerate a split UTF-8 suffix without altering the file. Both append paths use `_repairTornFinalLine` before extending an unknown or changed transcript. A complete row gets its missing newline. A partial JSON object or split UTF-8 suffix is removed by atomic replacement.
 
 ### KvService
 
@@ -321,23 +363,36 @@ DM access control and pairing are in [Channel Messaging](channel-messaging-archi
 
 ### SessionResetService
 
-`packages/dartclaw_runtime/lib/src/session/session_reset_service.dart`. The daily and idle timers act on `main`, `channel` and `cron` sessions only; `POST /api/sessions/<id>/reset` can target any other non-archive, non-task session (a turn in progress answers `409 SESSION_BUSY`). `sessions.reset_hour` and `sessions.idle_timeout_minutes` reload live: the service is `Reconfigurable` on `sessions.*`.
+`packages/dartclaw_runtime/lib/src/session/session_reset_service.dart` coordinates HTTP reset, confirmed web commands,
+Google Chat `/reset`, and the daily and idle timers. The timers apply to keyed `main`, `channel` and `cron` sessions.
+Omitting the daily hour uses local 04:00 and keeps shared team threads. An explicit hour includes them, and `-1`
+disables daily rollover. Changes to `sessions.*` reload the timer policy independently of maintenance.
 
-[![Session reset: three triggers, continuity first, then archive or clear](diagrams/sessions-reset.svg)](diagrams/sessions-reset.svg)
+[![Session reset through the same admission and mutation boundary](diagrams/sessions-reset.svg)](diagrams/sessions-reset.svg)
 
-- **Idle timeout**: `touchActivity(sessionId)` restarts a per-session timer. `TurnRunner` calls it when a turn is reserved and on forward-progress events, so long tool runs keep the session alive.
-- **Order inside `resetSession(id)`**: provider continuity is reset first through `TurnManager.resetSessionContinuity`, which throws `BusyTurnException` while a turn is active (the daily reset logs the failure and moves on, so that session waits for the next trigger). Only then is the session archived or cleared, so a failed reset never archives a session whose provider state is still live.
-- A keyed session is archived (an empty one without a title) and `getOrCreateByKey` then creates its replacement under the same key and type at once; it treats the archived mapping as stale. An unkeyed session is cleared in place: its messages and its attachments directory are removed and no archive is created.
+- Reset checks the target, active mapping, current binding and applicable confirmation revision. Google Chat passes the
+  admitted native thread through its normal key derivation. A changed or removed binding refuses reset.
+- For shared and per-contact DMs, private session metadata retains the first admitted allowlist row and native
+  recipient. HTTP and timer reset require that single route and recheck its current row, access and session key.
+  A second distinct route retires the evidence. A native command supplies its own admitted route.
+- The mutation chain prevents admission while reset is in progress. `TurnManager.resetSessionContinuity` refuses
+  while the target has active work. Timers record and skip that target, and HTTP returns `409 SESSION_BUSY`.
+- Keyed reset archives the previous originals and opens a fresh session with the existing key and current validated
+  execution. Group pre-creation uses the same channel binding and session factory as first use. Routes that need a
+  sender or thread open when a message supplies that identity.
+- Unkeyed clear records a new `ConversationState.lifetime` and removes the old claims before removing messages,
+  attempt files and attachments. A reader resumes interrupted file cleanup before admitting new work. A delayed
+  outcome finds no current claim to settle. The original session ID and configured context survive.
 
 ### SessionMaintenanceService
 
 [![Session maintenance: six stages and the sessions they never touch](diagrams/sessions-maintenance.svg)](diagrams/sessions-maintenance.svg)
 
-`packages/dartclaw_runtime/lib/src/maintenance/session_maintenance_service.dart`. Stages run in the figure's order, and a limit of `0` disables its stage. `mode: warn` (the default) plans and reports without applying; `enforce` applies. Stage 3 flips a cron session's type to `user` before deleting it so the protected-type guard in `deleteSession` passes.
+`packages/dartclaw_runtime/lib/src/maintenance/session_maintenance_service.dart`. Stages run in the figure's order, and a limit of `0` disables its stage. `mode: warn` (the default) plans without applying effects. Its later stages use the session types and removals projected by earlier stages. `enforce` applies the stages in order. Stage 3 flips a cron session's type to `user` before deleting it so the protected-type guard in `deleteSession` passes.
 
 | Stage | Action | Setting (default) |
 |---|---|---|
-| 0 | Auto-settle idle conversations (`ConversationInboxService`) | `sessions.auto_settle_idle_days` (0) |
+| 0 | Auto-settle idle conversations in scheduled enforcement (`ConversationInboxService`) | `sessions.auto_settle_idle_days` (0) |
 | 1 | Archive sessions not updated within the window (never `archive`, `task`, or protected) | `prune_after_days` (30) |
 | 2 | Archive the oldest unprotected sessions beyond the cap | `max_sessions` (500) |
 | 3 | Delete orphaned cron sessions older than the window (type is flipped to `user` first to pass the delete guard) | `cron_retention_hours` (24) |
@@ -345,6 +400,15 @@ DM access control and pairing are in [Channel Messaging](channel-messaging-archi
 | 5 | Delete artifacts of terminal tasks older than the window | `tasks.artifact_retention_days` |
 
 Protected from stages 1, 2 and 4: `main`, `task`, any session with an active turn (`isSessionActive`), a `channel` session whose key is active, and a `cron` session whose job is active. The scheduled job treats every existing channel session key as active whenever a channel is registered; `dartclaw sessions cleanup` does so whenever a channel is enabled in config, and derives active jobs from config. Stages 0 and 5 run only from the scheduled job; `dartclaw sessions cleanup` passes no inbox or task service. Stage 5 and the audit-file cleanup that follows the scheduled run are outside the session model.
+
+
+The canonical session origin survives changes to the lifecycle type. A legacy archive can prove its origin
+through its persisted route or the operator’s settlement. The persisted route still identifies a legacy
+session already resumed as a user conversation. An ambiguous origin excludes the archive from projections
+while retaining the original for inspection. Index keys combine the principal, session lifetime and message
+ID, which keeps fork copies independent. Clear and delete retire canonical sources before projection cleanup.
+Scheduled and offline cleanup remove derived rows and reconcile vectors without extraction. See
+[Search projections](data-model.md#derived-search-indexes) and the [operator guide](../../docs/guide/search.md#conversation-search).
 
 ---
 
@@ -354,7 +418,7 @@ Recovery layers, from the transcript up:
 
 | Layer | Mechanism |
 |---|---|
-| Transcript | `messages.ndjson` is append-only and never truncated in normal operation. Reads skip malformed lines with a warning; identity writes repair a torn final line. Clients resume with `getMessagesAfterCursor` |
+| Transcript | `messages.ndjson` is append-only and never truncated in normal operation. Reads tolerate a torn final line. Both append paths repair it. Clients resume with `getMessagesAfterCursor` |
 | Session files | `meta.json`, `.session_keys.json` and thread bindings use atomic temp-file-and-rename writes ([Data Model](data-model.md#7-write-safety)) |
 | Active turns | `TurnRunner` records `{turnId, startedAt}` per session in `turn_state.json` at reservation and deletes it at settlement or cancel. After `wire()` on a serving start, `detectAndCleanOrphanedTurns()` removes surviving records and flags each session; `consumeRecoveryNotice(sessionId)` returns true once, and the web session page renders the "recovered from an interrupted turn" banner. Headless runs neither scan nor acknowledge. Store format, quarantine and startup scan: [Control Protocol](control-protocol.md) and [Data Model](data-model.md) |
 | Conversation state | `ConversationService.recoverAfterRestart` runs lazily, once per session, on first touch (`_ensureRecovered`) |

@@ -110,7 +110,7 @@ class SessionMaintenanceService {
     final warnings = <String>[];
     final actions = <MaintenanceAction>[];
 
-    await inbox?.autoSettleIdleSessions();
+    if (isEnforce) await inbox?.autoSettleIdleSessions();
 
     // Stage 1: Prune stale sessions
     final pruneResult = await _pruneStale(isEnforce);
@@ -119,19 +119,19 @@ class SessionMaintenanceService {
     actions.addAll(pruneResult.actions);
 
     // Stage 2: Count cap
-    final capResult = await _enforceCountCap(isEnforce);
+    final capResult = await _enforceCountCap(isEnforce, actions);
     archived += capResult.archived;
     warnings.addAll(capResult.warnings);
     actions.addAll(capResult.actions);
 
     // Stage 3: Cron retention
-    final cronResult = await _cleanCronSessions(isEnforce);
+    final cronResult = await _cleanCronSessions(isEnforce, actions);
     deleted += cronResult.deleted;
     warnings.addAll(cronResult.warnings);
     actions.addAll(cronResult.actions);
 
     // Stage 4: Disk budget
-    final diskResult = await _enforceDiskBudget(isEnforce);
+    final diskResult = await _enforceDiskBudget(isEnforce, actions);
     deleted += diskResult.deleted;
     diskReclaimed += diskResult.reclaimedBytes;
     warnings.addAll(diskResult.warnings);
@@ -199,7 +199,7 @@ class SessionMaintenanceService {
     var archived = 0;
 
     for (final s in allSessions) {
-      if (s.type == SessionType.archive) continue;
+      if (s.type == SessionType.archive || !s.retention.isDurable) continue;
       if (s.type == SessionType.task) continue;
       if (_isProtected(s)) continue;
       if (s.updatedAt.isAfter(cutoff)) continue;
@@ -220,11 +220,37 @@ class SessionMaintenanceService {
     return _StageResult(archived: archived, warnings: warnings, actions: actions);
   }
 
-  Future<_StageResult> _enforceCountCap(bool isEnforce) async {
+  Future<List<Session>> _sessionView(bool isEnforce, List<MaintenanceAction> previous) async {
+    final stored = await sessions.listSessions(types: SessionType.values);
+    if (isEnforce || previous.isEmpty) return stored;
+    final start = DateTime.now();
+    final planned = {
+      for (final (order, action) in previous.indexed) action.sessionId: (type: action.actionType, order: order),
+    };
+    final preview = <Session>[];
+    for (final session in stored) {
+      final action = planned[session.id];
+      if (action == null) {
+        preview.add(session);
+      } else if (action.type == 'archive') {
+        preview.add(
+          session.copyWith(
+            type: SessionType.archive,
+            updatedAt: start.add(Duration(microseconds: action.order)),
+          ),
+        );
+      }
+    }
+    return preview;
+  }
+
+  Future<_StageResult> _enforceCountCap(bool isEnforce, List<MaintenanceAction> previous) async {
     if (config.maxSessions == 0) return _StageResult.empty();
 
-    final allSessions = await sessions.listSessions(types: SessionType.values);
-    final activeSessions = allSessions.where((s) => s.type != SessionType.archive && !_isProtected(s)).toList();
+    final allSessions = await _sessionView(isEnforce, previous);
+    final activeSessions = allSessions
+        .where((s) => s.type != SessionType.archive && s.retention.isDurable && !_isProtected(s))
+        .toList();
 
     if (activeSessions.length <= config.maxSessions) return _StageResult.empty();
 
@@ -254,17 +280,17 @@ class SessionMaintenanceService {
     return _StageResult(archived: archived, warnings: warnings, actions: actions);
   }
 
-  Future<_StageResult> _cleanCronSessions(bool isEnforce) async {
+  Future<_StageResult> _cleanCronSessions(bool isEnforce, List<MaintenanceAction> previous) async {
     if (config.cronRetentionHours == 0) return _StageResult.empty();
 
     final cutoff = DateTime.now().subtract(Duration(hours: config.cronRetentionHours));
-    final cronSessions = await sessions.listSessions(type: SessionType.cron);
+    final cronSessions = (await _sessionView(isEnforce, previous)).where((session) => session.type == SessionType.cron);
     final actions = <MaintenanceAction>[];
     final warnings = <String>[];
     var deleted = 0;
 
     for (final s in cronSessions) {
-      if (s.updatedAt.isAfter(cutoff)) continue;
+      if (s.updatedAt.isAfter(cutoff) || _isProtected(s)) continue;
 
       // Check if orphaned (job no longer configured) or fresh-session job
       final jobId = s.channelKey != null ? _extractJobId(s.channelKey!) : null;
@@ -289,17 +315,25 @@ class SessionMaintenanceService {
     return _StageResult(deleted: deleted, warnings: warnings, actions: actions);
   }
 
-  Future<_DiskResult> _enforceDiskBudget(bool isEnforce) async {
+  Future<_DiskResult> _enforceDiskBudget(bool isEnforce, List<MaintenanceAction> previous) async {
     if (config.maxDiskMb == 0) return _DiskResult.empty();
 
     final budgetBytes = config.maxDiskMb * 1024 * 1024;
     final threshold = (budgetBytes * 0.8).toInt();
     var currentUsage = _calculateDiskUsage(sessionsDir);
+    if (!isEnforce) {
+      for (final action in previous.where((action) => action.actionType == 'delete')) {
+        currentUsage -= _calculateDiskUsage(p.join(sessionsDir, action.sessionId));
+      }
+    }
 
     if (currentUsage <= threshold) return _DiskResult.empty();
 
     // Get archived sessions sorted oldest first
-    final archivedSessions = await sessions.listSessions(type: SessionType.archive);
+    final archivedSessions = (await _sessionView(
+      isEnforce,
+      previous,
+    )).where((session) => session.type == SessionType.archive).toList();
     archivedSessions.sort((a, b) => a.updatedAt.compareTo(b.updatedAt));
 
     final actions = <MaintenanceAction>[];

@@ -646,57 +646,54 @@ instead of the mirror, writes one naming `http://127.0.0.1:8082/pub/`, and re-re
 versions. `uv` likewise writes mirror URLs into `uv.lock`, so `uv sync --locked` fails on a lockfile written outside
 the container. These lockfile changes are an accepted consequence of the mirror.
 
-### Hardening the primary agent for untrusted channels
+### Hardening the primary agent for channel work
 
-When a channel delivers untrusted content to the primary lane, tighten the default posture: set `agent.execution:
-container` with `container.enabled: true` so the primary runs isolated instead of on the host — the config is
-refused at load if the first is set without the second, rather than silently falling back to the host; put
-`scheduling.mutation.approval: operator` in place so a chat turn can still ask for a scheduled job but cannot write
-`scheduling.jobs` until you approve it on the Scheduling page (see [Scheduling § Operator approval for tool writes](scheduling.md#operator-approval-for-tool-writes));
-withhold any other tools the deployment does not need with `agent.disallowed_tools`; and gate senders with
-`channels.<x>.dm_access: allowlist`. On the host the primary runs as the login user, so every CLI and keychain-backed
-credential that user can reach is reachable through the shell tool, and `NetworkGuard` sees URLs in the command text,
-not what a binary connects to.
+Only a row with [development access](configuration.md#channel-development-access) can send channel work to the
+primary agent. Set `agent.execution: container` and `container.enabled: true` to isolate its process and limit
+filesystem access to its mounts. Withhold tools the deployment does not need with `agent.disallowed_tools`.
+On the host the primary runs as the login user. Its shell can use credentials that user can reach, and
+`NetworkGuard` sees URLs in command text only.
 
 ```yaml
 agent:
   execution: container
 
-scheduling:
-  mutation:
-    approval: operator
+container:
+  enabled: true
 
 channels:
   signal:
     dm_access: allowlist
+    dm_allowlist:
+      - id: "+46700000001"
+        development: true
 ```
 
-The stricter alternative is to withhold the tool outright — `agent.disallowed_tools: [schedule_upsert]` — which
-loses chat-driven scheduling entirely. The server logs a startup warning naming this section when a channel is
-enabled, the primary runs on the host, and `agent.disallowed_tools` is empty.
+The server logs a startup warning when a channel grants development access to a host primary with an empty
+tool deny list. Bind a knowledge-only row to a restricted container agent.
 
 ### Channel exposure warnings
 
 Startup and `dartclaw doctor` report these configurations on enabled channels:
 
-- **Group row without an agent.** The warning names the `group_allowlist` key and row ID. Its turns run as the primary
-  agent on owner memory. Bind the row to a declared logical agent.
+- **Group row without an agent.** The warning names the `group_allowlist` key and row ID. A development grant
+  admits its turns to the primary agent. Other rows need a restricted container agent.
 - **One agent bound to different domain sets.** The warning names the agent and every binding involved, including
-  bindings on other channels. Its private memory can carry answers between those rows. Bind one agent per domain set.
+  bindings on other channels. Shared execution and workspace access can expose files to both rows. Restrict mounts and development access by audience.
   An omitted `domains` key and `domains: []` are different sets for this check.
 - **Filtered row bound to an agent on the host or with limited guard mediation.** The warning names the agent, row and
-  each reason. Host file tools can read knowledge files directly. Codex approval other than `on-request` limits
-  interception, and ACP's host guard sees only reverse calls and permission requests. Run the bound agent in container
-  `workspace` execution with a guard-mediated provider.
+  each reason. Host execution refuses filtered chat. Codex approval other than `on-request` limits
+  interception, and ACP's host guard sees only reverse calls and permission requests. Run the bound agent in a
+  `restricted` container with a guard-mediated provider.
 - **Open access on a channel with a filtered row.** The warning names the open `dm_access` or `group_access` key.
-  Conversations outside the allowlist read shared records as the owner. Set that key to `allowlist`.
+  Chat without a bound row is refused. Set that key to `allowlist` to match the admitted rows.
 - **Slack history feed channel without labels.** The warning names the channel under
   `channels.slack.history_feed.channels`. Its evidence records will be invisible to filtered readers. Set domains on
   the feed entry or let it inherit domains from the matching `group_allowlist` row.
 
 The knowledge read authority filters knowledge tools. To close direct file-tool reads of the owner's knowledge files,
-enable container isolation and use `execution: container` with `security_profile: workspace` for the bound agent.
-The container mounts the agent's workspace, keeping the owner's shared source files outside that mount. Use a
+enable container isolation and use `execution: container` with `security_profile: restricted` for the bound agent.
+The restricted container mounts neither the owner workspace nor the named agent workspace. Use a
 guard-mediated provider such as Claude with guards enabled.
 
 The warnings appear in the `channels.exposure` row in [Doctor](cli-reference.md#doctor). A warning leaves the

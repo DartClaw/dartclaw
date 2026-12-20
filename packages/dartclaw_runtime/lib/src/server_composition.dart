@@ -121,6 +121,7 @@ DartclawServer composeServer({
         channelDeps.signalChannel != null ||
         channelDeps.googleChatWebhookHandler?.channel != null,
     hasTaskService: taskDeps.taskService != null,
+    hasMemoryReviews: observabilityDeps.memoryAdminService?.findings != null,
     schedulingJobs: webDeps.schedulingJobs,
   );
 

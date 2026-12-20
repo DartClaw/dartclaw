@@ -129,18 +129,18 @@ void main() {
       expect(result!.isEmpty, isTrue);
     });
 
-    test('drain() collapses single sender — one line', () {
+    test('drain() returns every original from the same sender in arrival order', () {
       controller.pause('alice');
       final channel = _FakeChannel();
-      controller.enqueue(_msg(sender: 'bob@wa', text: 'msg1'), channel, 'sess:1');
-      controller.enqueue(_msg(sender: 'bob@wa', text: 'msg2'), channel, 'sess:1');
+      final first = _msg(sender: 'bob@wa', text: 'msg1');
+      final second = _msg(sender: 'bob@wa', text: 'msg2');
+      controller.enqueue(first, channel, 'sess:1');
+      controller.enqueue(second, channel, 'sess:1');
+
       final result = controller.drain()!;
-      expect(result.length, 1);
-      final text = result.single.message.text;
-      expect(result.single.sessionKey, 'sess:1');
-      expect(result.single.channel, same(channel));
-      expect(text, contains('1 participant'));
-      expect(text, contains('- bob@wa: msg1, msg2'));
+      expect(result.map((entry) => entry.message), [same(first), same(second)]);
+      expect(result.map((entry) => entry.sessionKey), ['sess:1', 'sess:1']);
+      expect(result.map((entry) => entry.channel), [same(channel), same(channel)]);
     });
 
     test('drain() carries every paused message\'s attachments onto the resumed turn in arrival order', () {
@@ -169,21 +169,34 @@ void main() {
         'sess:1',
       );
 
-      final resumed = controller.drain()!.single.message;
-
-      expect([for (final attachment in resumed.attachments) attachment.filename], ['a.txt', 'b.txt', 'c.txt']);
+      expect(controller.drain()!.map((entry) => entry.message.attachments.map((file) => file.filename)), [
+        ['a.txt'],
+        <String>[],
+        ['b.txt', 'c.txt'],
+      ]);
     });
 
-    test('drain() collapses multiple senders — multi-line', () {
+    test('drain() retains independent senders with the same display name', () {
       controller.pause('alice');
       final channel = _FakeChannel();
-      controller.enqueue(_msg(sender: 'alice@wa', text: 'hello', group: 'team'), channel, 'sess:1');
-      controller.enqueue(_msg(sender: 'bob@wa', text: 'world', group: 'team'), channel, 'sess:1');
+      for (final (sender, text) in [('alice@wa', 'hello'), ('bob@wa', 'world')]) {
+        controller.enqueue(
+          ChannelMessage(
+            channelType: ChannelType.whatsapp,
+            senderJid: sender,
+            text: text,
+            groupJid: 'team',
+            metadata: const {'senderDisplayName': 'Alex'},
+          ),
+          channel,
+          'sess:1',
+        );
+      }
       final result = controller.drain()!;
-      final text = result.single.message.text;
-      expect(text, contains('2 participants'));
-      expect(text, contains('- alice@wa: hello'));
-      expect(text, contains('- bob@wa: world'));
+      expect(result.map((entry) => (entry.message.senderJid, entry.message.senderDisplayName, entry.message.text)), [
+        ('alice@wa', 'Alex', 'hello'),
+        ('bob@wa', 'Alex', 'world'),
+      ]);
     });
 
     test('drain() partitions messages by session key', () {
@@ -193,8 +206,8 @@ void main() {
       controller.enqueue(_msg(sender: 'bob@wa', text: 'msg-b'), channel, 'sess:2');
       final result = controller.drain()!;
       expect(result.map((turn) => turn.sessionKey), containsAll(['sess:1', 'sess:2']));
-      expect(result.singleWhere((turn) => turn.sessionKey == 'sess:1').message.text, contains('alice@wa'));
-      expect(result.singleWhere((turn) => turn.sessionKey == 'sess:2').message.text, contains('bob@wa'));
+      expect(result.singleWhere((turn) => turn.sessionKey == 'sess:1').message.senderJid, 'alice@wa');
+      expect(result.singleWhere((turn) => turn.sessionKey == 'sess:2').message.senderJid, 'bob@wa');
     });
 
     test('drain() keeps threads separate within a shared Google Chat conversation', () {
@@ -215,15 +228,12 @@ void main() {
       }
 
       final turns = controller.drain()!;
-      expect(turns, hasLength(2));
-      expect(turns[0].sessionKey, 'shared-space');
-      expect(turns[0].message.metadata['threadName'], 'spaces/team/threads/one');
-      expect(turns[0].message.text, contains('alpha, gamma'));
-      expect(turns[0].message.text, isNot(contains('beta')));
-      expect(turns[1].sessionKey, 'shared-space');
-      expect(turns[1].message.metadata['threadName'], 'spaces/team/threads/two');
-      expect(turns[1].message.text, contains('beta'));
-      expect(turns[1].message.text, isNot(contains('alpha')));
+      expect(turns.map((turn) => turn.sessionKey), ['shared-space', 'shared-space', 'shared-space']);
+      expect(turns.map((turn) => (turn.message.metadata['threadName'], turn.message.text)), [
+        ('spaces/team/threads/one', 'alpha'),
+        ('spaces/team/threads/two', 'beta'),
+        ('spaces/team/threads/one', 'gamma'),
+      ]);
     });
 
     test('drain() keeps different DM rows separate even when they share a session key', () {
@@ -244,50 +254,7 @@ void main() {
       controller.enqueue(_msg(sender: 'charlie@wa', text: '1st', group: 'team'), channel, 's');
       controller.enqueue(_msg(sender: 'alpha@wa', text: '2nd', group: 'team'), channel, 's');
       controller.enqueue(_msg(sender: 'charlie@wa', text: '3rd', group: 'team'), channel, 's');
-      final text = controller.drain()!.single.message.text;
-      final charliePos = text.indexOf('charlie@wa');
-      final alphaPos = text.indexOf('alpha@wa');
-      expect(charliePos, lessThan(alphaPos));
-    });
-
-    // ---- Sender name extraction ----
-
-    test('uses senderDisplayName metadata when available', () {
-      controller.pause('admin');
-      final channel = _FakeChannel();
-      final msg = ChannelMessage(
-        channelType: ChannelType.whatsapp,
-        senderJid: '+1234567890',
-        text: 'hello',
-        metadata: const {'senderDisplayName': 'Alice'},
-      );
-      controller.enqueue(msg, channel, 'sess');
-      final text = controller.drain()!.single.message.text;
-      expect(text, contains('Alice'));
-      expect(text, isNot(contains('+1234567890')));
-    });
-
-    test('falls back to pushname metadata when senderDisplayName not set', () {
-      controller.pause('admin');
-      final channel = _FakeChannel();
-      final msg = ChannelMessage(
-        channelType: ChannelType.whatsapp,
-        senderJid: '+1234567890',
-        text: 'hello',
-        metadata: const {'pushname': 'WA Bob'},
-      );
-      controller.enqueue(msg, channel, 'sess');
-      final text = controller.drain()!.single.message.text;
-      expect(text, contains('WA Bob'));
-    });
-
-    test('falls back to senderJid when no display name metadata', () {
-      controller.pause('admin');
-      final channel = _FakeChannel();
-      final msg = ChannelMessage(channelType: ChannelType.whatsapp, senderJid: '+1234567890', text: 'hello');
-      controller.enqueue(msg, channel, 'sess');
-      final text = controller.drain()!.single.message.text;
-      expect(text, contains('+1234567890'));
+      expect(controller.drain()!.map((turn) => turn.message.senderJid), ['charlie@wa', 'alpha@wa', 'charlie@wa']);
     });
 
     // ---- reset() ----

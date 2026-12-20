@@ -2,15 +2,19 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show TurnLimitsConfig;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnManager;
 import 'package:dartclaw_runtime/src/conversation/conversation_service.dart' show ConversationService;
+import 'package:dartclaw_runtime/src/conversation/turn_completion.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide FakeTurnManager, TurnManager;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
+import 'package:dartclaw_runtime/src/turn_runner.dart' as runtime show TurnRunner;
 
 import '../api/api_test_helpers.dart';
 import '../session_turn_manager_test_support.dart';
 import '../test_utils.dart';
+import 'provider_continuity_fixture.dart';
 
 /// Image input rides on the active entry the web send path hands to the harness: eligible images carry their bytes
 /// there and nowhere persisted, everything else stays a name in the context block.
@@ -125,12 +129,32 @@ void main() {
   test('a PNG on an earlier turn is named in its entry and never re-sent', () async {
     final session = await sessions.createSession();
     await send(session.id, 'First', [await upload(session.id, 'earlier.png', 'image/png', bytesOf(512, 5))]);
+    final original = (await messages.getMessages(session.id)).single;
+    await TurnCompletion.persistSuccess(
+      messages,
+      sessionId: session.id,
+      requestId: original.id,
+      turnId: 'completed-image-turn',
+      answer: 'Image reviewed',
+    );
     final second = await messages.insertMessage(sessionId: session.id, role: 'user', content: 'Second');
 
-    final entries = await conversation.messagesForTurn(session.id, second.id);
-
-    expect(entries.first['content'], contains('earlier.png'));
-    expect(entries.any((entry) => entry.containsKey('images')), isFalse);
+    final wire = ContinuityClaudeWire(tempDir);
+    final harness = wire.harness();
+    addTearDown(harness.dispose);
+    final runner = runtime.TurnRunner(
+      harness: harness,
+      sessions: sessions,
+      messages: messages,
+      behavior: BehaviorFileService(workspaceDir: tempDir.path),
+      turnLimits: const TurnLimitsConfig.defaults(),
+    );
+    final turnId = await runner.startTurn(session.id, [await conversation.messageForTurn(second)], source: 'web');
+    final frame = await wire.drive(runner.waitForOutcome(session.id, turnId), 'Ready');
+    expect(frame.outcome.status, TurnStatus.completed);
+    expect(frame.text, contains('earlier.png'));
+    expect(frame.text, contains('Image reviewed'));
+    expect(frame.blocks.where((block) => block['type'] == 'image'), isEmpty);
   });
 
   test('a session without an image builds the same entry shape as before', () async {

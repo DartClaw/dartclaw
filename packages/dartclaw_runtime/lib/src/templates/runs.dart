@@ -7,6 +7,7 @@ import 'components.dart';
 import 'helpers.dart';
 import 'layout.dart';
 import 'loader.dart';
+import 'scheduling.dart' show dreamingMetrics, dreamingOutcome;
 import 'sidebar.dart';
 import 'topbar.dart';
 
@@ -255,13 +256,15 @@ const runOriginLabels = <String, String>{
 
 /// A bucketed row reads its bucket, so queued and pending read Running (the list shows no queue state), except that a
 /// waiting row names how it waits; an unbucketed row reads its own status.
-String _statusLabel(RunsListRow row) => switch ((row.bucket, row.status)) {
-  (RunStatusBucket.waitingOnYou, TaskStatus.review) => 'Review',
-  (RunStatusBucket.waitingOnYou, WorkflowRunStatus.awaitingApproval) => 'Awaiting approval',
-  (RunStatusBucket.waitingOnYou, final status) => titleCase(status.name),
-  (final RunStatusBucket bucket, _) => _bucketLabel(bucket),
-  (null, final status) => titleCase(status.name),
-};
+String _statusLabel(RunsListRow row) => row.dreamingRun == null
+    ? switch ((row.bucket, row.status)) {
+        (RunStatusBucket.waitingOnYou, TaskStatus.review) => 'Review',
+        (RunStatusBucket.waitingOnYou, WorkflowRunStatus.awaitingApproval) => 'Awaiting approval',
+        (RunStatusBucket.waitingOnYou, final status) => titleCase(status.name),
+        (final RunStatusBucket bucket, _) => _bucketLabel(bucket),
+        (null, final status) => titleCase(status.name),
+      }
+    : dreamingOutcome(row.dreamingRun!);
 
 List<Map<String, Object?>>? _subParts(RunsListRow row) {
   final progress = row.stepProgress;
@@ -271,7 +274,10 @@ List<Map<String, Object?>>? _subParts(RunsListRow row) {
     if (row.kind == RunKind.workflowRun) (text: row.title, code: false),
     if (row.approvalStepId case final step?) (text: 'step "$step"', code: false),
     if (progress != null) (text: 'step ${progress.current} of ${progress.total}', code: false),
-    if (row.kind == RunKind.scheduledRun) (text: row.title, code: true),
+    if (row.dreamingRun case final fire?)
+      for (final metric in dreamingMetrics(fire)) (text: metric, code: false)
+    else if (row.kind == RunKind.scheduledRun)
+      (text: row.title, code: true),
   ];
   if (texts.isEmpty) return null;
   return [

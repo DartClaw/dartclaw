@@ -2,6 +2,7 @@
 alerts.routes.<name>  # AlertsConfig.routes selects targets in AlertRouter._resolveTargets.
 channels.debounce_window_ms  # ChannelConfig converts milliseconds to debounceWindow, consumed by MessageQueue.
 channels.google_chat.quote_reply  # GoogleChatConfig maps this to quoteReplyMode, consumed by GoogleChatChannel and ChannelWiring.
+channels.google_chat.typing_indicator  # GoogleChatConfig maps this to typingIndicatorMode, used by GoogleChatFeedbackStrategy to start the selected indicator as the admitted batch begins and choose text edits for progress.
 channels.retry_policy.base_delay_ms  # RetryPolicy maps milliseconds to defaultRetryPolicy.baseDelay, consumed by MessageQueue.
 channels.<name>  # ChannelConfig.channelConfigs supplies raw named definitions to ChannelConfigResolver.
 guards.command.extra_blocked_patterns  # CommandGuardConfig.fromYaml compiles these into CommandGuard destructivePatterns.

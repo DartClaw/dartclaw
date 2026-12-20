@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/runtime/channel_agent_binding.dart';
 import 'package:test/test.dart';
 
 Future<void> _waitForSession(SessionService sessions, String key) async {
@@ -422,10 +423,18 @@ void main() {
   });
 
   group('bound group', () {
+    ChannelAgentBinding? bind(GroupEntry row) => ChannelAgentBinder(
+      agents: const {'ana': AgentDefinition(id: 'ana', description: 'fixture', prompt: 'fixture')},
+      policyResolver: ExecutionPolicyResolver(config: DartclawConfig.defaults(), availableContainerProfiles: const {}),
+      defaultProviderId: 'claude',
+      behavior: BehaviorFileService(workspaceDir: tempDir.path),
+    ).bind(row);
+
     test('a bound row pre-creates exactly one session, under the agent key', () async {
       final init = GroupSessionInitializer(
         sessions: sessions,
         eventBus: eventBus,
+        bind: bind,
         channelConfigs: [
           const ChannelGroupConfig(
             channelType: 'googlechat',
@@ -451,6 +460,7 @@ void main() {
       final init = GroupSessionInitializer(
         sessions: sessions,
         eventBus: eventBus,
+        bind: bind,
         channelConfigs: [
           const ChannelGroupConfig(
             channelType: 'signal',
@@ -469,6 +479,7 @@ void main() {
       final init = GroupSessionInitializer(
         sessions: sessions,
         eventBus: eventBus,
+        bind: bind,
         channelConfigs: [const ChannelGroupConfig(channelType: 'whatsapp', groupAccessEnabled: true, groupEntries: [])],
       );
       await init.initialize();

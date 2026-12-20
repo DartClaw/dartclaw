@@ -218,7 +218,7 @@ Templates in `prompt:`, `project:`, and similar fields resolve through four dist
 |------|--------|-----------|
 | `{{VARIABLE}}` | Top-level `variables:` declared on the workflow | Throws `ArgumentError` at start time |
 | `{{context.key}}` | Workflow context – values written by prior steps' `outputs:` keys, plus auto-written metadata | Empty string with a warning log |
-| `{{map.*}}` | Current iteration inside a `mapOver` / `foreach` controller (see [Iterating Over Items with `mapOver`](#iterating-over-items-with-mapover)) | Raises on shape errors; metadata refs always resolve |
+| `{{map.*}}` | Current iteration inside a `mapOver` / `foreach` controller (see [Fan-Out](#fan-out)) | Raises on shape errors; metadata refs always resolve |
 | `{{workflow.*}}` | Render-only workflow system variables injected by the engine for per-run state | Throws `ArgumentError` at render time |
 
 Common trap: `{{review_report_path}}` is **not** the same as `{{context.review_report_path}}`. Without the `context.` prefix the engine treats it as a variable lookup and throws if `review_report_path` isn't a declared variable. **Always use `context.` to read another step's output.**
@@ -427,7 +427,17 @@ Each prompt in the list is a separate turn in the same agent session. Use this w
 
 Workflow agent steps execute as bounded prompt chains on one leased harness worker. The main prompt, follow-ups, and finalizer stay on that worker while DartClaw preserves the task/session lifecycle and workflow observability.
 
-Codex keeps new workflow threads in memory through the finalizer. DartClaw records the transcript and replays bounded history when `continueSession` opens a new thread. A workflow that already has a saved Codex session ID can still resume that thread.
+Codex keeps a compatible live thread through its finalizer. The finalizer retains its step's admitted inputs and
+runs with an empty tool grant. On Claude, a finalizer that must restart uses the verified durable handle saved by
+its work turn. When `continueSession` carries a durable Claude or Codex handle, DartClaw requires matching
+workflow scope and complete coverage of the eligible exchanges before opening it. The provider receives only the
+active request. An ordinary continuation without a native handle can rebuild from bounded, completed exchanges
+under its current step grant.
+
+After upgrading, a saved native ID requires a host record of its eligible history. A workflow with an older ID,
+a changed grant, or an unavailable provider session fails the continuation before sending the request. Use a new
+workflow run if a required native session cannot be verified. The failed run and its transcript remain available
+for inspection.
 
 There is no workflow-level or per-step `executionMode` switch. Workflow agent steps use the guarded harness path.
 
@@ -775,6 +785,11 @@ Execution follows authored order: `analyze -> remediation-loop`.
 
 A task that ends `cancelled` (run teardown) is treated as interrupted, not failed, at every scope while the run is still running: a plain step or top-level loop body pauses the run at its checkpoint, a `foreach`-nested loop or direct foreach child leaves its iteration unsettled and pauses after in-flight siblings drain, a `map` item settles in no index set, and a parallel-group member pauses the run even when sibling branches genuinely failed (their restart state is kept). The run does not transition to `failed` and worktrees are not cleaned up for a teardown. `dartclaw workflow resume` re-runs the interrupted step from its persisted checkpoint (loop cursor, completed-sub-step set, or unsettled item). `onFailure: retry|continue` and `onError: continue` never act on a teardown-cancelled task – retrying or continuing would dispatch new work mid-teardown.
 
+After a server crash, a task left `running` becomes `interrupted`. A running workflow with such a child pauses
+before recovery can repeat the step. A workflow also pauses if an ordinary step ended before the workflow
+saved its outcome. Check for external changes and surviving workers before resuming. Queued attempts that
+never started are cancelled before the workflow schedules replacements from its saved checkpoint.
+
 Connected `workflow pause` holds the checkpoint and cancels this run's queued and running agent tasks. Pause success
 confirms those executions have stopped, so you can edit the inline checkout or shared worktree. A failed pause names
 the tasks whose stops DartClaw could not confirm. This includes host providers whose helpers can outlive the managed
@@ -996,16 +1011,25 @@ read as that reader, cannot use owner memory, and run `context_research` with sh
 inherits the same row. [Channel readers](context-engine.md#channel-members)
 
 A run started from chat posts its started, awaiting-approval and finished or failed messages back to where it was
-started: into that thread on Google Chat and Slack, or as plain messages to that conversation on WhatsApp and Signal.
+started, using its original thread or plain messages in the original unthreaded conversation. A refusal at delivery
+produces no post or edit on another route. If the original agent, provider, execution policy or workspace
+changes, the run stays available for inspection and cannot continue or send notices through that binding.
+The same refusal applies to old channel runs without evidence of the original binding.
 A run started anywhere else (the web form, the API, the CLI, a schedule) posts to the channel named by
 `workflow.chat_notifications`, one thread per run, or nowhere when that block is not set. See
 [Workflow run notifications](configuration.md#workflow-run-notifications).
 
 ### Approving from chat
 
-The awaiting-approval post of a run on Google Chat or Slack carries **Approve** and **Reject** buttons. Approve resumes
-the run; Reject cancels it, with no feedback (use the run page or API to cancel with feedback). A gate that names a `revise` step (see [Request changes](#request-changes)) adds a third button, **Request changes**: on Slack it opens a modal and on Google Chat a dialog with a feedback field, and only an admin sender gets the form. Only a sender listed
-under `governance.admin_senders` can resolve an approval; anyone else is told so (as an ephemeral reply on Slack, in the click response on Google Chat) and the buttons stay. An
+`workflow_status` and the run action tools use the current admitted conversation to find a chat-started run.
+Actions also require a live admin sender. A workflow step inherits its original Reader and may check status within
+that scope.
+
+A threaded awaiting-approval post on Google Chat or Slack carries **Approve** and **Reject** buttons. Approve resumes
+the run. Reject cancels it. Use the run page or API to cancel with feedback.
+After changing or removing a configured run destination, buttons on its previous posts are refused on restart. A gate that names a `revise` step (see [Request changes](#request-changes)) adds a third button, **Request changes**: on Slack it opens a modal and on Google Chat a dialog with a feedback field, and only an admin sender gets the form. A click must match the bound post and route. Only a sender listed
+under `governance.admin_senders` can resolve an approval. A refusal leaves the buttons in place. Slack sends an
+ephemeral reply and Google Chat receives a click response addressed privately to the clicker. An
 empty `admin_senders` list lets every sender resolve an approval (recorded as `channel`, not `admin`), which in a group
 channel means every member can approve or reject runs, so list the approvers before you rely on buttons in a shared space. See
 [Governance](governance.md#admin-senders). Each button works once: after a resolution, from any surface, the post is

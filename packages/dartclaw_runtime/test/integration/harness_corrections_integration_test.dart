@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
@@ -49,7 +48,7 @@ void main() {
   test(
     'a failed T2 ledger write stays incomplete through file-backed reopen and never charges catch-up to T3',
     () async {
-      final harness = FakeAgentHarness(supportsProviderSessionResume: true);
+      final harness = FakeAgentHarness(supportsProviderSessionResume: true, supportsStructuredOutput: true);
       final context = WorkflowTaskExecutorTestContext(harness);
       await context.setUp();
       final kvPath = context.kvService.filePath;
@@ -57,29 +56,21 @@ void main() {
       final kv = _OneFailedLedgerWrite(filePath: kvPath);
       context.kvService = kv;
       final primary = context.turns.executions.primary!;
-      final workerEntered = Completer<void>();
-      final releaseWorker = Completer<void>();
       final coordinator = ExecutionCoordinator(
         providerCapacities: const {'claude': 1},
         primary: primary,
         admitExecution: (request) => primary.admitTurn(request.sessionId, isHumanInput: request.isHumanInput),
         releaseAdmission: primary.releaseAdmission,
-        createWorker: (request) async {
-          if (!workerEntered.isCompleted) {
-            workerEntered.complete();
-            await releaseWorker.future;
-          }
-          return TurnRunner(
-            turnLimits: const TurnLimitsConfig.defaults(),
-            harness: harness,
-            messages: context.messages,
-            behavior: BehaviorFileService(workspaceDir: context.workspaceDir),
-            sessions: context.sessions,
-            kv: context.kvService,
-            providerId: request.providerId,
-            executionPolicy: request.policy,
-          );
-        },
+        createWorker: (request) async => TurnRunner(
+          turnLimits: const TurnLimitsConfig.defaults(),
+          harness: harness,
+          messages: context.messages,
+          behavior: BehaviorFileService(workspaceDir: context.workspaceDir),
+          sessions: context.sessions,
+          kv: context.kvService,
+          providerId: request.providerId,
+          executionPolicy: request.policy,
+        ),
       );
       final executor = context.buildExecutor(
         turnManager: TurnManager.fromCoordinator(
@@ -106,44 +97,34 @@ void main() {
       await context.seedWorkflowExecution(
         'accounting-gap',
         workflowRunId: 'wf-accounting-gap',
-        followUpPrompts: const ['T3', 'T4'],
-        providerSessionId: 'native-1',
+        followUpPrompts: const ['T2', 'T3'],
+        structuredSchema: const {
+          'type': 'object',
+          'required': ['outputs'],
+          'properties': {
+            'outputs': {'type': 'object'},
+          },
+        },
       );
 
-      final poll = executor.pollOnce();
-      await workerEntered.future;
-      final task = (await context.tasks.get('accounting-gap'))!;
-      final sessionId = task.sessionId!;
       final mainSession = await context.sessions.createSession(type: SessionType.main);
       await kv.set(
         'session_cost:${mainSession.id}',
         jsonEncode({'total_tokens': 7, 'input_tokens': 7, 'token_usage_complete': true}),
       );
       final mainBefore = await kv.get('session_cost:${mainSession.id}');
-      await kv.set(
-        'session_cost:$sessionId',
-        jsonEncode({
-          'output_tokens': 100,
-          'total_tokens': 100,
-          'turn_count': 1,
-          'token_usage_complete': true,
-          'last_accounted_turn_id': 'T1',
-          'claude_native_snapshot': ClaudeUsageSnapshot(
-            nativeSessionId: 'native-1',
-            models: {
-              'root': const ClaudeModelUsage(input: 0, output: 80, cacheRead: 0, cacheWrite: 0),
-              'delegate': const ClaudeModelUsage(input: 0, output: 20, cacheRead: 0, cacheWrite: 0),
-            },
-            totalCostUsd: 0.1,
-          ).toJson(),
-        }),
-      );
-      kv.failAt = kv.writes + 2;
-      releaseWorker.complete();
-      await poll;
 
-      TurnResult snapshot(int root, int delegated, int turnOutput) => TurnResult(
+      TurnResult snapshot(
+        int root,
+        int delegated,
+        int turnOutput, {
+        required ProviderTurnInput input,
+        Map<String, dynamic>? structuredOutput,
+      }) => TurnResult(
+        finalText: 'Completed workflow turn',
         providerSessionId: 'native-1',
+        providerInput: input,
+        structuredOutput: structuredOutput,
         outputTokens: turnOutput,
         claudeUsageSnapshot: ClaudeUsageSnapshot(
           nativeSessionId: 'native-1',
@@ -155,22 +136,48 @@ void main() {
         ),
       );
 
-      await harness.turnInvoked;
-      harness.completeSuccess(snapshot(100, 30, 20));
-      await harness.turnInvoked;
+      expect(await executor.pollOnce(), isTrue);
+      final running = executor.drain();
+      Future<void> waitForDispatch(String phase) async {
+        final invoked = await Future.any([harness.turnInvoked.then((_) => true), running.then((_) => false)]);
+        expect(invoked, isTrue, reason: 'Workflow settled before dispatching $phase');
+      }
+
+      await waitForDispatch('T1');
+      expect(harness.lastRequestProviderSessionResume, isTrue);
+      expect(harness.lastProviderSessionId, isNull);
+      final task = (await context.tasks.get('accounting-gap'))!;
+      final sessionId = task.sessionId!;
+      final ledgerKey = 'session_cost:$sessionId';
+      Future<Map<String, dynamic>> ledger() async => jsonDecode((await kv.get(ledgerKey))!) as Map<String, dynamic>;
+      harness.completeSuccess(snapshot(80, 20, 80, input: .fresh));
+
+      await waitForDispatch('T2');
+      expect(harness.lastProviderSessionId, 'native-1');
+      final beforeT2 = await ledger();
+      expect(beforeT2['output_tokens'], 100);
+      expect(beforeT2['token_usage_complete'], isTrue);
+      final t1Id = beforeT2['last_accounted_turn_id'];
+      expect(t1Id, isNotNull);
+      expect(beforeT2['pending_accounting_turn_id'], allOf(isNotNull, isNot(t1Id)));
+      kv.failAt = kv.writes + 1;
+      harness.completeSuccess(snapshot(100, 30, 20, input: .resumed));
+
+      await waitForDispatch('T3');
+      expect(harness.lastProviderSessionId, 'native-1');
       final afterT2 = (await context.workflowStepExecutions.getByTaskId('accounting-gap'))!.stepTokenBreakdown!;
-      expect(afterT2['outputTokens'], 30);
+      expect(afterT2['outputTokens'], 130);
       expect(afterT2['tokenUsageComplete'], isFalse);
-      expect(afterT2['turnId'], isNotNull);
-      final staleLedger = jsonDecode((await kv.get('session_cost:$sessionId'))!) as Map;
+      expect(afterT2['turnId'], beforeT2['pending_accounting_turn_id']);
+      final staleLedger = await ledger();
       expect(staleLedger['output_tokens'], 100);
-      expect(staleLedger['last_accounted_turn_id'], 'T1');
+      expect(staleLedger['last_accounted_turn_id'], t1Id);
       expect(staleLedger['pending_accounting_turn_id'], isNotNull);
       expect(staleLedger['pending_accounting_turn_id'], isNot(afterT2['turnId']));
       expect(await kv.get('session_cost:${mainSession.id}'), mainBefore);
 
       await kv.reopen();
-      expect(jsonDecode((await kv.get('session_cost:$sessionId'))!)['output_tokens'], 100);
+      expect(await ledger(), staleLedger);
 
       final definition = wf.WorkflowDefinition(
         name: 'capped-correction',
@@ -226,25 +233,30 @@ void main() {
       await context.workflowRuns.update(retryRun);
       await workflowExecutor.execute(retryRun, definition, wf.WorkflowContext.fromJson(retryRun.contextJson));
       expect((await context.workflowRuns.getById(run.id))!.status, WorkflowRunStatus.failed);
-      expect(harness.turnCallCount, 2, reason: 'policy continuation cannot launch independent work');
+      expect(harness.turnCallCount, 3, reason: 'policy continuation cannot launch independent work');
 
-      harness.completeSuccess(snapshot(125, 45, 25));
-      await harness.turnInvoked;
+      harness.completeSuccess(snapshot(125, 45, 25, input: .resumed));
+      await waitForDispatch('finalization');
+      expect(harness.lastProviderSessionId, 'native-1');
       final afterT3 = (await context.workflowStepExecutions.getByTaskId('accounting-gap'))!.stepTokenBreakdown!;
-      final ledgerT3 = jsonDecode((await kv.get('session_cost:$sessionId'))!) as Map;
-      expect(afterT3['outputTokens'], 55);
+      final ledgerT3 = await ledger();
+      expect(afterT3['outputTokens'], 155);
       expect(afterT3['tokenUsageComplete'], isFalse);
       expect(ledgerT3['output_tokens'], 125);
       expect(ledgerT3['token_usage_complete'], isFalse);
-      harness.completeSuccess(snapshot(135, 45, 10));
-      await executor.drain();
+      harness.completeSuccess(
+        snapshot(135, 45, 10, input: .resumed, structuredOutput: const {'outputs': <String, Object>{}}),
+      );
+      await running;
       final finalReceipt = (await context.workflowStepExecutions.getByTaskId('accounting-gap'))!.stepTokenBreakdown!;
-      final finalLedger = jsonDecode((await kv.get('session_cost:$sessionId'))!) as Map;
-      expect(finalReceipt['outputTokens'], 65);
+      final finalLedger = await ledger();
+      expect(finalReceipt['outputTokens'], 165);
       expect(finalReceipt['tokenUsageComplete'], isFalse);
       expect(finalLedger['output_tokens'], 135);
       expect(finalLedger['token_usage_complete'], isFalse);
-      expect(harness.turnCallCount, 3);
+      expect((await context.tasks.get('accounting-gap'))?.status, TaskStatus.review);
+      expect(await kv.get('session_cost:${mainSession.id}'), mainBefore);
+      expect(harness.turnCallCount, 4);
       await context.tasks.transition('accounting-gap', TaskStatus.accepted, trigger: 'test');
 
       await context.tasks.create(
@@ -262,7 +274,7 @@ void main() {
       await executor.pollOnce();
       await executor.drain();
       expect((await context.tasks.get('pending-marker-fault'))?.status, TaskStatus.failed);
-      expect(harness.turnCallCount, 3, reason: 'a failed pending marker must refuse provider dispatch');
+      expect(harness.turnCallCount, 4, reason: 'a failed pending marker must refuse provider dispatch');
     },
   );
 }

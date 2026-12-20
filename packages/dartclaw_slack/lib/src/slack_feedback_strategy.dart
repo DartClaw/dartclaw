@@ -83,7 +83,7 @@ class SlackFeedbackStrategy implements ChannelFeedbackStrategy {
 
   @override
   Future<void> onTurnStarted({required FeedbackContext context, TurnProgressSnapshot? snapshot}) =>
-      _setStatus(SlackSessionStatus.processing);
+      context.mayDeliver ? _setStatus(SlackSessionStatus.processing) : Future.value();
 
   @override
   Future<void> onTextDelta({
@@ -91,9 +91,9 @@ class SlackFeedbackStrategy implements ChannelFeedbackStrategy {
     required TurnProgressSnapshot snapshot,
     required String text,
   }) async {
-    if (!_canStream || _broken) return;
+    if (!_canStream || _broken || !context.mayDeliver) return;
     _raw.write(text);
-    if (!_pumping) _pump = _runPump();
+    if (!_pumping) _pump = _runPump(context);
   }
 
   @override
@@ -135,15 +135,19 @@ class SlackFeedbackStrategy implements ChannelFeedbackStrategy {
     try {
       final ts = _streamTs;
       if (ts == null) return false;
-      return await _finish(ts, responseText);
+      if (!context.mayDeliver) {
+        await _stop(ts, tail: null);
+        return false;
+      }
+      return await _finish(context, ts, responseText);
     } finally {
       await _setStatus(SlackSessionStatus.active);
     }
   }
 
-  Future<bool> _finish(String ts, String responseText) async {
+  Future<bool> _finish(FeedbackContext context, String ts, String responseText) async {
     final tail = _broken ? null : _unreleased();
-    await _stop(ts, tail: tail);
+    await _stop(ts, tail: tail, canDeliver: tail == null ? null : () => context.mayDeliver);
 
     final reply = _redact(responseText);
     final formatted = slackReplyText(reply);
@@ -151,11 +155,18 @@ class SlackFeedbackStrategy implements ChannelFeedbackStrategy {
     // A stream may hold more than one `chat.update` accepts, so an equal one is kept as it is.
     if (!_broken && _sent.toString().trim() == formatted.trim()) return true;
 
+    if (!context.mayDeliver) return false;
     final chunks = slackReplyChunks(reply);
-    if (!await _edit(ts, chunks.first)) return false;
+    if (!await _edit(ts, chunks.first, canDeliver: () => context.mayDeliver)) return false;
     for (final chunk in chunks.skip(1)) {
+      if (!context.mayDeliver) return false;
       try {
-        await _api.postMessage(channel: _channel, text: chunk, threadTs: _threadTs);
+        await _api.postMessage(
+          channel: _channel,
+          text: chunk,
+          threadTs: _threadTs,
+          canDeliver: () => context.mayDeliver,
+        );
       } on SlackApiException catch (error) {
         _log.warning('Dropping a Slack reply chunk for $_channel: $error');
       }
@@ -164,7 +175,7 @@ class SlackFeedbackStrategy implements ChannelFeedbackStrategy {
   }
 
   /// Sends the released text, one append at a time, until nothing releasable is left.
-  Future<void> _runPump() async {
+  Future<void> _runPump(FeedbackContext context) async {
     _pumping = true;
     try {
       while (!_broken && _nextChunk() != null) {
@@ -175,15 +186,15 @@ class SlackFeedbackStrategy implements ChannelFeedbackStrategy {
         }
         // More text may have arrived while waiting; the chunk is cut after the wait.
         final chunk = _nextChunk();
-        if (chunk == null) return;
-        await _write(chunk);
+        if (chunk == null || !context.mayDeliver) return;
+        await _write(chunk, canDeliver: () => context.mayDeliver);
       }
     } finally {
       _pumping = false;
     }
   }
 
-  Future<void> _write(({String text, int chars}) chunk) async {
+  Future<void> _write(({String text, int chars}) chunk, {required bool Function() canDeliver}) async {
     final ts = _streamTs;
     try {
       if (ts == null) {
@@ -193,9 +204,10 @@ class SlackFeedbackStrategy implements ChannelFeedbackStrategy {
           recipientTeamId: _recipientTeamId,
           recipientUserId: _recipientUserId,
           markdownText: chunk.text,
+          canDeliver: canDeliver,
         );
       } else {
-        await _api.appendStream(channel: _channel, ts: ts, markdownText: chunk.text);
+        await _api.appendStream(channel: _channel, ts: ts, markdownText: chunk.text, canDeliver: canDeliver);
       }
       _sent.write(chunk.text);
       _sentChars += chunk.chars;
@@ -248,9 +260,9 @@ class SlackFeedbackStrategy implements ChannelFeedbackStrategy {
     return escaped.length > _maxAppendChars ? null : escaped;
   }
 
-  Future<void> _stop(String ts, {required String? tail}) async {
+  Future<void> _stop(String ts, {required String? tail, bool Function()? canDeliver}) async {
     try {
-      await _api.stopStream(channel: _channel, ts: ts, markdownText: tail);
+      await _api.stopStream(channel: _channel, ts: ts, markdownText: tail, canDeliver: canDeliver);
       if (tail != null) _sent.write(tail);
     } on SlackApiException catch (error) {
       _broken = true;
@@ -258,9 +270,9 @@ class SlackFeedbackStrategy implements ChannelFeedbackStrategy {
     }
   }
 
-  Future<bool> _edit(String ts, String text) async {
+  Future<bool> _edit(String ts, String text, {required bool Function() canDeliver}) async {
     try {
-      await _api.updateMessage(channel: _channel, ts: ts, text: text);
+      await _api.updateMessage(channel: _channel, ts: ts, text: text, canDeliver: canDeliver);
       return true;
     } on SlackApiException catch (error) {
       _log.warning('Could not edit the Slack stream message in $_channel into the reply: $error');

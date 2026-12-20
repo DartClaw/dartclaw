@@ -4,7 +4,7 @@
 
 ## Boundaries
 
-- Production workspace dependencies are the public barrels of `dartclaw_core` and `dartclaw_kernel`, plus the listed external libraries. Never import another workspace package's `lib/src/`. This package sits **beside** the runtime in the tier order (`dev/package_tiers.txt`), not above it: an edge to `dartclaw_runtime` would point sideways and fail the direction gate.
+- Production workspace dependencies are the public barrels of `dartclaw_core` and `dartclaw_kernel`, plus the listed external libraries. Never import another workspace package's `lib/src/`. This package sits **beside** the runtime in the tier order (`dev/config/package_tiers.txt`), not above it: an edge to `dartclaw_runtime` would point sideways and fail the direction gate.
 - `json_rpc_2` and `stream_channel` belong here, not in core. ACP transport code must not leak back into `dartclaw_core`.
 - `dartclaw_core` owns the generic `HarnessRegistrar` / `HarnessRegistration` seam this package implements; `dartclaw_runtime` consumes it and carries no ACP type, string branch or production dependency. `dartclaw_cli` is the production composition root and passes `AcpHarnessRegistrar` explicitly.
 - `dartclaw_kernel` retains `harness.<name>` as raw section data. Parse `harness.acp` only through `acpConfigFor`, which uses the config's warning sink and caches once per config instance.

@@ -4,12 +4,16 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/src/behavior/behavior_file_service.dart';
+import 'package:dartclaw_runtime/src/conversation/turn_completion.dart';
 import 'package:dartclaw_runtime/src/execution_policy_resolver.dart';
 import 'package:dartclaw_runtime/src/runtime/channel_agent_binding.dart';
 import 'package:dartclaw_runtime/src/runtime/channel_wiring.dart';
+import 'package:dartclaw_runtime/src/turn_manager.dart' show TurnManager;
+import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../turn_runner_test_support.dart' show scheduleTurnCompletion;
 import 'channel_wiring_test_support.dart' show RecordingChannelTurnManager;
 
 void main() {
@@ -24,6 +28,7 @@ void main() {
     recipientId: 'U1',
     sessionKey: sessionKey,
     senderId: 'U1',
+    admittingRow: const AllowlistRowRef(ChannelType.slack, AllowlistKind.dm, 'U1'),
   );
   final png = List<int>.generate(1024 * 1024, (index) => (index * 7) & 0xff);
 
@@ -41,16 +46,19 @@ void main() {
     String text, {
     List<ChannelAttachment> attachments = const [],
     ChannelAgentBinding? binding,
+    TurnManager? turnManager,
+    GroupEntry? admittingPolicy,
   }) => dispatchChannelTurn(
     sessions: sessions,
     messages: messages,
-    turnManagerGetter: () => turns,
+    turnManagerGetter: () => turnManager ?? turns,
     sessionKey: sessionKey,
     message: text,
     channelType: ChannelType.slack,
     senderJid: 'U1',
     senderDisplayName: 'Alice',
     provenance: provenance,
+    admittingPolicy: admittingPolicy,
     binding: binding,
     attachments: attachments,
   );
@@ -108,22 +116,60 @@ void main() {
     expect(user.content, 'see attached');
   });
 
-  test('a message without attachments builds the pre-change history and metadata', () async {
+  test('a message without attachments retains its sender and request identity', () async {
     await dispatch('plain');
 
     final user = (await messages.getMessages((await theSession()).id)).single;
-    expect(user.metadata, jsonEncode({'senderDisplayName': 'Alice'}));
+    expect(jsonDecode(user.metadata!), {'senderId': 'U1', 'senderDisplayName': 'Alice'});
     expect(turns.turnEntries.single, [
-      {'role': 'user', 'content': 'plain'},
+      {
+        'role': 'user',
+        'content': 'plain',
+        admittedRequestIdKey: user.id,
+        channelSpeakerKey: isA<ChannelSpeaker>().having((speaker) => (speaker.id, speaker.displayName), 'sender', (
+          'U1',
+          'Alice',
+        )),
+      },
     ]);
   });
 
-  test('a PNG on an earlier turn is named in its entry and not sent again', () async {
-    await dispatch('first', attachments: [shot]);
-    await dispatch('second');
+  test('a PNG on a completed turn is named in its entry and not sent again', () async {
+    final worker = FakeAgentHarness();
+    final turnManager = TurnManager(
+      turnLimits: const TurnLimitsConfig.defaults(),
+      messages: messages,
+      sessions: sessions,
+      worker: worker,
+      behavior: BehaviorFileService(workspaceDir: tempDir.path),
+    );
+    addTearDown(turnManager.executions.dispose);
 
-    final entries = turns.turnEntries.last;
-    expect(entries.first['content'], allOf(contains('shot.png'), contains('[rich_input_context')));
+    const grant = GroupEntry(id: 'U1', development: true);
+    scheduleTurnCompletion(worker, responseText: 'first answer');
+    expect(
+      await dispatch('first', attachments: [shot], turnManager: turnManager, admittingPolicy: grant),
+      'first answer',
+    );
+    expect(worker.lastMessages!.single['images'], [
+      {'mediaType': 'image/png', 'data': base64Encode(png)},
+    ]);
+
+    final originals = await messages.getMessages((await theSession()).id);
+    expect(originals.map((message) => message.role), ['user', 'assistant']);
+    final completion = TurnCompletion.decode(originals.last.metadata)!;
+    expect((completion.requestId, completion.status), (originals.first.id, TurnStatus.completed));
+
+    scheduleTurnCompletion(worker, responseText: 'second answer');
+    expect(await dispatch('second', turnManager: turnManager, admittingPolicy: grant), 'second answer');
+
+    final entries = worker.lastMessages!;
+    expect(entries.map((entry) => entry['role']), ['user', 'assistant', 'user']);
+    expect(entries.map((entry) => entry['content']), [
+      allOf(contains('first'), contains('shot.png'), contains('[rich_input_context')),
+      'first answer',
+      endsWith('\nsecond'),
+    ]);
     expect(entries.any((entry) => entry.containsKey('images')), isFalse);
   });
 

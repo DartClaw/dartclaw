@@ -246,6 +246,7 @@ class ServerWebDeps {
   final ConversationInboxService? inboxService;
   final ProductConversationSearchService? conversationSearch;
   final HumanCommandCatalog? commandCatalog;
+  final SessionFindings? sessionFindings;
 
   const new({
     this.workflowService,
@@ -261,6 +262,7 @@ class ServerWebDeps {
     this.inboxService,
     this.conversationSearch,
     this.commandCatalog,
+    this.sessionFindings,
   });
 }
 
@@ -270,11 +272,13 @@ SidebarFeatureVisibility computeServerSidebarVisibility({
   required DartclawConfig? config,
   required bool hasChannels,
   required bool hasTaskService,
+  required bool hasMemoryReviews,
   required List<Map<String, dynamic>> schedulingJobs,
 }) => computeSidebarFeatureVisibility(
   config: config,
   hasChannels: hasChannels,
   hasTaskService: hasTaskService,
+  hasMemoryReviews: hasMemoryReviews,
   schedulingJobs: schedulingJobs,
 );
 

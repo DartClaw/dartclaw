@@ -84,6 +84,43 @@ void main() {
     expect(process.capturedStdinJson.where((message) => message['method'] == 'session/prompt'), isEmpty);
   });
 
+  test('ACP closes a newly opened session without prompting when the host withdraws authority', () async {
+    final process = FakeAcpProcess();
+    final harness = _harnessFor(process);
+    addTearDown(harness.dispose);
+    final start = harness.start();
+    await process.respondTo('initialize', {'protocolVersion': 1});
+    await start;
+
+    final refusal = Exception('grant withdrawn');
+    var allowed = true;
+    harness.setTurnContext(
+      HarnessTurnContext(
+        sessionId: 'channel',
+        turnId: 'turn',
+        source: 'channel',
+        agentName: 'main',
+        verifyBeforeDispatch: () async {
+          if (!allowed) throw refusal;
+        },
+      ),
+    );
+    final turn = harness.turn(
+      sessionId: 'channel',
+      messages: const [
+        {'role': 'user', 'content': 'private request'},
+      ],
+      systemPrompt: '',
+    );
+    final result = expectLater(turn, throwsA(same(refusal)));
+    await process.waitForRequest('session/new');
+    allowed = false;
+    await process.respondTo('session/new', {'sessionId': 'acp-channel'});
+    await process.respondTo('session/close', {});
+    await result;
+    expect(process.capturedStdinJson.map((frame) => frame['method']), isNot(contains('session/prompt')));
+  });
+
   test('ACP prepends scoped instructions before user content', () async {
     final process = FakeAcpProcess();
     final harness = _harnessFor(process);
@@ -164,35 +201,48 @@ void main() {
     expect(prompts[1], isNot(contains('Collection revision: 41')));
   });
 
-  test('ACP replays persisted history into each fresh provider session', () async {
-    final process = FakeAcpProcess();
-    final harness = _harnessFor(process);
-    addTearDown(harness.dispose);
+  for (final admitted in [false, true]) {
+    final historySource = admitted ? 'admitted exchanges' : 'persisted history';
+    test('ACP replays $historySource into each fresh provider session', () async {
+      final process = FakeAcpProcess();
+      final harness = _harnessFor(process);
+      addTearDown(harness.dispose);
 
-    final startFuture = harness.start();
-    await process.respondTo('initialize', {'protocolVersion': 1});
-    await startFuture;
+      final startFuture = harness.start();
+      await process.respondTo('initialize', {'protocolVersion': 1});
+      await startFuture;
 
-    final turnFuture = harness.turn(
-      sessionId: 'logical-agent',
-      messages: const [
-        {'role': 'user', 'content': 'remember amber'},
-        {'role': 'assistant', 'content': 'I will remember amber'},
-        {'role': 'user', 'content': 'what color?'},
-      ],
-      systemPrompt: 'SEARCH PERSONA',
-    );
-    await process.respondTo('session/new', {'sessionId': 'acp-logical-agent'});
-    final request = await process.waitForRequest('session/prompt');
-    final prompt = (request['params'] as Map<String, dynamic>)['prompt'] as String;
-    expect(prompt, startsWith('SEARCH PERSONA\n\n<conversation_history>'));
-    expect(prompt, contains('[user]: remember amber'));
-    expect(prompt, contains('[assistant]: I will remember amber'));
-    expect(prompt, endsWith('</conversation_history>\n\nwhat color?'));
-    await process.respondTo('session/prompt', {'text': 'amber'});
-    await process.respondTo('session/close', {});
-    await turnFuture;
-  });
+      final turnFuture = harness.turn(
+        sessionId: 'logical-agent',
+        messages: [
+          {'role': 'user', 'content': 'remember amber'},
+          {
+            'role': 'assistant',
+            'content': admitted ? '[Turn failed]' : 'I will remember amber',
+            if (admitted) admittedCompletionKey: true,
+          },
+          if (admitted) ...[
+            {'role': 'user', 'content': 'excluded request'},
+            {'role': 'assistant', 'content': 'excluded delta'},
+          ],
+          {'role': 'user', 'content': 'what color?', if (admitted) admittedRequestIdKey: 'admitted-request'},
+        ],
+        systemPrompt: 'SEARCH PERSONA',
+      );
+      await process.respondTo('session/new', {'sessionId': 'acp-logical-agent'});
+      final request = await process.waitForRequest('session/prompt');
+      final prompt = (request['params'] as Map<String, dynamic>)['prompt'] as String;
+      expect(prompt, startsWith('SEARCH PERSONA\n\n<conversation_history>'));
+      expect(prompt, contains('[user]: remember amber'));
+      final answer = admitted ? '[Turn failed]' : 'I will remember amber';
+      expect(prompt, contains('[assistant]: $answer'));
+      expect(prompt, isNot(contains('excluded')));
+      expect(prompt, endsWith('</conversation_history>\n\nwhat color?'));
+      await process.respondTo('session/prompt', {'text': 'amber'});
+      await process.respondTo('session/close', {});
+      await turnFuture;
+    });
+  }
 
   test('ACP sends a turn entry carrying images as its text alone, so the named attachment is all it gets', () async {
     final process = FakeAcpProcess();

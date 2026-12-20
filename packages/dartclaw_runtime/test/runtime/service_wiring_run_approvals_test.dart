@@ -50,8 +50,15 @@ void main() {
     dataDir: tempDir.path,
   );
 
-  WorkflowRunControl newControl(WorkflowService service, {List<String> adminSenders = const []}) => wireRunControl(
-    config: DartclawConfig(governance: GovernanceConfig(adminSenders: adminSenders)),
+  WorkflowRunControl newControl(
+    WorkflowService service, {
+    List<String> adminSenders = const [],
+    WorkflowChatNotificationsConfig? configured,
+  }) => wireRunControl(
+    config: DartclawConfig(
+      governance: GovernanceConfig(adminSenders: adminSenders),
+      workflow: WorkflowConfig(chatNotifications: configured),
+    ),
     workflows: service,
     auditLogger: audit,
   );
@@ -84,6 +91,7 @@ void main() {
     await repository.insert(
       WorkflowRun(
         id: id,
+        origin: const RunOrigin(surface: 'api'),
         definitionName: definition.name,
         status: WorkflowRunStatus.awaitingApproval,
         startedAt: now,
@@ -162,7 +170,7 @@ void main() {
     });
   });
 
-  test('a restart with the run still waiting leaves the same button live, and a new control resolves it', () async {
+  test('after restart an outside-chat approval needs its current configured conversation', () async {
     await hold('run-1');
     final interaction = (await workflows.issueApprovalInteraction('run-1', 'gate'))!;
     await workflows.bindApprovalPost(
@@ -172,24 +180,42 @@ void main() {
         channelType: 'googlechat',
         recipientId: 'spaces/AAA',
         messageId: 'spaces/AAA/messages/1',
+        threadId: 'spaces/AAA/threads/1',
       ),
     );
     await workflows.dispose();
 
     final restarted = newService();
     addTearDown(restarted.dispose);
-    final result = await newControl(restarted).handleApproval(
-      ChannelRunApprovalRequest(
-        action: ChannelRunApprovalAction.approve,
-        runId: 'run-1',
-        stepId: 'gate',
-        nonce: interaction.nonce,
-        senderId: 'users/1',
-        senderDisplayName: 'Ada',
-        channelType: 'googlechat',
-        postMessageId: 'spaces/AAA/messages/1',
-      ),
+    final request = ChannelRunApprovalRequest(
+      action: ChannelRunApprovalAction.approve,
+      runId: 'run-1',
+      stepId: 'gate',
+      nonce: interaction.nonce,
+      senderId: 'users/1',
+      senderDisplayName: 'Ada',
+      channelType: 'googlechat',
+      postMessageId: 'spaces/AAA/messages/1',
+      route: const (channelType: 'googlechat', recipientId: 'spaces/AAA', threadId: 'spaces/AAA/threads/1'),
     );
+    for (final configured in [
+      null,
+      const WorkflowChatNotificationsConfig(channel: ChannelType.googlechat, recipient: 'spaces/OTHER'),
+    ]) {
+      final result = await newControl(restarted, configured: configured).handleApproval(request);
+      expect(
+        result,
+        isA<ChannelRunApprovalRefused>().having((r) => r.reason, 'reason', ChannelRunApprovalRefusal.invalid),
+      );
+      final current = (await repository.getById('run-1'))!;
+      expect(current.status, WorkflowRunStatus.awaitingApproval);
+      expect(WorkflowApprovalInteraction.of(current)!.resolution, isNull);
+    }
+
+    final result = await newControl(
+      restarted,
+      configured: const WorkflowChatNotificationsConfig(channel: ChannelType.googlechat, recipient: 'spaces/AAA'),
+    ).handleApproval(request);
 
     expect(result, isA<ChannelRunApprovalResolved>());
     final resolution = WorkflowApprovalInteraction.of((await repository.getById('run-1'))!)!.resolution!;
@@ -232,7 +258,11 @@ void main() {
         nonce: interaction.nonce,
         post: const WorkflowApprovalPost(channelType: 'slack', recipientId: 'C1', messageId: '1700.01'),
       );
-      return newControl(recorded, adminSenders: adminSenders).handleApproval(
+      return newControl(
+        recorded,
+        adminSenders: adminSenders,
+        configured: const WorkflowChatNotificationsConfig(channel: ChannelType.slack, recipient: 'C1'),
+      ).handleApproval(
         ChannelRunApprovalRequest(
           action: ChannelRunApprovalAction.approve,
           runId: runId,
@@ -241,6 +271,7 @@ void main() {
           senderId: sender,
           channelType: 'slack',
           postMessageId: '1700.01',
+          route: const (channelType: 'slack', recipientId: 'C1', threadId: null),
         ),
       );
     }

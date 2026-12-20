@@ -142,7 +142,6 @@ final class _ActionFixture {
       conversation: conversation,
       inbox: inbox,
       turns: turns,
-      sessionMutations: mutations,
       search: ProductConversationSearchService(
         search: ConversationSearchService(index: index),
         sessions: sessions,

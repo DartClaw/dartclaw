@@ -15,7 +15,8 @@ abstract interface class WorkflowRunRepository {
 
   /// Persists an update when supplied status and timestamp preconditions match.
   ///
-  /// Returns `false` when the run is missing or its status has changed.
+  /// Preserves the original origin and all worktree bindings. Only [setWorktreeBinding]
+  /// can change those bindings after insertion. Returns `false` on a missing run or a failed precondition.
   Future<bool> update(WorkflowRun run, {WorkflowRunStatus? expectedStatus, DateTime? expectedUpdatedAt});
 
   /// Changes lifecycle fields without replacing concurrently persisted progress.

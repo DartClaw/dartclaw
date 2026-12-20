@@ -231,26 +231,28 @@ printf 'full\n' >> check-order
       expect(workflowFollowUp(run), (taskId: draft.id, count: 2));
     });
 
-    test('a draft from a Slack-started run records the Slack surface with no channel fields or sender', () async {
+    test('a draft from a Slack-started run retains its origin and keeps notifications private', () async {
+      const origin = RunOrigin(
+        surface: 'slack',
+        channelType: 'slack',
+        recipientId: 'C0ENG',
+        threadId: 'T1',
+        sessionKey: 'agent:main:group:slack:C0ENG',
+        senderId: 'U07',
+        requestId: 'native-request',
+      );
       final trace = await driver.executeBuiltInWorkflow(
         workflowFileName: 'code-review.yaml',
         variables: variables,
-        origin: const RunOrigin(
-          surface: 'slack',
-          channelType: 'slack',
-          recipientId: 'C0ENG',
-          threadId: 'T1',
-          sessionKey: 'agent:main:group:slack:C0ENG',
-          senderId: 'U07',
-        ),
+        origin: origin,
         responseForStep: (queued) async =>
             StubResponse(outputs: review(queued, [finding('low', 'b.dart:2')], gating: 0)),
       );
 
       expect(trace.finalRun?.status, WorkflowRunStatus.completed, reason: trace.finalRun?.errorMessage);
       final draft = (await drafts()).single;
-      expect(draft.origin, const RunOrigin(surface: 'slack'));
-      expect(draft.origin.chat, isNull);
+      expect(draft.origin, origin);
+      expect(draft.deliveryOrigin.chat, isNull);
     });
 
     test('S02: a remediated review lists only the final verdict', () async {

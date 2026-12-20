@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
@@ -6,11 +7,14 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/src/behavior/behavior_file_service.dart';
 import 'package:dartclaw_runtime/src/concurrency/session_mutation_coordinator.dart';
 import 'package:dartclaw_runtime/src/conversation/conversation_service.dart';
+import 'package:dartclaw_runtime/src/conversation/turn_completion.dart';
 import 'package:dartclaw_runtime/src/execution_coordinator.dart';
 import 'package:dartclaw_runtime/src/turn_manager.dart' show TurnManager;
 import 'package:dartclaw_runtime/src/turn_runner.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness;
 import 'package:test/test.dart';
+
+import '../mcp/mcp_test_support.dart' show checkedLogicalAgentReply;
 
 import '../session_turn_manager_test_support.dart';
 import '../turn_runner_test_support.dart';
@@ -23,15 +27,23 @@ void main() {
     final messages = MessageService(baseDir: root.path);
     final responses = StreamController<Completer<String>>.broadcast();
     addTearDown(responses.close);
-    var requests = 0;
+    final requests = <String>[];
     final agents = LogicalAgentSessionService(
-      dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-        requests++;
-        expect(agentId, startsWith('session-title-'));
-        final response = Completer<String>();
-        responses.add(response);
-        return response.future;
-      },
+      dispatch:
+          ({
+            required sessionId,
+            required message,
+            required agentId,
+            required createSession,
+            required provenance,
+            required checkResponse,
+          }) async {
+            requests.add(message);
+            expect(agentId, startsWith('session-title-'));
+            final response = Completer<String>();
+            responses.add(response);
+            return checkedLogicalAgentReply(await response.future, checkResponse);
+          },
     );
     final conversation = ConversationService(
       sessions: sessions,
@@ -42,11 +54,13 @@ void main() {
       titleAgents: agents,
     );
 
-    final success = await _firstExchange(sessions, messages, 'A deliberately long first user message for fallback');
+    const prompt = 'A deliberately long first user message for fallback';
+    final success = await _firstExchange(sessions, messages, prompt, failedFirst: true);
     final successRun = conversation.generateTitleAfterFirstExchange(success.id);
     final successReply = await responses.stream.first;
     successReply.complete('{"title":"Focused generated title"}');
     await successRun;
+    expect(jsonDecode(requests.single), {'user': prompt, 'assistant': 'First answer'});
     final generated = await sessions.getSession(success.id);
     expect(generated?.title, 'Focused generated title');
     expect(generated?.titleProvenance, SessionTitleProvenance.automaticGenerated);
@@ -67,7 +81,7 @@ void main() {
     await failedRun;
     expect((await sessions.getSession(failed.id))?.title, 'Invalid schema title');
     await conversation.generateTitleAfterFirstExchange(failed.id);
-    expect(requests, 3);
+    expect(requests, hasLength(3));
   });
 
   test('the title agent may call no tool on a host worker, but may submit its schema reply', () async {
@@ -101,27 +115,35 @@ void main() {
     late final LogicalAgentSessionService agents;
     final verdicts = <GuardVerdict>[];
     agents = LogicalAgentSessionService(
-      dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-        final definition = agents.agentDefinition(agentId)!;
-        unawaited(() async {
-          await worker.turnInvoked;
-          verdicts
-            ..add(await probe(sessionId, 'shell', null))
-            ..add(await probe(sessionId, 'claude:StructuredOutput', 'StructuredOutput'));
-          worker.completeSuccess(turnResult());
-        }());
-        // Reserved as the logical-agent dispatch reserves a one-shot agent's turn.
-        final turnId = await runner.reserveTurn(
-          sessionId,
-          allowedTools: definition.allowedTools.toList(growable: false),
-          outputSchema: definition.outputSchema,
-        );
-        runner.executeTurn(sessionId, turnId, [
-          {'role': 'user', 'content': message},
-        ]);
-        await runner.waitForOutcome(sessionId, turnId);
-        return '{"title":"Tool-free title"}';
-      },
+      dispatch:
+          ({
+            required sessionId,
+            required message,
+            required agentId,
+            required createSession,
+            required provenance,
+            required checkResponse,
+          }) async {
+            final definition = agents.agentDefinition(agentId)!;
+            unawaited(() async {
+              await worker.turnInvoked;
+              verdicts
+                ..add(await probe(sessionId, 'shell', null))
+                ..add(await probe(sessionId, 'claude:StructuredOutput', 'StructuredOutput'));
+              worker.completeSuccess(turnResult());
+            }());
+            // Reserved as the logical-agent dispatch reserves a one-shot agent's turn.
+            final turnId = await runner.reserveTurn(
+              sessionId,
+              allowedTools: definition.allowedTools.toList(growable: false),
+              outputSchema: definition.outputSchema,
+            );
+            runner.executeTurn(sessionId, turnId, [
+              {'role': 'user', 'content': message},
+            ]);
+            await runner.waitForOutcome(sessionId, turnId);
+            return checkedLogicalAgentReply('{"title":"Tool-free title"}', checkResponse);
+          },
     );
     final conversation = ConversationService(
       sessions: sessions,
@@ -170,15 +192,27 @@ void main() {
 
     final reservedAgentIds = <String>[];
     agents = LogicalAgentSessionService(
-      dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-        final session = await sessions.getOrCreateByKey(sessionId, type: SessionType.logicalAgent, provider: 'claude');
-        final turnId = await turns.reserveTurn(session.id, agentName: agentId);
-        reservedAgentIds.add(agentId);
-        final outcome = turns.waitForOutcome(session.id, turnId);
-        turns.releaseTurn(session.id, turnId);
-        await expectLater(outcome, throwsStateError);
-        return '{"title":"Resolved through the live registry"}';
-      },
+      dispatch:
+          ({
+            required sessionId,
+            required message,
+            required agentId,
+            required createSession,
+            required provenance,
+            required checkResponse,
+          }) async {
+            final session = await sessions.getOrCreateByKey(
+              sessionId,
+              type: SessionType.logicalAgent,
+              provider: 'claude',
+            );
+            final turnId = await turns.reserveTurn(session.id, agentName: agentId);
+            reservedAgentIds.add(agentId);
+            final outcome = turns.waitForOutcome(session.id, turnId);
+            turns.releaseTurn(session.id, turnId);
+            await expectLater(outcome, throwsStateError);
+            return checkedLogicalAgentReply('{"title":"Resolved through the live registry"}', checkResponse);
+          },
     );
 
     final conversation = ConversationService(
@@ -210,10 +244,31 @@ void main() {
   });
 }
 
-Future<Session> _firstExchange(SessionService sessions, MessageService messages, String userText) async {
+Future<Session> _firstExchange(
+  SessionService sessions,
+  MessageService messages,
+  String userText, {
+  bool failedFirst = false,
+}) async {
   final session = await sessions.createSession();
   await sessions.setAutomaticTitleFallback(session.id, userText);
-  await messages.insertMessage(sessionId: session.id, role: 'user', content: userText);
-  await messages.insertMessage(sessionId: session.id, role: 'assistant', content: 'First answer');
+  if (failedFirst) {
+    final failed = await messages.insertMessage(sessionId: session.id, role: 'user', content: 'Earlier attempt');
+    await messages.insertMessage(
+      sessionId: session.id,
+      role: 'assistant',
+      content: 'Failed partial answer',
+      metadata: TurnCompletion.encode(failed.id, 'first', TurnStatus.failed),
+    );
+  }
+  final request = await messages.insertMessage(sessionId: session.id, role: 'user', content: userText);
+  if (failedFirst) await messages.insertMessage(sessionId: session.id, role: 'user', content: 'Queued request');
+  await TurnCompletion.persistSuccess(
+    messages,
+    sessionId: session.id,
+    requestId: request.id,
+    turnId: 'success',
+    answer: 'First answer',
+  );
   return session;
 }

@@ -40,8 +40,6 @@ The Dart value types are `CitationLayer`, `SourceRef`, `CitationStatement`, and 
 
 Synthesis runs through an injected background-turn seam. Production wiring dispatches through the logical-agent session path; tests can inject a deterministic synthesizer. If synthesis output is malformed, packet assembly falls back to citation-preserving candidate snippets rather than fabricating uncited claims.
 
-## Consequences
-
 ## Amendment (2026-08-12) – converged search and locator contract
 
 `context_research`, the Knowledge Hub, MCP memory search, and direct search share one request-level composition owner.
@@ -75,6 +73,14 @@ layers and the packet includes `withheldLayers: ["evidence"]` when an admitted h
 enabled, startup and `doctor` report the condition independently of channel exposure. The closed synthesis reply
 schema accepts source identities only. Malformed replies fail the call, superseding the original fallback.
 
+## Amendment (0.31) – source revalidation
+
+[ADR-072](072-research-source-revalidation.md) requires every supplied source to pass a final access and
+version check before returning the packet. A failed check withholds the whole answer. `unattributed` remains
+available for unsupported model citations when the inputs still pass.
+
+## Consequences
+
 ### Positive
 
 - Agents get one compact MCP result instead of coordinating multiple raw retrieval tools.
@@ -86,7 +92,7 @@ schema accepts source identities only. Malformed replies fail the call, supersed
 
 - KG broad retrieval is bounded by query-derived entity candidates until a fuller KG search index exists.
 - Citation resolvability proves a locator exists; it does not prove semantic support.
-- Background synthesis can return malformed output, so the tool needs a deterministic citation-preserving fallback path.
+- Malformed synthesis output fails the call under the 0.30 amendment.
 
 ## Alternatives Considered
 

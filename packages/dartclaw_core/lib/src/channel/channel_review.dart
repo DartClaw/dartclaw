@@ -1,3 +1,6 @@
+/// Recipient and canonical thread supplied by the authenticated channel adapter.
+typedef ChannelActionRoute = ({String channelType, String recipientId, String? threadId});
+
 /// Channel-facing result for a review action.
 sealed class ChannelReviewResult {
   const new();
@@ -35,4 +38,5 @@ typedef ChannelReviewHandler = Future<ChannelReviewResult> Function(
   String? comment,
   String? channelType,
   String? senderId,
+  ChannelActionRoute? route,
 });

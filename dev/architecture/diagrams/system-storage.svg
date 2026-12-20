@@ -120,7 +120,7 @@
     <text class="name mono-name" x="40" y="245">workspace/ · agents/&lt;id&gt;/</text>
     <text class="mono" x="40" y="263">MEMORY.md · memory/topics/ · learnings.md</text>
     <text class="sub" x="40" y="279">canonical memory Markdown per principal</text>
-    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">workspace/ · agents/&lt;id&gt;/</tspan> · MemoryCorpusService owns the canonical Markdown per principal (owner, agent:&lt;id&gt;); its manifest is rebuilt</text><text class="p2" x="36" y="708">Search rows for these corpora are derived and rebuilt from the Markdown (dartclaw rebuild-index); the files never depend on PostgreSQL.</text></g>
+    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">workspace/ · agents/&lt;id&gt;/</tspan> · MemoryCorpusService keeps each principal’s Markdown and the manifest proving approvals and reversals.</text><text class="p2" x="36" y="708">Search rows for these corpora are derived and rebuilt from the Markdown (dartclaw rebuild-index); the files never depend on PostgreSQL.</text></g>
   </g></a>
   <a href="../data-model.md#2-data-directory-layout"><g class="n tint k-store" id="config">
     <rect class="box" x="28" y="310" width="312" height="76" rx="9"/>

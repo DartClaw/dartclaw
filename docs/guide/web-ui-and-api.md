@@ -68,12 +68,31 @@ brings it back.
 - **Export**: Reachable from the topbar's overflow menu, the command palette, or a temporary conversation's banner. An authenticated owner can confirm a Markdown download for an ordinary or temporary conversation. It
   contains visible redacted messages, UTC timestamps, branch lineage, and an attachment availability manifest. It never
   embeds attachment bytes. The downloaded file is a deliberate durable copy.
-- **Archived sessions**: Sessions archived by maintenance appear in a collapsible "Archived (N)" subsection at the bottom of the sidebar. Expand/collapse state persists in localStorage. Most of them come from the daily reset, which archives every workspace, channel and scheduled conversation at `sessions.reset_hour` and starts a fresh one under the same key — set it to `-1` to keep those conversations running instead.
+- **Archived sessions**: Expand **Archived (N)** at the bottom of the sidebar to read earlier conversations.
+  Daily rollover archives eligible keyed sessions and starts replacements under their existing keys. The default local
+  04:00 rollover keeps shared team threads. Set `sessions.reset_hour: 4` explicitly to include them, or set it to
+  `-1` to disable daily rollover. Configured idle timeouts and explicit resets remain available.
+  Web and timed resets of shared or per-contact DMs require a single recorded route with a matching current
+  binding. Mixed routes and older sessions without route evidence stay active.
+- **Reset conversation**: Confirm **Reset** from the command palette to start fresh. Resetting a keyed conversation
+  preserves the previous transcript in an archive and keeps the configured execution on the replacement. Clearing
+  an unkeyed web chat keeps its URL and settings and removes its messages, queued work, tool history and attachments.
+  Wait for an active turn to finish before resetting. Clearing or archiving the source leaves saved memory intact
+  and removes the [review reversal](context-engine.md#review-and-reverse-private-memory). You can still edit or
+  remove saved entries in **Memory → Overview**.
 - **System pages**: Use the bottom-left **System** disclosure to open administration and runtime pages, including **Add project**. When one is active, its name remains visible in the collapsed trigger.
 - **Workflow tools**: Ask the agent to list or start a workflow, or to check, approve, send back for changes or cancel one; it calls `workflow_list`, `workflow_run`, `workflow_status`, `workflow_resume`, `workflow_request_changes` or `workflow_cancel`
 - **Session cost**: Available only when every recorded turn has provider-reported cost. Missing, partial, and older records without this evidence show cost as unavailable; an explicitly reported zero remains zero. Token counts remain available independently.
 
 **Chat**
+- **Session summary**: In an active durable web conversation, open **Session summary** above the transcript. It
+  works on demand with Dreaming off. The handoff shows the reviewed range, earlier context and any omissions.
+  When a bounded read cannot count all earlier or later exchanges outside the review, that count shows
+  **Unknown** (`null` in the summary's `skipped_before` or `skipped_after` field).
+  Open an original to see its author and text. **Back to summary** returns focus to that citation. An eligible
+  private memory change set opens separately with the current and proposed values. Inspecting it leaves memory
+  unchanged. Empty findings and a failed review have different messages, and a failed review can be retried.
+  The selected provider must support a schema and deny work tools. Reset, archive or deletion retire the handoff.
 - **Search and commands**: **Find in conversation** — from the topbar's overflow menu or the command palette — opens a
   slim bar above the transcript with a match count and previous/next controls. It searches indexed matches in the whole
   conversation, including history outside the loaded 200-message window, and the count reports only matches the bar can
@@ -101,9 +120,16 @@ brings it back.
 - **Interrupted turns**: Failed or recovered turns render inline retry guidance through the `turn_error` stream path and persisted turn-failed messages.
 - **Retained history**: The page loads at most 200 visible messages at a time. Earlier pages and `?message=<id>` deep links
   keep a stable message anchor while tool arguments, partial or terminal results, elapsed time, and linked branches remain
-  attached to their owning attempt.
-- **Recovery**: Copy preserves the whole displayed message. Retry starts one linked attempt from an unchanged failed or
-  cancelled input; edit-and-continue and fork create a linked conversation. These actions do not undo external tool effects.
+  attached to their owning attempt. On a fresh provider context, DartClaw sends the active request and its files once
+  after the earlier exchanges with a recorded successful outcome. Failed, blocked, cancelled, and uncertain work
+  stays available for inspection. Older originals without a reliable exchange link remain visible in history.
+  Changing providers affects later requests. Returning to a provider rebuilds from eligible exchanges, including
+  work completed on the intervening provider. Clearing the conversation begins an empty lifetime.
+- **Recovery**: Retry starts one linked attempt in the same conversation with the original input and files.
+  Edit-and-continue starts a new conversation with the successful exchanges before the selected request, then
+  sends the revision. Fork starts a new conversation through the selected completed exchange. If an older
+  original has no proven exchange boundary, edit its request to start from that text or start a new conversation.
+  External tool effects from the original can still persist.
 - **Runtime approval**: An approval card is actionable only while the exact provider request and owning web turn are live.
   Expired, restarted, unsupported, mismatched, and hard-guarded requests remain visible as unavailable or blocked. While
   one is pending, a strip above the composer names the request and offers **Review**, which moves focus to the card; the
@@ -346,8 +372,12 @@ Content-Type: application/json
 {"conversation_revision":4,"project_id":null,"directory":"/owner/workspace","provider":"claude","model":"sonnet","effort":"high","references":[]}
 ```
 
-The conversation snapshot includes `current_context`, `next_context`, and session-scoped telemetry when recorded. A
-context mutation requires `project_id`: explicit `null` selects general context; omission is invalid. An eligible
+The conversation snapshot includes `current_context`, `next_context`, and telemetry for that session's provider context.
+The context display and warning use the same occupancy reading. A new context or a turn without a usable provider
+reading shows unavailable. A reading from a retired context appears stale. The 80% default warning and the
+20,000-token capture reserve leave the provider's compaction timing to the provider.
+
+A context mutation requires `project_id`: explicit `null` selects general context; omission is invalid. An eligible
 owner web conversation may change project association only while idle. Submit its current revision and browser draft
 references with the move; an invalid destination, stale revision, accepted pending work, or invalid reference rejects
 without changing the conversation or draft. A valid move adds one visible context-change marker and affects only
@@ -404,6 +434,10 @@ approval modes do not expose these cards.
 Retry requires a stable `mutation_id`. Branch creation also requires `mutation_id`, plus `kind` (`edit` or `fork`) and
 an edited message for `edit`. Repeating an accepted mutation returns the same linked attempt or destination. Rejected,
 stale, read-only, and ineligible requests leave source messages, files, and provider state unchanged.
+
+A fork without a proven exchange boundary returns `HISTORY_CUTOFF_UNAVAILABLE`. Editing a settled user original
+with an unavailable boundary starts from the edited request. Copied exchanges retain their original identities and
+outcomes. Each branch starts with its own provider context.
 
 Branch creation resolves the destination from the server's current configured agent and execution policy. A removed or
 changed workspace binding makes a new branch unavailable instead of reviving the source session's stale provider or
@@ -528,7 +562,8 @@ Requires admin access. Non-admin or unauthenticated requests receive `403`.
 
 #### `POST /api/scheduling/jobs/:name/run`
 
-Starts a live prompt or shell job immediately and returns `202` with `{"name":"daily-summary","status":"started"}`. Returns
+Starts a runnable job in the live scheduler, including a loaded [Dreaming](scheduling.md#dreaming) job even
+while its timer is paused. Built-in jobs are absent from the YAML list and detail routes. A start returns `202` with `{"name":"daily-summary","status":"started"}`. Returns
 `409 CONFLICT` when the job is already running, `404 NOT_FOUND` when it is absent from the live scheduler or not
 runnable on demand, and `404 NOT_AVAILABLE` when scheduling is not configured. The route uses the same authentication
 as the other scheduling APIs. A job written through the jobs API, the `schedule_upsert` tool or the Scheduling page is
@@ -552,7 +587,7 @@ Returns scheduled jobs from the current YAML config.
 GET /api/scheduling/jobs/:name
 ```
 
-Returns a single scheduled job by name.
+Returns one job from the current YAML configuration by name or ID.
 
 #### Create job
 
@@ -605,6 +640,45 @@ POST /api/memory/entries/:id/remove
 These owner-only routes list the default, configured, and validated retained private corpora. The inventory supplies an opaque `selector`; omitted `corpus` selects the default agent for reads. A forged or no-longer-available selector returns `404 CORPUS_UNAVAILABLE`. Entries are paged 20 at a time; search pages within at most 50 matches, sorted by update time. Each entry supplies its ID, topic, content, state, provenance, and entry and collection revisions. Search uses the selected principal's index and reports degraded, empty, no-match, or stale-result state without substituting another corpus.
 
 Writes require JSON with `corpus`, `expectedCollectionRevision`, and `expectedEntryRevision`. Revision also requires `topic`, `content`, and `state`; removal requires `reason`. Both use the selected canonical corpus's revision check. A stale write returns `409` with the current entry; a committed write reports canonical and derived-index outcomes separately. Removing a curated entry does not erase retained source observations, transcripts, audit records, or backups. Agent and named-client callers cannot use these routes. The existing status, raw-file, and prune endpoints below remain default-agent only and reject a corpus selector.
+
+#### Prepare and reopen a session summary
+
+```
+POST /api/sessions/:id/summary
+GET /api/sessions/:id/summary/:summary
+GET /api/sessions/:id/summary/:summary/sources/:original
+```
+
+These routes require operator access (`403 SUMMARY_FORBIDDEN` otherwise). POST takes no body and can invoke
+a model. Check `status` even on HTTP `200`. A `ready` response includes a `summary`. An `empty` result can
+include coverage with no findings, or a null summary when there is nothing to review. Each conversation
+has room for 32 reviews. For `reviewLimit`, check pending proposals in **Memory → Reviews**. If saved receipts
+occupy all 32 slots, start a new conversation. Keep the original conversation active to preserve
+[reversal](context-engine.md#review-and-reverse-private-memory). For `failed` or `unavailable`, there is no
+new summary to open.
+
+Use `summary.id` and a message ID from `summary.findings[].sources` for the two reads. They recheck the
+source and audience without a new model call. The source route returns an excerpt of up to 4,000 UTF-16
+code units. Omit `offset` for the initial excerpt. Pass the returned `next_offset` as `?offset=` to continue.
+An invalid offset or an unavailable summary or original returns `404 SUMMARY_UNAVAILABLE`.
+
+#### Review proposed private memory changes
+
+Open **Memory → Reviews** to inspect the selected corpus, or open the same review from **Session summary**.
+Session summary and private review routes require operator authentication. The review detail supplies the
+bound `decision` value for the exact preview. Send it unchanged with an explicit action.
+
+```
+GET /api/sessions/:id/private-reviews/:review
+GET /api/sessions/:id/private-reviews/:review/sources/:original
+POST /api/sessions/:id/private-reviews/:review/decision
+```
+
+The decision body accepts only `action` (`approve`, `reject`, or `check`) and `decision`. `check` resolves the
+saved outcome without applying the preview. A stale base or conversation returns `409` and requires fresh
+preparation. A missing or out-of-scope review returns `404`. An interrupted decision can return `503` with
+`outcomeUnknown`. A `saved` receipt carries its commit revision and effective change count. The separate
+`search_current` field reports projection status for the current corpus.
 
 #### Get memory status
 
@@ -1102,7 +1176,7 @@ is an ordinary `WARNING`, so a `logging.level` above that suppresses it along wi
 | `GET /improvements` | The improvement inbox: proposals under **Needs review** and **Resolved** (PostgreSQL storage only) |
 | `GET /tasks` | Redirects to `/runs` |
 | `GET /workflows` | Workflow definitions and their launch forms |
-| `GET /memory` | Owner Memory dashboard with selected private corpus inspection and revision-checked edit/removal, plus default-agent lifecycle controls |
+| `GET /memory` | Owner Memory Overview and scoped Reviews (`?view=reviews`) for the selected private corpus |
 | `GET /memory/content` | Memory dashboard content fragment (HTMX polling) |
 | `POST /memory/edit`, `POST /memory/remove` | Owner form actions for selected canonical entries |
 | `GET /knowledge` | Read-only knowledge hub across wiki, temporal KG, memory, and inbox/search-derived sources |
@@ -1166,7 +1240,7 @@ Every run records its **run origin** once, at start, and never changes it. Run r
 }
 ```
 
-`surface` is `web` (the run form), `api`, `cli`, `github`, `cron`, a channel type name (`googlechat`, `slack`, `whatsapp`, `signal`, `web` for a web-chat turn) for a run an agent started from that turn, `mcp` for a run started by an MCP client running no turn, or `unknown` for a run that was retained from before origin existed. The channel fields are filled only for a chat-channel turn and are `null` otherwise. `admittingRow` is present when the host recorded the channel's allowlist row. `starter` names who started the run: `operator` for the run form, this API and the CLI, `github` for the webhook, and `agent` for the `workflow_run` tool. A run started before 0.29 has no `starter` key. The request accepts `"surface": "cli"` from the connected CLI and refuses every other value with `400 INVALID_INPUT`. The host supplies the recipient, thread, session key, sender and admitting row.
+`surface` is `web` (the run form), `api`, `cli`, `github`, `cron`, a channel type name (`googlechat`, `slack`, `whatsapp`, `signal`, `web` for a web-chat turn) for a run an agent started from that turn, `mcp` for a run started by an MCP client running no turn, or `unknown` for a run that was retained from before origin existed. The channel fields are filled only for a chat-channel turn and are `null` otherwise. `admittingRow` is present when the host recorded the channel's allowlist row. `starter` names who started the run: `operator` for the run form, this API and the CLI, `github` for the webhook, and `agent` for the `workflow_run` tool. A run started before 0.29 has no `starter` key. The request accepts `"surface": "cli"` from the connected CLI and refuses every other value with `400 INVALID_INPUT`. The host supplies the recipient, thread, session key, sender and admitting row. A channel origin can include an opaque `workBindingProof` for the execution binding the host recorded at admission.
 
 ## Orchestration and Content MCP Tools
 

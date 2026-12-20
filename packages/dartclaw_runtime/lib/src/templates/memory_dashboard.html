@@ -10,10 +10,21 @@
 
       <tl:block tl:utext="${pageHeaderHtml}">page header</tl:block>
 
+      <nav tl:if="${reviews.reviewsUrl}" class="cluster memory-reviews-tabs" aria-label="Memory views">
+        <a class="btn" tl:classappend="${reviewsActive} ? 'btn-ghost' : 'btn-primary'"
+            tl:attr="href=${reviews.overviewUrl},aria-current=${reviewsActive} ? null : 'page'">Overview</a>
+        <a class="btn" tl:classappend="${reviewsActive} ? 'btn-primary' : 'btn-ghost'"
+            tl:attr="href=${reviews.reviewsUrl},aria-current=${reviewsActive} ? 'page' : null">
+          Reviews <span tl:unless="${reviews.detail}" class="badge badge-muted" tl:text="${reviews.pending}">0</span>
+        </a>
+      </nav>
+
       <section tl:if="${adminAvailable}" class="memory-dashboard-section" aria-labelledby="memory-admin-title">
-        <h2 id="memory-admin-title" class="section-title">Personal memory administration</h2>
+        <h2 id="memory-admin-title" class="section-title" tl:text="${reviewsActive} ? 'Private reviews' : 'Personal memory administration'"
+            tl:classappend="${reviews.detail} ? 'sr-only' : ''">Personal memory administration</h2>
         <div class="card memory-admin-card">
           <form action="/memory" method="get" class="form-row">
+            <input tl:if="${reviewsActive}" type="hidden" name="view" value="reviews">
             <div class="form-field">
               <label class="form-label t-caption tracking-caps" for="memory-corpus">Agent corpus</label>
               <select id="memory-corpus" class="form-select" name="corpus">
@@ -23,16 +34,16 @@
             </div>
             <button class="btn btn-ghost" type="submit">Open corpus</button>
           </form>
-          <p class="card-detail" aria-live="polite">
+          <p tl:unless="${reviews.detail}" class="card-detail" aria-live="polite">
             Selected: <strong tl:text="${adminSelectedLabel}">Default agent</strong>
             <span tl:text="${adminSelectedKind}">configured</span>
             · Collection revision <span tl:text="${adminRevision}">0</span>
             · Health <span tl:text="${adminHealth}">healthy</span>
           </p>
-          <p class="card-detail card-detail-muted">This is the selected agent's private canonical memory. Shared wiki and knowledge graph stay on the Knowledge page.</p>
+          <p tl:unless="${reviews.detail}" class="card-detail card-detail-muted">This is the selected agent's private canonical memory. Shared wiki and knowledge graph stay on the Knowledge page.</p>
           <p tl:if="${adminState == 'degraded'}" class="card-detail warning-text" role="status">Canonical entries remain available. Search may be incomplete while the derived index is degraded.</p>
           <p tl:if="${adminNotice}" class="card-detail" role="status" tl:text="${adminNotice}">Result</p>
-          <div tl:if="${adminCanBrowse}" class="memory-admin-browse">
+          <div tl:if="${adminCanBrowse and !reviewsActive}" class="memory-admin-browse">
             <form action="/memory" method="get" class="list-toolbar">
               <input type="hidden" name="corpus" tl:attr="value=${adminSelector}">
               <div class="form-field">
@@ -77,7 +88,7 @@
           </div>
         </div>
 
-        <div tl:if="${adminHasDetail}" class="card" id="memory-entry-detail">
+        <div tl:if="${adminHasDetail and !reviewsActive}" class="card" id="memory-entry-detail">
           <div class="card-header"><h3 class="card-title">Canonical entry</h3><span class="status-badge" tl:text="${adminDetail.state}">active</span></div>
           <p class="card-detail">Owner: <span tl:text="${adminSelectedLabel}">Agent</span> · Entry revision <span tl:text="${adminDetail.entryRevision}">1</span> · Collection revision <span tl:text="${adminRevision}">1</span></p>
           <p class="card-detail">Topic: <span tl:text="${adminDetail.topic}">general</span> · Source: <span tl:text="${adminDetail.provenance}">observation</span></p>
@@ -88,7 +99,7 @@
           </div>
         </div>
 
-        <dialog tl:if="${adminHasDetail}" id="memory-edit-dialog" class="dialog dialog--md card card-glass" aria-labelledby="memory-edit-title">
+        <dialog tl:if="${adminHasDetail and !reviewsActive}" id="memory-edit-dialog" class="dialog dialog--md card card-glass" aria-labelledby="memory-edit-title">
           <form method="post" action="/memory/edit">
             <div class="dialog-header"><h2 id="memory-edit-title" class="t-heading">Edit canonical entry</h2></div>
             <div class="dialog-body">
@@ -104,7 +115,7 @@
             <div class="dialog-footer"><div class="dialog-actions"><button class="btn btn-ghost" type="button" data-action="click->dc-memory#closeDialog">Cancel</button><button class="btn btn-primary" type="submit">Save revision</button></div></div>
           </form>
         </dialog>
-        <dialog tl:if="${adminHasDetail}" id="memory-remove-dialog" class="dialog dialog--confirm card card-glass" aria-labelledby="memory-remove-title">
+        <dialog tl:if="${adminHasDetail and !reviewsActive}" id="memory-remove-dialog" class="dialog dialog--confirm card card-glass" aria-labelledby="memory-remove-title">
           <form method="post" action="/memory/remove">
             <div class="dialog-header"><h2 id="memory-remove-title" class="t-heading">Remove curated entry?</h2></div>
             <div class="dialog-body">
@@ -123,7 +134,39 @@
         </dialog>
       </section>
 
-      <div tl:if="${showDefaultLifecycle}" id="memory-content"
+      <section tl:if="${reviewsActive}" class="card stack memory-reviews" hx-history="false" aria-labelledby="memory-reviews-title">
+        <h2 id="memory-reviews-title" class="t-heading" tl:text="${reviews.detail} ? 'Review detail' : 'Review queue'">Review queue</h2>
+        <div tl:if="${reviews.detail}" class="cluster">
+          <a class="btn btn-ghost" tl:href="${reviews.backUrl}">Back to Reviews</a>
+          <div tl:if="${reviews.unavailable}" data-controller="dc-session-summary">
+            <p role="status" tabindex="-1" data-dc-session-summary-target="unavailable">Review unavailable</p>
+          </div>
+        </div>
+        <div tl:unless="${reviews.detail}" class="stack">
+          <p tl:unless="${reviews.hasRows}" class="muted" role="status">No reviews in this corpus.</p>
+          <section tl:each="section : ${reviews.sections}" class="stack">
+            <h3 class="t-label" tl:text="${section.label}">Pending</h3>
+            <ul class="stack memory-review-rows">
+              <li tl:each="review : ${section.rows}" class="well cluster">
+                <a class="btn btn-ghost" tl:href="${review.url}" tl:text="${review.title}">Original conversation</a>
+                <span tl:if="${review.state}" class="badge badge-muted" tl:text="${review.state}">Pending</span>
+              </li>
+            </ul>
+          </section>
+          <nav class="cluster" aria-label="Review pages">
+            <a tl:if="${reviews.previousUrl}" class="btn btn-ghost" tl:href="${reviews.previousUrl}">Previous</a>
+            <a tl:if="${reviews.nextUrl}" class="btn btn-ghost" tl:href="${reviews.nextUrl}">Next</a>
+          </nav>
+        </div>
+        <section tl:if="${reviews.source}" class="stack memory-review-detail" data-controller="dc-session-summary"
+            tl:attr="data-dc-session-summary-session-value=${reviews.source},data-dc-session-summary-review-value=${reviews.review},data-dc-session-summary-summary-value=${reviews.summary},data-dc-session-summary-corpus-value=${reviews.corpus}">
+          <h3 class="t-heading" tabindex="-1" data-dc-session-summary-target="title">Private memory change set</h3>
+          <div class="stack" data-dc-session-summary-target="body"></div>
+          <div class="cluster" data-dc-session-summary-target="footer" hidden></div>
+        </section>
+      </section>
+
+      <div tl:if="${showDefaultLifecycle and !reviewsActive}" id="memory-content"
            hx-get="/memory/content" hx-trigger="every 30s"
            hx-indicator="#memory-loading"
            hx-swap="innerHTML" hx-select="#memory-inner">
@@ -358,7 +401,7 @@
       <!-- Outside the 30s poll on purpose: the swap would discard the reader's
            active tab, the preview it loaded and that preview's scroll position.
            Nothing below refreshes faster than a page load anyway. -->
-      <div tl:if="${showDefaultLifecycle}" class="memory-dashboard-static">
+      <div tl:if="${showDefaultLifecycle and !reviewsActive}" class="memory-dashboard-static">
 
         <!-- Section 4: Memory Files -->
         <section class="memory-dashboard-section" aria-labelledby="memory-files-title">

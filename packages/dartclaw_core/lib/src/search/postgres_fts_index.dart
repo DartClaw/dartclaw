@@ -166,6 +166,32 @@ final class PostgresFtsTable {
   /// Metadata keys whose persisted column representation is an integer.
   final Set<String> integerMetadata;
 
+  /// Filter common to lexical reads and linked vector candidates.
+  ({String clause, List<Object?> parameters})? scopeClause(
+    FullTextSearchScope? scope,
+    DomainLabels? anyLabelOf, {
+    String prefix = '',
+  }) {
+    final labels = labelsColumn;
+    if (anyLabelOf != null && labels == null) {
+      throw ArgumentError.value(anyLabelOf, 'anyLabelOf', 'this table does not store labels');
+    }
+    final clauses = <String>[];
+    final parameters = <Object?>[];
+    if (scope != null) {
+      final column = scope.metadataKey == null ? idColumn : metadataColumns[scope.metadataKey];
+      if (column == null || scope.acceptedValues.isEmpty) return null;
+      final values = scope.acceptedValues.toList(growable: false)..sort();
+      clauses.add('AND CAST($prefix$column AS TEXT) IN (SELECT jsonb_array_elements_text(?::jsonb))');
+      parameters.add(jsonEncode(values));
+    }
+    if (anyLabelOf != null) {
+      clauses.add('AND ${PostgresDomainLabels.overlap('$prefix${labels!}')}');
+      parameters.add(PostgresDomainLabels.parameter(anyLabelOf));
+    }
+    return (clause: clauses.join(' '), parameters: parameters);
+  }
+
   static final _identifier = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
 }
 
@@ -215,7 +241,7 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
     FullTextSearchScope? scope,
     DomainLabels? anyLabelOf,
   }) async {
-    final scoped = _scopeClause(scope, anyLabelOf);
+    final scoped = _table.scopeClause(scope, anyLabelOf);
     if (scoped == null) return const [];
     final rows = await _backend.query(
       '''
@@ -283,7 +309,7 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
     DomainLabels? anyLabelOf,
   }) async {
     final requested = ids.toSet().toList(growable: false);
-    final scoped = _scopeClause(scope, anyLabelOf);
+    final scoped = _table.scopeClause(scope, anyLabelOf);
     if (scoped == null || requested.isEmpty) return const [];
     final labels = _table.labelsColumn;
     final placeholders = List.filled(requested.length, '?').join(',');
@@ -351,7 +377,7 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
     FullTextSearchScope? scope,
     DomainLabels? anyLabelOf,
   }) async {
-    final scoped = _scopeClause(scope, anyLabelOf);
+    final scoped = _table.scopeClause(scope, anyLabelOf);
     if (scoped == null) return 0;
     final rows = await _backend.query(
       '''
@@ -528,27 +554,6 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
   Object _encodeMetadata(String key, String value) => _table.integerMetadata.contains(key) ? int.parse(value) : value;
 
   Object? _encodedMetadataValue(String? value, String key) => value == null ? null : _encodeMetadata(key, value);
-
-  ({String clause, List<Object?> parameters})? _scopeClause(FullTextSearchScope? scope, DomainLabels? anyLabelOf) {
-    final labels = _table.labelsColumn;
-    if (anyLabelOf != null && labels == null) {
-      throw ArgumentError.value(anyLabelOf, 'anyLabelOf', 'this table does not store labels');
-    }
-    final clauses = <String>[];
-    final parameters = <Object?>[];
-    if (scope != null) {
-      final column = _table.metadataColumns[scope.metadataKey];
-      if (column == null || scope.acceptedValues.isEmpty) return null;
-      final values = scope.acceptedValues.toList(growable: false)..sort();
-      clauses.add('AND CAST($column AS TEXT) IN (SELECT jsonb_array_elements_text(?::jsonb))');
-      parameters.add(jsonEncode(values));
-    }
-    if (anyLabelOf != null) {
-      clauses.add('AND ${PostgresDomainLabels.overlap(labels!)}');
-      parameters.add(PostgresDomainLabels.parameter(anyLabelOf));
-    }
-    return (clause: clauses.join(' '), parameters: parameters);
-  }
 }
 
 final class _StoredDocument {

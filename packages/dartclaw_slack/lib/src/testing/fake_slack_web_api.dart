@@ -214,7 +214,9 @@ class FakeSlackWebApi extends SlackWebApiClient {
     required String text,
     String? threadTs,
     List<Map<String, dynamic>>? blocks,
+    bool Function()? canDeliver,
   }) async {
+    if (canDeliver?.call() == false) throw const SlackApiException('Slack delivery refused');
     calls.add('chat.postMessage');
     final error = onPost?.call(channel, threadTs);
     if (error != null) throw error;
@@ -229,7 +231,9 @@ class FakeSlackWebApi extends SlackWebApiClient {
     String? recipientTeamId,
     String? recipientUserId,
     String? markdownText,
+    bool Function()? canDeliver,
   }) async {
+    if (canDeliver?.call() == false) throw const SlackApiException('Slack delivery refused');
     _enter('chat.startStream');
     startedStreams.add((
       channel: channel,
@@ -242,13 +246,25 @@ class FakeSlackWebApi extends SlackWebApiClient {
   }
 
   @override
-  Future<void> appendStream({required String channel, required String ts, required String markdownText}) async {
+  Future<void> appendStream({
+    required String channel,
+    required String ts,
+    required String markdownText,
+    bool Function()? canDeliver,
+  }) async {
+    if (canDeliver?.call() == false) throw const SlackApiException('Slack delivery refused');
     _enter('chat.appendStream');
     appends.add((channel: channel, ts: ts, markdownText: markdownText));
   }
 
   @override
-  Future<void> stopStream({required String channel, required String ts, String? markdownText}) async {
+  Future<void> stopStream({
+    required String channel,
+    required String ts,
+    String? markdownText,
+    bool Function()? canDeliver,
+  }) async {
+    if (canDeliver?.call() == false) throw const SlackApiException('Slack delivery refused');
     _enter('chat.stopStream');
     stops.add((channel: channel, ts: ts, markdownText: markdownText));
   }
@@ -259,7 +275,9 @@ class FakeSlackWebApi extends SlackWebApiClient {
     required String ts,
     required String text,
     List<Map<String, dynamic>>? blocks,
+    bool Function()? canDeliver,
   }) async {
+    if (canDeliver?.call() == false) throw const SlackApiException('Slack delivery refused');
     _enter('chat.update');
     updates.add((channel: channel, ts: ts, text: text, blocks: blocks));
   }

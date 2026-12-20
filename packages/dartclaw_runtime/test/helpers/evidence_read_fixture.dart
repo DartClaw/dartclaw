@@ -8,6 +8,7 @@ String evidenceFixtureUrl(String id) => 'https://example.test/dartclaw/commit/$i
 /// Insertion order is the ranked order for the unit search fixture.
 final class EvidenceReadFixture implements DatabaseBackend {
   final records = <String, ({String body, List<String> domains, String author, String? title, String url})>{};
+  final reopened = <String>[];
 
   void add(String id, String body, List<String> domains, {String author = 'kim', String? title, String? url}) {
     records[id] = (body: body, domains: domains, author: author, title: title, url: url ?? evidenceFixtureUrl(id));
@@ -41,6 +42,7 @@ final class EvidenceReadFixture implements DatabaseBackend {
   Future<List<Map<String, Object?>>> query(String sql, [List<Object?> parameters = const []]) async {
     if (parameters[0] != evidenceFixtureSource) return [];
     final id = parameters[1] as String;
+    reopened.add(evidenceFixtureLocator(id));
     final record = records[id];
     if (record == null ||
         (parameters.length == 3 && !record.domains.any((label) => (parameters[2] as String).contains('"$label"')))) {

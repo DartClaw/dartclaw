@@ -1,6 +1,7 @@
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
         PromptJobRun,
+        PromptJobRunDetails,
         PromptJobRunStatus,
         ReviewFeedback,
         ReviewFeedbackResolution,
@@ -11,6 +12,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show WorkflowRunStatus;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, workflowRunProjectId;
 
+import '../scheduling/dreaming_policy.dart';
 import '../task/task_project_ref.dart' show taskProjectId;
 import '../web/session_usage.dart' show SessionUsageRecord;
 
@@ -385,6 +387,29 @@ RunMetricsReport deriveRunMetrics(
 
   RunMetricsRow fireRow(PromptJobRun fire) {
     final settled = fire.status != PromptJobRunStatus.running;
+    final details = fire.details;
+    final audited = fire.jobId == dreamingJobId;
+    final tokens = switch ((settled, audited, details)) {
+      (false, _, _) => null,
+      (true, false, _) => (
+        input: fire.inputTokens,
+        output: fire.outputTokens,
+        cacheRead: fire.cacheReadTokens,
+        cacheWrite: fire.cacheWriteTokens,
+      ),
+      (
+        true,
+        true,
+        PromptJobRunDetails(
+          inputTokens: final input?,
+          outputTokens: final output?,
+          :final cacheReadTokens,
+          :final cacheWriteTokens,
+        ),
+      ) =>
+        (input: input, output: output, cacheRead: cacheReadTokens, cacheWrite: cacheWriteTokens),
+      _ => null,
+    };
     return RunMetricsRow(
       kind: .promptJob,
       id: fire.id,
@@ -394,16 +419,11 @@ RunMetricsReport deriveRunMetrics(
       createdAt: fire.startedAt,
       interventions: null,
       duration: null,
-      tokens: settled
-          ? (
-              input: fire.inputTokens,
-              output: fire.outputTokens,
-              cacheRead: fire.cacheReadTokens,
-              cacheWrite: fire.cacheWriteTokens,
-            )
-          : null,
+      tokens: tokens,
       usd: !settled
           ? null
+          : audited
+          ? (state: details?.costUsd == null ? .notReported : .reported, estimate: details?.costUsd)
           // A session's cost entry covers every turn in it, and no one fire's share is recorded: a shared session
           // holds other fires' turns, and one carried over from 0.28 holds turns from before fires were recorded.
           // So only a session of one fire and one turn is that fire's cost.

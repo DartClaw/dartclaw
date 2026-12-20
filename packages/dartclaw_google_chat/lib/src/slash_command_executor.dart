@@ -10,5 +10,6 @@ abstract interface class SlashCommandExecutor {
     String? senderDisplayName,
     String? spaceType,
     String? sourceMessageId,
+    String? threadId,
   });
 }

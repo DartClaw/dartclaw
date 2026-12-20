@@ -359,11 +359,11 @@ channels:
 ''');
       const expected = [
         r'Channel exposure: channels.signal.group_allowlist row "grp\none" has no bound agent. '
-            'Its turns run as the primary agent on owner memory.',
+            'Chat is refused without a restricted container agent.',
         'Channel exposure: channels.signal.group_allowlist row "grp one" has no bound agent. '
-            'Its turns run as the primary agent on owner memory.',
+            'Chat is refused without a restricted container agent.',
         r'Channel exposure: channels.signal.group_allowlist row "grp\u0085two" has no bound agent. '
-            'Its turns run as the primary agent on owner memory.',
+            'Chat is refused without a restricted container agent.',
       ];
 
       expect(await run([]), 0);

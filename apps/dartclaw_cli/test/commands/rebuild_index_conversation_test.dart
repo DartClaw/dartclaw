@@ -97,7 +97,7 @@ void main() {
     final memoryBefore = await vectorIndexes[VectorTable.memoryChunks]!.list(userId: 'owner');
     expect(memoryBefore, isNotEmpty);
     expect((await vectorIndexes[VectorTable.conversationChunks]!.list(userId: 'owner')).map((row) => row.documentId), [
-      'message-1',
+      ConversationIndexProjection.documentId(sessionId, 'message-1'),
     ]);
 
     final second = await rebuild();
@@ -149,7 +149,7 @@ void main() {
     await rebuild();
     expect(
       (await vectorIndexes[VectorTable.conversationChunks]!.list(userId: 'agent:removed')).map((row) => row.documentId),
-      ['removed-message'],
+      [ConversationIndexProjection.documentId(sessionId, 'removed-message')],
     );
     expect(await vectorIndexes[VectorTable.memoryChunks]!.list(userId: 'agent:removed'), isEmpty);
 
@@ -171,9 +171,10 @@ void main() {
           'preferences': ['memoryneedle prefers tea'],
         },
       );
+      const sessionId = '00000000-0000-4000-8000-000000000001';
       await _writeSession(
         config,
-        id: '00000000-0000-4000-8000-000000000001',
+        id: sessionId,
         type: SessionType.user,
         messages: [_message('message-1', 'user', 'conversationneedle likes coffee')],
       );
@@ -212,7 +213,7 @@ void main() {
           'conversationneedle',
           userId: 'owner',
         )).map((row) => row.id),
-        ['message-1'],
+        [ConversationIndexProjection.documentId(sessionId, 'message-1')],
       );
     });
   }
@@ -252,7 +253,14 @@ void main() {
     expect(output.last, 'Rebuilt conversation index: 3 messages from 2 sessions');
     final index = lexicalIndexes[PostgresFtsTable.conversationChunks]!.index;
     final hits = await index.search('conversationneedle', userId: 'owner', limit: 10);
-    expect(hits.map((hit) => hit.id), unorderedEquals(['message-1', 'message-2', 'message-3']));
+    expect(
+      hits.map((hit) => hit.id),
+      unorderedEquals([
+        '00000000-0000-4000-8000-000000000001/0/message-1',
+        '00000000-0000-4000-8000-000000000001/0/message-2',
+        '00000000-0000-4000-8000-000000000002/0/message-3',
+      ]),
+    );
     expect(await index.search('staleconversation', userId: 'owner'), isEmpty);
 
     output.clear();
@@ -364,5 +372,6 @@ final class _TestVectorIndex implements VectorIndex {
     required String modelFingerprint,
     int limit = 20,
     DomainLabels? anyLabelOf,
+    FullTextSearchScope? scope,
   }) async => throw UnimplementedError('search is outside rebuild command coverage');
 }

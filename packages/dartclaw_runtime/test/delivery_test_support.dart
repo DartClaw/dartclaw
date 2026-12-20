@@ -39,4 +39,5 @@ Future<String> _noopTestChannelDispatch(
   String? recipientId,
   String? threadId,
   List<ChannelAttachment> attachments = const [],
+  List<ChannelMessage> originals = const [],
 }) async => '';

@@ -53,6 +53,9 @@ class SchedulingConfig {
   /// Default configuration.
   const new defaults() : this();
 
+  /// Selects the raw configured identifier for callers to validate or display.
+  static Object? configuredJobId(Map<String, Object?> job) => job['id'] ?? job['name'];
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||

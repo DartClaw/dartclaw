@@ -212,7 +212,7 @@ Future<void> _proveEvidenceResearch({
     final answer = packet(await call(name));
     final refs = syntheses.last.map(candidateRef).toList();
     final shared = refs.where((ref) => ref['layer'] == 'wiki' || ref['layer'] == 'kg');
-    expect(shared, hasLength(name == 'engineering' ? 23 : 24), reason: name);
+    expect(shared, hasLength(24), reason: name);
     if (toolless) {
       expect(sentEvidence(syntheses.last), [for (var i = 0; i < 8; i++) attribution('eng-$i')], reason: name);
       expect(refs.skip(24).map((ref) => ref['layer']), List.filled(8, 'evidence'), reason: name);
@@ -220,6 +220,6 @@ Future<void> _proveEvidenceResearch({
       expect(sentEvidence(syntheses.last), isEmpty, reason: name);
       expect(answer['withheldLayers'], ['evidence'], reason: name);
     }
-    if (name == 'engineering task') expect(refs.where((ref) => ref['layer'] == 'memory'), isEmpty);
+    expect(refs.where((ref) => ref['layer'] == 'memory'), isEmpty, reason: name);
   }
 }

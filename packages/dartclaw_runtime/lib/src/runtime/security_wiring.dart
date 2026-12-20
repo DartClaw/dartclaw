@@ -139,6 +139,7 @@ class SecurityWiring implements Reconfigurable {
   String? _contentGuardModel;
   bool _contentGuardFailOpen = false;
   late ToolPolicyCascade _toolPolicyCascade;
+  late Map<String, dynamic> _activeGuardConfig = config.security.guardsYaml;
   GuardAuditSubscriber? _guardAuditSubscriber;
   SessionLifecycleSubscriber? _sessionLifecycleSubscriber;
 
@@ -167,6 +168,20 @@ class SecurityWiring implements Reconfigurable {
   String? get contentGuardModel => _contentGuardModel;
   bool get contentGuardFailOpen => _contentGuardFailOpen;
   ToolPolicyCascade get toolPolicyCascade => _toolPolicyCascade;
+
+  /// Configuration of the guards and tool policy currently wired to provider work.
+  List<Object?> providerPolicyScope(String? agentId) => [
+    _guardChain == null ? null : _activeGuardConfig,
+    config.security.guards.failOpen,
+    config.security.contentGuardEnabled,
+    config.security.contentGuardProvider,
+    config.security.contentGuardModel,
+    config.security.contentGuardMaxBytes,
+    config.security.contentGuardFailOpen,
+    _toolPolicyCascade.globalDeny.toList()..sort(),
+    _toolPolicyCascade.agentDeny[agentId]?.toList()?..sort(),
+    _toolPolicyCascade.agentAllow[agentId]?.toList()?..sort(),
+  ];
 
   /// Container profiles this deployment can actually run.
   Set<String> get availableContainerProfiles => _containerTemplates.keys.toSet();
@@ -354,6 +369,7 @@ class SecurityWiring implements Reconfigurable {
     switch (result) {
       case GuardBuildSuccess(:final guards):
         _guardChain!.replaceGuards(guards);
+        _activeGuardConfig = delta.current.security.guardsYaml;
         _log.info('SecurityWiring: guard chain rebuilt (${guards.length} guards)');
       case GuardBuildFailure(:final errors):
         for (final e in errors) {

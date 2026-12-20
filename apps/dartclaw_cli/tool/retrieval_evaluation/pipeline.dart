@@ -442,7 +442,10 @@ Future<int> runRetrievalEvaluation(RetrievalEvaluationArguments arguments, Retri
               var foreignOwners = 0;
               var wrongCorpora = 0;
               for (final result in results) {
-                final identity = identities[result.id];
+                final sourceId = query.corpus == 'conversation'
+                    ? ConversationIndexProjection.messageIdOf(result)
+                    : result.id;
+                final identity = identities[sourceId];
                 if (identity == null || identity.tenant != query.tenant) foreignOwners++;
                 if (identity == null || identity.corpus != query.corpus) wrongCorpora++;
               }
@@ -451,7 +454,9 @@ Future<int> runRetrievalEvaluation(RetrievalEvaluationArguments arguments, Retri
                   backend: backend,
                   mode: mode,
                   query: query,
-                  documentIds: results.map((item) => item.id),
+                  documentIds: results.map(
+                    (item) => query.corpus == 'conversation' ? ConversationIndexProjection.messageIdOf(item) : item.id,
+                  ),
                   warmMicros: warm.elapsedMicroseconds,
                   foreignOwnerCount: foreignOwners,
                   wrongCorpusCount: wrongCorpora,
@@ -710,7 +715,7 @@ List<SearchDocument> _projectConversations(Iterable<EvaluationDocument> document
         content: document.text,
         createdAt: DateTime.utc(2026, 1, 1).add(Duration(minutes: index)),
       ),
-      sessionType: SessionType.user,
+      originType: SessionType.user,
     )!,
 ];
 

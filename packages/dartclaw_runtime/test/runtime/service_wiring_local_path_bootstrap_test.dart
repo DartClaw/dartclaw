@@ -204,6 +204,7 @@ void main() {
         description: 'Reply ok.',
         status: TaskStatus.queued,
         createdAt: DateTime.utc(2026, 1, 1),
+        configJson: {'origin': const RunOrigin(surface: 'web').toJson()},
       ),
     );
     final primaryStarting = Completer<void>();
@@ -612,9 +613,9 @@ steps:
     expect(journal.scheduleType, ScheduleType.cron);
     expect(journal.cronExpression!.minutes, {0});
     expect(journal.cronExpression!.hours, {6});
-    expect(journal.prompt, MemoryJournal.prompt);
+    expect(journal.composePrompt, isNotNull);
     expect(journal.deliveryMode, DeliveryMode.none);
-    expect(journal.allowedTools, ['file_read', 'memory_observe']);
+    expect(journal.allowedTools, ['memory_observe']);
 
     final response = await result.server!.handler(Request('GET', Uri.parse('http://localhost/scheduling')));
     final html = await response.readAsString();
@@ -714,6 +715,7 @@ steps:
         'improvement_signals',
         ..._orchestrationAndContentTools,
         'context_research',
+        'conversation_lookup',
         'web_fetch',
         'memory_apply',
         'memory_observe',
@@ -747,6 +749,7 @@ steps:
           'kg_timeline',
           'kg_contradictions',
           'context_research',
+          'conversation_lookup',
           'workflow_list',
           'workflow_status',
           'schedule_list',
@@ -940,7 +943,7 @@ steps:
     await worker.turnInvoked;
     expect(worker.lastAgentId, 'cron:memory-journal');
     expect(worker.lastMessages, [
-      {'role': 'user', 'content': MemoryJournal.prompt},
+      {'role': 'user', 'content': contains('--- BEGIN UNTRUSTED ACTIVITY BASE64URL ---\nW10=')},
     ]);
     expect(result.server!.mcpHandler.toolNames, contains('memory_apply'));
     expect(result.server!.mcpHandler.toolNames, contains('memory_observe'));
@@ -952,7 +955,7 @@ steps:
     );
     expect(shellVerdicts.where((verdict) => verdict.isBlock), hasLength(1));
     final guardChain = guardChains[shellVerdicts.indexWhere((verdict) => verdict.isBlock)];
-    expect((await guardChain.evaluateBeforeToolCall('file_read', {}, sessionId: sessionId)).isBlock, isFalse);
+    expect((await guardChain.evaluateBeforeToolCall('file_read', {}, sessionId: sessionId)).isBlock, isTrue);
     expect((await guardChain.evaluateBeforeToolCall('memory_observe', {}, sessionId: sessionId)).isBlock, isFalse);
     expect((await guardChain.evaluateBeforeToolCall('memory_apply', {}, sessionId: sessionId)).isBlock, isTrue);
 

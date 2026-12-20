@@ -28,7 +28,7 @@ The original decision kept `dartclaw_server` and `dartclaw_cli` as `publish_to: 
 
 - **"Build your own agent" philosophy** — Inspired by Cole Medin's approach: DartClaw provides composable building blocks for developers to build purpose-built agents. The server and CLI are not just internal tooling — they are *one way* to compose DartClaw's building blocks, and a valuable one for developers to study, fork, and extend.
 - **Project cohesion** — Keeping all packages in one public repo and publishing them all avoids an artificial private/public boundary within a cohesive codebase. The server and CLI depend on the same SDK packages as external consumers do — they *are* consumption examples.
-- **Private customization layer** — Proprietary integrations, custom channels, custom guards, and deployment configs belong in a separate private repo (`dartclaw-private` or similar) as overlays on top of the public packages, not as modifications to them.
+- **Private customization layer** — Proprietary integrations, custom channels, custom guards, and deployment configs belong in a separate private repo as overlays on top of the public packages, not as modifications to them.
 
 ## Decision
 

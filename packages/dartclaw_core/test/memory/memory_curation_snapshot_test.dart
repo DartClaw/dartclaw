@@ -6,6 +6,7 @@ import 'package:test/test.dart';
 
 const _high = '00000000-0000-4000-8000-000000000001';
 const _low = '00000000-0000-4000-8000-000000000002';
+const _ambiguous = '00000000-0000-4000-8000-000000000005';
 const _oldObservation = '00000000-0000-4000-8000-000000000003';
 const _newObservation = '00000000-0000-4000-8000-000000000004';
 
@@ -19,14 +20,18 @@ void main() {
       workspace.deleteSync(recursive: true);
     });
     final initial = await corpus.readCorpus();
+    final ambiguous = _entry(_ambiguous, topic: 'high', content: 'legacy', audience: null);
     final high = _entry(_high, topic: 'high', content: 'priority');
     final low = _entry(_low, topic: 'low', content: 'trailing ${'x' * 4096}');
     final oldObservation = _observation(_oldObservation, DateTime.utc(2026, 8, 10), 'old candidate');
     final newObservation = _observation(_newObservation, DateTime.utc(2026, 8, 11), 'new ${'x' * 4096}');
     final replacement = CanonicalMemoryCorpus(
-      index: MemoryIndexDocument(metadata: initial.index.metadata, entries: [_index(high, priority: 10), _index(low)]),
+      index: MemoryIndexDocument(
+        metadata: initial.index.metadata,
+        entries: [_index(ambiguous, priority: 11), _index(high, priority: 10), _index(low)],
+      ),
       topics: [
-        MemoryTopicDocument(topic: high.topic, entries: [high]),
+        MemoryTopicDocument(topic: high.topic, entries: [ambiguous, high]),
         MemoryTopicDocument(topic: low.topic, entries: [low]),
       ],
       observations: [
@@ -41,6 +46,7 @@ void main() {
 
     final snapshot = await corpus.curationSnapshot(
       maxIndexBytes: 4096,
+      maxEntries: 1,
       maxEntryBytes: highBytes,
       maxObservationBytes: oldObservationBytes,
     );
@@ -56,16 +62,22 @@ void main() {
   });
 }
 
-CanonicalMemoryEntry _entry(String id, {required String topic, required String content}) => CanonicalMemoryEntry(
-  id: id,
-  revision: 1,
-  topic: topic,
-  summary: content.split(' ').first,
-  content: content,
-  created: DateTime.utc(2026, 8, 1),
-  updated: DateTime.utc(2026, 8, 1),
-  provenance: MemorySourceRef(originKind: MemoryOriginKind.turn, sourceLocator: 'test', sourceEvent: id),
-);
+CanonicalMemoryEntry _entry(String id, {required String topic, required String content, String? audience = 'owner'}) =>
+    CanonicalMemoryEntry(
+      id: id,
+      revision: 1,
+      topic: topic,
+      summary: content.split(' ').first,
+      content: content,
+      created: DateTime.utc(2026, 8, 1),
+      updated: DateTime.utc(2026, 8, 1),
+      provenance: MemorySourceRef(
+        originKind: MemoryOriginKind.turn,
+        sourceLocator: 'test',
+        sourceEvent: id,
+        audiencePrincipal: audience,
+      ),
+    );
 
 MemoryIndexEntry _index(CanonicalMemoryEntry entry, {int priority = 0}) => MemoryIndexEntry(
   id: entry.id,
@@ -81,5 +93,10 @@ MemoryObservation _observation(String id, DateTime recorded, String content) => 
   recorded: recorded,
   content: content,
   trustLabel: 'untrusted',
-  provenance: MemorySourceRef(originKind: MemoryOriginKind.turn, sourceLocator: 'test', sourceEvent: id),
+  provenance: MemorySourceRef(
+    originKind: MemoryOriginKind.turn,
+    sourceLocator: 'test',
+    sourceEvent: id,
+    audiencePrincipal: 'owner',
+  ),
 );

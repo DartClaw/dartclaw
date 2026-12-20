@@ -140,7 +140,7 @@ const Map<String, FieldMeta> _serverFields = {
     mutability: ConfigMutability.restart,
     description:
         'Conversation identifier on the notification channel, such as a Slack channel ID. '
-        'Each run opens one thread here where the channel threads. Needs channel.',
+        'Runs started outside chat open one thread here where the channel threads. Needs channel.',
     nullable: true,
   ),
   'workflow.chat_notifications.events': FieldMeta(

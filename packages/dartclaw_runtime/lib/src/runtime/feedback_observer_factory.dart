@@ -30,6 +30,8 @@ class FeedbackObserverFactory {
     MessageRedactor? redactor,
     required SessionService sessions,
     required TurnManager Function() turnManagerGetter,
+    ChannelDeliveryCheck? canDeliver,
+    String Function(String, ChannelMessage)? filterSourceLinks,
   }) {
     final googleChatEnabled = googleChatConfig.feedback.enabled;
     final slackEnabled = slackConfig?.enabled ?? false;
@@ -51,6 +53,7 @@ class FeedbackObserverFactory {
           feedback = (
             strategy: GoogleChatFeedbackStrategy(
               restClient: sourceChannel.restClient,
+              threadName: message.threadId,
               now: DateTime.now,
               minFeedbackDelay: feedbackConfig.minFeedbackDelay,
               statusInterval: feedbackConfig.statusInterval,
@@ -61,7 +64,13 @@ class FeedbackObserverFactory {
             onFailed: null,
           );
         case SlackChannel() when slackEnabled:
-          final strategy = sourceChannel.feedbackStrategyFor(message, redact: redactor?.redact);
+          final strategy = sourceChannel.feedbackStrategyFor(
+            message,
+            redact: (text) {
+              final redacted = redactor?.redact(text) ?? text;
+              return filterSourceLinks?.call(redacted, message) ?? redacted;
+            },
+          );
           feedback = (
             strategy: strategy,
             placeholderMessageId: null,
@@ -77,6 +86,7 @@ class FeedbackObserverFactory {
         recipientJid: recipientJid,
         inboundMessageId: message.id,
         placeholderMessageId: feedback.placeholderMessageId,
+        canDeliver: canDeliver == null ? null : () => canDeliver(sessionKey, message, sourceChannel),
       );
       final strategy = feedback.strategy;
       final events = _TurnProgress(

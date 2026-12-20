@@ -30,6 +30,7 @@ void main() {
               String? recipientId,
               String? threadId,
               List<ChannelAttachment> attachments = const [],
+              List<ChannelMessage> originals = const [],
             }) async {
               dispatched.add((sessionKey, message));
               return 'ok';
@@ -159,6 +160,7 @@ void main() {
           String? recipientId,
           String? threadId,
           List<ChannelAttachment> attachments = const [],
+          List<ChannelMessage> originals = const [],
         }) async => 'ok',
       );
       return ChannelManager(
@@ -420,6 +422,7 @@ void main() {
           String? recipientId,
           String? threadId,
           List<ChannelAttachment> attachments = const [],
+          List<ChannelMessage> originals = const [],
         }) async => 'ok',
       ),
       config: const ChannelConfig.defaults(),
@@ -591,6 +594,7 @@ void main() {
           String? recipientId,
           String? threadId,
           List<ChannelAttachment> attachments = const [],
+          List<ChannelMessage> originals = const [],
         }) async => 'ok',
       );
       return ChannelManager(

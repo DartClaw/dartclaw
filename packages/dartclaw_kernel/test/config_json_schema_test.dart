@@ -140,7 +140,7 @@ void main() {
     });
 
     test('all channel allowlists accept a plain id or a closed structured row', () {
-      for (final channel in ['google_chat', 'signal', 'whatsapp']) {
+      for (final channel in ['google_chat', 'signal', 'slack', 'whatsapp']) {
         for (final list in ['dm_allowlist', 'group_allowlist']) {
           final items = _node(schema, 'channels.$channel.$list.[]');
           expect(items['oneOf'], hasLength(2), reason: 'channels.$channel.$list');
@@ -153,6 +153,7 @@ void main() {
               'model': 'model',
               'effort': 'high',
               'agent': 'ana',
+              'development': true,
             }, items),
             isEmpty,
             reason: 'channels.$channel.$list structured row',
@@ -167,6 +168,7 @@ void main() {
             reason: 'whitespace-only agent',
           );
           expect(validateAgainstSchema({'id': 'peer', 'extra': true}, items), isNotEmpty, reason: 'unknown key');
+          expect(validateAgainstSchema({'id': 'peer', 'development': 'true'}, items), isNotEmpty);
           expect(
             validateAgainstSchema({'id': 'peer', 'name': '   ', 'project': '', 'model': null, 'effort': '   '}, items),
             isEmpty,

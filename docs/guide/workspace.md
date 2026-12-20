@@ -171,7 +171,8 @@ not participate in the runtime write lock.
 
 Before editing or deleting canonical memory, copy the files you intend to change to a backup outside the workspace.
 To remove raw observations, delete the relevant stopped-runtime `memory/YYYY-MM-DD.md` partition, or edit it while
-preserving the canonical Markdown format. Do not edit `.dartclaw-memory-corpus.json`; it is derived coordination state.
+preserving the canonical Markdown format. Keep `.dartclaw-memory-corpus.json` unchanged. Back up this hidden manifest
+with the workspace and sessions. Its approval and reversal proofs cannot be reconstructed from Markdown.
 On restart, DartClaw authenticates the remaining corpus, advances the collection revision once for supported external
 changes, and reconciles the search index before reporting healthy. Invalid canonical Markdown fails closed without
 replacing the last healthy index: restore the backup, restart, and run `dartclaw rebuild-index` while DartClaw remains
@@ -198,7 +199,8 @@ sources. Canonical personal memory records user context and experience; `wiki/` 
 The optional `domains` frontmatter list labels a page. DartClaw trims, lowercases, and deduplicates labels, which
 can contain ASCII letters, digits, hyphens, and underscores. Set them by editing the page or calling `wiki_write` with
 `domains`. A call that omits `domains` keeps the stored value, and `domains: []` removes the key. Inbox extraction
-uses its configured labels when it creates a page and keeps the stored value on every merge. An invalid hand-edited
+uses its configured labels when it creates a page and keeps the stored value on every merge. It
+[quarantines the input](recipes/04-knowledge-inbox.md#wiki-slug-collisions) if a merge would widen its audience. An invalid hand-edited
 value counts as unlabelled and survives writes that omit labels. The Knowledge Hub shows page labels or
 **Unlabelled**, and wiki lint lists unlabelled pages when a filtered reader is configured. [Reader visibility](context-engine.md#what-each-caller-sees)
 
@@ -258,6 +260,40 @@ configured `origin` as a trusted backup destination, or disable Git sync/ignore 
 is inappropriate.
 
 A fresh instance looks healthy while its knowledge layer is still empty: the inbox job logs successful runs over an empty `inbox/`, and `memory_search` (which covers canonical memory and `wiki/`) returns nothing without error. To see what has actually accumulated, open the Knowledge Hub (`/knowledge`) or the Memory dashboard (`/memory`). `dartclaw rebuild-index` reporting that no canonical corpus exists means no memory write has committed yet.
+
+## Review changes to private memory
+
+Open **System → Memory → Reviews** and select the intended private corpus. A review names its source conversation,
+the exchanges considered, missing ranges, the current collection revision and the full proposed changes. Open a
+citation to inspect the exact original. The **Session summary** action in the conversation opens the same review.
+The **Overview** tab retains corpus administration. Dreaming can prepare reviews when enabled. Session summary
+works when Dreaming is off.
+
+Approve the entire set to save it to the selected private corpus. Reject the entire set to dismiss it and prevent
+the same evidence from creating it again. Handoff notes, including unsupported decisions and open questions, stay
+with their authorized source. Only approved changes enter memory. Journal and curation operate on their own
+inputs, and a private review never publishes to the wiki or knowledge graph.
+
+A newer eligible conversation completion or a competing change to the selected corpus makes a review stale.
+Choose **Prepare fresh review** to examine the updated evidence or current base, then decide on that new preview.
+Approval uses the stored preview without calling a model. A missing or no-longer-authorized review displays
+**Review unavailable**. When the 32 review slots in a conversation fill, a new proposal can replace an
+older stale proposal. Approval records are retained. If no slot can be freed, reject an unwanted proposal
+or start a new conversation.
+
+If a save is interrupted, choose **Check approval outcome**. This checks the exact decision without writing again.
+If the check is interrupted, you can repeat it. A pending review still requires explicit approval.
+The saved receipt shows its original commit revision and change count even if later edits have landed. Search
+availability reflects the latest corpus separately. **Search is catching up** means the approved memory is
+saved and the derived search index is still behind.
+
+To undo an approval, keep the source conversation active. Clearing, archiving or deleting it removes the
+review. You can still edit or remove saved entries under **Overview**.
+
+Under **Applied**, open the saved review and choose **Review reversal**. Inspect the complete inverse before confirming
+or cancel to leave every entry as it is. A competing edit blocks the entire reversal. Use **Inspect current entries**
+to see the authorized values. A saved reversal has its own effect count and search status. See
+[Review and reverse private memory](context-engine.md#review-and-reverse-private-memory).
 
 ## System Prompt Assembly Order
 

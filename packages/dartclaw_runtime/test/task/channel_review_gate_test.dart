@@ -1,5 +1,5 @@
 import 'package:dartclaw_core/dartclaw_core.dart'
-    show ChannelReviewError, ChannelReviewHandler, ChannelReviewResult, ChannelReviewSuccess;
+    show ChannelActionRoute, ChannelReviewError, ChannelReviewHandler, ChannelReviewResult, ChannelReviewSuccess;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show GovernanceConfig;
 import 'package:dartclaw_runtime/src/task/channel_review_gate.dart';
 import 'package:test/test.dart';
@@ -16,10 +16,11 @@ void main() {
     audit = RecordingGuardAuditLogger();
     reviewed = [];
     adminSenders = ['users/admin'];
-    review = (taskId, action, {String? comment, String? channelType, String? senderId}) async {
-      reviewed.add((taskId, action, channelType, senderId));
-      return ChannelReviewSuccess(taskTitle: 'Fix login', action: action);
-    };
+    review =
+        (taskId, action, {String? comment, String? channelType, String? senderId, ChannelActionRoute? route}) async {
+          reviewed.add((taskId, action, channelType, senderId));
+          return ChannelReviewSuccess(taskTitle: 'Fix login', action: action);
+        };
   });
 
   ChannelReviewHandler gated({bool withAudit = true}) => adminGatedReviewHandler(
@@ -51,14 +52,14 @@ void main() {
     expect(audit.entries.single.reason, contains('task-2'));
   });
 
-  test('a click with no sender is refused where admin_senders is set and allowed where it is empty', () async {
+  test('a click with no sender is refused even if admin_senders is empty', () async {
     final refused = await gated()('task-3', 'accept', channelType: 'googlechat');
     adminSenders = [];
-    final allowed = await gated()('task-3', 'accept', channelType: 'googlechat');
+    final stillRefused = await gated()('task-3', 'accept', channelType: 'googlechat');
 
     expect(refused, isA<ChannelReviewError>());
-    expect(allowed, isA<ChannelReviewSuccess>());
-    expect(audit.entries.map((e) => (e.decision, e.peerId)), [('deny', null), ('allow', null)]);
+    expect(stillRefused, isA<ChannelReviewError>());
+    expect(audit.entries.map((e) => (e.decision, e.peerId)), [('deny', null), ('deny', null)]);
     expect(audit.entries.first.reason, contains('no sender'));
   });
 

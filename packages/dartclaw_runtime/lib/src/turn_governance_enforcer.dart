@@ -15,6 +15,16 @@ typedef BudgetWarningNotifier = Future<void> Function(
   String sessionId,
   BudgetEvaluation evaluation, {
   required bool blocking,
+  TurnProvenance? provenance,
+  String? taskId,
+});
+
+typedef LoopDetectionNotifier = Future<void> Function(
+  String sessionId,
+  LoopDetection detection,
+  String action, {
+  TurnProvenance? provenance,
+  String? taskId,
 });
 
 /// Handles turn governance checks for budgets, rate limits, and loop detection.
@@ -28,7 +38,7 @@ class TurnGovernanceEnforcer {
   final SseBroadcast? _sseBroadcast;
   final EventBus? _eventBus;
   BudgetWarningNotifier? _budgetWarningNotifier;
-  Future<void> Function(String sessionId, LoopDetection detection, String action)? _loopDetectionNotifier;
+  LoopDetectionNotifier? _loopDetectionNotifier;
   bool _rateLimitWarningEmitted = false;
 
   new({
@@ -39,7 +49,7 @@ class TurnGovernanceEnforcer {
     required SseBroadcast? sseBroadcast,
     required EventBus? eventBus,
     BudgetWarningNotifier? budgetWarningNotifier,
-    Future<void> Function(String sessionId, LoopDetection detection, String action)? loopDetectionNotifier,
+    LoopDetectionNotifier? loopDetectionNotifier,
   }) : _budgetEnforcer = budgetEnforcer,
        _globalRateLimiter = globalRateLimiter,
        _loopDetector = loopDetector,
@@ -53,7 +63,7 @@ class TurnGovernanceEnforcer {
     _budgetWarningNotifier = notifier;
   }
 
-  set loopDetectionNotifier(Future<void> Function(String sessionId, LoopDetection detection, String action)? notifier) {
+  set loopDetectionNotifier(LoopDetectionNotifier? notifier) {
     _loopDetectionNotifier = notifier;
   }
 
@@ -62,7 +72,7 @@ class TurnGovernanceEnforcer {
   /// Maps the scope's outcome onto the configured action: at or above the
   /// limit under [BudgetAction.block] the turn is rejected, otherwise it is
   /// warned about and allowed through.
-  Future<void> checkBudget(String sessionId) async {
+  Future<void> checkBudget(String sessionId, {TurnProvenance? provenance, String? taskId}) async {
     final enforcer = _budgetEnforcer;
     if (enforcer == null) return;
 
@@ -84,7 +94,7 @@ class TurnGovernanceEnforcer {
       final notifier = _budgetWarningNotifier;
       if (notifier != null) {
         try {
-          await notifier(sessionId, result, blocking: blocking);
+          await notifier(sessionId, result, blocking: blocking, provenance: provenance, taskId: taskId);
         } catch (error, stackTrace) {
           _log.warning('Failed to deliver channel budget warning for $sessionId', error, stackTrace);
         }
@@ -97,7 +107,12 @@ class TurnGovernanceEnforcer {
   }
 
   /// Performs pre-turn loop detection checks.
-  Future<void> checkLoopPreTurn(String sessionId, {required bool isHumanInput}) async {
+  Future<void> checkLoopPreTurn(
+    String sessionId, {
+    required bool isHumanInput,
+    TurnProvenance? provenance,
+    String? taskId,
+  }) async {
     final detector = _loopDetector;
     if (detector == null || !detector.enabled) return;
 
@@ -107,7 +122,7 @@ class TurnGovernanceEnforcer {
 
     final chainDetection = isHumanInput ? null : detector.recordTurnStart(sessionId);
     if (chainDetection != null) {
-      _handleLoopDetection(chainDetection, sessionId);
+      _handleLoopDetection(chainDetection, sessionId, provenance, taskId);
       if (_loopAction == LoopAction.abort) {
         throw LoopDetectedException(chainDetection.message, chainDetection);
       }
@@ -116,7 +131,7 @@ class TurnGovernanceEnforcer {
     try {
       final velDetection = detector.checkTokenVelocity(sessionId);
       if (velDetection != null) {
-        _handleLoopDetection(velDetection, sessionId);
+        _handleLoopDetection(velDetection, sessionId, provenance, taskId);
         if (_loopAction == LoopAction.abort) {
           throw LoopDetectedException(velDetection.message, velDetection);
         }
@@ -128,7 +143,7 @@ class TurnGovernanceEnforcer {
   }
 
   /// Handles a loop detection result and emits the relevant notifications.
-  void _handleLoopDetection(LoopDetection detection, String sessionId) {
+  void _handleLoopDetection(LoopDetection detection, String sessionId, TurnProvenance? provenance, String? taskId) {
     _log.warning('Loop detected: ${detection.message}');
     final action = _loopAction == LoopAction.abort ? 'abort' : 'warn';
     _eventBus?.fire(
@@ -153,7 +168,10 @@ class TurnGovernanceEnforcer {
 
     final notifier = _loopDetectionNotifier;
     if (notifier != null) {
-      notifier(sessionId, detection, action).catchError((Object error, StackTrace stackTrace) {
+      notifier(sessionId, detection, action, provenance: provenance, taskId: taskId).catchError((
+        Object error,
+        StackTrace stackTrace,
+      ) {
         _log.warning('Failed to deliver loop detection notification for $sessionId', error, stackTrace);
       });
     }
@@ -185,25 +203,37 @@ class TurnGovernanceEnforcer {
   }
 
   /// Records a tool call and emits loop-detection side effects if needed.
-  LoopDetection? recordToolCall(String turnId, String sessionId, String toolName, Map<String, dynamic> args) {
+  LoopDetection? recordToolCall(
+    String turnId,
+    String sessionId,
+    String toolName,
+    Map<String, dynamic> args, {
+    TurnProvenance? provenance,
+    String? taskId,
+  }) {
     final detector = _loopDetector;
     if (detector == null) return null;
     final detection = detector.recordToolCall(turnId, sessionId, toolName, args);
     if (detection != null) {
-      _handleLoopDetection(detection, sessionId);
+      _handleLoopDetection(detection, sessionId, provenance, taskId);
     }
     return detection;
   }
 
   /// Records token usage and checks velocity loop detection.
-  LoopDetection? recordTokensAndCheckVelocity(String sessionId, int tokens) {
+  LoopDetection? recordTokensAndCheckVelocity(
+    String sessionId,
+    int tokens, {
+    TurnProvenance? provenance,
+    String? taskId,
+  }) {
     final detector = _loopDetector;
     if (detector == null) return null;
 
     detector.recordTokens(sessionId, tokens);
     final detection = detector.checkTokenVelocity(sessionId);
     if (detection != null) {
-      _handleLoopDetection(detection, sessionId);
+      _handleLoopDetection(detection, sessionId, provenance, taskId);
     }
     return detection;
   }

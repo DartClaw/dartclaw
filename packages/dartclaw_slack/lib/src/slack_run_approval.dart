@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
+        ChannelActionRoute,
         ChannelRunApprovalAction,
         ChannelRunApprovalFailed,
         ChannelRunApprovalHandler,
@@ -15,8 +16,10 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         runActionStepIdKey,
         runRequestChangesSubmitActionId;
 import 'package:logging/logging.dart';
+import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'slack_envelope.dart';
+import 'slack_threaded_notifications.dart' show slackThreadIdentity;
 import 'slack_web_api_client.dart';
 
 /// Slack's limit for a modal's `private_metadata` and for a `plain_text_input`.
@@ -25,6 +28,8 @@ const _maxFormTextLength = 3000;
 const _feedbackBlockId = 'run_request_changes_feedback';
 const _feedbackActionId = 'feedback';
 const _postMessageIdKey = 'postMessageId';
+const _recipientKey = 'recipientId';
+const _threadKey = 'threadId';
 
 /// What a button carries back on a click, as one `value` string.
 ///
@@ -62,9 +67,12 @@ class SlackRunApprovals {
 
   final SlackWebApiClient _api;
   final ChannelRunApprovalHandler? _handler;
+  final ThreadPublicationHandler? publicationHandler;
 
   /// Creates the click reader; without a [handler] every run action is answered as unavailable.
-  const new({required SlackWebApiClient api, ChannelRunApprovalHandler? handler}) : _api = api, _handler = handler;
+  const new({required SlackWebApiClient api, ChannelRunApprovalHandler? handler, this.publicationHandler})
+    : _api = api,
+      _handler = handler;
 
   /// Handles one `block_actions` envelope. Anything that is not a run action is ignored.
   ///
@@ -72,6 +80,11 @@ class SlackRunApprovals {
   Future<void> handle(SlackEnvelope envelope) async {
     final payload = envelope.payload;
     final action = _firstAction(payload);
+    final publication = ThreadPublicationAction.parse(action?['action_id']);
+    if (action != null && publication != null) {
+      await _handlePublication(payload, action, publication);
+      return;
+    }
     final runAction = ChannelRunApprovalAction.fromActionId(action?['action_id'] as String?);
     if (action == null || runAction == null || runAction == ChannelRunApprovalAction.requestChanges) {
       _log.fine('Ignoring a Slack block action that is not a run action');
@@ -106,6 +119,7 @@ class SlackRunApprovals {
       return;
     }
 
+    final route = _actionRoute(payload, postMessageId);
     final result = await _resolve(
       handler,
       ChannelRunApprovalRequest(
@@ -117,13 +131,22 @@ class SlackRunApprovals {
         senderDisplayName: _displayName(user),
         channelType: 'slack',
         postMessageId: postMessageId,
+        route: route,
       ),
     );
     switch (result) {
       case ChannelRunApprovalResolved():
         break;
       case ChannelRunApprovalPermitted() when runAction == ChannelRunApprovalAction.checkRequestChanges:
-        await _openForm(payload, responseUrl, runId: runId, stepId: stepId, nonce: nonce, postMessageId: postMessageId);
+        await _openForm(
+          payload,
+          responseUrl,
+          runId: runId,
+          stepId: stepId,
+          nonce: nonce,
+          postMessageId: postMessageId,
+          route: route,
+        );
       case ChannelRunApprovalPermitted():
         await _answer(responseUrl, _notResolved);
       case ChannelRunApprovalRefused(:final message):
@@ -132,6 +155,40 @@ class SlackRunApprovals {
         await _answer(responseUrl, message);
       case null:
         await _answer(responseUrl, _notResolved);
+    }
+  }
+
+  Future<void> _handlePublication(
+    Map<String, dynamic> payload,
+    Map<String, dynamic> control,
+    ThreadPublicationAction action,
+  ) async {
+    final handler = publicationHandler;
+    final message = payload['message'];
+    final user = payload['user'];
+    final post = _postMessageId(payload);
+    final lookup = control['value'];
+    if (handler == null ||
+        message is! Map ||
+        message['ts'] != post ||
+        message['thread_ts'] is! String ||
+        user is! Map ||
+        user['id'] is! String ||
+        lookup is! String ||
+        post == null) {
+      return;
+    }
+    final route = _actionRoute(payload, post);
+    if (route?.threadId case final thread? when (message['thread_ts'] as String).isNotEmpty) {
+      await handler((
+        action: action,
+        lookup: lookup,
+        channel: ChannelType.slack,
+        sender: user['id'] as String,
+        recipient: route!.recipientId,
+        thread: thread,
+        post: post,
+      ));
     }
   }
 
@@ -182,6 +239,14 @@ class SlackRunApprovals {
         senderDisplayName: _displayName(user),
         channelType: 'slack',
         postMessageId: postMessageId,
+        route: switch ((data?[_recipientKey], data?[_threadKey])) {
+          (final String recipient, final String thread) => (
+            channelType: 'slack',
+            recipientId: recipient,
+            threadId: thread,
+          ),
+          _ => null,
+        },
         feedback: _feedback(view),
       ),
     );
@@ -201,13 +266,17 @@ class SlackRunApprovals {
     required String stepId,
     required String nonce,
     required String postMessageId,
+    required ChannelActionRoute? route,
   }) async {
     final triggerId = payload['trigger_id'];
     try {
       if (triggerId is! String || triggerId.isEmpty) {
         throw const SlackApiException('Slack interaction carried no trigger_id', errorCode: 'invalid_trigger_id');
       }
-      await _api.openView(triggerId, _form(runId: runId, stepId: stepId, nonce: nonce, postMessageId: postMessageId));
+      await _api.openView(
+        triggerId,
+        _form(runId: runId, stepId: stepId, nonce: nonce, postMessageId: postMessageId, route: route),
+      );
     } on SlackApiException catch (error) {
       _log.warning('Could not open the Slack request-changes form: $error');
       await _answer(
@@ -222,6 +291,7 @@ class SlackRunApprovals {
     required String stepId,
     required String nonce,
     required String postMessageId,
+    required ChannelActionRoute? route,
   }) => {
     'type': 'modal',
     'callback_id': runRequestChangesSubmitActionId,
@@ -233,6 +303,8 @@ class SlackRunApprovals {
       runActionStepIdKey: stepId,
       runActionNonceKey: nonce,
       _postMessageIdKey: postMessageId,
+      _recipientKey: ?route?.recipientId,
+      _threadKey: ?route?.threadId,
     }),
     'blocks': [
       {
@@ -308,6 +380,20 @@ class SlackRunApprovals {
     final message = payload['message'];
     final id = fromContainer ?? (message is Map ? message['ts'] : null);
     return id is String && id.isNotEmpty ? id : null;
+  }
+
+  static ChannelActionRoute? _actionRoute(Map<String, dynamic> payload, String postMessageId) {
+    final container = payload['container'];
+    final channel = payload['channel'];
+    final recipient = (container is Map ? container['channel_id'] : null) ?? (channel is Map ? channel['id'] : null);
+    if (recipient is! String || recipient.isEmpty) return null;
+    final message = payload['message'];
+    final thread = message is Map ? message['thread_ts'] : null;
+    return (
+      channelType: 'slack',
+      recipientId: recipient,
+      threadId: slackThreadIdentity(recipient, thread is String && thread.isNotEmpty ? thread : postMessageId),
+    );
   }
 
   static String? _displayName(Map<dynamic, dynamic> user) {

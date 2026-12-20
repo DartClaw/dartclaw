@@ -1,9 +1,15 @@
 import 'package:dartclaw_core/dartclaw_core.dart'
-    show ChannelNotification, ChannelNotificationKind, ChannelResponse, ThreadedNotifications, ThreadedPost;
+    show
+        ChannelNotification,
+        ChannelNotificationKind,
+        ChannelResponse,
+        ThreadedNotifications,
+        ThreadedPost,
+        threadIdMetadataKey;
 import 'package:logging/logging.dart';
 
 import 'chat_card_builder.dart';
-import 'google_chat_rest_client.dart' show GoogleChatRestClient;
+import 'google_chat_rest_client.dart' show GoogleChatRestClient, isThreadInSpace;
 import 'google_chat_utils.dart';
 
 /// Google Chat's [ThreadedNotifications]: threads are named by the server
@@ -19,8 +25,9 @@ class GoogleChatThreadedNotifications implements ThreadedNotifications {
 
   @override
   String? extractThread(Map<String, dynamic> metadata) {
-    final threadName = metadata['threadName'];
-    return threadName is String && threadName.isNotEmpty ? threadName : null;
+    final threadName = metadata[threadIdMetadataKey];
+    final space = metadata['spaceName'];
+    return threadName is String && space is String && isThreadInSpace(threadName, space) ? threadName : null;
   }
 
   @override
@@ -76,7 +83,13 @@ class GoogleChatThreadedNotifications implements ThreadedNotifications {
       _log.warning('Google Chat edit of $messageId refused: the response carries no card');
       return false;
     }
-    return _restClient.editCardMessage(messageId, card, outboundFallbackText(response));
+    if (!messageId.startsWith('$recipientId/messages/')) return false;
+    return _restClient.editCardMessage(
+      messageId,
+      card,
+      outboundFallbackText(response),
+      canDeliver: () => response.mayDeliver,
+    );
   }
 
   /// Sends the card, then the plain text when the card is refused.
@@ -93,6 +106,7 @@ class GoogleChatThreadedNotifications implements ThreadedNotifications {
         card: card,
         threadKey: threadKey,
         threadName: threadName,
+        canDeliver: () => response.mayDeliver,
       );
       if (sent.messageName != null) {
         return _post(sent);
@@ -105,7 +119,13 @@ class GoogleChatThreadedNotifications implements ThreadedNotifications {
       return null;
     }
     return _post(
-      await _restClient.send(spaceName: recipientId, text: text, threadKey: threadKey, threadName: threadName),
+      await _restClient.send(
+        spaceName: recipientId,
+        text: text,
+        threadKey: threadKey,
+        threadName: threadName,
+        canDeliver: () => response.mayDeliver,
+      ),
     );
   }
 

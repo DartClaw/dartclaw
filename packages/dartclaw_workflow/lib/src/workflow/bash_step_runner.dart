@@ -123,6 +123,7 @@ Future<StepOutcome> executeBashStep({
   BashProcessOwner? processOwner,
   Future<String?> Function()? resolveWorkspaceRoot,
   bool stepsRunInContainer = false,
+  String? Function()? executionRefusal,
 }) async {
   assert(step.taskType == WorkflowTaskType.bash, 'bash runner received non-bash step ${step.id}');
   final String workDir;
@@ -182,6 +183,7 @@ Future<StepOutcome> executeBashStep({
   } on UnsupportedCapabilityError catch (e) {
     return _bashFailure(step, e.toString());
   }
+  if (executionRefusal?.call() case final refusal?) return _bashFailure(step, refusal);
   late Process process;
   try {
     process = await SafeProcess.start(

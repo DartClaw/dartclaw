@@ -36,18 +36,6 @@ Iterable<Map<String, dynamic>> _responses(CapturingFakeProcess process, String r
     process.capturedStdinJson.where((message) => (message['response'] as Map?)?['request_id'] == requestId);
 
 void main() {
-  test('PreCompact observer failure still acknowledges this and the next callback exactly once', () async {
-    final (harness, process) = await _startHarness();
-    harness.onCompactionStarting = (_, _) async => throw StateError('observer failed');
-
-    _emitHook(process, 'compact-fail', {'hook_event_name': 'PreCompact', 'session_id': 's1', 'trigger': 'auto'});
-    _emitHook(process, 'compact-next', {'hook_event_name': 'PreCompact', 'session_id': 's1', 'trigger': 'manual'});
-    await pumpEventQueue();
-
-    expect(_responses(process, 'compact-fail'), hasLength(1));
-    expect(_responses(process, 'compact-next'), hasLength(1));
-  });
-
   test('PermissionDenied observer failure still acknowledges this and the next callback exactly once', () async {
     final (_, process) = await _startHarness(onPermissionDenied: (_, _) => throw StateError('observer failed'));
 

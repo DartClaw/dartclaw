@@ -1,10 +1,9 @@
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-
 import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
 import 'package:dartclaw_google_chat/testing.dart';
+import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeGoogleJwtVerifier;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
@@ -13,6 +12,7 @@ import 'package:test/test.dart';
 /// refused sender reached no executor at all.
 class _RecordingSlashCommandExecutor implements SlashCommandExecutor {
   final List<String> handled = [];
+  final List<String?> threads = [];
 
   @override
   Future<Map<String, dynamic>> handle(
@@ -22,14 +22,18 @@ class _RecordingSlashCommandExecutor implements SlashCommandExecutor {
     String? senderDisplayName,
     String? spaceType,
     String? sourceMessageId,
+    String? threadId,
   }) async {
     handled.add(command.name);
+    threads.add(threadId);
     return {'text': 'executed /${command.name}'};
   }
 }
 
 /// `commandId` 2 is `/reset` in [SlashCommandParser]'s default mapping.
 const _resetCommandId = 2;
+
+const _newCommandId = 1;
 
 /// `commandId` 3 is `/status` in [SlashCommandParser]'s default mapping.
 const _statusCommandId = 3;
@@ -133,6 +137,104 @@ void main() {
     jwtVerifier = FakeGoogleJwtVerifier();
     executor = _RecordingSlashCommandExecutor();
   });
+
+  for (final (label, event) in [
+    ('MESSAGE', _messagePayload(commandId: _newCommandId, spaceType: 'SPACE')),
+    ('APP_COMMAND', _appCommandPayload(commandId: _newCommandId, spaceType: 'SPACE')),
+  ]) {
+    test('/new on $label requires a known reply route in a space', () async {
+      final handler = buildHandler(
+        groupAccess: GroupAccessMode.allowlist,
+        groupAllowlist: [const GroupEntry(id: 'spaces/AAAA', development: true)],
+      );
+      final response = await _post(handler, event);
+      expect(response.statusCode, 400);
+      expect(await response.readAsString(), contains('Missing or invalid Google Chat thread'));
+      expect(executor.handled, isEmpty);
+
+      final space = {...event['space'] as Map<String, dynamic>, 'spaceThreadingState': 'UNTHREADED_MESSAGES'};
+      final accepted = await _post(handler, {...event, 'space': space});
+      expect(accepted.statusCode, 200);
+      expect(executor.handled, ['new']);
+    });
+
+    test('/reset on $label retains the named space route when Chat also sends legacy ROOM', () async {
+      final handler = buildHandler(
+        groupAccess: GroupAccessMode.allowlist,
+        groupAllowlist: [const GroupEntry(id: 'spaces/AAAA')],
+      );
+      final reset = label == 'MESSAGE' ? _messagePayload() : _appCommandPayload();
+      const space = {'name': 'spaces/AAAA', 'type': 'ROOM', 'spaceType': 'SPACE'};
+      for (final state in [null, 'SPACE_THREADING_STATE_UNSPECIFIED']) {
+        final response = await _post(handler, {
+          ...reset,
+          'space': {...space, 'spaceThreadingState': ?state},
+        });
+        expect(response.statusCode, 400);
+        expect(executor.handled, isEmpty);
+      }
+      final flat = await _post(handler, {
+        ...reset,
+        'space': {...space, 'spaceThreadingState': 'UNTHREADED_MESSAGES'},
+      });
+      expect(flat.statusCode, 200);
+      expect(executor.handled, ['reset']);
+    });
+  }
+
+  test('a message-free APP_COMMAND can address the event thread of a named space', () async {
+    final handler = buildHandler(
+      groupAccess: GroupAccessMode.allowlist,
+      groupAllowlist: [const GroupEntry(id: 'spaces/AAAA')],
+    );
+    const thread = 'spaces/AAAA/threads/original';
+    final event = {
+      ..._appCommandPayload(),
+      'space': {'name': 'spaces/AAAA', 'spaceType': 'SPACE', 'spaceThreadingState': 'THREADED_MESSAGES'},
+      'thread': {'name': thread},
+    }..remove('message');
+    final response = await _post(handler, event);
+    expect(response.statusCode, 200);
+    expect(executor.threads, [thread]);
+  });
+
+  for (final addOn in [false, true]) {
+    test('APP_COMMAND preserves a DM session without a message (add-on: $addOn)', () async {
+      final handler = buildHandler();
+      const thread = 'spaces/AAAA/threads/session';
+      const user = {'name': 'users/123', 'type': 'HUMAN'};
+      Future<Response> reset(String? name, {bool sessions = true, String? messageThread}) {
+        final command = {
+          'space': {'name': 'spaces/AAAA', 'spaceType': 'DIRECT_MESSAGE', if (sessions) 'sessionState': 'THREAD'},
+          'appCommandMetadata': {'appCommandId': '2', 'appCommandType': 'QUICK_COMMAND'},
+          if (name != null) 'thread': {'name': name},
+          if (messageThread != null)
+            'message': {
+              'thread': {'name': messageThread},
+            },
+        };
+        return _post(
+          handler,
+          addOn
+              ? {
+                  'commonEventObject': {'hostApp': 'CHAT'},
+                  'chat': {'user': user, 'appCommandPayload': command},
+                }
+              : {'type': 'APP_COMMAND', 'user': user, ...command},
+        );
+      }
+
+      expect((await reset(null)).statusCode, 400);
+      expect((await reset('spaces/OTHER/threads/session')).statusCode, 400);
+      expect(executor.handled, isEmpty);
+      expect((await reset(thread)).statusCode, 200);
+      expect((await reset(thread, messageThread: 'spaces/AAAA/threads/other')).statusCode, 400);
+      expect((await reset(null, messageThread: thread)).statusCode, 200);
+      expect((await reset(thread, sessions: false)).statusCode, 200);
+      expect(executor.handled, ['reset', 'reset', 'reset']);
+      expect(executor.threads, [thread, thread, null]);
+    });
+  }
 
   group('slash commands are subject to the inbound gate (MESSAGE)', () {
     test('a DM sender the allowlist denies cannot reset the session', () async {

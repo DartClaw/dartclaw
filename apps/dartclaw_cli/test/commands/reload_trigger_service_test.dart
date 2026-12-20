@@ -7,6 +7,7 @@ import 'package:dartclaw_cli/src/commands/reload_trigger_service.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:logging/logging.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 // Simple test double for ConfigNotifier that tracks reload() calls.
@@ -465,18 +466,18 @@ harness:
           configLoader: loader,
           platformCapabilities: PlatformCapabilities(operatingSystem: 'windows'),
         );
-        svc.start();
-
-        final tempFile = File('${tempDir.path}/dartclaw.yaml.tmp');
-        tempFile.writeAsStringSync('# updated\n');
-        tempFile.renameSync(configFile.path);
+        addTearDown(svc.dispose);
+        await _saveWithWatcher(svc, configFile, () {
+          final tempFile = File('${tempDir.path}/dartclaw.yaml.tmp');
+          tempFile.writeAsStringSync('# updated\n');
+          tempFile.renameSync(configFile.path);
+        });
 
         await _waitForCount(() => loaderCallCount, 1);
 
         expect(loaderCallCount, greaterThanOrEqualTo(1));
         expect(notifier.current.server.maxParallelTurns, 7);
         expect(records.map((record) => record.message), contains(contains('changed sections: server.*')));
-        svc.dispose();
       });
 
       test('events for unrelated files in parent directory are ignored', () async {
@@ -507,13 +508,13 @@ harness:
           reloadConfig: const ReloadConfig(mode: 'auto', debounceMs: _debounceMs),
           configLoader: loader,
         );
-        svc.start();
-
-        // 5 rapid writes within debounce window.
-        for (var i = 0; i < 5; i++) {
-          configFile.writeAsStringSync('# update $i\n');
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-        }
+        addTearDown(svc.dispose);
+        await _saveWithWatcher(svc, configFile, () async {
+          for (var i = 0; i < 5; i++) {
+            configFile.writeAsStringSync('# update $i\n');
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+        });
 
         await _waitForCount(() => loaderCallCount, 1);
         // 2x the debounce: one full window to catch a second cycle, plus an equal
@@ -533,7 +534,6 @@ harness:
         // invalid reload increments it and stops short.
         expect(settled, 1);
         expect(notifier.reloadCalls, contains(same(newConfig)));
-        svc.dispose();
       });
 
       test('atomic-save rename to config filename triggers reload after debounce', () async {
@@ -545,11 +545,12 @@ harness:
           reloadConfig: const ReloadConfig(mode: 'auto', debounceMs: 100),
           configLoader: loader,
         );
-        svc.start();
-
-        final tempFile = File('${tempDir.path}/dartclaw.yaml.tmp');
-        tempFile.writeAsStringSync('# renamed update\n');
-        tempFile.renameSync(configFile.path);
+        addTearDown(svc.dispose);
+        await _saveWithWatcher(svc, configFile, () {
+          final tempFile = File('${tempDir.path}/dartclaw.yaml.tmp');
+          tempFile.writeAsStringSync('# renamed update\n');
+          tempFile.renameSync(configFile.path);
+        });
 
         await _waitForCount(() => loaderCallCount, 1);
 
@@ -557,7 +558,6 @@ harness:
         // rename can surface as more than one watch event, so the reload count
         // is not deterministic here.
         expect(notifier.reloadCalls, contains(same(newConfig)));
-        svc.dispose();
       });
 
       test('dispose() during pending debounce cancels timer — no reload fires', () async {
@@ -654,6 +654,48 @@ harness:
       });
     });
   });
+}
+
+Future<void> _saveWithWatcher(ReloadTriggerService service, File configFile, FutureOr<void> Function() save) async {
+  const probeName = '.watch-ready';
+  final probe = File(p.join(configFile.parent.path, probeName));
+  final configName = p.basename(configFile.path);
+  final ready = Completer<void>();
+  final observedSave = Completer<void>();
+  var saving = false;
+  final zone = Zone.current;
+  IOOverrides.runZoned(
+    service.start,
+    fsWatch: (path, events, recursive) {
+      return zone.run(() => Directory(path).watch(events: events, recursive: recursive)).map((event) {
+        final name = p.basename(event.path);
+        if (!ready.isCompleted && name == probeName) ready.complete();
+        if (saving && !observedSave.isCompleted) {
+          final destination = event is FileSystemMoveEvent ? event.destination : null;
+          if (name == configName || (destination != null && p.basename(destination) == configName)) {
+            observedSave.complete();
+          }
+        }
+        return event;
+      });
+    },
+  );
+  // FSEvents can coalesce the first write into a directory event. Wait until
+  // the service's real subscription delivers a file event before acting.
+  void ping() => probe.writeAsStringSync('.', mode: FileMode.append);
+  final timer = Timer.periodic(const Duration(milliseconds: 100), (_) => ping());
+  // macOS FSEvents delivery stalled for 14 seconds during workspace checks.
+  final watchTimeout = Duration(seconds: Platform.isMacOS ? 20 : 8);
+  try {
+    ping();
+    await ready.future.timeout(watchTimeout);
+  } finally {
+    timer.cancel();
+  }
+  saving = true;
+  await save();
+  // Start the reload deadline after the save reaches the subscription under test.
+  if (Platform.isMacOS) await observedSave.future.timeout(watchTimeout);
 }
 
 /// Waits until [count] stops changing, then returns it.

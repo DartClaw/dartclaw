@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
@@ -5,6 +7,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         EventBus,
         ReviewFeedback,
         ReviewFeedbackRepository,
+        ReviewFeedbackResolution,
         RunOrigin,
         Task,
         TaskArtifact,
@@ -15,6 +18,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         WorkflowTaskService;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRunRepository;
 
+import 'delegated_turn_provenance.dart';
 import 'task_config_view.dart';
 import 'task_event_recorder.dart';
 
@@ -33,6 +37,10 @@ class VersionConflictException implements Exception {
       '(expected version $expectedVersion, found $currentVersion)';
 }
 
+final class WorkAdmissionRefused extends StateError {
+  new(super.message);
+}
+
 /// Business logic layer for task CRUD and lifecycle operations.
 class TaskService implements WorkflowTaskService {
   final TaskRepository _repo;
@@ -42,9 +50,12 @@ class TaskService implements WorkflowTaskService {
   final TaskEventRecorder? _eventRecorder;
   final ReviewFeedbackRepository? _reviewFeedback;
   final WorkflowRunRepository? _workflowRuns;
+  final String? Function(RunOrigin origin)? _workRefusal;
+  // A restart interrupts running work. A persisted comment alone must never reauthorize dispatch.
+  final _pendingRevisions = <String>{};
 
-  /// A [reviewFeedback] store needs [executionTransactor], because each row commits in its transition's transaction.
-  /// Without one, as in the standalone file store, transitions handed a feedback row record nothing.
+  /// [eventRecorder] and [reviewFeedback] require [executionTransactor] over the same store as the task.
+  /// Standalone records the timeline and omits the hosted review feedback row.
   new(
     this._repo, {
     AgentExecutionRepository? agentExecutionRepository,
@@ -53,15 +64,38 @@ class TaskService implements WorkflowTaskService {
     TaskEventRecorder? eventRecorder,
     ReviewFeedbackRepository? reviewFeedback,
     WorkflowRunRepository? workflowRuns,
+    String? Function(RunOrigin origin)? workRefusal,
   }) : _agentExecutionRepository = agentExecutionRepository,
        _executionTransactor = executionTransactor,
        _eventBus = eventBus,
        _eventRecorder = eventRecorder,
        _reviewFeedback = reviewFeedback,
-       _workflowRuns = workflowRuns {
-    if (reviewFeedback != null && executionTransactor == null) {
-      throw ArgumentError('A review feedback store needs an execution transactor', 'reviewFeedback');
+       _workflowRuns = workflowRuns,
+       _workRefusal = workRefusal {
+    if ((reviewFeedback != null || eventRecorder != null) && executionTransactor == null) {
+      throw ArgumentError('Task events and review feedback require an execution transactor', 'executionTransactor');
     }
+  }
+
+  /// Rechecks the recorded authority before taking any execution action.
+  Future<void> requireExecutionAuthority(Task task) =>
+      _requireResolvedWorkOrigin(() => delegatedWorkOrigin(task, _workflowRuns));
+
+  Future<void> _requireResolvedWorkOrigin(FutureOr<RunOrigin> Function() resolve) async {
+    if (_workRefusal == null) return;
+    final RunOrigin origin;
+    try {
+      origin = await resolve();
+    } on FormatException catch (error) {
+      throw WorkAdmissionRefused('Work origin is unverified. ${error.message}');
+    } on StateError catch (error) {
+      throw WorkAdmissionRefused(error.message);
+    }
+    _requireWorkOrigin(origin);
+  }
+
+  void _requireWorkOrigin(RunOrigin origin) {
+    if (_workRefusal?.call(origin) case final refusal?) throw WorkAdmissionRefused(refusal);
   }
 
   /// Creates a new task.
@@ -93,6 +127,12 @@ class TaskService implements WorkflowTaskService {
     String trigger = 'system',
     RunOrigin origin = RunOrigin.unknown,
   }) async {
+    final runId = _trimmedOrNull(workflowRunId);
+    if (runId == null) {
+      _requireWorkOrigin(origin);
+    } else {
+      await _requireResolvedWorkOrigin(() => workflowWorkOrigin(runId, _workflowRuns));
+    }
     if (configJson.containsKey(TaskConfigView.securityProfileKey)) {
       throw ArgumentError.value(
         configJson[TaskConfigView.securityProfileKey],
@@ -157,33 +197,26 @@ class TaskService implements WorkflowTaskService {
       agentExecution: effectiveExecution,
       projectId: projectId?.trim().isEmpty ?? true ? null : projectId?.trim(),
       maxTokens: effectiveExecution == null ? normalizedMaxTokens : null,
-      workflowRunId: workflowRunId?.trim().isEmpty ?? true ? null : workflowRunId?.trim(),
+      workflowRunId: runId,
       stepIndex: stepIndex,
       maxRetries: maxRetries > 0 ? maxRetries : 0,
     );
     if (autoStart) {
       task = task.transition(TaskStatus.queued, now: timestamp);
     }
-    final agentExecutions = agentExecutionRepository;
-    final transactor = _executionTransactor;
-    if (createdExecution != null && agentExecutions != null && transactor != null) {
-      await transactor.transaction(() async {
-        await agentExecutions.create(createdExecution);
-        await _repo.insert(task);
-      });
-    } else if (createdExecution != null && agentExecutions != null) {
-      await agentExecutions.create(createdExecution);
+    await _commit(() async {
+      if (createdExecution != null) await agentExecutionRepository?.create(createdExecution);
       await _repo.insert(task);
-    } else {
-      await _repo.insert(task);
-    }
+      if (autoStart) {
+        await _eventRecorder?.recordStatusChanged(
+          task.id,
+          oldStatus: TaskStatus.draft,
+          newStatus: task.status,
+          trigger: trigger,
+        );
+      }
+    });
     if (autoStart) {
-      await _eventRecorder?.recordStatusChanged(
-        task.id,
-        oldStatus: TaskStatus.draft,
-        newStatus: task.status,
-        trigger: trigger,
-      );
       _fireEvent(
         TaskStatusChangedEvent(
           taskId: task.id,
@@ -205,11 +238,28 @@ class TaskService implements WorkflowTaskService {
   @override
   Future<List<Task>> list({TaskStatus? status}) => _repo.list(status: status);
 
+  /// Non-chat revisions committed in this process and still waiting for a worker.
+  Future<List<Task>> pendingRevisions() async {
+    final pending = await Future.wait(_pendingRevisions.map(get));
+    return pending.whereType<Task>().where((task) => task.status == TaskStatus.running).toList();
+  }
+
+  /// Consumes the revision once, after admission and before execution.
+  Future<bool> claimRevision(Task task) async {
+    final current = await get(task.id);
+    return current?.status == TaskStatus.running &&
+        current?.version == task.version &&
+        _pendingRevisions.remove(task.id);
+  }
+
+  /// Resolves execution authority through the persisted parent for workflow-owned work.
+  Future<RunOrigin> workOrigin(Task task) => delegatedWorkOrigin(task, _workflowRuns);
+
   /// Lists tasks whose `workflowRunId` is in [runIds].
   @override
   Future<List<Task>> listByWorkflowRunIds(Iterable<String> runIds) => _repo.listByWorkflowRunIds(runIds);
 
-  /// Applies a lifecycle transition.
+  /// Applies a lifecycle transition, optionally requiring the caller’s [expectedVersion].
   ///
   /// Fires [TaskStatusChangedEvent] (and [TaskReviewReadyEvent] when entering
   /// review) after a successful repository write.
@@ -228,19 +278,16 @@ class TaskService implements WorkflowTaskService {
     Map<String, dynamic>? configJson,
     String trigger = 'system',
     ReviewFeedback? feedback,
+    int? expectedVersion,
   }) async {
-    final task = await _requireTask(taskId);
+    final task = await _requireTask(taskId, expectedVersion: expectedVersion);
+    if (newStatus == TaskStatus.queued || newStatus == TaskStatus.running) await requireExecutionAuthority(task);
     final oldStatus = task.status;
     final timestamp = now ?? DateTime.now();
-    final transitioned = task.transition(newStatus, now: now);
+    final source = configJson == null ? task : task.copyWith(configJson: configJson);
+    final transitioned = source.transition(newStatus, now: timestamp);
     final nextExecution = _nextAgentExecutionForTransition(task, transitioned);
-    final persistedTransition = task.copyWith(
-      status: transitioned.status,
-      configJson: configJson ?? transitioned.configJson,
-      startedAt: transitioned.startedAt,
-      completedAt: transitioned.completedAt,
-      agentExecution: nextExecution,
-    );
+    final persistedTransition = transitioned.copyWith(agentExecution: nextExecution);
     final updated = await _persistTransition(
       original: task,
       transitioned: persistedTransition,
@@ -259,7 +306,13 @@ class TaskService implements WorkflowTaskService {
       }
       throw StateError('Task status changed concurrently: expected ${task.status.name}, found ${current.status.name}');
     }
-    await _eventRecorder?.recordStatusChanged(taskId, oldStatus: oldStatus, newStatus: newStatus, trigger: trigger);
+    if (newStatus == TaskStatus.running &&
+        feedback?.resolution == ReviewFeedbackResolution.pushBack &&
+        task.deliveryOrigin.chat == null) {
+      _pendingRevisions.add(taskId);
+    } else {
+      _pendingRevisions.remove(taskId);
+    }
     _fireEvent(
       TaskStatusChangedEvent(
         taskId: taskId,
@@ -272,14 +325,15 @@ class TaskService implements WorkflowTaskService {
     if (newStatus == TaskStatus.review) {
       _fireReviewReadyEvent(taskId);
     }
-    return persistedTransition;
+    return persistedTransition.copyWith(version: task.version + 1);
   }
 
   static const _sentinel = Object();
 
-  /// Updates mutable fields on a non-terminal task.
+  /// Updates mutable fields on a non-terminal task. Supply [expectedVersion]
+  /// when the change depends on an earlier read of the task.
   ///
-  /// Use [clearSessionId] to explicitly clear the session ID (e.g., on retry).
+  /// Passing null for [sessionId] clears the session ID on retry.
   /// Use [retryCount] to update the retry attempt counter.
   /// Omitting [containerJson] retains placement; passing `null` clears it.
   Future<Task> updateFields(
@@ -293,8 +347,9 @@ class TaskService implements WorkflowTaskService {
     Map<String, dynamic>? worktreeJson,
     String? projectId,
     int? retryCount,
+    int? expectedVersion,
   }) async {
-    final task = await _requireTask(taskId);
+    final task = await _requireTask(taskId, expectedVersion: expectedVersion);
     if (task.status.terminal) {
       throw StateError('Cannot update terminal task: ${task.status.name}');
     }
@@ -329,28 +384,16 @@ class TaskService implements WorkflowTaskService {
       retryCount: retryCount,
     );
 
-    final agentExecutionChanged = nextExecution != currentExecution;
     final agentExecutionRepository = _agentExecutionRepository;
-    final transactor = _executionTransactor;
-    bool persisted;
-    if (agentExecutionChanged && nextExecution != null && agentExecutionRepository != null && transactor != null) {
-      try {
-        await transactor.transaction(() async {
-          final mutableFieldsUpdated = await _repo.updateMutableFieldsIfStatus(updated, expectedStatus: task.status);
-          if (!mutableFieldsUpdated) {
-            throw const _TaskTransitionConflict();
-          }
-          await _persistAgentExecution(agentExecutionRepository, nextExecution, trigger: 'system');
-        });
-        persisted = true;
-      } on _TaskTransitionConflict {
-        persisted = false;
-      }
+    final bool persisted;
+    if (nextExecution != currentExecution && nextExecution != null && agentExecutionRepository != null) {
+      persisted = await _commit(() async {
+        if (!await _repo.updateMutableFieldsIfStatus(updated, expectedStatus: task.status)) return false;
+        await _persistAgentExecution(agentExecutionRepository, nextExecution, trigger: 'system');
+        return true;
+      });
     } else {
       persisted = await _repo.updateMutableFieldsIfStatus(updated, expectedStatus: task.status);
-      if (persisted && agentExecutionChanged && nextExecution != null && agentExecutionRepository != null) {
-        await _persistAgentExecution(agentExecutionRepository, nextExecution, trigger: 'system');
-      }
     }
     if (!persisted) {
       final current = await _repo.getById(taskId);
@@ -360,10 +403,13 @@ class TaskService implements WorkflowTaskService {
       if (current.status.terminal) {
         throw StateError('Cannot update terminal task: ${current.status.name}');
       }
+      if (current.version != task.version) {
+        throw VersionConflictException(taskId: taskId, expectedVersion: task.version, currentVersion: current.version);
+      }
       throw StateError('Task status changed concurrently: expected ${task.status.name}, found ${current.status.name}');
     }
 
-    return updated;
+    return updated.copyWith(version: task.version + 1);
   }
 
   /// Atomically merges [patch] into the task's `configJson` without touching
@@ -445,10 +491,13 @@ class TaskService implements WorkflowTaskService {
   /// Disposes the underlying repository.
   Future<void> dispose() => _repo.dispose();
 
-  Future<Task> _requireTask(String taskId) async {
+  Future<Task> _requireTask(String taskId, {int? expectedVersion}) async {
     final task = await _repo.getById(taskId);
     if (task == null) {
       throw ArgumentError('Task not found: $taskId');
+    }
+    if (expectedVersion != null && task.version != expectedVersion) {
+      throw VersionConflictException(taskId: taskId, expectedVersion: expectedVersion, currentVersion: task.version);
     }
     return task;
   }
@@ -486,35 +535,32 @@ class TaskService implements WorkflowTaskService {
     final executionChanged =
         execution != null && repository != null && nextExecution != null && nextExecution != execution;
     final feedbackStore = feedback == null ? null : _reviewFeedback;
-    if (!executionChanged && feedbackStore == null) {
+    if (!executionChanged && feedbackStore == null && _eventRecorder == null) {
       return _repo.updateIfStatus(transitioned, expectedStatus: original.status);
     }
-
-    final transactor = _executionTransactor;
-    if (transactor != null) {
-      try {
-        await transactor.transaction(() async {
-          final updated = await _repo.updateIfStatus(transitioned, expectedStatus: original.status);
-          if (!updated) {
-            throw const _TaskTransitionConflict();
-          }
-          if (executionChanged) {
-            await _persistAgentExecution(repository, nextExecution, trigger: trigger, timestamp: timestamp);
-          }
-          await feedbackStore?.append(feedback!);
-        });
-        return true;
-      } on _TaskTransitionConflict {
-        return false;
+    return _commit(() async {
+      if (!await _repo.updateIfStatus(transitioned, expectedStatus: original.status)) return false;
+      if (executionChanged) {
+        await _persistAgentExecution(repository, nextExecution, trigger: trigger, timestamp: timestamp);
       }
-    }
+      if (feedback != null) await feedbackStore?.append(feedback);
+      await _eventRecorder?.recordStatusChanged(
+        original.id,
+        oldStatus: original.status,
+        newStatus: transitioned.status,
+        trigger: trigger,
+      );
+      if (feedback?.resolution == ReviewFeedbackResolution.pushBack) {
+        await _eventRecorder?.recordPushBack(original.id, comment: feedback!.text);
+      }
+      return true;
+    });
+  }
 
-    final updated = await _repo.updateIfStatus(transitioned, expectedStatus: original.status);
-    if (!updated) {
-      return false;
-    }
-    await _persistAgentExecution(repository!, nextExecution!, trigger: trigger, timestamp: timestamp);
-    return true;
+  Future<T> _commit<T>(Future<T> Function() write) {
+    final transactor = _executionTransactor;
+    if (transactor == null) return write();
+    return EventBus.publishAfterCommit(() => transactor.transaction(write));
   }
 
   Future<void> _persistAgentExecution(
@@ -526,7 +572,7 @@ class TaskService implements WorkflowTaskService {
     final existing = await repository.get(execution.id);
     if (existing == null) {
       await repository.create(execution);
-    } else {
+    } else if (existing != execution) {
       await repository.update(execution, trigger: trigger, timestamp: timestamp);
     }
   }
@@ -567,8 +613,4 @@ class TaskService implements WorkflowTaskService {
           // Best-effort: failure to list artifacts should not prevent the review ready notification.
         });
   }
-}
-
-final class _TaskTransitionConflict implements Exception {
-  const new();
 }

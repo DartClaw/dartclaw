@@ -15,6 +15,16 @@ import 'package:dartclaw_runtime/src/turn_runner.dart' show TurnRunner;
 import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness;
 import 'package:test/test.dart';
 
+final class ContextReadingHarness extends FakeAgentHarness implements ContextReadingSource {
+  @override
+  final bool supportsPreCompactHook;
+
+  new({this.supportsPreCompactHook = false}) : super(supportsCachedTokens: true, supportsSessionContinuity: true);
+
+  @override
+  bool retainsContext(String sessionId) => lastSessionId == sessionId;
+}
+
 /// Every `**Tools**` summary in a daily log, decoded back out of the entry's
 /// JSON array so assertions read as the summaries themselves rather than as
 /// their escaping.
@@ -138,6 +148,9 @@ class NoOpMessages implements MessageService {
 
 /// No-op [SessionService] for tests that never touch sessions.
 class NoOpSessions implements SessionService {
+  @override
+  Future<Session?> getSession(String id) async => null;
+
   @override
   Future<void> touchUpdatedAt(String id) async {}
 

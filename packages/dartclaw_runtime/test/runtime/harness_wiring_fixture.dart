@@ -108,6 +108,8 @@ Future<HarnessWiring> wireTestHarness({
   Map<String, String>? environment,
   SessionLockTimerFactory? turnTimerFactory,
   SessionLockNow? turnNow,
+  String? Function(RunOrigin origin)? workRefusal,
+  String? Function(TurnProvenance?)? currentChannelReplayScope,
 }) async {
   final harnessWiring = HarnessWiring(
     config: config,
@@ -126,6 +128,8 @@ Future<HarnessWiring> wireTestHarness({
     environment: environment,
     turnTimerFactory: turnTimerFactory,
     turnNow: turnNow,
+    workRefusal: workRefusal,
+    currentChannelReplayScope: currentChannelReplayScope,
   );
   await harnessWiring.wire(turnManagerGetter: () => serverRefGetter().turns);
   await harnessWiring.startPrimary();

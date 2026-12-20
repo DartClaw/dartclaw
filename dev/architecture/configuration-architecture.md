@@ -2,7 +2,7 @@
 
 How `dartclaw.yaml` becomes an immutable `DartclawConfig`, how a key is described, validated and written back, and how a change reaches a running server: the composed model, the load pipeline, the field registry, persistence, hot reload, the extension seam, credential configuration and the settings form. Per-key defaults and meanings live in the generated reference in [`docs/guide/configuration.md`](../../docs/guide/configuration.md#full-config-reference) and the published `schemas/dartclaw.schema.json`, not here. What the guards, the credential stores and container isolation do with configuration is [Security Architecture](security-architecture.md); the HTTP surface as a whole is [CLI & API Architecture](cli-api-architecture.md).
 
-**Current through**: 0.30.0
+**Current through**: 0.31.0
 
 ---
 
@@ -105,7 +105,7 @@ A fatal load is a startup gate, not a runtime one. `ReloadTriggerService` catche
 
 Everything else is collected and the load throws once, naming each path with `unknownConfigFieldMessage`, the same helper `ConfigValidator` uses, so the parser and the config API refuse an unknown path in the same words.
 
-**Rejection breadth equals the registry's declared breadth.** The walk stops at a list value, at an extension section, and at a registered path with nothing registered below it, including one that declares an entry shape. A shape says what an entry *may* contain; the owning parser decides what it may not, and several keep an open per-entry map on purpose (`ProviderEntry.options` absorbs every `providers.<id>` key the parser does not name, and `dartclaw init` writes two of them). So `providers.claude.typo` loads, but `channels.google_chat.typoo` does not, because `channels` is a registered container with described children: under an entry-shaped container a described child is walked and any other child is accepted whole as an operator-named entry (`channels.foo` and `projects.<name>.anything` load). Registering a container to describe it must never retire the sweep over the children the registry describes. [TD-134](../state/TECH-DEBT-BACKLOG.md) carries the open decision on descending further.
+**Rejection breadth equals the registry's declared breadth.** The walk stops at a list value, at an extension section, and at a registered path with nothing registered below it, including one that declares an entry shape. A shape says what an entry *may* contain; the owning parser decides what it may not, and several keep an open per-entry map on purpose (`ProviderEntry.options` absorbs every `providers.<id>` key the parser does not name, and `dartclaw init` writes two of them). So `providers.claude.typo` loads, but `channels.google_chat.typoo` does not, because `channels` is a registered container with described children: under an entry-shaped container a described child is walked and any other child is accepted whole as an operator-named entry (`channels.foo` and `projects.<name>.anything` load). Registering a container to describe it must never retire the sweep over the children the registry describes. [TD-134](../TECH-DEBT-BACKLOG.md) carries the open decision on descending further.
 
 ### Section parsing
 

@@ -20,7 +20,7 @@
 // 1200 -> 1300 on 2026-08-12: the 0.24 execution-isolation work left
 // `harness_wiring_test.dart` with no story headroom under 1200. Per the
 // standing "LOC fitness ceilings get headroom, not allowlist churn" decision
-// (dev/state/DECISIONS.md), the ceiling moves rather than the allowlist
+// (dev/DECISIONS.md), the ceiling moves rather than the allowlist
 // growing another entry with an unfunded shrink target.
 
 import 'dart:io';

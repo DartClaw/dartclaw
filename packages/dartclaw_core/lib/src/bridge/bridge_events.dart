@@ -1,7 +1,13 @@
 import 'package:collection/collection.dart' show MapEquality;
 
-/// Base type for events received from the claude binary over the JSONL bridge.
+/// Events emitted by a provider adapter to its active host turn.
 sealed class BridgeEvent;
+
+/// Whether the adapter will address its existing live provider context.
+final class ProviderContextStartedEvent(final bool reused) extends BridgeEvent;
+
+/// The active provider request's occupancy and window, when both are reported.
+final class ContextReadingBridgeEvent(final int? usedTokens, final int? windowTokens) extends BridgeEvent;
 
 /// Incremental text output from the agent.
 final class DeltaEvent extends BridgeEvent {
@@ -215,28 +221,13 @@ final class SystemInitEvent extends BridgeEvent {
   String toString() => 'SystemInitEvent(contextWindow: $contextWindow)';
 }
 
-/// Codex context compaction has started (item/started with contextCompaction type).
-/// Note: Codex compaction items carry no token count or summary — unlike Claude Code's compact_boundary.
-final class CompactionStartingBridgeEvent extends BridgeEvent {
-  @override
-  bool operator ==(Object other) => identical(this, other) || other is CompactionStartingBridgeEvent;
+/// A provider item ID or a native pre-compaction hook request ID.
+final class CompactionStartingBridgeEvent({final String? id, final String trigger = 'auto'}) extends BridgeEvent;
 
-  @override
-  int get hashCode => runtimeType.hashCode;
-
-  @override
-  String toString() => 'CompactionStartingBridgeEvent()';
-}
-
-/// Codex context compaction has completed (item/completed with contextCompaction type).
-/// Note: Codex compaction items carry no token count or summary — unlike Claude Code's compact_boundary.
-final class CompactionCompletedBridgeEvent extends BridgeEvent {
-  @override
-  bool operator ==(Object other) => identical(this, other) || other is CompactionCompletedBridgeEvent;
-
-  @override
-  int get hashCode => runtimeType.hashCode;
-
-  @override
-  String toString() => 'CompactionCompletedBridgeEvent()';
-}
+/// A boundary on the active provider turn. Only Claude supplies token counts.
+final class CompactionCompletedBridgeEvent({
+  final String? id,
+  final String trigger = 'auto',
+  final int? preTokens,
+  final int? postTokens,
+}) extends BridgeEvent;

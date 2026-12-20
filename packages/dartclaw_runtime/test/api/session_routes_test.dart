@@ -1844,7 +1844,7 @@ void main() {
     });
 
     test('keyed reset keeps archived-session attachment files', () async {
-      final session = await sessions.createSession(type: SessionType.main, channelKey: 'main');
+      final session = await sessions.getOrCreateMainSession();
       handler = sessionRoutes(
         sessions,
         messages,

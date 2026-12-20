@@ -34,7 +34,11 @@ typedef TurnDispatcher = Future<String> Function(
   String? recipientId,
   String? threadId,
   List<ChannelAttachment> attachments,
+  List<ChannelMessage> originals,
 });
+
+/// Revalidates the channel route before delivering any result.
+typedef ChannelDeliveryCheck = bool Function(String sessionKey, ChannelMessage message, Channel channel);
 
 /// Observer for a queued turn. Can watch the running response future and
 /// optionally suppress the normal send when the response was already delivered.
@@ -46,15 +50,15 @@ typedef TurnObserver = Future<bool> Function(
   Future<String> responseFuture,
 );
 
-typedef _DebounceKey = ({String sessionKey, String senderJid, ChannelType channelType, String? threadId});
+enum _QueueLimit { session, sender }
 
-class _QueueEntry {
-  final ChannelMessage message;
-  final Channel sourceChannel;
-  final String sessionKey;
-  final String senderJid;
+typedef _DebounceKey = ({String sessionKey, Channel channel, String senderJid, String recipient, String? threadId});
 
-  new({required this.message, required this.sourceChannel, required this.sessionKey, required this.senderJid});
+class _QueueEntry(final _DebounceKey route, final List<ChannelMessage> originals) {
+  ChannelMessage get message => originals.last;
+  Channel get sourceChannel => route.channel;
+  String get sessionKey => route.sessionKey;
+  String get senderJid => route.senderJid;
 }
 
 /// Channel-agnostic message queue with debounce, per-session FIFO, global
@@ -71,12 +75,14 @@ class MessageQueue {
   final QueueStrategy queueStrategy;
   final TurnDispatcher _dispatcher;
   final TurnObserver? _turnObserver;
+  final ChannelDeliveryCheck? _canDeliver;
   final MessageRedactor? _redactor;
   final Random _random;
   final bool Function(String senderId)? _isAdmin;
 
-  /// Per-sender debounce state: accumulated text + source info.
-  final Map<_DebounceKey, _DebounceBuffer> _debounce = {};
+  final Iterable<String> Function(String sessionKey)? _pausedSenders;
+
+  _DebounceBuffer? _debounce;
 
   /// Per-session FIFO queues.
   final Map<String, Queue<_QueueEntry>> _sessionQueues = {};
@@ -113,12 +119,16 @@ class MessageQueue {
     this.queueStrategy = QueueStrategy.fifo,
     required TurnDispatcher dispatcher,
     TurnObserver? turnObserver,
+    ChannelDeliveryCheck? canDeliver,
     MessageRedactor? redactor,
     Random? random,
     bool Function(String senderId)? isAdmin,
-  }) : _maxConcurrentTurns = maxConcurrentTurns,
+    Iterable<String> Function(String sessionKey)? pausedSenders,
+  }) : _pausedSenders = pausedSenders,
+       _maxConcurrentTurns = maxConcurrentTurns,
        _dispatcher = dispatcher,
        _turnObserver = turnObserver,
+       _canDeliver = canDeliver,
        _redactor = redactor,
        _random = random ?? Random.secure(),
        _isAdmin = isAdmin;
@@ -133,53 +143,91 @@ class MessageQueue {
     _admitWaiters();
   }
 
+  /// Includes paused originals so a positive acknowledgement reserves room
+  /// for replay, even when an earlier task-bridge lookup finishes late.
+  bool canEnqueue(String sessionKey, String sender) => !_disposed && _limit(sessionKey, sender) == null;
+
+  _QueueLimit? _limit(String sessionKey, String sender) {
+    var total = 0;
+    var fromSender = 0;
+    void count(String jid, int number) {
+      total += number;
+      if (jid == sender) fromSender += number;
+    }
+
+    for (final entry in _sessionQueues[sessionKey] ?? const <_QueueEntry>[]) {
+      count(entry.senderJid, entry.originals.length);
+    }
+    final pending = _debounce;
+    if (pending != null && pending.route.sessionKey == sessionKey) {
+      count(pending.route.senderJid, pending.originals.length);
+    }
+    for (final jid in _pausedSenders?.call(sessionKey) ?? const <String>[]) {
+      count(jid, 1);
+    }
+    if (total >= maxQueueDepth) return _QueueLimit.session;
+    if (maxQueued > 0 && fromSender >= maxQueued && !(_isAdmin?.call(sender) ?? false)) return _QueueLimit.sender;
+    return null;
+  }
+
   /// Enqueue an inbound channel message for processing.
   ///
-  /// Messages from the same sender in the same session and thread are coalesced within the debounce window.
+  /// Consecutive messages from the same sender on the same route can share a turn.
   /// Returns immediately. Sends a busy response if queue is full.
   void enqueue(ChannelMessage message, Channel sourceChannel, String sessionKey) {
     if (_disposed) return;
 
-    // Check queue depth
-    final queue = _sessionQueues[sessionKey];
-    if (queue != null && queue.length >= maxQueueDepth) {
-      _log.warning('Queue full for $sessionKey (${queue.length}/$maxQueueDepth) — sending busy response');
-      _sendBusy(sourceChannel, message);
-      return;
+    final route = (
+      sessionKey: sessionKey,
+      channel: sourceChannel,
+      senderJid: message.senderJid,
+      recipient: resolveRecipientId(message),
+      threadId: message.threadId,
+    );
+
+    final existing = _debounce;
+    if (existing != null && existing.route != route) flushDebounce();
+    switch (_limit(sessionKey, route.senderJid)) {
+      case _QueueLimit.session:
+        _log.warning('Queue full for $sessionKey — sending busy response');
+        unawaited(_sendBusy(sourceChannel, message));
+        return;
+      case _QueueLimit.sender:
+        _log.info('Per-sender queue limit reached for ${route.senderJid} in $sessionKey');
+        unawaited(_sendQueueFull(sourceChannel, message));
+        return;
+      case null:
+        break;
     }
 
-    // Debounce: accumulate text within the window
-    final debounceKey = (
-      sessionKey: sessionKey,
-      senderJid: message.senderJid,
-      channelType: sourceChannel.type,
-      threadId: sourceChannel.threadedNotifications?.extractThread(message.metadata),
-    );
-    final buf = _debounce[debounceKey];
-    if (buf != null) {
-      buf.texts.add(message.text);
-      buf.attachments.addAll(message.attachments);
-      buf.lastMessage = message;
-      buf.timer.cancel();
-      buf.timer = _startDebounceTimer(debounceKey);
+    final buffer = _debounce ?? _DebounceBuffer(route);
+    buffer.originals.add(message);
+    _debounce = buffer;
+    if (debounceWindow == Duration.zero) {
+      flushDebounce();
     } else {
-      _debounce[debounceKey] = _DebounceBuffer(
-        texts: [message.text],
-        attachments: [...message.attachments],
-        lastMessage: message,
-        sourceChannel: sourceChannel,
-        timer: _startDebounceTimer(debounceKey),
-      );
+      buffer.timer?.cancel();
+      buffer.timer = Timer(debounceWindow, flushDebounce);
     }
+  }
+
+  /// Queues the last contiguous batch immediately after a pause drain.
+  void flushDebounce() {
+    final pending = _debounce;
+    if (pending == null) return;
+    _debounce = null;
+    pending.timer?.cancel();
+    final entry = _QueueEntry(pending.route, pending.originals);
+    _sessionQueues.putIfAbsent(entry.sessionKey, Queue.new).add(entry);
+    _trackFairSender(entry.sessionKey, entry.senderJid);
+    _processSession(entry.sessionKey);
   }
 
   /// Cancel all pending timers and drain queues.
   void dispose() {
     _disposed = true;
-    for (final buf in _debounce.values) {
-      buf.timer.cancel();
-    }
-    _debounce.clear();
+    _debounce?.timer?.cancel();
+    _debounce = null;
     _sessionQueues.clear();
     _fairSenderRotation.clear();
     _activeFairSender.clear();
@@ -194,62 +242,6 @@ class MessageQueue {
   }
 
   // ---- Internals ----
-
-  Timer _startDebounceTimer(_DebounceKey debounceKey) {
-    return Timer(debounceWindow, () => _flushDebounce(debounceKey));
-  }
-
-  void _flushDebounce(_DebounceKey debounceKey) {
-    final buf = _debounce.remove(debounceKey);
-    if (buf == null || _disposed) return;
-
-    // Coalesce texts into a single message
-    final coalescedText = buf.texts.join('\n');
-    final entry = _QueueEntry(
-      message: ChannelMessage(
-        id: buf.lastMessage.id,
-        channelType: buf.lastMessage.channelType,
-        senderJid: buf.lastMessage.senderJid,
-        groupJid: buf.lastMessage.groupJid,
-        text: coalescedText,
-        timestamp: buf.lastMessage.timestamp,
-        mentionedJids: buf.lastMessage.mentionedJids,
-        metadata: buf.lastMessage.metadata,
-        attachments: buf.attachments,
-      ),
-      sourceChannel: buf.sourceChannel,
-      sessionKey: debounceKey.sessionKey,
-      senderJid: debounceKey.senderJid,
-    );
-
-    _enqueueEntry(entry);
-  }
-
-  void _enqueueEntry(_QueueEntry entry) {
-    final queue = _sessionQueues.putIfAbsent(entry.sessionKey, Queue.new);
-
-    if (queue.length >= maxQueueDepth) {
-      _log.warning('Queue full for ${entry.sessionKey} — sending busy response');
-      _sendBusy(entry.sourceChannel, entry.message);
-      return;
-    }
-
-    if (maxQueued > 0 && !(_isAdmin?.call(entry.senderJid) ?? false)) {
-      final senderCount = queue.where((queued) => queued.senderJid == entry.senderJid).length;
-      if (senderCount >= maxQueued) {
-        _log.info(
-          'Per-sender queue limit reached for ${entry.senderJid} in ${entry.sessionKey} '
-          '($senderCount/$maxQueued) — rejecting',
-        );
-        _sendQueueFull(entry.sourceChannel, entry.message);
-        return;
-      }
-    }
-
-    queue.add(entry);
-    _trackFairSender(entry.sessionKey, entry.senderJid);
-    _processSession(entry.sessionKey);
-  }
 
   /// Process the next entry in a session's FIFO, respecting global concurrency.
   void _processSession(String sessionKey) {
@@ -277,21 +269,22 @@ class MessageQueue {
           _activeFairSender[sessionKey] = entry.senderJid;
         }
         try {
-          final recipientJid = resolveRecipientId(entry.message);
-          await _setTyping(entry.sourceChannel, recipientJid, isTyping: true, sessionKey: entry.sessionKey);
+          final recipientJid = entry.route.recipient;
+          if (_deliveryAllowed(entry)) await _setTyping(entry, isTyping: true);
           late final String response;
           var skipSend = false;
           try {
             final responseFuture = _dispatcher(
               entry.sessionKey,
-              entry.message.text,
+              entry.originals.map((message) => message.text).join('\n'),
               channelType: entry.sourceChannel.type,
               senderJid: entry.message.senderJid,
               senderDisplayName: entry.message.senderDisplayName,
               groupJid: entry.message.groupJid,
               recipientId: recipientJid,
               threadId: entry.sourceChannel.threadedNotifications?.extractThread(entry.message.metadata),
-              attachments: entry.message.attachments,
+              attachments: [for (final message in entry.originals) ...message.attachments],
+              originals: entry.originals,
             );
             final redactedResponseFuture = responseFuture.then((response) => _redactor?.redact(response) ?? response);
             final observer = _turnObserver;
@@ -306,7 +299,7 @@ class MessageQueue {
                   })
                 : false;
           } finally {
-            await _setTyping(entry.sourceChannel, recipientJid, isTyping: false, sessionKey: entry.sessionKey);
+            await _setTyping(entry, isTyping: false);
           }
           if (skipSend) {
             continue;
@@ -319,7 +312,6 @@ class MessageQueue {
                   mediaAttachments: chunk.mediaAttachments,
                   metadata: {
                     ...chunk.metadata,
-                    sourceMessageIdMetadataKey: entry.message.id,
                     ..._threadMetadata(entry.message),
                     if (entry.message.metadata['messageName'] case final String messageName) 'messageName': messageName,
                     if (entry.message.metadata['messageCreateTime'] case final String createTime)
@@ -329,10 +321,11 @@ class MessageQueue {
                     if (entry.message.metadata['spaceType'] case final String spaceType) 'spaceType': spaceType,
                   },
                   replyToMessageId: entry.message.metadata['messageName'] as String?,
+                  canDeliver: () => _deliveryAllowed(entry),
                 ),
               );
           for (final chunk in formatted) {
-            if (!await _deliverChunk(entry, recipientJid, chunk)) break;
+            if (!await _deliverChunk(entry, chunk)) break;
           }
         } on BudgetExhaustedError catch (e) {
           // Budget exhausted — no retry; send a polite rejection.
@@ -341,7 +334,8 @@ class MessageQueue {
             '(${e.tokensUsed}/${e.budget} tokens)',
           );
           try {
-            final recipientJid = resolveRecipientId(entry.message);
+            if (!_deliveryAllowed(entry)) continue;
+            final recipientJid = entry.route.recipient;
             await entry.sourceChannel.sendMessage(
               recipientJid,
               ChannelResponse(
@@ -350,6 +344,7 @@ class MessageQueue {
                     'New turns are blocked until the daily budget resets. '
                     'An admin can increase the budget via the web dashboard.',
                 metadata: _threadMetadata(entry.message),
+                canDeliver: () => _deliveryAllowed(entry),
               ),
             );
           } catch (sendErr) {
@@ -360,12 +355,14 @@ class MessageQueue {
           // persist the user message again and repeat the agent turn's cost.
           _log.severe('Turn failed for ${entry.sessionKey} (message ${entry.message.id}); not retrying', e, st);
           try {
-            final recipientJid = resolveRecipientId(entry.message);
+            if (!_deliveryAllowed(entry)) continue;
+            final recipientJid = entry.route.recipient;
             await entry.sourceChannel.sendMessage(
               recipientJid,
               ChannelResponse(
                 text: 'Sorry, I was unable to process your message. Please try again later.',
                 metadata: _threadMetadata(entry.message),
+                canDeliver: () => _deliveryAllowed(entry),
               ),
             );
           } catch (sendErr) {
@@ -484,10 +481,11 @@ class MessageQueue {
   /// Sends one reply chunk, retrying under [defaultRetryPolicy]. Returns false
   /// when the chunk is dead-lettered or the queue is disposed mid-backoff, so
   /// the caller stops sending the rest of the reply.
-  Future<bool> _deliverChunk(_QueueEntry entry, String recipientJid, ChannelResponse chunk) async {
+  Future<bool> _deliverChunk(_QueueEntry entry, ChannelResponse chunk) async {
     for (var attempt = 1; ; attempt++) {
+      if (!chunk.mayDeliver) return false;
       try {
-        await entry.sourceChannel.sendMessage(recipientJid, chunk);
+        await entry.sourceChannel.sendMessage(entry.route.recipient, chunk);
         return true;
       } catch (e, st) {
         if (attempt >= defaultRetryPolicy.maxAttempts) {
@@ -511,6 +509,9 @@ class MessageQueue {
     }
   }
 
+  bool _deliveryAllowed(_QueueEntry entry) =>
+      _canDeliver?.call(entry.sessionKey, entry.message, entry.sourceChannel) ?? true;
+
   Duration _retryDelay(int attempt) {
     final base = defaultRetryPolicy.baseDelay.inMilliseconds;
     final jitter = _random.nextDouble() * defaultRetryPolicy.jitterFactor;
@@ -529,17 +530,16 @@ class MessageQueue {
     }
   }
 
-  Future<void> _setTyping(
-    Channel channel,
-    String recipientJid, {
-    required bool isTyping,
-    required String sessionKey,
-  }) async {
+  Future<void> _setTyping(_QueueEntry entry, {required bool isTyping}) async {
+    final channel = entry.sourceChannel;
+    final recipientJid = entry.route.recipient;
     try {
-      final operation = isTyping ? channel.startTyping(recipientJid) : channel.stopTyping(recipientJid);
+      final operation = isTyping
+          ? channel.startReplyTyping(recipientJid, entry.message)
+          : channel.stopTyping(recipientJid);
       await operation.timeout(_typingOperationTimeout);
     } catch (error, stackTrace) {
-      _log.warning('Failed to ${isTyping ? 'start' : 'stop'} typing for $sessionKey', error, stackTrace);
+      _log.warning('Failed to ${isTyping ? 'start' : 'stop'} typing for ${entry.sessionKey}', error, stackTrace);
     }
   }
 
@@ -557,22 +557,11 @@ class MessageQueue {
   /// What lets a channel post a reply into the thread [message] arrived in.
   static Map<String, dynamic> _threadMetadata(ChannelMessage message) {
     final threadId = message.threadId;
-    return {threadIdMetadataKey: ?threadId};
+    return {sourceMessageIdMetadataKey: message.id, threadIdMetadataKey: ?threadId};
   }
 }
 
-class _DebounceBuffer {
-  final List<String> texts;
-  final List<ChannelAttachment> attachments;
-  ChannelMessage lastMessage;
-  final Channel sourceChannel;
-  Timer timer;
-
-  new({
-    required this.texts,
-    required this.attachments,
-    required this.lastMessage,
-    required this.sourceChannel,
-    required this.timer,
-  });
+class _DebounceBuffer(final _DebounceKey route) {
+  final originals = <ChannelMessage>[];
+  Timer? timer;
 }

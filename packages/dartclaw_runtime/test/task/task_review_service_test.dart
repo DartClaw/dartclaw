@@ -13,6 +13,7 @@ import 'package:test/test.dart';
 
 import '../helpers/factories.dart';
 import 'task_review_test_support.dart';
+import 'channel_notification_test_support.dart';
 import 'task_executor_test_support.dart' show fakeProjectServiceFor, initGitRepo;
 import 'host_worktree_tamper_fixture.dart';
 
@@ -55,8 +56,13 @@ void main() {
     });
 
     test('channel review handler preserves channel provenance', () async {
-      await putTaskInReview(tasks, 'task-1', title: 'Fix login');
-      final service = TaskReviewService(tasks: tasks);
+      await putTaskInReview(
+        tasks,
+        'task-1',
+        title: 'Fix login',
+        origin: testWorkOrigin(ChannelType.googlechat, 'spaces/AAA'),
+      );
+      final service = TaskReviewService(tasks: tasks, workAuthority: loadedNotificationOrigin);
       final statusEvents = <TaskStatusChangedEvent>[];
       final statusSub = eventBus.on<TaskStatusChangedEvent>().listen(statusEvents.add);
       addTearDown(statusSub.cancel);
@@ -66,6 +72,7 @@ void main() {
         'accept',
         channelType: 'googlechat',
         senderId: 'users/123',
+        route: (channelType: 'googlechat', recipientId: 'spaces/AAA', threadId: null),
       );
       await Future<void>.delayed(Duration.zero);
 
@@ -102,6 +109,25 @@ void main() {
       expect(updated.status, TaskStatus.running);
       expect(updated.configJson['pushBackCount'], 1);
       expect(updated.configJson['pushBackComment'], 'try again');
+    });
+
+    test('a second review cannot accept a running revision', () async {
+      await putTaskInReview(tasks, 'task-1', title: 'Review');
+      final service = TaskReviewService(tasks: tasks);
+      await service.review('task-1', 'push_back', comment: 'Revise', trigger: 'user', resolver: webReviewResolver);
+      final before = (await tasks.get('task-1'))!;
+      expect(before.status, TaskStatus.running);
+      final result = await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
+      expect(result, isA<ReviewInvalidTransition>());
+      expect((await tasks.get('task-1'))!.toJson(), before.toJson());
+    });
+
+    test('push-back cannot take ownership of queued work', () async {
+      await tasks.create(id: 'queued', title: 'Unstarted', description: 'Awaiting checkout', autoStart: true);
+      final result = await TaskReviewService(tasks: tasks)
+          .review('queued', 'push_back', comment: 'No prior work', trigger: 'user', resolver: webReviewResolver);
+      expect(result, isA<ReviewInvalidTransition>());
+      expect((await tasks.get('queued'))!.status, TaskStatus.queued);
     });
 
     test('rejects push_back without a comment', () async {
@@ -142,10 +168,9 @@ void main() {
       final origins = <RunOrigin>[];
       final service = TaskReviewService(
         tasks: tasks,
-
-        pushBackFeedbackDelivery: ({required taskId, required origin, required feedback}) async {
-          deliveries.add((taskId, feedback));
-          origins.add(origin);
+        pushBackFeedbackDelivery: ({required task, required feedback}) async {
+          deliveries.add((task.id, feedback));
+          origins.add(task.deliveryOrigin);
         },
       );
 
@@ -175,7 +200,7 @@ void main() {
       var deliveries = 0;
       final service = TaskReviewService(
         tasks: tasks,
-        pushBackFeedbackDelivery: ({required taskId, required origin, required feedback}) async => deliveries++,
+        pushBackFeedbackDelivery: ({required task, required feedback}) async => deliveries++,
       );
 
       final result = await service.review(
@@ -192,17 +217,42 @@ void main() {
       expect((await tasks.get('task-1'))!.configJson['pushBackComment'], "read the project's skills first");
     });
 
-    test('push_back proceeds even when PushBackFeedbackDelivery callback throws', () async {
-      await putTaskInReview(tasks, 'task-1', title: 'Fix login');
+    test('a claimed revision is never replayed while its completion is unconfirmed', () async {
+      await putTaskInReview(tasks, 'pending', title: 'Review');
+      final service = TaskReviewService(tasks: tasks);
+      await service.review('pending', 'push_back', comment: 'Revise', trigger: 'user', resolver: webReviewResolver);
+      final running = (await tasks.pendingRevisions()).single;
+      final claims = await Future.wait([tasks.claimRevision(running), tasks.claimRevision(running)]);
+      expect(claims, unorderedEquals([true, false]));
+      expect((await tasks.get(running.id))!.status, TaskStatus.running);
+      expect(await tasks.pendingRevisions(), isEmpty);
+    });
+
+    test('cancellation wins over a late channel completion', () async {
+      await putTaskInReview(tasks, 'cancel', title: 'Review', sessionKey: 'agent:main:task:cancel');
+      final completed = Completer<void>();
       final service = TaskReviewService(
         tasks: tasks,
+        pushBackFeedbackDelivery: ({required task, required feedback}) => completed.future,
+      );
+      await service.review('cancel', 'push_back', comment: 'Revise', trigger: 'user', resolver: webReviewResolver);
+      expect(await tasks.pendingRevisions(), isEmpty);
+      await tasks.transition('cancel', TaskStatus.cancelled);
+      final cancelled = (await tasks.get('cancel'))!;
+      completed.complete();
+      await pumpEventQueue();
+      expect((await tasks.get('cancel'))!.toJson(), cancelled.toJson());
+    });
 
-        pushBackFeedbackDelivery: ({required taskId, required origin, required feedback}) async {
+    test('a failed channel revision records an interruption after accepting the review', () async {
+      await putTaskInReview(tasks, 'task-1', title: 'Fix login', sessionKey: 'agent:main:task:task-1');
+      final service = TaskReviewService(
+        tasks: tasks,
+        pushBackFeedbackDelivery: ({required task, required feedback}) async {
           throw StateError('delivery failed');
         },
       );
 
-      // Should not rethrow — delivery is best-effort.
       final result = await service.review(
         'task-1',
         'push_back',
@@ -212,16 +262,22 @@ void main() {
       );
 
       expect(result, const TypeMatcher<ReviewSuccess>());
-      expect((await tasks.get('task-1'))!.status, TaskStatus.running);
+      await pumpEventQueue();
+      expect((await tasks.get('task-1'))!.status, TaskStatus.interrupted);
     });
 
     test('channelReviewHandler passes comment through for push_back', () async {
-      await putTaskInReview(tasks, 'task-1', title: 'Fix login', sessionKey: 'agent:main:task:task-1');
+      await putTaskInReview(
+        tasks,
+        'task-1',
+        title: 'Fix login',
+        origin: testWorkOrigin(ChannelType.googlechat, 'spaces/AAA'),
+      );
       String? capturedComment;
       final service = TaskReviewService(
         tasks: tasks,
-
-        pushBackFeedbackDelivery: ({required taskId, required origin, required feedback}) async {
+        workAuthority: loadedNotificationOrigin,
+        pushBackFeedbackDelivery: ({required task, required feedback}) async {
           capturedComment = feedback;
         },
       );
@@ -232,6 +288,7 @@ void main() {
         comment: 'fix the tests',
         channelType: 'googlechat',
         senderId: 'users/123',
+        route: (channelType: 'googlechat', recipientId: 'spaces/AAA', threadId: null),
       );
       await Future<void>.delayed(Duration.zero);
 
@@ -516,11 +573,16 @@ void main() {
 
   group('TaskEventRecorder — push-back events', () {
     late InMemoryTaskEventService eventService;
-    late TaskEventRecorder recorder;
+    late TaskService recordedTasks;
 
     setUp(() async {
       eventService = InMemoryTaskEventService();
-      recorder = TaskEventRecorder(eventService: eventService);
+      recordedTasks = TaskService(
+        InMemoryTaskRepository(),
+        executionTransactor: const InMemoryExecutionRepositoryTransactor(),
+        eventRecorder: TaskEventRecorder(eventService: eventService),
+      );
+      addTearDown(recordedTasks.dispose);
     });
 
     tearDown(() async {
@@ -528,8 +590,8 @@ void main() {
     });
 
     test('push_back action records a pushBack event with the comment', () async {
-      await putTaskInReview(tasks, 'task-1', title: 'Review task');
-      final service = TaskReviewService(tasks: tasks, eventRecorder: recorder);
+      await putTaskInReview(recordedTasks, 'task-1', title: 'Review task');
+      final service = TaskReviewService(tasks: recordedTasks);
 
       await service.review(
         'task-1',
@@ -539,15 +601,15 @@ void main() {
         resolver: webReviewResolver,
       );
 
-      final events = await eventService.listForTask('task-1');
+      final events = await eventService.listForTask('task-1', kind: TaskEventKind.pushBack);
       expect(events, hasLength(1));
       expect(events[0].kind.name, 'pushBack');
       expect(events[0].details['comment'], 'Please fix the tests');
     });
 
     test('accept action does not record a pushBack event', () async {
-      await putTaskInReview(tasks, 'task-1', title: 'Review task');
-      final service = TaskReviewService(tasks: tasks, eventRecorder: recorder);
+      await putTaskInReview(recordedTasks, 'task-1', title: 'Review task');
+      final service = TaskReviewService(tasks: recordedTasks);
 
       await service.review('task-1', 'accept', trigger: 'user', resolver: webReviewResolver);
 
@@ -1031,17 +1093,26 @@ void main() {
 
     group('a channel card click', () {
       ChannelReviewHandler cardHandler(List<String> adminSenders) => adminGatedReviewHandler(
-        TaskReviewService(tasks: recording).channelReviewHandler(adminSenders: adminSenders),
+        TaskReviewService(
+          tasks: recording,
+          workAuthority: loadedNotificationOrigin,
+        ).channelReviewHandler(adminSenders: adminSenders),
         isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
       );
 
       test('by a listed admin sender accepts with an admin row naming the channel and sender', () async {
-        await inReview('task-1');
+        await putTaskInReview(
+          recording,
+          'task-1',
+          title: 'Review',
+          origin: testWorkOrigin(ChannelType.googlechat, 'spaces/AAA'),
+        );
 
         final result = await cardHandler(['users/123'])(
           'task-1',
           'accept',
           channelType: 'googlechat',
+          route: (channelType: 'googlechat', recipientId: 'spaces/AAA', threadId: null),
           senderId: 'users/123',
         );
 
@@ -1055,12 +1126,18 @@ void main() {
       });
 
       test('with no admin list rejects with a channel row naming the sender', () async {
-        await inReview('task-1');
+        await putTaskInReview(
+          recording,
+          'task-1',
+          title: 'Review',
+          origin: testWorkOrigin(ChannelType.googlechat, 'spaces/AAA'),
+        );
 
         final result = await cardHandler(const [])(
           'task-1',
           'reject',
           channelType: 'googlechat',
+          route: (channelType: 'googlechat', recipientId: 'spaces/AAA', threadId: null),
           senderId: 'users/456',
         );
 
@@ -1074,7 +1151,12 @@ void main() {
       });
 
       test('that names no sender is refused, and the task stays in review with no row', () async {
-        await inReview('task-1');
+        await putTaskInReview(
+          recording,
+          'task-1',
+          title: 'Review',
+          origin: testWorkOrigin(ChannelType.googlechat, 'spaces/AAA'),
+        );
 
         final result = await TaskReviewService(tasks: recording)
             .channelReviewHandler(adminSenders: const [])('task-1', 'accept', channelType: 'googlechat');
@@ -1085,13 +1167,19 @@ void main() {
       });
 
       test('whose row cannot be written answers an error and leaves the task in review', () async {
-        await inReview('task-1');
+        await putTaskInReview(
+          recording,
+          'task-1',
+          title: 'Review',
+          origin: testWorkOrigin(ChannelType.googlechat, 'spaces/AAA'),
+        );
         recording.failures = 1;
 
         final result = await cardHandler(['users/123'])(
           'task-1',
           'accept',
           channelType: 'googlechat',
+          route: (channelType: 'googlechat', recipientId: 'spaces/AAA', threadId: null),
           senderId: 'users/123',
         );
 
@@ -1101,7 +1189,12 @@ void main() {
     });
 
     test('a failed transition leaves the task in review with its previous config', () async {
-      await inReview('task-1');
+      await putTaskInReview(
+        recording,
+        'task-1',
+        title: 'Review',
+        origin: testWorkOrigin(ChannelType.googlechat, 'spaces/AAA'),
+      );
       final before = await recording.get('task-1');
       recording.failures = 1;
 

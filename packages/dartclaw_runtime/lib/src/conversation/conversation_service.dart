@@ -13,8 +13,11 @@ import '../api/sse_broadcast.dart';
 import '../concurrency/session_mutation_coordinator.dart';
 import '../memory/daily_log_record.dart';
 import '../runtime_tool_history.dart';
-import '../turn_manager.dart' show ResolvedConversationDestination, TurnAdmissionClosedException, TurnManager;
+import '../turn_manager.dart'
+    show ResolvedConversationDestination, TurnAdmissionClosedException, TurnManager, presentContextTelemetry;
 import '../turn_wait_status.dart';
+import 'admitted_exchanges.dart';
+import 'conversation_clear.dart';
 import 'turn_attachments.dart';
 
 part 'conversation_service_branching.dart';
@@ -89,6 +92,7 @@ final class ConversationService {
   ConversationWorkSignalObserver? _inputRequestedObserver;
   final ProcessAttachmentResolver? processAttachmentResolver;
   final ProcessAttachmentCopier? processAttachmentCopier;
+  final void Function(String)? clearProcessAttachments;
 
   new({
     required this.sessions,
@@ -110,6 +114,7 @@ final class ConversationService {
     this.titleAgents,
     this.processAttachmentResolver,
     this.processAttachmentCopier,
+    this.clearProcessAttachments,
   }) : clock = clock ?? DateTime.now,
        _redactor = redactor ?? MessageRedactor();
 
@@ -632,10 +637,11 @@ final class ConversationService {
       attachments: source.attachments.map((attachment) => {'id': attachment.id}).toList(growable: false),
       references: source.references,
       retainedContext: source.admittedContext,
+      expectedLifetime: sourceState.lifetime,
     );
     await mutations.run(sessionId, () async {
       var current = await sessions.getConversationState(sessionId);
-      if (current.findBranch(mutationId) != null) return;
+      if (current.lifetime != sourceState.lifetime || current.findBranch(mutationId) != null) return;
       current = current.putBranch(
         ConversationBranchLink(
           mutationId: mutationId,
@@ -699,82 +705,92 @@ final class ConversationService {
       throw const ConversationMutationException(409, 'BRANCH_UNAVAILABLE', 'This conversation type cannot be branched');
     }
     final sourceMessages = await messages.getMessages(sessionId);
-    final boundary = sourceMessages.indexWhere((message) => message.id == sourceMessageId);
-    if (boundary == -1 || !sourceState.includesMessage(sourceMessageId)) {
+    final sourceMessage = sourceMessages.where((message) => message.id == sourceMessageId).firstOrNull;
+    if (sourceMessage == null || !sourceState.includesMessage(sourceMessageId)) {
       throw const ConversationMutationException(404, 'MESSAGE_NOT_FOUND', 'Source message is unavailable');
     }
-    final sourceMessage = sourceMessages[boundary];
-    final messageIndexes = <String, int>{
-      for (var index = 0; index < sourceMessages.length; index++) sourceMessages[index].id: index,
-    };
-    final ownerClaim = sourceState.submissions
-        .where(
-          (item) =>
-              sourceState.includesMessage(item.messageId) &&
-              (messageIndexes[item.messageId] ?? sourceMessages.length) <= boundary,
-        )
-        .lastOrNull;
+    final exchanges = selectAdmittedExchanges(sourceMessages);
+    final boundary = exchanges.indexWhere(
+      (exchange) => exchange.request.id == sourceMessageId || exchange.answer.id == sourceMessageId,
+    );
+    final boundaryExchange = boundary < 0 ? null : exchanges[boundary];
     final sourceClaim = sourceState.submissions.where((item) => item.messageId == sourceMessageId).firstOrNull;
+    final ownerClaim = boundaryExchange == null
+        ? sourceClaim
+        : _submissionForTurn(sourceState, boundaryExchange.completion.turnId);
     if (ownerClaim != null && !_isTerminal(ownerClaim.workState)) {
       throw const ConversationMutationException(409, 'MESSAGE_NOT_COMPLETE', 'Active history cannot be branched');
     }
     if (kind == ConversationBranchKind.edit && sourceMessage.role != 'user') {
       throw const ConversationMutationException(409, 'EDIT_SOURCE_INVALID', 'Edit and continue requires a user prompt');
     }
+    if (kind == ConversationBranchKind.fork && boundaryExchange == null) {
+      throw const ConversationMutationException(
+        409,
+        'HISTORY_CUTOFF_UNAVAILABLE',
+        'The selected original has no proven exchange boundary. Edit the request or start a new conversation.',
+      );
+    }
     final text = editedMessage?.trim();
     if (kind == ConversationBranchKind.edit && (text == null || text.isEmpty)) {
       throw const ConversationMutationException(400, 'INVALID_MESSAGE', 'Edited message must not be empty');
     }
-    final copyThrough = kind == ConversationBranchKind.fork ? boundary : boundary - 1;
-    final copiedClaims = sourceState.submissions.where(
-      (claim) =>
-          sourceState.includesMessage(claim.messageId) &&
-          (messageIndexes[claim.messageId] ?? sourceMessages.length) <= copyThrough,
-    );
-    final retainedReferences = kind == ConversationBranchKind.edit
-        ? sourceClaim?.references ?? const <Map<String, dynamic>>[]
-        : copiedClaims.expand((claim) => claim.references).toList(growable: false);
-    if (repeated != null) {
-      final context = await _branchDestinationContext(sourceSession, sourceState, ownerClaim, repeated);
-      await _validateReferences(context, retainedReferences);
-      return _continueBranch(
+    final prefix = exchanges.take(boundary < 0 ? 0 : boundary + (kind == ConversationBranchKind.fork ? 1 : 0)).toList();
+    final editedReferences = kind == ConversationBranchKind.edit
+        ? sourceClaim?.references ?? _originalReferences(sourceMessage)
+        : const <Map<String, dynamic>>[];
+    final retainedReferences = [
+      for (final exchange in prefix)
+        ...(_submissionForTurn(sourceState, exchange.completion.turnId)?.references ??
+            _originalReferences(exchange.request)),
+      ...editedReferences,
+    ];
+    final context = await _branchDestinationContext(sourceSession, sourceState, ownerClaim, repeated);
+    await _validateReferences(context, retainedReferences);
+    var branch =
+        repeated ??
+        ConversationBranchLink(
+          mutationId: mutationId,
+          kind: kind,
+          sourceSessionId: sessionId,
+          sourceMessageId: sourceMessageId,
+          sourceAttemptId: ownerClaim?.attemptId,
+          destinationSessionId: _uuid.v4(),
+          destinationMessageId: const Uuid().v5(Namespace.url.value, 'dartclaw:branch:$sessionId:$mutationId'),
+          creationPending: true,
+          completed: false,
+          createdAt: clock().toUtc(),
+        );
+    if (repeated == null) {
+      sourceState = sourceState.putBranch(branch);
+      await _persistSnapshot(sessionId, sourceState);
+      await branchFailpoint?.call('branch_reserved', branch);
+    }
+    final destinationId = branch.destinationSessionId;
+    // Lock parent before child. Retire the creation permission before a delete
+    // can remove the destination and its proof of an admitted edit.
+    if (branch.creationPending) {
+      await mutations.run(destinationId, () async {
+        await _ensureBranchDestination(sourceSession, destinationId);
+        branch = branch.copyWith(creationPending: false);
+        sourceState = sourceState.putBranch(branch);
+        await _persistSnapshot(sessionId, sourceState);
+      });
+    }
+    await _ensureRecovered(destinationId);
+    return mutations.run(
+      destinationId,
+      () => _continueBranchLocked(
         destinationContext: context,
         sourceSession: sourceSession,
         sourceState: sourceState,
-        sourceMessages: sourceMessages,
+        sourceMessage: sourceMessage,
         sourceClaim: sourceClaim,
-        copiedClaims: copiedClaims.toList(growable: false),
-        copyThrough: copyThrough,
+        editedReferences: editedReferences,
+        prefix: prefix,
         editedMessage: text,
-        branch: repeated,
-      );
-    }
-    final context = await _branchDestinationContext(sourceSession, sourceState, ownerClaim, null);
-    await _validateReferences(context, retainedReferences);
-    final reserved = ConversationBranchLink(
-      mutationId: mutationId,
-      kind: kind,
-      sourceSessionId: sessionId,
-      sourceMessageId: sourceMessageId,
-      sourceAttemptId: ownerClaim?.attemptId,
-      destinationSessionId: _uuid.v4(),
-      destinationMessageId: const Uuid().v5(Namespace.url.value, 'dartclaw:branch:$sessionId:$mutationId'),
-      completed: false,
-      createdAt: clock().toUtc(),
-    );
-    sourceState = sourceState.putBranch(reserved);
-    await _persistSnapshot(sessionId, sourceState);
-    await branchFailpoint?.call('branch_reserved', reserved);
-    return _continueBranch(
-      destinationContext: context,
-      sourceSession: sourceSession,
-      sourceState: sourceState,
-      sourceMessages: sourceMessages,
-      sourceClaim: sourceClaim,
-      copiedClaims: copiedClaims.toList(growable: false),
-      copyThrough: copyThrough,
-      editedMessage: text,
-      branch: reserved,
+        branch: branch,
+      ),
     );
   });
 
@@ -803,6 +819,7 @@ final class ConversationService {
     required List<Map<String, dynamic>> attachments,
     required List<Map<String, dynamic>> references,
     EffectiveConversationContext? retainedContext,
+    int? expectedLifetime,
   }) async {
     _requireAdmission();
     return _ensureRecovered(sessionId).then(
@@ -816,6 +833,7 @@ final class ConversationService {
           attachments: attachments,
           references: references,
           retainedContext: retainedContext,
+          expectedLifetime: expectedLifetime,
         ),
       ),
     );
@@ -856,12 +874,21 @@ final class ConversationService {
     required List<Map<String, dynamic>> attachments,
     required List<Map<String, dynamic>> references,
     EffectiveConversationContext? retainedContext,
+    int? expectedLifetime,
     String? steerTurnId,
     int? expectedRevision,
   }) async {
     _requireAdmission();
     requireSession(await sessions.getSession(sessionId), writable: true);
     var state = await sessions.getConversationState(sessionId);
+    if (expectedLifetime != null && state.lifetime != expectedLifetime) {
+      throw ConversationMutationException(
+        409,
+        'STALE_CONVERSATION_LIFETIME',
+        'Conversation was cleared before the request was accepted',
+        current: state,
+      );
+    }
     state = await _ensureContext(sessionId, state, persist: false);
     if (expectedRevision != null) _requireRevision(state, expectedRevision);
     if (steerTurnId != null) {
@@ -1007,8 +1034,7 @@ final class ConversationService {
       if (current.workState == ConversationWorkState.removed) {
         return ConversationAdmission(submission: current, snapshot: state, replayed: true);
       }
-      if (current.workState
-          case ConversationWorkState.dispatching || ConversationWorkState.running || ConversationWorkState.uncertain) {
+      if (!_isPendingQueueItem(current)) {
         throw ConversationMutationException(409, 'QUEUE_ITEM_ALREADY_SENT', 'Already sent', current: state);
       }
       final removed = current.copyWith(workState: ConversationWorkState.removed, updatedAt: clock().toUtc());
@@ -1032,12 +1058,8 @@ final class ConversationService {
               current: state,
             );
           }
-          final queue = state.queue
-              .where((item) {
-                return item.workState == ConversationWorkState.queued || item.workState == ConversationWorkState.held;
-              })
-              .toList(growable: false);
-          if (queue.isEmpty) {
+          final current = state.queue.where(_isPendingQueueItem).firstOrNull;
+          if (current == null) {
             throw ConversationMutationException(
               404,
               'QUEUE_ITEM_NOT_FOUND',
@@ -1045,7 +1067,6 @@ final class ConversationService {
               current: state,
             );
           }
-          final current = queue.first;
           final released = current.copyWith(
             attemptId: _uuid.v4(),
             workState: ConversationWorkState.accepted,
@@ -1120,9 +1141,29 @@ final class ConversationService {
     return state;
   }
 
+  /// Called under [mutations] after continuity for this session ends.
+  Future<void> clearForReset(String sessionId) async {
+    final _ = _recoveries.remove(sessionId);
+    final state = await _completeClear(sessionId);
+    _broadcast(sessionId, state.revision);
+  }
+
+  Future<ConversationState> _completeClear(String sessionId) => clearConversation(
+    sessions: sessions,
+    messages: messages,
+    sessionId: sessionId,
+    now: clock(),
+    clearProcessAttachments: clearProcessAttachments,
+  );
+
   Future<ConversationState> recoverAfterRestart(String sessionId) => mutations.run(sessionId, () async {
     requireSession(await sessions.getSession(sessionId));
     var state = await sessions.getConversationState(sessionId);
+    if (state.clearing) {
+      state = await _completeClear(sessionId);
+      _broadcast(sessionId, state.revision);
+      return state;
+    }
     for (final record in state.records.where(
       (record) => record.kind == ConversationRecordKind.approval && record.state == ConversationRecordState.resolving,
     )) {
@@ -1135,6 +1176,12 @@ final class ConversationService {
       );
     }
     await _cleanupAttachmentPartials(sessionId, state);
+    final completed = state.submissions.any((claim) => claim.turnId != null && !_isTerminal(claim.workState))
+        ? {
+            for (final pair in selectAdmittedExchanges(await messages.getMessages(sessionId)))
+              pair.completion.turnId: pair.request.id,
+          }
+        : const <String, String>{};
     for (final current in List<ConversationSubmissionClaim>.of(state.submissions)) {
       var updated = current;
       if (current.commitState == SubmissionCommitState.preparing) {
@@ -1154,7 +1201,12 @@ final class ConversationService {
       }
       if (updated.workState
           case ConversationWorkState.dispatching || ConversationWorkState.running || ConversationWorkState.stopping) {
-        updated = updated.copyWith(workState: ConversationWorkState.uncertain, updatedAt: clock().toUtc());
+        final proven = completed[updated.turnId] == updated.messageId;
+        updated = updated.copyWith(
+          workState: proven ? ConversationWorkState.completed : ConversationWorkState.uncertain,
+          updatedAt: clock().toUtc(),
+        );
+        if (proven) await _writeWorkRecords(sessionId, updated, allowUpdate: true);
         state = state.put(updated);
       } else if (updated.workState == ConversationWorkState.queued) {
         updated = updated.copyWith(workState: ConversationWorkState.held, updatedAt: clock().toUtc());
@@ -1179,10 +1231,11 @@ final class ConversationService {
     _requireAdmission();
     final context = submission.admittedContext ?? state.nextContext;
     if (context == null) throw StateError('Submission has no admitted context');
+    final Message original;
     try {
       await _revalidateContext(context);
       await _validateReferences(context, submission.references);
-      await _verifyCommittedSubmission(sessionId, submission);
+      original = await _verifyCommittedSubmission(sessionId, submission);
     } catch (error) {
       final failed = submission.copyWith(
         commitState: SubmissionCommitState.integrityFailed,
@@ -1260,11 +1313,8 @@ final class ConversationService {
     final observer = _turnStartedObserver;
     if (observer != null) unawaited(_trackWork(observer(sessionId)));
     try {
-      final persisted = (await messages.getMessages(sessionId))
-          .firstWhere((message) => message.id == dispatching.messageId);
-      messages.publishMessage(persisted);
-      final history = await messagesForTurn(sessionId, dispatching.messageId);
-      turns.executeTurn(sessionId, turnId, history, source: 'web');
+      messages.publishMessage(original);
+      turns.executeTurn(sessionId, turnId, [await messageForTurn(original)], source: 'web');
       await _hit('turn_execute', dispatching);
       unawaited(_trackWork(_observeOutcome(sessionId, turnId)));
     } catch (_) {
@@ -1282,10 +1332,8 @@ final class ConversationService {
     if (session == null || !session.retention.isDurable) return;
     final claimed = await sessions.claimAutomaticTitle(sessionId);
     if (claimed == null) return;
-    final history = await messages.getMessages(sessionId);
-    final firstUser = history.where((message) => message.role == 'user').firstOrNull;
-    final firstAssistant = history.where((message) => message.role == 'assistant').firstOrNull;
-    if (firstUser == null || firstAssistant == null) return;
+    final first = selectAdmittedExchanges(await _visibleMessages(sessionId)).firstOrNull;
+    if (first == null) return;
     final agent = AgentDefinition(
       id: 'session-title-$sessionId',
       description: 'Generate a concise conversation title',
@@ -1301,56 +1349,35 @@ final class ConversationService {
         'additionalProperties': false,
       },
     );
-    final result = await agents.runOneShot(
-      agent: agent,
-      message: jsonEncode({'user': firstUser.content, 'assistant': firstAssistant.content}),
-    );
-    if (result['isError'] == true) return;
-    final content = result['content'];
-    if (content is! List || content.isEmpty || content.first is! Map) return;
-    final text = (content.first as Map)['text'];
-    if (text is! String) return;
-    final decoded = decodeOutputSchemaJson(text);
-    if (decoded is! Map || decoded['title'] is! String) return;
-    final title = (decoded['title'] as String).trim();
+    final String title;
+    try {
+      final reply = await agents.runOneShot(
+        agent: agent,
+        message: jsonEncode({'user': first.request.content, 'assistant': first.answer.content}),
+      );
+      title = ((reply.value as Map)['title'] as String).trim();
+    } on StateError {
+      return;
+    }
     if (title.isEmpty || title.length > 120) return;
     await sessions.applyAutomaticTitle(sessionId, title, expectedRevision: claimed.titleRevision);
   }
 
-  Future<List<Map<String, dynamic>>> messagesForTurn(String sessionId, String activeMessageId) async {
-    final result = <Map<String, dynamic>>[];
-    final state = await sessions.getConversationState(sessionId);
-    for (final message in await messages.getMessages(sessionId)) {
-      if (!state.includesMessage(message.id, activeMessageId: activeMessageId)) continue;
-      var content = message.content;
-      var images = const <Map<String, dynamic>>[];
-      final metadata = message.metadata == null ? null : jsonDecode(message.metadata!);
-      if (message.role == 'user' && metadata is Map<String, dynamic>) {
-        final contextMetadata = Map<String, dynamic>.from(metadata);
-        if (message.id == activeMessageId) {
-          if (metadata['attachments'] case final List<dynamic> attachments) {
-            final resolved = [
-              for (final attachment in attachments.whereType<Map<String, dynamic>>())
-                if (attachment['id'] case final String id) {...await resolveAttachment(sessionId, id), ...attachment},
-            ];
-            contextMetadata['attachments'] = resolved;
-            images = await turnImages(_attachmentsDir(sessionId), resolved);
-          }
-        }
-        content = withRichInputContext(content, contextMetadata);
-      }
-      result.add({
-        'id': message.id,
-        'sessionId': message.sessionId,
-        'role': message.role,
-        'content': content,
-        'cursor': message.cursor,
-        'metadata': metadata,
-        'createdAt': message.createdAt.toIso8601String(),
-        if (images.isNotEmpty) 'images': images,
-      });
-    }
-    return result;
+  Future<Map<String, dynamic>> messageForTurn(Message active) async {
+    final sessionId = active.sessionId;
+    final activeMetadata = originalMetadata(active);
+    final staged = [
+      if (activeMetadata?['attachments'] case final List<dynamic> attachments)
+        for (final attachment in attachments.whereType<Map<String, dynamic>>())
+          if (attachment['id'] case final String id) {...await resolveAttachment(sessionId, id), ...attachment},
+    ];
+    final images = await turnImages(_attachmentsDir(sessionId), staged);
+    return {
+      ..._messageJson(active),
+      ...admittedUserEntry(active, staged: staged),
+      admittedRequestIdKey: active.id,
+      if (images.isNotEmpty) 'images': images,
+    };
   }
 
   void _requireAttempt(ConversationState state, String attemptId, String turnId) {

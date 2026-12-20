@@ -35,6 +35,10 @@ const _channelAllowlistEntry = ObjectEntry(
       type: ConfigFieldType.stringList,
       description: 'Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication.',
     ),
+    'development': EntryFieldMeta(
+      type: ConfigFieldType.bool_,
+      description: 'Trust this row with the configured development environment. Defaults to false and cannot be true on a row with domains.',
+    ),
   },
 );
 
@@ -328,7 +332,7 @@ const Map<String, FieldMeta> _channelFields = {
     jsonKey: 'channels.debounceWindowMs',
     type: ConfigFieldType.int_,
     mutability: ConfigMutability.restart,
-    description: 'Milliseconds inbound messages from one session are coalesced into a single turn. Default 1000; 0 starts a turn per message.',
+    description: 'Milliseconds to wait before dispatching consecutive messages from the same sender and route as one turn. The default is 1000. A value of 0 starts a turn per message.',
     min: 0,
   ),
   'channels.max_queue_depth': FieldMeta(
@@ -337,8 +341,8 @@ const Map<String, FieldMeta> _channelFields = {
     type: ConfigFieldType.int_,
     mutability: ConfigMutability.restart,
     description:
-        'Messages held per session key while a turn is running. Default 100; a message beyond it is refused with a '
-        'busy reply.',
+        'Pending messages per session key, including debounce and paused messages. At the limit (default 100), '
+        'the sender gets a busy or queue-full reply.',
     min: 1,
   ),
   'channels.retry_policy.max_attempts': FieldMeta(

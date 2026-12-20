@@ -192,6 +192,7 @@ void main() {
               String? recipientId,
               String? threadId,
               List<ChannelAttachment> attachments = const [],
+              List<ChannelMessage> originals = const [],
             }) async {
               if (dispatchStarted != null && !dispatchStarted!.isCompleted) {
                 dispatchStarted!.complete();
@@ -303,7 +304,7 @@ void main() {
               senderJid: 'users/alice',
               groupJid: 'spaces/team',
               text: text,
-              metadata: {'threadName': 'spaces/team/threads/$thread'},
+              metadata: {threadIdMetadataKey: 'spaces/team/threads/$thread'},
             ),
             channel,
             'shared-space',
@@ -311,7 +312,7 @@ void main() {
         }
 
         clock.elapse(const Duration(milliseconds: 31));
-        expect(dispatched, unorderedEquals([('shared-space', 'alpha\ngamma'), ('shared-space', 'beta')]));
+        expect(dispatched, [('shared-space', 'alpha'), ('shared-space', 'beta'), ('shared-space', 'gamma')]);
       });
     });
 
@@ -358,6 +359,7 @@ void main() {
               String? recipientId,
               String? threadId,
               List<ChannelAttachment> attachments = const [],
+              List<ChannelMessage> originals = const [],
             }) async {
               activeCount++;
               if (activeCount > maxActive) maxActive = activeCount;
@@ -405,6 +407,7 @@ void main() {
               String? recipientId,
               String? threadId,
               List<ChannelAttachment> attachments = const [],
+              List<ChannelMessage> originals = const [],
             }) async {
               dispatchCalls++;
               throw Exception('permanent');
@@ -438,6 +441,7 @@ void main() {
               String? recipientId,
               String? threadId,
               List<ChannelAttachment> attachments = const [],
+              List<ChannelMessage> originals = const [],
             }) async {
               dispatchCalls++;
               return 'the answer';
@@ -510,6 +514,7 @@ void main() {
                 String? recipientId,
                 String? threadId,
                 List<ChannelAttachment> attachments = const [],
+                List<ChannelMessage> originals = const [],
               }) async {
                 started.add(message);
                 return 'ok';
@@ -564,6 +569,7 @@ void main() {
               String? recipientId,
               String? threadId,
               List<ChannelAttachment> attachments = const [],
+              List<ChannelMessage> originals = const [],
             }) async {
               await dispatchGate!.future; // block processing
               dispatched.add((sessionKey, message));
@@ -944,6 +950,7 @@ void main() {
             String? recipientId,
             String? threadId,
             List<ChannelAttachment> attachments = const [],
+            List<ChannelMessage> originals = const [],
           }) => turn(),
         );
         addTearDown(queue.dispose);
@@ -1038,6 +1045,7 @@ void main() {
               String? recipientId,
               String? threadId,
               List<ChannelAttachment> attachments = const [],
+              List<ChannelMessage> originals = const [],
             }) async {
               started.add(message);
               inFlight++;

@@ -104,16 +104,9 @@ class GoogleChatSpaceEventsWiring {
         }
       }
       await _enrichSenderDisplayName(channelMessage);
+      final inbound = await _channel.fetchInboundAttachments(channelMessage);
 
-      final spaceName = channelMessage.metadata['spaceName'] as String?;
-      if (spaceName != null && spaceName.isNotEmpty) {
-        await _channel.sendTypingIndicator(
-          spaceName: spaceName,
-          turnId: channelMessage.id,
-          reactionTargetMessageName: channelMessage.metadata['messageName'] as String?,
-        );
-      }
-      _channelManager.handleInboundMessage(channelMessage);
+      _channelManager.handleInboundMessage(inbound);
     }
     return true;
   }

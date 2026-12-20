@@ -49,7 +49,7 @@ void main() {
     // Absence cannot be asserted against an import, so it is asserted against
     // this package's own export graph. The transitive half — a re-exported
     // barrel growing a runtime edge — is the tier order in
-    // `dev/package_tiers.txt`, which puts `dartclaw_client` one step above the
+    // `dev/config/package_tiers.txt`, which puts `dartclaw_client` one step above the
     // kernel so the kernel is the only workspace package it can reach.
     test('no harness, guard, storage, or channel package is in the export graph', () async {
       final barrelUri = (await Isolate.resolvePackageUri(Uri.parse('package:dartclaw/dartclaw.dart')))!;

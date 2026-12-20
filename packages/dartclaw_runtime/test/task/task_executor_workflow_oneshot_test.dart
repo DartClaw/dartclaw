@@ -163,6 +163,7 @@ void main() {
     Map<String, dynamic>? structuredSchema,
     List<String>? followUps,
     String? providerSessionId,
+    String? workflowRunId,
     int maxRetries = 0,
   }) async {
     await context.tasks.create(
@@ -171,7 +172,7 @@ void main() {
       description: 'Run $id.',
       autoStart: true,
       agentExecutionId: 'ae-$id',
-      workflowRunId: 'wf-$id',
+      workflowRunId: workflowRunId ?? 'wf-$id',
       provider: provider,
       maxTokens: maxTokens,
       maxRetries: maxRetries,
@@ -180,7 +181,7 @@ void main() {
     await context.seedWorkflowExecution(
       id,
       agentExecutionId: 'ae-$id',
-      workflowRunId: 'wf-$id',
+      workflowRunId: workflowRunId ?? 'wf-$id',
       structuredSchema: structuredSchema,
       followUpPrompts: followUps,
       providerSessionId: providerSessionId,
@@ -263,11 +264,27 @@ void main() {
 
     await drive(
       [
-        const TurnResult(providerSessionId: 'provider-session', inputTokens: 100, outputTokens: 10),
-        const TurnResult(providerSessionId: 'provider-session', inputTokens: 200, outputTokens: 20),
-        const TurnResult(providerSessionId: 'provider-session', inputTokens: 300, outputTokens: 30),
+        const TurnResult(
+          providerSessionId: 'provider-session',
+          providerInput: ProviderTurnInput.fresh,
+          inputTokens: 100,
+          outputTokens: 10,
+        ),
+        const TurnResult(
+          providerSessionId: 'provider-session',
+          providerInput: ProviderTurnInput.fresh,
+          inputTokens: 200,
+          outputTokens: 20,
+        ),
+        const TurnResult(
+          providerSessionId: 'provider-session',
+          providerInput: ProviderTurnInput.fresh,
+          inputTokens: 300,
+          outputTokens: 30,
+        ),
         TurnResult(
           providerSessionId: 'provider-session',
+          providerInput: ProviderTurnInput.fresh,
           structuredOutput: _finalizerEnvelopeOutput,
           inputTokens: 400,
           outputTokens: 40,
@@ -322,7 +339,9 @@ void main() {
     harness.emit(ToolUseEvent(toolId: 'install', toolName: 'Bash', input: {'command': 'dart pub get'}));
     harness.emit(ToolResultEvent(toolId: 'install', output: 'DARTCLAW_ACCEPTANCE_EXIT=127\n', isError: true));
     await pumpEventQueue();
-    harness.completeSuccess(const TurnResult(inputTokens: 100, providerSessionId: 'native'));
+    harness.completeSuccess(
+      const TurnResult(inputTokens: 100, providerSessionId: 'native', providerInput: ProviderTurnInput.fresh),
+    );
     await harness.turnInvoked.timeout(const Duration(seconds: 3));
     harness.completeSuccess(TurnResult(inputTokens: 10, structuredOutput: _finalizerEnvelopeOutput));
     await executor.drain();
@@ -342,35 +361,9 @@ void main() {
     await context.kvService.dispose();
     context.kvService = _FailingAccountingKv(filePath: kvPath);
     final failingKv = context.kvService as _FailingAccountingKv;
-    await createStep('accounting-gap', followUps: ['T3'], providerSessionId: 'native-1');
-    workerAcquisitionEntered = Completer<void>();
-    releaseWorkerAcquisition = Completer<void>();
-
-    final poll = executor.pollOnce();
-    await workerAcquisitionEntered!.future;
-    final task = (await context.tasks.get('accounting-gap'))!;
-    expect(task.sessionId, isNotNull);
-    await context.kvService.set(
-      'session_cost:${task.sessionId}',
-      jsonEncode({
-        'output_tokens': 100,
-        'total_tokens': 100,
-        'turn_count': 1,
-        'token_usage_complete': true,
-        'last_accounted_turn_id': 'T1',
-        'claude_native_snapshot': ClaudeUsageSnapshot(
-          nativeSessionId: 'native-1',
-          models: {'model': const ClaudeModelUsage(input: 0, output: 100, cacheRead: 0, cacheWrite: 0)},
-          totalCostUsd: 0.1,
-        ).toJson(),
-      }),
-    );
-    failingKv.failWriteNumber = 3;
-    releaseWorkerAcquisition!.complete();
-    await poll;
-
     TurnResult snapshot(int output, int rootOutput) => TurnResult(
       providerSessionId: 'native-1',
+      providerInput: ProviderTurnInput.fresh,
       outputTokens: rootOutput,
       claudeUsageSnapshot: ClaudeUsageSnapshot(
         nativeSessionId: 'native-1',
@@ -378,6 +371,23 @@ void main() {
         totalCostUsd: output / 1000,
       ),
     );
+    await createStep('accounting-root', workflowRunId: 'wf-accounting');
+    await executor.pollOnce();
+    await harness.turnInvoked;
+    harness.completeSuccess(snapshot(100, 100));
+    await executor.drain();
+    final root = (await context.tasks.get('accounting-root'))!;
+    final rootExecution = (await context.workflowStepExecutions.getByTaskId(root.id))!;
+    expect(rootExecution.providerSessionId, 'native-1');
+    await createStep(
+      'accounting-gap',
+      followUps: ['T3'],
+      providerSessionId: rootExecution.providerSessionId,
+      workflowRunId: 'wf-accounting',
+      configJson: {'_continueSessionId': root.sessionId},
+    );
+    failingKv.failWriteNumber = failingKv.writeCount + 2;
+    await executor.pollOnce();
     await harness.turnInvoked;
     harness.completeSuccess(snapshot(130, 20));
     await harness.turnInvoked;
@@ -391,7 +401,7 @@ void main() {
     receipt = (await context.workflowStepExecutions.getByTaskId('accounting-gap'))!.stepTokenBreakdown!;
     expect(receipt['outputTokens'], 55);
     expect(receipt['tokenUsageComplete'], isFalse);
-    final ledger = jsonDecode((await context.kvService.get('session_cost:${task.sessionId}'))!) as Map;
+    final ledger = jsonDecode((await context.kvService.get('session_cost:${root.sessionId}'))!) as Map;
     expect(ledger['output_tokens'], 125);
     expect(ledger['token_usage_complete'], isFalse);
   });
@@ -687,8 +697,12 @@ void main() {
     await createStep('finalizer-contract', structuredSchema: _summaryEnvelopeSchema);
     await drive(
       [
-        const TurnResult(providerSessionId: 'provider-session'),
-        TurnResult(providerSessionId: 'provider-session', structuredOutput: _finalizerEnvelopeOutput),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        TurnResult(
+          providerSessionId: 'provider-session',
+          providerInput: ProviderTurnInput.fresh,
+          structuredOutput: _finalizerEnvelopeOutput,
+        ),
       ],
       replies: const ['Working'],
     );
@@ -814,9 +828,13 @@ void main() {
     await createStep('finalizer-reask', structuredSchema: _summaryEnvelopeSchema);
     await drive(
       [
-        const TurnResult(providerSessionId: 'provider-session'),
-        const TurnResult(providerSessionId: 'provider-session'),
-        TurnResult(providerSessionId: 'provider-session', structuredOutput: _finalizerEnvelopeOutput),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        TurnResult(
+          providerSessionId: 'provider-session',
+          providerInput: ProviderTurnInput.fresh,
+          structuredOutput: _finalizerEnvelopeOutput,
+        ),
       ],
       replies: const ['Working', 'No envelope'],
     );
@@ -837,9 +855,9 @@ void main() {
     await createStep('missing-envelope', structuredSchema: _summaryEnvelopeSchema);
     await drive(
       const [
-        TurnResult(providerSessionId: 'provider-session'),
-        TurnResult(providerSessionId: 'provider-session'),
-        TurnResult(providerSessionId: 'provider-session'),
+        TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
       ],
       replies: const ['Working'],
     );
@@ -860,9 +878,10 @@ void main() {
     await createStep('malformed-envelope', structuredSchema: _summaryEnvelopeSchema);
     await drive(
       [
-        const TurnResult(providerSessionId: 'provider-session'),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
         const TurnResult(
           providerSessionId: 'provider-session',
+          providerInput: ProviderTurnInput.fresh,
           structuredOutput: {
             'outputs': <String, dynamic>{},
             'step_outcome': {'outcome': 'succeeded', 'reason': 'ok'},
@@ -884,8 +903,8 @@ void main() {
     const envelope = '{"outputs":{"summary":"did the work"},"step_outcome":{"outcome":"succeeded","reason":"ok"}}';
     await drive(
       [
-        const TurnResult(providerSessionId: 'provider-session'),
-        const TurnResult(providerSessionId: 'provider-session'),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
       ],
       replies: const ['Working', envelope],
     );
@@ -902,8 +921,8 @@ void main() {
     const envelope = '{"outputs":{"summary":"constrained"},"step_outcome":{"outcome":"succeeded","reason":"ok"}}';
     await drive(
       [
-        const TurnResult(providerSessionId: 'provider-session'),
-        const TurnResult(providerSessionId: 'provider-session'),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
       ],
       replies: const ['Working', envelope],
     );
@@ -920,9 +939,9 @@ void main() {
     await createStep('prose-body', structuredSchema: _summaryEnvelopeSchema);
     await drive(
       [
-        const TurnResult(providerSessionId: 'provider-session'),
-        const TurnResult(providerSessionId: 'provider-session'),
-        const TurnResult(providerSessionId: 'provider-session'),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
       ],
       replies: const ['Working', 'I finished the step.', 'Still prose.'],
     );
@@ -943,9 +962,9 @@ void main() {
     await createStep('unclosed-then-empty', structuredSchema: _summaryEnvelopeSchema);
     await drive(
       const [
-        TurnResult(providerSessionId: 'provider-session'),
-        TurnResult(providerSessionId: 'provider-session'),
-        TurnResult(providerSessionId: 'provider-session'),
+        TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
       ],
       replies: const ['Working', _unclosedIncidentEnvelope],
     );
@@ -961,9 +980,9 @@ void main() {
     await createStep('prose-stray-brace', structuredSchema: _summaryEnvelopeSchema);
     await drive(
       [
-        const TurnResult(providerSessionId: 'provider-session'),
-        const TurnResult(providerSessionId: 'provider-session'),
-        const TurnResult(providerSessionId: 'provider-session'),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
       ],
       replies: const ['Working', 'I have finished the review. Note: {important', 'Still prose.'],
     );
@@ -978,9 +997,9 @@ void main() {
     await createStep('not-object-twice', structuredSchema: _summaryEnvelopeSchema);
     await drive(
       const [
-        TurnResult(providerSessionId: 'provider-session'),
-        TurnResult(providerSessionId: 'provider-session'),
-        TurnResult(providerSessionId: 'provider-session'),
+        TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
       ],
       replies: const ['Working', '[]', '[]'],
     );
@@ -998,9 +1017,9 @@ void main() {
     await createStep('unclosed-envelope', structuredSchema: _summaryEnvelopeSchema);
     await drive(
       [
-        const TurnResult(providerSessionId: 'provider-session'),
-        const TurnResult(providerSessionId: 'provider-session'),
-        const TurnResult(providerSessionId: 'provider-session'),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
       ],
       replies: const [
         'Working',
@@ -1033,9 +1052,9 @@ void main() {
     await createStep('unclosed-twice', structuredSchema: _summaryEnvelopeSchema);
     await drive(
       [
-        const TurnResult(providerSessionId: 'provider-session'),
-        const TurnResult(providerSessionId: 'provider-session'),
-        const TurnResult(providerSessionId: 'provider-session'),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
       ],
       replies: const ['Working', _unclosedIncidentEnvelope, _unclosedIncidentEnvelope],
     );
@@ -1051,8 +1070,8 @@ void main() {
     await createStep('body-malformed', structuredSchema: _summaryEnvelopeSchema);
     await drive(
       [
-        const TurnResult(providerSessionId: 'provider-session'),
-        const TurnResult(providerSessionId: 'provider-session'),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+        const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
       ],
       replies: const ['Working', '{"outputs":{},"step_outcome":{"outcome":"succeeded","reason":"ok"}}'],
     );
@@ -1096,8 +1115,12 @@ void main() {
         await createStep('verdict-$severity', structuredSchema: verdictEnvelope);
         await drive(
           [
-            const TurnResult(providerSessionId: 'provider-session'),
-            TurnResult(providerSessionId: 'provider-session', structuredOutput: envelopeWith(severity)),
+            const TurnResult(providerSessionId: 'provider-session', providerInput: ProviderTurnInput.fresh),
+            TurnResult(
+              providerSessionId: 'provider-session',
+              providerInput: ProviderTurnInput.fresh,
+              structuredOutput: envelopeWith(severity),
+            ),
           ],
           replies: const ['Working'],
         );

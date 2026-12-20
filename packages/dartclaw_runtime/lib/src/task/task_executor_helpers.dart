@@ -21,6 +21,7 @@ extension _TaskExecutorHelpers on TaskExecutor {
           return false;
         }
       }
+      await _tasks.requireExecutionAuthority(task);
       final stopState = runId == null ? null : _workflowStops.putIfAbsent(runId, _WorkflowRunStopState.new);
       if (isWorkflow) WorkflowOneShotRunner.createArtifactsDirectory(task);
       final lease = await _executions.acquire(
@@ -107,10 +108,13 @@ extension _TaskExecutorHelpers on TaskExecutor {
     }
   }
 
-  Future<Task?> _checkout(Task queuedTask) async {
+  Future<Task?> _checkout(Task task) async {
+    if (task.status == TaskStatus.running) {
+      return await _tasks.claimRevision(task) ? task : null;
+    }
     try {
-      final running = await _tasks.transition(queuedTask.id, TaskStatus.running, trigger: 'system');
-      return running.copyWith(workflowStepExecution: queuedTask.workflowStepExecution);
+      final running = await _tasks.transition(task.id, TaskStatus.running, expectedVersion: task.version);
+      return running.copyWith(workflowStepExecution: task.workflowStepExecution);
     } on StateError {
       return null;
     } on VersionConflictException {

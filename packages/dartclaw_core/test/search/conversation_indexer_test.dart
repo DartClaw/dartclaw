@@ -34,7 +34,9 @@ void main() {
       index: index,
       sessions: sessions,
       messages: messages,
-      synchronizeVectors: (documentIds, {required userId}) => vectorCallback(documentIds, userId: userId),
+      synchronizeVectors: (documentIds, {required userId, required retiring}) async {
+        if (documentIds.isNotEmpty) await vectorCallback(documentIds, userId: userId);
+      },
     );
     sessions.registerObserver(indexer);
     messages.registerObserver(indexer);
@@ -75,7 +77,7 @@ void main() {
     await indexer.idle;
 
     expect((await index.search('same marker', userId: 'owner')).single.chunk, 'owner same marker');
-    expect((await index.search('same marker', userId: 'agent:a')).single.id, agentMessage.id);
+    expect((await index.search('same marker', userId: 'agent:a')).single.id, _projected(agentMessage));
     expect(vectorSynchronizations.map((entry) => entry.userId).toSet(), {'owner', 'agent:a'});
 
     await sessions.deleteSession(agent.id);
@@ -96,7 +98,7 @@ void main() {
 
     expect(Directory('${root.path}/${user.id}').existsSync(), isFalse);
     expect(await index.search('delete', userId: 'owner'), isEmpty);
-    expect((await index.search('keep', userId: 'owner')).single.id, retained.id);
+    expect((await index.search('keep', userId: 'owner')).single.id, _projected(retained));
   });
 
   test('append and clear synchronize the matching IDs after each lexical mutation', () async {
@@ -105,13 +107,16 @@ void main() {
     await indexer.idle;
 
     expect(vectorSynchronizations, [
-      _VectorSynchronization(ids: [message.id], userId: 'owner', presentIds: [message.id]),
+      _VectorSynchronization(ids: [_projected(message)], userId: 'owner', presentIds: [_projected(message)]),
     ]);
 
     await messages.clearMessages(session.id);
     await indexer.idle;
 
-    expect(vectorSynchronizations.last, _VectorSynchronization(ids: [message.id], userId: 'owner', presentIds: []));
+    expect(
+      vectorSynchronizations.last,
+      _VectorSynchronization(ids: [_projected(message)], userId: 'owner', presentIds: []),
+    );
   });
 
   test('archive and resume retain searchable IDs while delete synchronizes without NDJSON', () async {
@@ -153,18 +158,21 @@ void main() {
     await sessions.updateSessionType(session.id, SessionType.archive);
     await indexer.idle;
     expect(vectorSynchronizations, isEmpty);
-    expect((await index.search('retained transcript', userId: 'owner')).single.id, message.id);
+    expect((await index.search('retained transcript', userId: 'owner')).single.id, _projected(message));
 
     await sessions.updateSessionType(session.id, SessionType.user);
     await indexer.idle;
     expect(vectorSynchronizations, isEmpty);
-    expect((await index.search('retained transcript', userId: 'owner')).single.id, message.id);
+    expect((await index.search('retained transcript', userId: 'owner')).single.id, _projected(message));
     expect(await index.search('queued transcript', userId: 'owner'), isEmpty);
 
     await sessions.deleteSession(session.id);
     await indexer.idle;
     expect(Directory('${root.path}/${session.id}').existsSync(), isFalse);
-    expect(vectorSynchronizations.single, _VectorSynchronization(ids: [message.id], userId: 'owner', presentIds: []));
+    expect(
+      vectorSynchronizations.single,
+      _VectorSynchronization(ids: [_projected(message)], userId: 'owner', presentIds: []),
+    );
   });
 
   test('allowed deletion with malformed metadata still removes indexed rows', () async {
@@ -194,7 +202,7 @@ void main() {
 
     await sessions.updateSessionType(resumed.id, SessionType.user);
     await indexer.idle;
-    expect((await index.search('resumable', userId: 'owner')).single.id, retained.id);
+    expect((await index.search('resumable', userId: 'owner')).single.id, _projected(retained));
   });
 
   test('owner cleanup cannot remove another tenant or memory corpus row', () async {
@@ -203,9 +211,9 @@ void main() {
     await indexer.idle;
     await index.upsert([
       SearchDocument(
-        id: message.id,
+        id: _projected(message),
         chunks: const ['other marker'],
-        metadata: {'session_id': session.id, 'role': 'user'},
+        metadata: {'session_id': ConversationIndexProjection.scopeId(session.id, 0), 'role': 'user'},
         timestamp: DateTime.utc(2026),
       ),
     ], userId: 'other');
@@ -222,10 +230,10 @@ void main() {
     await sessions.deleteSession(session.id);
     await indexer.idle;
 
-    expect(await index.fetch([message.id], userId: 'owner'), isEmpty);
-    expect((await index.fetch([message.id], userId: 'other')).single.chunks, ['other marker']);
+    expect(await index.fetch([_projected(message)], userId: 'owner'), isEmpty);
+    expect((await index.fetch([_projected(message)], userId: 'other')).single.chunks, ['other marker']);
     expect((await memory.fetch(['memory'], userId: 'owner')).single.chunks, ['memory marker']);
-    expect(vectorSynchronizations.last.ids, [message.id]);
+    expect(vectorSynchronizations.last.ids, [_projected(message)]);
   });
 
   test('vector failure preserves persistence and lexical state without blocking the queue', () async {
@@ -249,10 +257,13 @@ void main() {
     await indexer.idle;
 
     expect((await messages.getMessages(session.id)).map((message) => message.id), [first.id, second.id]);
-    expect((await index.fetch([first.id, second.id], userId: 'owner')).map((document) => document.id).toSet(), {
-      first.id,
-      second.id,
-    });
+    expect(
+      (await index.fetch([
+        _projected(first),
+        _projected(second),
+      ], userId: 'owner')).map((document) => document.id).toSet(),
+      {_projected(first), _projected(second)},
+    );
     expect(attempts, 2);
     expect(records.where((record) => record.loggerName == 'ConversationIndexer'), hasLength(1));
   });
@@ -331,7 +342,8 @@ void main() {
       expect(receivedUserId, 'tenant-a');
       expect(receivedLimit, 2);
       expect(receivedSink, isNotNull);
-      expect(receivedDiagnostics, same(expectedDiagnostics));
+      expect(receivedDiagnostics?.unembeddedCount, 2);
+      expect(receivedDiagnostics?.candidates, isEmpty);
       expect(hits.map((hit) => hit.messageId), ['message-b', 'message-a']);
       expect(hits.map((hit) => hit.sessionId), ['session-b', 'session-a']);
       expect(hits.map((hit) => hit.role), ['assistant', 'user']);
@@ -464,3 +476,5 @@ bool _listEquals(List<String> left, List<String> right) {
   }
   return true;
 }
+
+String _projected(Message message) => ConversationIndexProjection.documentId(message.sessionId, message.id);

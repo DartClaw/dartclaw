@@ -165,6 +165,8 @@ final class TaskActionService {
         );
       } on ArgumentError {
         return _notFound;
+      } on WorkAdmissionRefused catch (error) {
+        return TaskActionRefused(statusCode: 409, code: 'WORK_ORIGIN_REFUSED', message: error.message);
       } on VersionConflictException catch (error) {
         return TaskActionRefused(
           statusCode: 409,

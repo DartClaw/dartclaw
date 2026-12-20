@@ -16,6 +16,8 @@ final class SessionMutationCoordinator {
     }
   }
 
+  bool hasPending(String key) => _tails.containsKey(key);
+
   Future<T> run<T>(String sessionId, Future<T> Function() operation) {
     final previous = _tails[sessionId] ?? Future<void>.value();
     final release = Completer<void>();

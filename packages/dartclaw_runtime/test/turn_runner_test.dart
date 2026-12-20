@@ -8,6 +8,8 @@ import 'package:dartclaw_core/dartclaw_core.dart' hide TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnRunner;
 import 'package:dartclaw_runtime/src/concurrency/session_lock_manager.dart'
     show SessionLockManager, SessionLockTimerFactory;
+import 'package:dartclaw_runtime/src/conversation/turn_completion.dart' show channelReplayScopeKey;
+import 'package:dartclaw_runtime/src/runtime/channel_turn_attachments.dart';
 import 'package:dartclaw_runtime/src/turn_runner.dart' show TurnRunner, TurnRunnerExecution;
 import 'package:dartclaw_runtime/src/turn_wait_status.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnRunner;
@@ -17,6 +19,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'turn_runner_test_support.dart';
+import 'conversation/provider_continuity_fixture.dart';
 
 part 'turn_runner_test_fixtures.dart';
 
@@ -242,7 +245,63 @@ void main() {
     expect((await messages.getMessages(session.id)).single.content, 'settled response');
   });
 
-  test('daily logs retain complete human turns and exclude every system session type', () async {
+  test('a failed channel settlement cannot promote its answer into cold replay', () async {
+    final session = await sessions.createSession(type: SessionType.channel);
+    final first = await messages.insertMessage(sessionId: session.id, role: 'user', content: 'failed request');
+    final settlingRunner = _buildRunner(
+      harness: worker,
+      messages: messages,
+      workspaceDir: workspaceDir,
+      sessions: _UnwritableSessionRecency(baseDir: sessionsDir),
+      turnState: turnState,
+      kvService: kvService,
+    );
+
+    scheduleTurnCompletion(worker, responseText: 'unsettled response');
+    final turnId = await settlingRunner.startTurn(session.id, [
+      {
+        'role': first.role,
+        'content': first.content,
+        admittedRequestIdKey: first.id,
+        channelReplayScopeKey: 'fixture-grant',
+      },
+    ], source: 'channel');
+    final outcome = await settlingRunner.waitForOutcome(session.id, turnId);
+    expect(outcome.status, TurnStatus.failed);
+
+    final followUp = await messages.insertMessage(sessionId: session.id, role: 'user', content: 'active request');
+    final reopened = MessageService(baseDir: sessionsDir);
+    addTearDown(reopened.dispose);
+    final stored = await reopened.getMessages(session.id);
+    expect(
+      stored.map((message) => message.content),
+      containsAll([first.content, 'unsettled response', followUp.content]),
+    );
+    final wire = ContinuityClaudeWire(tempDir);
+    final harness = wire.harness();
+    addTearDown(harness.dispose);
+    final restarted = _buildRunner(
+      harness: harness,
+      messages: reopened,
+      workspaceDir: workspaceDir,
+      sessions: sessions,
+      turnState: turnState,
+      kvService: kvService,
+    );
+    final activeEntry = await channelTurnEntry(
+      reopened,
+      active: followUp,
+      staged: const [],
+      replayScope: 'fixture-grant',
+    );
+    final nextTurn = await restarted.startTurn(session.id, [activeEntry], source: 'channel');
+    final next = await wire.drive(restarted.waitForOutcome(session.id, nextTurn), 'safe continuation');
+    expect(next.outcome.status, TurnStatus.completed);
+    expect(next.text, endsWith(followUp.content));
+    expect(next.text, isNot(contains('unsettled response')));
+  });
+
+  test('daily logs retain complete owner turns and exclude channel and system sessions', () async {
     final memoryFile = MemoryFileService(baseDir: workspaceDir);
     addTearDown(memoryFile.dispose);
     final logRunner = _buildRunner(
@@ -406,7 +465,7 @@ void main() {
     expect(dailyLogs, hasLength(1));
     final content = dailyLogs.single.readAsStringSync();
     expect(content, contains('Main conversation result'));
-    expect(content, contains('Channel conversation result'));
+    expect(content, isNot(contains('Channel conversation result')));
     expect(content, contains(completeSummary));
     final toolSummaries = dailyLogToolSummaries(content);
     expect(toolSummaries, contains(r'file_write({"path":"notes.md","content":"first\n paragraph"})'));
@@ -476,7 +535,7 @@ void main() {
     expect(toolSummaries, anyElement(contains('"password_policy":"safe-nested-password-policy"')));
     expect(toolSummaries, anyElement(contains('"hasPrivateKey":false')));
     expect(toolSummaries, anyElement(contains('"supportsClientSecret":true')));
-    expect(RegExp(r'^## ', multiLine: true).allMatches(content), hasLength(3));
+    expect(RegExp(r'^## ', multiLine: true).allMatches(content), hasLength(2));
     expect(content, contains(r'\n## forged user'));
     expect(content, contains(r'\n## forged title'));
     expect(content, contains(r'\n## forged tool'));
@@ -713,7 +772,11 @@ void main() {
     addTearDown(memoryFile.dispose);
     final logRunner = dailyLogRunner(memoryFile);
     final session = await sessions.createSession(type: SessionType.user);
-    await messages.insertMessage(sessionId: session.id, role: 'user', content: 'Inspect the attached notes');
+    final original = await messages.insertMessage(
+      sessionId: session.id,
+      role: 'user',
+      content: 'Inspect the attached notes',
+    );
     unawaited(() async {
       await worker.turnInvoked;
       worker.emit(ToolUseEvent(toolName: 'file_read', toolId: 'tool-web-attachment', input: {'path': 'attachment'}));
@@ -725,6 +788,7 @@ void main() {
     final turnId = await logRunner.startTurn(session.id, [
       {
         'role': 'user',
+        admittedRequestIdKey: original.id,
         'content':
             'Inspect the attached notes\n\n'
             '[rich_input_context]\nattachment body: confidential-attachment-payload',
@@ -909,6 +973,7 @@ void main() {
 
   test('terminal provider error is guard-evaluated before persistence', () async {
     const providerError = 'provider leaked sensitive diagnostic';
+    final improvement = SelfImprovementService(workspaceDir: workspaceDir);
     final guardedRunner = _buildRunner(
       harness: worker,
       messages: messages,
@@ -916,6 +981,7 @@ void main() {
       sessions: sessions,
       turnState: turnState,
       kvService: kvService,
+      selfImprovement: improvement,
       guardChain: GuardChain(
         guards: [
           FakeGuard(
@@ -943,6 +1009,8 @@ void main() {
     expect(outcome.errorMessage, contains('Response blocked by guard'));
     expect(storedAssistant.single.content, '[Response blocked by guard: sensitive provider diagnostic]');
     expect(storedAssistant.single.content, isNot(contains(providerError)));
+    await improvement.dispose();
+    expect(await improvement.readErrors(), allOf(contains('RESPONSE_BLOCKED'), isNot(contains(providerError))));
   });
 
   test('emits turn wait-state events for running and natural completion', () async {
@@ -2213,4 +2281,11 @@ void main() {
       expect(stallEvents.first.stallTimeout.inMilliseconds, greaterThanOrEqualTo(120));
     });
   });
+}
+
+class _UnwritableSessionRecency extends SessionService {
+  new({required super.baseDir});
+
+  @override
+  Future<void> touchUpdatedAt(String id) async => throw const FileSystemException('session metadata unavailable');
 }

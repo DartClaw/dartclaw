@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:dartclaw_core/dartclaw_core.dart'
     show MemoryFileService, MemoryResourceLimits, MemoryRole, splitFrontmatter;
@@ -126,19 +129,18 @@ class WikiSearchSource {
       final matches = terms.where(haystack.contains).length;
       if (matches == 0) continue;
 
-      final source = locator;
       final provenance = _provenance(frontmatter);
       final isTrusted = trustedWikiProvenance.contains(provenance);
       final isSourceBacked = provenance == 'llm-authored' && _hasSources(frontmatter);
       results.add(
         MemorySearchResult(
           text: _snippet(body, terms, excerptRunes),
-          source: source,
+          source: locator,
           category: isTrusted ? 'synthesized knowledge' : 'untrusted synthesized knowledge',
           score: (isTrusted || isSourceBacked ? -1000.0 : 1000.0) - matches,
           role: 'wiki',
           provenance: provenance ?? 'wiki',
-          locator: source,
+          sourceVersion: sha256.convert(utf8.encode(raw)).toString(),
         ),
       );
     }
@@ -227,16 +229,14 @@ class WikiSearchSource {
       if (raw == null) continue;
       final split = _completeFrontmatter(raw);
       final body = split?.body.trimLeft() ?? raw;
-      final source = locator;
       results.add(
         MemorySearchResult(
           text: _snippet(body, const [], searchSnippetRunes),
-          source: source,
+          source: locator,
           category: 'synthesized knowledge',
           score: 0,
           role: 'wiki',
           provenance: _provenance(split?.frontmatter) ?? 'wiki',
-          locator: source,
         ),
       );
     }
@@ -279,7 +279,7 @@ class WikiSearchSource {
       score: 0,
       role: 'wiki',
       provenance: _provenance(split?.frontmatter) ?? 'wiki',
-      locator: normalized,
+      sourceVersion: sha256.convert(utf8.encode(raw)).toString(),
     );
   }
 

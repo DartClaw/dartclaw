@@ -68,7 +68,7 @@
         <span class="palette-item-label">Resume conversation</span>
       </button>
       <button tl:if="${showReset}" type="button" class="palette-item btn-reset" role="menuitem"
-        data-session-reset="true" tl:attr="data-session-id=${sessionId}">
+        data-session-reset="true" tl:attr="data-session-id=${sessionId}, data-reset-confirmation=${resetConfirmation}">
         <span class="icon icon-rotate-ccw" aria-hidden="true"></span>
         <span class="palette-item-label">Reset conversation</span>
       </button>

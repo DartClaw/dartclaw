@@ -1,134 +1,147 @@
-import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
+import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService;
 import 'package:dartclaw_runtime/src/runtime/service_wiring.dart' show sendNotificationToOriginChannel;
-import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
+import 'package:dartclaw_runtime/src/task/channel_notification_delivery.dart';
+import 'package:dartclaw_runtime/src/task/channel_work_authority.dart';
+import 'package:dartclaw_runtime/src/task/task_service.dart';
+import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:test/test.dart';
 
-/// Loop-detection and budget notices route from the session key, which is the one thing that tells a Slack
-/// thread session from the conversation around it.
 void main() {
-  late InMemorySessionService sessions;
   late TaskService tasks;
   late FakeChannel slack;
+  late FakeThreadedNotifications threads;
   late ChannelManager manager;
+  late ChannelNotificationDelivery delivery;
+  late Set<String> allowed;
 
   setUp(() {
-    sessions = InMemorySessionService();
     tasks = TaskService(InMemoryTaskRepository());
-    slack = FakeChannel(type: ChannelType.slack, ownsAllJids: true);
+    threads = FakeThreadedNotifications();
+    slack = FakeChannel(type: ChannelType.slack, ownsAllJids: true, threadedNotifications: threads);
     manager = ChannelManager(queue: RecordingMessageQueue(), config: const ChannelConfig.defaults())
       ..registerChannel(slack);
+    allowed = {'C1', 'U1', 'C2', '+4670'};
+    delivery = ChannelNotificationDelivery(
+      authority: ChannelWorkAuthority(
+        (origin) => allowed.contains(origin.recipientId) ? GroupEntry(id: origin.recipientId!) : null,
+      ),
+    );
   });
-
   tearDown(() => tasks.dispose());
 
-  Future<void> notify(String sessionKey) async {
-    final session = await sessions.getOrCreateByKey(sessionKey, type: SessionType.channel);
-    await sendNotificationToOriginChannel(
-      sessionId: session.id,
-      text: 'Loop detected',
-      label: 'loop detection',
-      sessions: sessions,
-      taskService: tasks,
-      channelManager: manager,
-    );
-  }
+  Future<void> notify({String session = 'one', TurnProvenance? caller, String? taskId}) =>
+      sendNotificationToOriginChannel(
+        sessionId: session,
+        text: 'Loop detected',
+        label: 'loop detection',
+        taskService: tasks,
+        channelManager: manager,
+        delivery: delivery,
+        provenance: caller,
+        taskId: taskId,
+      );
 
-  test('a Slack DM thread session is answered in its thread, the peer being the recipient', () async {
-    await notify(SessionKey.dmPerChannelContact(channelType: 'slack', peerId: 'U1', threadId: '1700000000.000100'));
+  TurnProvenance live(String recipient, String sessionKey, {required bool dm, String? rawThread}) =>
+      TurnProvenance.channel(
+        channelType: ChannelType.slack,
+        sessionKey: sessionKey,
+        recipientId: recipient,
+        threadId: rawThread == null ? null : '$recipient:$rawThread',
+        senderId: 'U1',
+        admittingRow: AllowlistRowRef(ChannelType.slack, dm ? AllowlistKind.dm : AllowlistKind.group, recipient),
+      );
 
-    final (recipient, response) = slack.sentMessages.single;
-    expect(recipient, 'U1');
-    expect(response.metadata[threadIdMetadataKey], '1700000000.000100');
-  });
-
-  test('a Slack channel thread session is answered in the channel thread, not at the top of the channel', () async {
-    await notify(SessionKey.groupShared(channelType: 'slack', groupId: 'C1', threadId: '1700000000.000100'));
+  test('warnings preserve Slack DM and shared or member-scoped group threads', () async {
     await notify(
-      SessionKey.groupPerMember(channelType: 'slack', groupId: 'C2', peerId: 'U1', threadId: '1700000000.000200'),
+      caller: live(
+        'U1',
+        SessionKey.dmPerChannelContact(channelType: 'slack', peerId: 'U1', threadId: '1.1'),
+        dm: true,
+        rawThread: '1.1',
+      ),
     );
-
-    expect(slack.sentMessages.map((m) => (m.$1, m.$2.metadata[threadIdMetadataKey])), [
-      ('C1', '1700000000.000100'),
-      ('C2', '1700000000.000200'),
+    await notify(
+      caller: live(
+        'C1',
+        SessionKey.groupShared(channelType: 'slack', groupId: 'C1', threadId: '2.1'),
+        dm: false,
+        rawThread: '2.1',
+      ),
+    );
+    await notify(
+      caller: live(
+        'C2',
+        SessionKey.groupPerMember(channelType: 'slack', groupId: 'C2', peerId: 'U1', threadId: '3.1'),
+        dm: false,
+        rawThread: '3.1',
+      ),
+    );
+    expect(threads.sends.map((s) => (s.recipientId, s.threadId)), [
+      ('U1', 'U1:1.1'),
+      ('C1', 'C1:2.1'),
+      ('C2', 'C2:3.1'),
     ]);
+    expect(slack.sentMessages, isEmpty);
   });
 
-  test('a session without a thread is answered in its conversation with no thread', () async {
-    await notify(SessionKey.dmPerChannelContact(channelType: 'slack', peerId: 'U1'));
-    await notify(SessionKey.groupShared(channelType: 'slack', groupId: 'C1'));
-
+  test('plain Slack origins use their recipient and a removed route receives nothing', () async {
+    await notify(
+      caller: live('U1', SessionKey.dmPerChannelContact(channelType: 'slack', peerId: 'U1'), dm: true),
+    );
+    await notify(
+      caller: live('C1', SessionKey.groupShared(channelType: 'slack', groupId: 'C1'), dm: false),
+    );
+    allowed.remove('C1');
+    await notify(
+      caller: live('C1', SessionKey.groupShared(channelType: 'slack', groupId: 'C1'), dm: false),
+    );
     expect(slack.sentMessages.map((m) => (m.$1, m.$2.metadata.containsKey(threadIdMetadataKey))), [
       ('U1', false),
       ('C1', false),
     ]);
   });
 
-  test('a session whose task has a WhatsApp chat origin is answered at that recipient', () async {
+  test('a task warning uses its WhatsApp origin and ignores the current conversation route', () async {
     final whatsapp = FakeChannel(type: ChannelType.whatsapp, ownsAllJids: true);
     manager.registerChannel(whatsapp);
-    final session = await sessions.getOrCreateByKey(
-      SessionKey.dmPerChannelContact(channelType: 'slack', peerId: 'U1'),
-      type: SessionType.channel,
-    );
     await tasks.create(
       id: 'task-wa',
       title: 'WhatsApp task',
-      description: 'From a WhatsApp DM.',
-      sessionId: session.id,
+      description: 'From WhatsApp',
+      sessionId: 'one',
       origin: const RunOrigin(
         surface: 'whatsapp',
         channelType: 'whatsapp',
         recipientId: '+4670',
         sessionKey: 'agent:main:dm:whatsapp:%2B4670',
         senderId: '+4670',
+        admittingRow: AllowlistRowRef(ChannelType.whatsapp, AllowlistKind.dm, '+4670'),
       ),
     );
-
-    await sendNotificationToOriginChannel(
-      sessionId: session.id,
-      text: 'Budget warning',
-      label: 'budget warning',
-      sessions: sessions,
-      taskService: tasks,
-      channelManager: manager,
+    await notify(
+      caller: live('U1', SessionKey.dmPerChannelContact(channelType: 'slack', peerId: 'U1'), dm: true),
+      taskId: 'task-wa',
     );
-
     expect(whatsapp.sentMessages.single.$1, '+4670');
     expect(slack.sentMessages, isEmpty);
   });
 
-  test('a session whose task has an mcp origin falls back to the session key', () async {
-    final session = await sessions.getOrCreateByKey(
-      SessionKey.dmPerChannelContact(channelType: 'slack', peerId: 'U1'),
-      type: SessionType.channel,
-    );
+  test('an MCP task and a web turn have no authorized destination', () async {
     await tasks.create(
       id: 'task-mcp',
       title: 'MCP task',
-      description: 'From an MCP client.',
-      sessionId: session.id,
+      description: 'From MCP',
+      sessionId: 'one',
       origin: const RunOrigin(surface: 'mcp'),
     );
-
-    await sendNotificationToOriginChannel(
-      sessionId: session.id,
-      text: 'Budget warning',
-      label: 'budget warning',
-      sessions: sessions,
-      taskService: tasks,
-      channelManager: manager,
+    await notify(
+      caller: live('U1', SessionKey.dmPerChannelContact(channelType: 'slack', peerId: 'U1'), dm: true),
+      taskId: 'task-mcp',
     );
-
-    expect(slack.sentMessages.single.$1, 'U1');
-  });
-
-  test('a session whose key names no channel route sends nothing', () async {
-    await notify(SessionKey.dmShared(threadId: '1.5'));
-    await notify(SessionKey.dmPerContact(peerId: 'U1'));
-    await notify(SessionKey.webSession());
-
+    await notify(session: 'two', caller: const TurnProvenance.web());
+    await notify(session: 'three');
     expect(slack.sentMessages, isEmpty);
+    expect(threads.sends, isEmpty);
   });
 }

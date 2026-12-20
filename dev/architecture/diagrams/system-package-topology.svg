@@ -95,7 +95,7 @@
   <text class="panel-kick" x="36" y="756">DETAILS</text>
   <g class="d0"><text class="p1" x="36" y="780">Hover a package for what it owns and its direct dependencies; its edges light up. Click it to open its row in the package table.</text><text class="p2" x="36" y="800">Inside a rendered document this image is static. Click it to open the interactive SVG.</text></g>
 
-  <text class="kick" x="24" y="32">TIER ORDER · dev/package_tiers.txt</text>
+  <text class="kick" x="24" y="32">TIER ORDER · dev/config/package_tiers.txt</text>
   <text class="title" x="24" y="58">Package topology</text>
   <text class="lede" x="24" y="80">An import may only point at a strictly lower tier. Same-tier edges are forbidden, so channels cannot see each other or the runtime.</text>
 

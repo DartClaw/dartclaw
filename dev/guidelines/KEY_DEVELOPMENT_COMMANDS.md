@@ -167,6 +167,10 @@ git diff --check
 git status --short
 ```
 
+The workspace, PostgreSQL and fitness runners give each run its own temporary directory. They remove it
+on success, failure and handled interrupts (INT, TERM, HUP). Keep `test_core` at 0.6.21 or newer so
+compiled suites are deleted as they finish. Earlier versions retained 23 GB during one runtime test run.
+
 `dart run dev/tools/embed_assets.dart` also copies `dev/design-system/{tokens,components,icons}.css`
 into the server's static assets, so canonical CSS edits need no separate sync step.
 

@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 
+import '../session/session_reset_service.dart' show sessionResetConfirmation;
+
 /// Catalog projection requested by a keyboard surface.
 enum HumanCommandSurface { slash, global }
 
@@ -33,6 +35,7 @@ final class HumanCommandContext {
     this.forkAvailable = false,
     this.settleAvailable = false,
     this.readOnly = false,
+    this.resetArchives = false,
   });
 
   final String principal;
@@ -46,6 +49,7 @@ final class HumanCommandContext {
   final bool forkAvailable;
   final bool settleAvailable;
   final bool readOnly;
+  final bool resetArchives;
 
   bool get hasSession => sessionId != null;
 
@@ -61,6 +65,7 @@ final class HumanCommandContext {
     forkAvailable,
     settleAvailable,
     readOnly,
+    resetArchives,
   ];
 }
 
@@ -190,7 +195,7 @@ final class _HumanCommandDefinition {
   final String description;
   final String dispatchTarget;
   final bool requiresSession;
-  final String? confirmation;
+  final String Function(HumanCommandContext)? confirmation;
   final bool Function(HumanCommandContext)? available;
 
   bool visible(HumanCommandContext context, HumanCommandSurface surface) =>
@@ -206,7 +211,7 @@ final class _HumanCommandDefinition {
       dispatchTarget: dispatchTarget,
       enabled: enabled,
       disabledReason: enabled ? null : _disabledReason(context),
-      confirmation: enabled ? confirmation : null,
+      confirmation: enabled ? confirmation?.call(context) : null,
     );
   }
 
@@ -223,6 +228,8 @@ final class _HumanCommandDefinition {
   }
 }
 
+String _confirmReset(HumanCommandContext context) => sessionResetConfirmation(archives: context.resetArchives);
+
 const _builtIns = <_HumanCommandDefinition>[
   _HumanCommandDefinition(name: 'new', description: 'Start a new conversation', dispatchTarget: 'session.open'),
   _HumanCommandDefinition(
@@ -230,7 +237,7 @@ const _builtIns = <_HumanCommandDefinition>[
     description: 'Reset this conversation',
     dispatchTarget: 'session.reset',
     requiresSession: true,
-    confirmation: 'Reset this conversation?',
+    confirmation: _confirmReset,
   ),
   _HumanCommandDefinition(
     name: 'stop',

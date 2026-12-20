@@ -1840,6 +1840,12 @@ export default class DcChatController extends Stimulus.Controller {
       .then((snapshot) => {
         if (Number(snapshot.revision || 0) < this.conversationRevision) return;
         this.conversationRevision = Number(snapshot.revision || 0);
+        const warning = this.element.querySelector('#context-warning-banner');
+        const reading = snapshot.telemetry;
+        if (warning && (!reading || (Date.parse(reading.observedAt) >= Number(warning.dataset.observedAt) &&
+          (reading.contextId !== warning.dataset.contextId || snapshot.effective_context?.usage !== warning.dataset.usage)))) {
+          warning.remove();
+        }
         // While a context commit is in flight or waiting, the controls hold
         // what it will send; this snapshot may predate it, so it only becomes
         // the applied context the commit reconciles against.

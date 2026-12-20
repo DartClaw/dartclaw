@@ -277,17 +277,21 @@ void main() {
 
     final busyTurnId = await turns.startTurn(busySession.id, const []);
     await worker.turnInvoked;
+    final resetsAtAdmission = List.of(worker.resetSessionIds);
 
     await turns.resetProviderSessionContinuity(targetSession.id);
 
     // The busy worker still owns its continuity model, so it is asked to drop
     // the reset session — a Codex thread for it would otherwise survive.
-    expect(worker.resetSessionIds, [targetSession.id]);
+    expect(worker.resetSessionIds, [...resetsAtAdmission, targetSession.id]);
     await expectLater(
       turns.resetProviderSessionContinuity(busySession.id),
       throwsA(isA<BusyTurnException>().having((error) => error.isSameSession, 'isSameSession', isTrue)),
     );
-    expect(worker.resetSessionIds, [targetSession.id], reason: 'the running session never reaches the harness');
+    expect(worker.resetSessionIds, [
+      ...resetsAtAdmission,
+      targetSession.id,
+    ], reason: 'the running session never reaches the harness');
 
     worker.completeSuccess();
     await turns.waitForOutcome(busySession.id, busyTurnId);

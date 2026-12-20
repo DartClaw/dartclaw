@@ -72,6 +72,36 @@
    so the last turn can clear the dock; the mask stop, so the transcript fades
    out behind the dock instead of meeting a rule; and the fade band above it. */
 .chat-area { overflow: visible; position: relative; }
+.session-summary-tools { display: flex; justify-content: flex-end; padding-inline: var(--sp-4); }
+.session-summary-dialog .dialog-header { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
+.session-summary-dialog .dialog-body { overflow-wrap: anywhere; }
+.session-summary-dialog .dialog-body .stack { display: flex; flex-direction: column; gap: var(--sp-2); }
+.session-summary-dialog .cluster { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.session-summary-dialog .dialog-footer[hidden] { display: none; }
+.session-summary-dialog .btn, .session-summary-tools > .btn { min-height: 44px; }
+.session-summary-dialog .btn-icon { min-width: 44px; }
+.session-summary-original, .session-summary-values dd { white-space: pre-wrap; }
+.session-summary-values { margin-block: 0; }
+.session-summary-values dt { font-weight: 600; margin-block-start: var(--sp-2); }
+.session-summary-values dd { margin-inline-start: 0; }
+.memory-review-detail { overflow-wrap: anywhere; }
+.memory-review-detail.stack, .memory-review-detail .stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.memory-reviews .cluster, .memory-reviews-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.memory-reviews .btn, .memory-reviews-tabs .btn { min-height: 44px; }
+.memory-review-rows { list-style: none; padding: 0; }
+@media (min-width: 900px) {
+  .memory-review-detail .session-summary-values {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--sp-4);
+  }
+  .memory-review-detail .session-summary-values > :only-child,
+  .memory-review-detail .session-summary-values > :nth-child(3) { grid-column: 1 / -1; }
+}
 .input-area {
   position: absolute;
   left: 0;

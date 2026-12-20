@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_slack/dartclaw_slack.dart';
 import 'package:dartclaw_slack/testing.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
@@ -88,6 +92,47 @@ void main() {
     });
   });
 
+  for (final retry in [false, true]) {
+    test('withholds direct Slack delivery after revocation (retry: $retry)', () async {
+      final entered = Completer<void>();
+      final unblock = Completer<void>();
+      final requests = <http.Request>[];
+      final transport = SlackWebApiClient(
+        botToken: 'test',
+        httpClient: MockClient((request) async {
+          requests.add(request);
+          if (!entered.isCompleted) {
+            entered.complete();
+            await unblock.future;
+            if (retry) return http.Response('{}', 429);
+          }
+          return http.Response('{"ok":true,"ts":"1.0"}', 200);
+        }),
+        delay: (_) async {},
+      );
+      final adapter = bareSlackChannel(transport);
+      addTearDown(adapter.disconnect);
+      var permitted = true;
+      Future<void> protectedReply() => adapter.sendMessage(
+        'C1',
+        ChannelResponse(
+          text: 'protected reply',
+          metadata: const {threadIdMetadataKey: '1.5'},
+          canDeliver: () => permitted,
+        ),
+      );
+      final first = retry ? protectedReply() : transport.postMessage(channel: 'C1', text: 'first write');
+      await entered.future;
+      final queued = retry ? Future<void>.value() : protectedReply();
+      permitted = false;
+      unblock.complete();
+      await first;
+      await queued;
+      expect(requests, hasLength(1));
+      expect(requests.single.bodyFields['text'], retry ? 'protected reply' : 'first write');
+    });
+  }
+
   group('sending', () {
     test('a reply is posted into the thread its metadata names', () async {
       await channel.sendMessage('C1', const ChannelResponse(text: 'hi', metadata: {threadIdMetadataKey: '1.5'}));
@@ -158,6 +203,7 @@ void main() {
               String? recipientId,
               String? threadId,
               List<ChannelAttachment> attachments = const [],
+              List<ChannelMessage> originals = const [],
             }) async {
               delivered.add(message);
               return 'the answer';

@@ -64,7 +64,8 @@ class GoogleChatJwtVerifier implements core.GoogleJwtVerifier {
 
       final payload = decoded.payload;
       final issuer = payload is Map ? payload['iss'] as String? : null;
-      final isOidc = issuer == oidcIssuer;
+      // Project-number callbacks are signed by Chat's own service account.
+      final isOidc = _audience.mode == GoogleChatAudienceMode.appUrl && issuer == oidcIssuer;
       final resolvedIssuer = isOidc ? oidcIssuer : expectedIssuer;
 
       final certs = await _fetchCerts(isOidc: isOidc);
@@ -81,7 +82,7 @@ class GoogleChatJwtVerifier implements core.GoogleJwtVerifier {
         audience: Audience.one(_audience.value),
         checkHeaderType: false,
       );
-      _verifyModeSpecificClaims(verified.payload, isOidc: isOidc);
+      _verifyModeSpecificClaims(verified.payload);
       return true;
     } catch (error) {
       _log.warning('JWT verification failed: $error');
@@ -89,7 +90,7 @@ class GoogleChatJwtVerifier implements core.GoogleJwtVerifier {
     }
   }
 
-  void _verifyModeSpecificClaims(Object? payload, {required bool isOidc}) {
+  void _verifyModeSpecificClaims(Object? payload) {
     if (_audience.mode != GoogleChatAudienceMode.appUrl) {
       return;
     }
@@ -97,10 +98,7 @@ class GoogleChatJwtVerifier implements core.GoogleJwtVerifier {
       throw const FormatException('JWT payload must be an object');
     }
 
-    // OIDC tokens from new GCP Console apps don't carry the legacy email
-    // claim — audience + issuer verification is sufficient.
-    if (isOidc) return;
-
+    // The OIDC issuer identifies Google. The verified email identifies the standalone Chat app's caller.
     final email = payload['email'];
     if (email != expectedIssuer) {
       throw StateError('JWT email claim did not match expected Google Chat identity');

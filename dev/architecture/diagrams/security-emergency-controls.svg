@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 730" width="1000" height="730" role="img" aria-labelledby="title desc">
   <title id="title">Emergency controls</title>
-  <desc id="desc">Four entry points run the same EmergencyStopHandler.execute: it cancels every active turn, cancels running and queued tasks, and fires EmergencyStopEvent plus an SSE broadcast, best-effort and non-halting. Pause and resume are separate: PauseController queues inbound channel messages while paused and replays them collapsed into the MessageQueue on resume.</desc>
+  <desc id="desc">Four entry points run the same EmergencyStopHandler.execute: it cancels every active turn, cancels running and queued tasks, and fires EmergencyStopEvent plus an SSE broadcast, best-effort and non-halting. Pause and resume are separate: PauseController queues inbound channel messages while paused and replays them in admission order into the MessageQueue on resume.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -186,16 +186,16 @@
     <text class="sub" x="362" y="485">queues up to 200 messages in total;</text>
     <text class="sub" x="362" y="501">max_pause_queued caps a non-admin sender;</text>
     <text class="sub" x="362" y="517">each sender is told: queued, or queue full</text>
-    <g class="d"><text class="p1" x="36" y="682"><tspan class="b">PauseController</tspan> · /resume drains and unpauses atomically, collapsing messages per conversation route and per sender</text><text class="p2" x="36" y="702">The digest reads "While paused, N participant(s) sent messages:" followed by "- Sender: msg1, msg2". governance/pause_controller.dart.</text></g>
+    <g class="d"><text class="p1" x="36" y="682"><tspan class="b">PauseController</tspan> · /resume drains and unpauses atomically, keeping each message’s sender and route</text><text class="p2" x="36" y="702">The original message, session key and channel go back to the ordinary queue. governance/pause_controller.dart.</text></g>
   </g></a>
   <a href="../security-architecture.md#rate-limiting"><g class="n tint k-host" id="mq">
     <rect class="box" x="760" y="444" width="212" height="126" rx="9"/>
     <text class="name" x="772" y="467">MessageQueue</text>
-    <text class="sub" x="772" y="485">collapsed digests are</text>
-    <text class="sub" x="772" y="501">re-enqueued per route;</text>
+    <text class="sub" x="772" y="485">original messages are</text>
+    <text class="sub" x="772" y="501">re-enqueued in order;</text>
     <text class="sub" x="772" y="517">the per-sender rate</text>
     <text class="sub" x="772" y="533">limit is bypassed</text>
-    <g class="d"><text class="p1" x="36" y="682"><tspan class="b">MessageQueue</tspan> · drainPauseQueue re-enqueues each collapsed message straight into the MessageQueue, bypassing the per-sender rate limit</text><text class="p2" x="36" y="702">Admins are exempt from max_pause_queued and max_queued, so with an empty admin_senders list those caps never fire.</text></g>
+    <g class="d"><text class="p1" x="36" y="682"><tspan class="b">MessageQueue</tspan> · drainPauseQueue re-enqueues each original message in the MessageQueue, bypassing the per-sender rate limit</text><text class="p2" x="36" y="702">Admins are exempt from max_pause_queued and max_queued, so with an empty admin_senders list those caps never fire.</text></g>
   </g></a>
   <g transform="translate(24,606)">
     <g class="tint k-chan"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">channel input</text>

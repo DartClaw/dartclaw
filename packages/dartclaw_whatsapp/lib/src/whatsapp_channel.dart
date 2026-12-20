@@ -81,6 +81,7 @@ class WhatsAppChannel extends Channel {
 
     // Send media attachments first
     for (final path in response.mediaAttachments) {
+      if (!response.mayDeliver) return;
       try {
         await gowa.sendMedia(recipientJid, path);
       } catch (e) {
@@ -89,11 +90,11 @@ class WhatsAppChannel extends Channel {
     }
 
     // Send text
-    if (response.text.isNotEmpty) {
+    if (response.text.isNotEmpty && response.mayDeliver) {
       try {
-        await gowa.sendText(recipientJid, response.text);
+        await gowa.sendText(recipientJid, response.text, canDeliver: () => response.mayDeliver && !_disabled);
       } catch (e) {
-        _log.warning('Failed to send text to $recipientJid', e);
+        _log.warning('Failed to send text to $recipientJid (${e.runtimeType})');
         _checkBanSignals(e);
         rethrow;
       }

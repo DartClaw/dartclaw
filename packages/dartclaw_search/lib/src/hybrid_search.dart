@@ -62,9 +62,6 @@ final class HybridSearch {
             )),
       candidateLimit,
     );
-    final lexicalIdentities = {
-      for (final result in lexical) VectorIdentity(documentId: result.id, chunkIndex: result.chunkIndex),
-    };
     List<double> queryVector;
     try {
       queryVector = await _embeddingProvider.embedQuery(query);
@@ -81,6 +78,7 @@ final class HybridSearch {
         modelFingerprint: _embeddingProvider.modelFingerprint,
         limit: candidateLimit,
         anyLabelOf: anyLabelOf,
+        scope: scope,
       );
     } on Object {
       return _fallback(lexical, userId, limit, scope, anyLabelOf, diagnostics, reason: 'vectorSearchFailure');
@@ -90,7 +88,6 @@ final class HybridSearch {
     final seenMatches = <VectorIdentity>{};
     for (final match in matches.take(candidateLimit)) {
       final identity = VectorIdentity(documentId: match.documentId, chunkIndex: match.chunkIndex);
-      if (scope != null && !lexicalIdentities.contains(identity)) continue;
       if (match.score >= _vectorCutoff && seenMatches.add(identity)) eligibleMatches.add(match);
     }
 
@@ -271,8 +268,12 @@ final class HybridSearch {
 
   Future<int?> _diagnosticMissingCount(String userId, FullTextSearchScope? scope, DomainLabels? anyLabelOf) {
     // Evidence callers use candidate and degradation diagnostics, without inspecting the whole inventory.
-    if (_sourceLayer == 'evidence' || scope != null || anyLabelOf != null) return Future<int?>.value();
-    return _inventory.diagnosticMissingCount(userId: userId, modelFingerprint: _embeddingProvider.modelFingerprint);
+    if (_sourceLayer == 'evidence' || anyLabelOf != null) return Future<int?>.value();
+    return _inventory.diagnosticMissingCount(
+      userId: userId,
+      modelFingerprint: _embeddingProvider.modelFingerprint,
+      scope: scope,
+    );
   }
 }
 

@@ -29,38 +29,22 @@ enum ConversationRecordState {
   unavailable,
 }
 
-final class ConversationDisplayRecord {
+final class const ConversationDisplayRecord({
+  required final String id,
+  required final String attemptId,
+  required final String turnId,
+  required final ConversationRecordKind kind,
+  required final ConversationRecordState state,
+  required final String label,
+  final String? arguments,
+  final String? result,
+  final bool isTruncated = false,
+  final int? elapsedMs,
+  final DateTime? expiresAt,
+  required final DateTime createdAt,
+  required final DateTime updatedAt,
+}) {
   static const _unset = Object();
-
-  final String id;
-  final String attemptId;
-  final String turnId;
-  final ConversationRecordKind kind;
-  final ConversationRecordState state;
-  final String label;
-  final String? arguments;
-  final String? result;
-  final bool isTruncated;
-  final int? elapsedMs;
-  final DateTime? expiresAt;
-  final DateTime createdAt;
-  final DateTime updatedAt;
-
-  const new({
-    required this.id,
-    required this.attemptId,
-    required this.turnId,
-    required this.kind,
-    required this.state,
-    required this.label,
-    this.arguments,
-    this.result,
-    this.isTruncated = false,
-    this.elapsedMs,
-    this.expiresAt,
-    required this.createdAt,
-    required this.updatedAt,
-  });
 
   ConversationDisplayRecord copyWith({
     ConversationRecordState? state,
@@ -119,44 +103,40 @@ final class ConversationDisplayRecord {
 
 enum ConversationBranchKind { retry, edit, fork }
 
-final class ConversationBranchLink {
-  final String mutationId;
-  final ConversationBranchKind kind;
-  final String sourceSessionId;
-  final String sourceMessageId;
-  final String? sourceAttemptId;
-  final String destinationSessionId;
-  final String destinationMessageId;
-  final String? destinationAttemptId;
-  final bool completed;
-  final DateTime createdAt;
+final class const ConversationBranchLink({
+  required final String mutationId,
+  required final ConversationBranchKind kind,
+  required final String sourceSessionId,
+  required final String sourceMessageId,
+  final String? sourceAttemptId,
+  required final String destinationSessionId,
+  required final String destinationMessageId,
+  final String? destinationAttemptId,
 
-  const new({
-    required this.mutationId,
-    required this.kind,
-    required this.sourceSessionId,
-    required this.sourceMessageId,
-    this.sourceAttemptId,
-    required this.destinationSessionId,
-    required this.destinationMessageId,
-    this.destinationAttemptId,
-    this.completed = true,
-    required this.createdAt,
-  });
-
-  ConversationBranchLink copyWith({String? destinationMessageId, String? destinationAttemptId, bool? completed}) =>
-      ConversationBranchLink(
-        mutationId: mutationId,
-        kind: kind,
-        sourceSessionId: sourceSessionId,
-        sourceMessageId: sourceMessageId,
-        sourceAttemptId: sourceAttemptId,
-        destinationSessionId: destinationSessionId,
-        destinationMessageId: destinationMessageId ?? this.destinationMessageId,
-        destinationAttemptId: destinationAttemptId ?? this.destinationAttemptId,
-        completed: completed ?? this.completed,
-        createdAt: createdAt,
-      );
+  /// Only an explicit reservation can create a missing destination. An older
+  /// interrupted link could already have dispatched work in a deleted session.
+  final bool creationPending = false,
+  final bool completed = true,
+  required final DateTime createdAt,
+}) {
+  ConversationBranchLink copyWith({
+    String? destinationMessageId,
+    String? destinationAttemptId,
+    bool? creationPending,
+    bool? completed,
+  }) => ConversationBranchLink(
+    mutationId: mutationId,
+    kind: kind,
+    sourceSessionId: sourceSessionId,
+    sourceMessageId: sourceMessageId,
+    sourceAttemptId: sourceAttemptId,
+    destinationSessionId: destinationSessionId,
+    destinationMessageId: destinationMessageId ?? this.destinationMessageId,
+    destinationAttemptId: destinationAttemptId ?? this.destinationAttemptId,
+    creationPending: creationPending ?? this.creationPending,
+    completed: completed ?? this.completed,
+    createdAt: createdAt,
+  );
 
   Map<String, Object?> toJson() => {
     'mutationId': mutationId,
@@ -167,6 +147,7 @@ final class ConversationBranchLink {
     'destinationSessionId': destinationSessionId,
     'destinationMessageId': destinationMessageId,
     if (destinationAttemptId != null) 'destinationAttemptId': destinationAttemptId,
+    if (creationPending) 'creationPending': true,
     'completed': completed,
     'createdAt': createdAt.toUtc().toIso8601String(),
   };
@@ -180,29 +161,21 @@ final class ConversationBranchLink {
     destinationSessionId: json['destinationSessionId'] as String,
     destinationMessageId: json['destinationMessageId'] as String,
     destinationAttemptId: json['destinationAttemptId'] as String?,
+    creationPending: json['creationPending'] as bool? ?? false,
     completed: json['completed'] as bool? ?? true,
     createdAt: DateTime.parse(json['createdAt'] as String),
   );
 }
 
 /// Selectable context captured at ordinary-conversation admission.
-final class EffectiveConversationContext {
-  final String? projectId;
-  final String directory;
-  final String referenceRoot;
-  final String provider;
-  final String? model;
-  final String? effort;
-
-  const new({
-    required this.projectId,
-    required this.directory,
-    required this.referenceRoot,
-    required this.provider,
-    this.model,
-    this.effort,
-  });
-
+final class const EffectiveConversationContext({
+  required final String? projectId,
+  required final String directory,
+  required final String referenceRoot,
+  required final String provider,
+  final String? model,
+  final String? effort,
+}) {
   Map<String, Object?> toJson() => {
     'projectId': projectId,
     'directory': directory,
@@ -225,26 +198,26 @@ final class EffectiveConversationContext {
 enum ContextMeasurementAvailability { measured, stale, unavailable, unsupported }
 
 /// Session-scoped provider observation shown by effective-context surfaces.
-final class SessionContextTelemetry {
-  final String sessionId;
-  final String source;
-  final DateTime observedAt;
-  final ContextMeasurementAvailability availability;
-  final int? usedTokens;
-  final int? contextWindowTokens;
-  final List<Map<String, String>> behaviorFiles;
-  final bool memoryContributed;
+final class SessionContextTelemetry({
+  required final String sessionId,
+  required final String source,
+  required final DateTime observedAt,
+  required final ContextMeasurementAvailability availability,
+  final int? usedTokens,
+  final int? contextWindowTokens,
+  final String? contextId,
+  List<Map<String, String>> behaviorFiles = const [],
+  final bool memoryContributed = false,
+}) {
+  final List<Map<String, String>> behaviorFiles = List.unmodifiable(
+    behaviorFiles.map(Map<String, String>.unmodifiable),
+  );
 
-  new({
-    required this.sessionId,
-    required this.source,
-    required this.observedAt,
-    required this.availability,
-    this.usedTokens,
-    this.contextWindowTokens,
-    List<Map<String, String>> behaviorFiles = const [],
-    this.memoryContributed = false,
-  }) : behaviorFiles = List.unmodifiable(behaviorFiles.map(Map<String, String>.unmodifiable));
+  int? get usagePercent => switch ((availability, usedTokens, contextWindowTokens)) {
+    (ContextMeasurementAvailability.measured, final int used, final int window) when used >= 0 && window > 0 =>
+      ((used / window) * 100).clamp(0, 100).floor(),
+    _ => null,
+  };
 
   Map<String, Object?> toJson() => {
     'sessionId': sessionId,
@@ -253,6 +226,7 @@ final class SessionContextTelemetry {
     'availability': availability.name,
     if (usedTokens != null) 'usedTokens': usedTokens,
     if (contextWindowTokens != null) 'contextWindowTokens': contextWindowTokens,
+    if (contextId != null) 'contextId': contextId,
     'behaviorFiles': behaviorFiles,
     'memoryContributed': memoryContributed,
   };
@@ -264,6 +238,7 @@ final class SessionContextTelemetry {
     availability: ContextMeasurementAvailability.values.byName(json['availability'] as String),
     usedTokens: json['usedTokens'] as int?,
     contextWindowTokens: json['contextWindowTokens'] as int?,
+    contextId: json['contextId'] as String?,
     behaviorFiles: (json['behaviorFiles'] as List<dynamic>? ?? const [])
         .map((item) => Map<String, String>.from(item as Map))
         .toList(growable: false),
@@ -271,21 +246,13 @@ final class SessionContextTelemetry {
   );
 }
 
-final class ConversationAttachmentManifest {
-  final String id;
-  final String filename;
-  final String mediaType;
-  final int size;
-  final String digest;
-
-  const new({
-    required this.id,
-    required this.filename,
-    required this.mediaType,
-    required this.size,
-    required this.digest,
-  });
-
+final class const ConversationAttachmentManifest({
+  required final String id,
+  required final String filename,
+  required final String mediaType,
+  required final int size,
+  required final String digest,
+}) {
   Map<String, Object> toJson() => {
     'id': id,
     'filename': filename,
@@ -303,47 +270,30 @@ final class ConversationAttachmentManifest {
   );
 }
 
-final class ConversationSubmissionClaim {
+final class ConversationSubmissionClaim({
+  required final String submissionId,
+  required final String revisionId,
+  final String? replacesRevisionId,
+  required final String messageId,
+  final String? attemptId,
+  final String? queueId,
+  required final String payloadDigest,
+  required final String message,
+  List<Map<String, dynamic>> references = const [],
+  List<ConversationAttachmentManifest> attachments = const [],
+  required final SubmissionCommitState commitState,
+  required final ConversationWorkState workState,
+  final String? turnId,
+  final String? detail,
+  required final DateTime createdAt,
+  required final DateTime updatedAt,
+  final EffectiveConversationContext? admittedContext,
+}) {
   static const _unset = Object();
-
-  final String submissionId;
-  final String revisionId;
-  final String? replacesRevisionId;
-  final String messageId;
-  final String? attemptId;
-  final String? queueId;
-  final String payloadDigest;
-  final String message;
-  final List<Map<String, dynamic>> references;
-  final List<ConversationAttachmentManifest> attachments;
-  final SubmissionCommitState commitState;
-  final ConversationWorkState workState;
-  final String? turnId;
-  final String? detail;
-  final DateTime createdAt;
-  final DateTime updatedAt;
-  final EffectiveConversationContext? admittedContext;
-
-  new({
-    required this.submissionId,
-    required this.revisionId,
-    this.replacesRevisionId,
-    required this.messageId,
-    this.attemptId,
-    this.queueId,
-    required this.payloadDigest,
-    required this.message,
-    List<Map<String, dynamic>> references = const [],
-    List<ConversationAttachmentManifest> attachments = const [],
-    required this.commitState,
-    required this.workState,
-    this.turnId,
-    this.detail,
-    required this.createdAt,
-    required this.updatedAt,
-    this.admittedContext,
-  }) : references = List.unmodifiable(references.map((item) => Map<String, dynamic>.unmodifiable(item))),
-       attachments = List.unmodifiable(attachments);
+  final List<Map<String, dynamic>> references = List.unmodifiable(
+    references.map((item) => Map<String, dynamic>.unmodifiable(item)),
+  );
+  final List<ConversationAttachmentManifest> attachments = List.unmodifiable(attachments);
 
   bool get isQueueItem => queueId != null && workState != ConversationWorkState.removed;
 
@@ -431,26 +381,23 @@ final class ConversationSubmissionClaim {
   );
 }
 
-final class ConversationState {
-  final int revision;
-  final List<ConversationSubmissionClaim> submissions;
-  final List<ConversationDisplayRecord> records;
-  final List<ConversationBranchLink> branches;
-  final EffectiveConversationContext? currentContext;
-  final EffectiveConversationContext? nextContext;
-  final SessionContextTelemetry? telemetry;
+final class ConversationState({
+  final int revision = 0,
 
-  new({
-    this.revision = 0,
-    List<ConversationSubmissionClaim> submissions = const [],
-    this.currentContext,
-    this.nextContext,
-    this.telemetry,
-    List<ConversationDisplayRecord> records = const [],
-    List<ConversationBranchLink> branches = const [],
-  }) : submissions = List.unmodifiable(submissions),
-       records = List.unmodifiable(records),
-       branches = List.unmodifiable(branches);
+  /// Changes on an in-place clear even though the session ID is preserved.
+  final int lifetime = 0,
+  final DateTime? clearedAt,
+  final bool clearing = false,
+  List<ConversationSubmissionClaim> submissions = const [],
+  final EffectiveConversationContext? currentContext,
+  final EffectiveConversationContext? nextContext,
+  final SessionContextTelemetry? telemetry,
+  List<ConversationDisplayRecord> records = const [],
+  List<ConversationBranchLink> branches = const [],
+}) {
+  final List<ConversationSubmissionClaim> submissions = List.unmodifiable(submissions);
+  final List<ConversationDisplayRecord> records = List.unmodifiable(records);
+  final List<ConversationBranchLink> branches = List.unmodifiable(branches);
 
   ConversationSubmissionClaim? findSubmission(String submissionId) {
     for (final submission in submissions) {
@@ -471,6 +418,7 @@ final class ConversationState {
         ..sort((left, right) => left.createdAt.compareTo(right.createdAt));
 
   bool includesMessage(String messageId, {String? activeMessageId}) {
+    if (clearing) return false;
     final submission = submissions.where((item) => item.messageId == messageId).firstOrNull;
     if (submission == null || messageId == activeMessageId) return true;
     return switch (submission.workState) {
@@ -525,6 +473,7 @@ final class ConversationState {
         existing.destinationSessionId == branch.destinationSessionId &&
         existing.destinationMessageId == branch.destinationMessageId &&
         existing.destinationAttemptId == branch.destinationAttemptId &&
+        existing.creationPending == branch.creationPending &&
         existing.completed == branch.completed) {
       return this;
     }
@@ -537,9 +486,39 @@ final class ConversationState {
 
   ConversationState recordTelemetry(SessionContextTelemetry value) => _next(telemetry: value);
 
+  ConversationState presentHistoricalTelemetry() {
+    final last = telemetry;
+    if (last == null || last.availability != ContextMeasurementAvailability.measured) return this;
+    return _next(
+      increment: 0,
+      telemetry: SessionContextTelemetry(
+        sessionId: last.sessionId,
+        source: last.source,
+        observedAt: last.observedAt,
+        availability: ContextMeasurementAvailability.stale,
+        behaviorFiles: last.behaviorFiles,
+        memoryContributed: last.memoryContributed,
+      ),
+    );
+  }
+
   ConversationState bumpRevision() => _next();
 
+  ConversationState beginClear(DateTime now) => clearing
+      ? this
+      : ConversationState(
+          revision: revision + 1,
+          lifetime: lifetime + 1,
+          clearedAt: now.toUtc(),
+          clearing: true,
+          nextContext: nextContext ?? currentContext,
+        );
+
+  ConversationState finishClear() =>
+      ConversationState(revision: revision, lifetime: lifetime, clearedAt: clearedAt, nextContext: nextContext);
+
   ConversationState _next({
+    int increment = 1,
     List<ConversationSubmissionClaim>? submissions,
     List<ConversationDisplayRecord>? records,
     List<ConversationBranchLink>? branches,
@@ -547,7 +526,10 @@ final class ConversationState {
     EffectiveConversationContext? nextContext,
     SessionContextTelemetry? telemetry,
   }) => ConversationState(
-    revision: revision + 1,
+    revision: revision + increment,
+    lifetime: lifetime,
+    clearedAt: clearedAt,
+    clearing: clearing,
     submissions: submissions ?? this.submissions,
     records: records ?? this.records,
     branches: branches ?? this.branches,
@@ -558,6 +540,9 @@ final class ConversationState {
 
   Map<String, Object> toJson() => {
     'revision': revision,
+    if (lifetime != 0) 'lifetime': lifetime,
+    if (clearedAt != null) 'clearedAt': clearedAt!.toIso8601String(),
+    if (clearing) 'clearing': true,
     'submissions': submissions.map((submission) => submission.toJson()).toList(growable: false),
     'records': records.map((record) => record.toJson()).toList(growable: false),
     'branches': branches.map((branch) => branch.toJson()).toList(growable: false),
@@ -568,6 +553,9 @@ final class ConversationState {
 
   factory fromJson(Map<String, dynamic> json) => ConversationState(
     revision: json['revision'] as int? ?? 0,
+    lifetime: json['lifetime'] as int? ?? 0,
+    clearedAt: json['clearedAt'] is String ? DateTime.parse(json['clearedAt'] as String) : null,
+    clearing: json['clearing'] as bool? ?? false,
     submissions: (json['submissions'] as List<dynamic>? ?? const [])
         .map((item) => ConversationSubmissionClaim.fromJson(Map<String, dynamic>.from(item as Map)))
         .toList(growable: false),

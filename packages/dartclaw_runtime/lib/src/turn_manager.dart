@@ -11,6 +11,8 @@ import 'behavior/self_improvement_service.dart';
 import 'concurrency/session_lock_manager.dart';
 import 'concurrency/session_mutation_coordinator.dart';
 import 'context/context_monitor.dart';
+import 'conversation/session_findings.dart';
+import 'scheduling/dreaming_policy.dart';
 import 'execution_coordinator.dart';
 import 'execution_policy_resolver.dart';
 import 'observability/usage_tracker.dart';
@@ -27,6 +29,13 @@ import 'turn_wait_status.dart';
 typedef TurnStatus = core.TurnStatus;
 typedef TurnOutcome = core.TurnOutcome;
 typedef BusyTurnException = core.BusyTurnException;
+
+ConversationState presentContextTelemetry(ConversationState snapshot, String sessionId, TurnManager? turns) {
+  final contextId = snapshot.telemetry?.contextId;
+  return contextId != null && turns?._hasLiveContext(sessionId, contextId) == true
+      ? snapshot
+      : snapshot.presentHistoricalTelemetry();
+}
 
 final class ResolvedConversationDestination {
   final String provider;
@@ -236,6 +245,63 @@ class TurnManager implements core.TurnManager {
 
   ExecutionCoordinator get executions => _executions;
 
+  /// Dispatches a bounded handoff using the conversation's selected provider and placement.
+  Future<FindingsExtraction> extractSessionFindings(
+    Session source,
+    ConversationState state,
+    String input,
+    TurnProvenance? provenance,
+    Future<bool> Function() stillAllowed, {
+    Duration deadline = const Duration(seconds: 15),
+    int outputTokens = 1536,
+    double? spendLimit,
+    void Function()? onDispatch,
+    Future<void>? cancellation,
+  }) async {
+    if (_admissionClosed || _executions.primary == null) return const FindingsExtraction(unavailable: true);
+    final context = state.nextContext ?? state.currentContext;
+    if (source.workspace != null) resolveConversationDestination(source);
+    final provider = (provenance == null ? context?.provider : null) ?? source.provider ?? _primary.providerId;
+    try {
+      final result = await runIsolatedEvidenceTurn(
+        executions: _executions,
+        source: source,
+        provider: provider,
+        policy: await _sessionExecutionPolicy(source),
+        agentName: source.workspace?.agentId,
+        provenance: provenance,
+        directory: source.workspace?.directory,
+        model: spendLimit != null ? dreamingClaudeModel : (provenance == null ? context?.model : null),
+        effort: provenance == null ? context?.effort : null,
+        purpose: spendLimit == null ? 'session-summary' : dreamingJobId,
+        input: input,
+        prompt: sessionFindingsPrompt,
+        schema: sessionFindingsSchema,
+        stillAllowed: () async => !_admissionClosed && await stillAllowed() && !_admissionClosed,
+        deadline: deadline,
+        outputTokens: outputTokens,
+        spendLimit: spendLimit,
+        onDispatch: onDispatch,
+        cancellation: cancellation,
+      );
+      return FindingsExtraction(
+        payload: result.payload,
+        result: result.result,
+        unavailable: switch (result.status) {
+          IsolatedEvidenceStatus.unavailable ||
+          IsolatedEvidenceStatus.changed ||
+          IsolatedEvidenceStatus.capacity ||
+          IsolatedEvidenceStatus.timeout ||
+          IsolatedEvidenceStatus.cancelled ||
+          IsolatedEvidenceStatus.budget => true,
+          _ => false,
+        },
+      );
+    } on StateError {
+      return const FindingsExtraction(unavailable: true);
+    }
+  }
+
   /// Refuses every later reservation and turn start with a [TurnAdmissionClosedException].
   ///
   /// A turn reserved before this call stays in [activeSessionIds], so one sweep over them after this call misses
@@ -250,6 +316,9 @@ class TurnManager implements core.TurnManager {
   void setContextTelemetryObserver(RuntimeContextTelemetryObserved? observer) {
     _executions.setContextTelemetryObserver(observer);
   }
+
+  bool _hasLiveContext(String sessionId, String? contextId) =>
+      executions.runners.any((runner) => runner.hasLiveContext(sessionId, contextId));
 
   /// Turn budgets enforced by every runner managed by this composition.
   TurnLimitsConfig get turnLimits => _turnLimits;
@@ -473,6 +542,7 @@ class TurnManager implements core.TurnManager {
         directory: directory,
         allowedTools: allowedTools,
         providerOverride: providerOverride,
+        provenance: provenance,
       ),
     );
     final lease = reservation.lease;
@@ -520,9 +590,10 @@ class TurnManager implements core.TurnManager {
     List<Map<String, dynamic>> messages, {
     String? source,
     String agentName = 'main',
+    core.LogicalAgentResponseCheck? checkResponse,
   }) {
     final runner = _reservedTurnRunners[turnId] ?? _primary;
-    runner.executeTurn(sessionId, turnId, messages, source: source, agentName: agentName);
+    runner.executeTurn(sessionId, turnId, messages, source: source, agentName: agentName, checkResponse: checkResponse);
     unawaited(
       runner.waitForExecutionSettled(sessionId, turnId).whenComplete(() => _releaseReservedTurn(turnId)).catchError((
         Object error,
@@ -757,6 +828,7 @@ class TurnManager implements core.TurnManager {
     String? directory,
     List<String>? allowedTools,
     String? providerOverride,
+    TurnProvenance? provenance,
   }) async {
     _requireAdmissionOpen();
     final session = await _sessions?.getSession(sessionId);
@@ -805,6 +877,7 @@ class TurnManager implements core.TurnManager {
         admission: isLogicalAgent ? ExecutionAdmission.failFast : ExecutionAdmission.wait,
         isHumanInput: isHumanInput,
         taskId: taskId,
+        provenance: provenance,
         logicalAgentId: isLogicalAgent || boundChannel ? effectiveAgent : null,
         workspace: session?.workspace,
         directory: directory,
@@ -926,7 +999,12 @@ ExecutionCoordinator _singleHarnessCoordinator({
     createWorker: (_) => throw StateError('Worker execution is unavailable in single-harness mode'),
     primary: primary,
     allowPrimaryBackgroundFallback: true,
-    admitExecution: (request) => primary.admitTurn(request.sessionId, isHumanInput: request.isHumanInput),
+    admitExecution: (request) => primary.admitTurn(
+      request.sessionId,
+      isHumanInput: request.isHumanInput,
+      provenance: request.provenance,
+      taskId: request.taskId,
+    ),
     releaseAdmission: primary.releaseAdmission,
     whenAdmissionCapacityAvailable: primary.whenAdmissionCapacityAvailable,
     outcomeTtl: outcomeTtl,

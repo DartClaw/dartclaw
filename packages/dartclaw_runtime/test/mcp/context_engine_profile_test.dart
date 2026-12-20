@@ -5,12 +5,17 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/mcp/context_engine_profile.dart';
+import 'package:dartclaw_runtime/src/mcp/context_research_tool.dart';
 import 'package:dartclaw_runtime/src/mcp/kg_tools.dart';
+import 'package:dartclaw_runtime/src/mcp/mcp_router.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
 import 'package:dartclaw_runtime/src/mcp/memory_tools.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart'
     show InMemoryTemporalKnowledgeGraphService, openPreparedTaskBackend;
+import 'package:shelf/shelf.dart' show Request;
 import 'package:test/test.dart';
+
+import 'mcp_test_support.dart' show resultPayload, toolResult;
 
 class _NamedTool implements McpTool {
   new(this.name, this.access);
@@ -70,6 +75,109 @@ void main() {
       expect(mcpClientPrincipal('ide'), 'mcp-client:ide');
       expect(mcpClientPrincipal('ide'), isNot(mcpStewardPrincipal));
     });
+  });
+
+  test('exposes exactly the temporal research profile to named clients', () async {
+    final domains = DomainLabels.parse(['eng'], field: 'domains');
+    final client = McpClientConfig(name: 'ide', tokenReference: 'IDE_TOKEN', token: 'named-reader', domains: domains);
+    final kg = InMemoryTemporalKnowledgeGraphService();
+    final id = await kg.addFact(
+      entity: 'Öresund',
+      predicate: 'launch',
+      value: 'Thursday',
+      validFrom: '2026-07-09',
+      source: 'private provenance',
+      domains: domains,
+    );
+    await kg.addFact(
+      entity: 'Öresund',
+      predicate: 'launch',
+      value: 'Hidden Friday',
+      validFrom: '2026-07-10',
+      source: 'private sales provenance',
+      domains: DomainLabels.parse(['sales'], field: 'domains'),
+    );
+    final authority = KnowledgeReadAuthority(kg: kg, mcpClients: [client]);
+    var synthesisCalls = 0;
+    var privateReads = 0;
+    final registry = McpProtocolHandler()
+      ..registerTool(
+        ContextResearchTool(
+          scopeResolver: (caller) async {
+            expect(caller.knowledgeScope, McpKnowledgeScope.sharedOnly);
+            expect(caller.authorityId, mcpClientPrincipal(client.name));
+            return const ContextResearchScope.sharedOnly();
+          },
+          authority: authority,
+          synthesisToolless: true,
+          synthesizer: ContextResearchSynthesizer.fromText((request) async {
+            synthesisCalls++;
+            final candidate = request.candidates.single;
+            expect(candidate.sourceRef.locator, '$id');
+            return jsonEncode({
+              'statements': [
+                {
+                  'text': candidate.text,
+                  'sourceRefs': [
+                    {'layer': 'kg', 'role': 'kg', 'locator': '$id'},
+                  ],
+                },
+              ],
+            });
+          }),
+        ),
+      )
+      ..registerTool(KgTimelineTool(authority: authority))
+      ..registerTool(KgQueryTool(authority: authority))
+      ..registerTool(KgAddTool(kg: kg, authority: authority))
+      ..registerTool(KgInvalidateTool(kg: kg, authority: authority))
+      ..registerTool(MemoryReadTool(handler: (_, _) async => {'reads': ++privateReads}))
+      ..registerTool(MemorySearchTool(handler: (_, _) async => {'reads': ++privateReads}))
+      ..registerTool(_NamedTool('conversation_lookup', McpToolAccess.read));
+    final route = mcpRoute(registry, clients: [client], gatewayToken: 'steward-token');
+
+    Future<Map<String, dynamic>> rpc(String method, [Map<String, dynamic> params = const {}]) async {
+      final response = await route(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/mcp'),
+          headers: {'authorization': 'Bearer ${client.token}', 'content-type': 'application/json'},
+          body: jsonEncode({'jsonrpc': '2.0', 'id': 42, 'method': method, 'params': params}),
+        ),
+      );
+      expect(response.statusCode, 200);
+      return jsonDecode(await response.readAsString()) as Map<String, dynamic>;
+    }
+
+    final tools = ((await rpc('tools/list'))['result'] as Map)['tools'] as List;
+    expect(
+      tools.map((Object? tool) => (tool as Map)['name']),
+      unorderedEquals(['context_research', 'kg_query', 'kg_timeline']),
+    );
+    Future<Map<String, dynamic>> call(String name, [Map<String, dynamic> arguments = const {}]) =>
+        rpc('tools/call', {'name': name, 'arguments': arguments});
+    for (final tool in ['context_research', 'kg_query', 'kg_timeline']) {
+      final args = tool == 'context_research' ? {'query': 'Vad gäller för Öresund?'} : {'entity': 'Öresund'};
+      final payload = resultPayload(toolResult(await call(tool, args)));
+      expect(payload['status'], 'ok');
+      expect(jsonEncode(payload), allOf(contains('Thursday'), isNot(contains('Hidden Friday'))));
+      expect(jsonEncode(payload), isNot(contains('private provenance')));
+    }
+    expect(synthesisCalls, 1);
+    final unknown = (await call('unregistered-tool'))['error'] as Map<String, dynamic>;
+    expect(unknown, {'code': -32601, 'message': 'Tool not available: unregistered-tool'});
+    for (final name in [
+      'conversation_lookup',
+      'conversation_recovery',
+      'memory_read',
+      'memory_search',
+      'kg_add',
+      'kg_invalidate',
+    ]) {
+      expect((await call(name))['error'], {...unknown, 'message': 'Tool not available: $name'});
+    }
+    expect(privateReads, 0);
+    expect((await kg.timeline(entity: 'Öresund')).map((fact) => fact.value), ['Thursday', 'Hidden Friday']);
   });
 
   group('ContextEngineCallerPolicy', () {

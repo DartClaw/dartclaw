@@ -35,6 +35,7 @@ void main() {
       originKind: MemoryOriginKind.curation,
       sourceLocator: 'session:curator',
       sourceEvent: 'turn:apply',
+      audiencePrincipal: 'owner',
       caller: 'agent:main',
       sessionRef: 'curator',
     );

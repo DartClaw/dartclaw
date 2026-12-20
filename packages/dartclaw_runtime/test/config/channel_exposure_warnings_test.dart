@@ -50,7 +50,7 @@ void main() {
     ]);
   });
 
-  test('only an enabled channel’s group row without a bound agent exposes owner memory', () {
+  test('reports unbound group rows on enabled channels', () {
     final config = quietExposureConfig(const DartclawConfig()).copyWith(
       channels: const ChannelConfig(
         channelConfigs: {
@@ -76,7 +76,7 @@ void main() {
     );
 
     expect(channelExposureWarnings(config), [
-      allOf(contains('channels.slack.group_allowlist'), contains('C0TEAM'), contains('primary agent on owner memory')),
+      allOf(contains('channels.slack.group_allowlist'), contains('C0TEAM'), contains('Chat is refused')),
     ]);
   });
 
@@ -156,7 +156,7 @@ void main() {
   test('filtered agent warnings name the effective placement and partial provider mediation', () {
     final config = exposedProviderConfig(const DartclawConfig());
     final registrations = [const AcpHarnessRegistrar().declare(config)];
-    const fileRead = 'file tools can read knowledge files directly';
+    const fileRead = 'Chat is refused with host execution';
     const bypass = 'host guard does not mediate its tool calls';
 
     expect(channelExposureWarnings(config, registrations: registrations), [
@@ -227,7 +227,7 @@ void main() {
     ]);
   });
 
-  test('only open access on channels with a filtered row exposes shared records as owner', () {
+  test('only open access on channels with a filtered row reports the missing bound row', () {
     final config = DartclawConfig(
       container: const ContainerConfig(enabled: true),
       agent: AgentConfig(definitions: [exposureAgent('eng-helper'), exposureAgent('sales-helper')]),
@@ -271,7 +271,7 @@ void main() {
       ),
     );
 
-    const ownerRead = 'Conversations no row admits read every shared record as owner';
+    const ownerRead = 'Chat without a bound row is refused';
     expect(channelExposureWarnings(config), [
       allOf(contains('channels.signal.dm_access: open'), contains(ownerRead)),
       allOf(contains('channels.slack.group_access: open'), contains(ownerRead)),

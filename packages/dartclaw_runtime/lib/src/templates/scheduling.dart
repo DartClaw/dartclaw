@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:dartclaw_core/dartclaw_core.dart' show PromptJobOutcome, PromptJobRun, PromptJobRunStatus;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import '../scheduling/cron_parser.dart';
@@ -10,6 +11,78 @@ import 'layout.dart';
 import 'loader.dart';
 import 'sidebar.dart';
 import 'topbar.dart';
+
+String dreamingFragment({
+  required bool saved,
+  required bool loaded,
+  required bool paused,
+  required bool running,
+  DateTime? next,
+  PromptJobRun? last,
+}) {
+  final details = last?.details;
+  return templateLoader.trellis.renderFragment(
+    templateLoader.source('scheduling'),
+    fragment: 'dreaming',
+    context: {
+      'status': saved != loaded
+          ? 'Restart required'
+          : paused
+          ? 'Paused'
+          : loaded
+          ? 'Scheduled'
+          : 'Off',
+      'next': paused
+          ? 'Paused'
+          : next == null
+          ? 'Unscheduled'
+          : 'Daily · ${dreamingWhen(next)}',
+      'loaded': loaded,
+      'running': running,
+      'paused': paused,
+      'refresh': running ? '/scheduling/dreaming' : null,
+      'refreshTrigger': running ? 'every 1s' : null,
+      'result': running
+          ? 'Running'
+          : last == null
+          ? 'First run pending'
+          : dreamingOutcome(last),
+      'recordedAt': last == null ? null : dreamingWhen(last.startedAt),
+      'metrics': details == null ? null : dreamingMetrics(last!),
+    },
+  );
+}
+
+String dreamingWhen(DateTime timestamp) {
+  final local = timestamp.toLocal();
+  final time = '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+  return '${formatDayMonthYear(local)} · $time ${local.timeZoneName}';
+}
+
+String dreamingOutcome(PromptJobRun run) => switch (run.details?.outcome) {
+  PromptJobOutcome.empty => 'No new exchanges',
+  PromptJobOutcome.noFindings => 'No findings in reviewed exchanges',
+  PromptJobOutcome.reviewed => 'Review completed',
+  PromptJobOutcome.deferred => 'Work deferred',
+  PromptJobOutcome.refused => 'Review refused',
+  PromptJobOutcome.interrupted => 'Interrupted, resumes from saved progress',
+  null => run.status == PromptJobRunStatus.running ? 'Running' : 'Interrupted, resumes from saved progress',
+};
+
+List<String> dreamingMetrics(PromptJobRun run) {
+  final details = run.details;
+  if (details == null) return const [];
+  final usage = details.inputTokens == null || details.outputTokens == null
+      ? 'usage unavailable'
+      : '${details.inputTokens} input / ${details.outputTokens} output tokens';
+  final cost = details.costUsd == null ? 'Cost unavailable' : 'US\$${details.costUsd!.toStringAsFixed(4)}';
+  return [
+    '${details.reviewed} reviewed · ${details.earlier} reread · ${details.proposals} proposals',
+    details.deferred == null ? 'Deferred count unavailable' : '${details.deferred} deferred',
+    '${details.calls} model ${details.calls == 1 ? 'call' : 'calls'} · $usage',
+    cost,
+  ];
+}
 
 typedef JobFormValues = ({String name, String schedule, String at, String prompt, String delivery});
 typedef TaskFormValues = ({
@@ -33,6 +106,7 @@ String schedulingTemplate({
   List<String> systemJobNames = const [],
   List<ScheduledTaskDefinition> scheduledTasks = const [],
   List<PendingScheduleChange> pendingChanges = const [],
+  String dreamingHtml = '',
   String restartBannerHtml = '',
   String appName = 'DartClaw',
 }) {
@@ -49,6 +123,7 @@ String schedulingTemplate({
         systemJobNames: systemJobNames,
         scheduledTasks: scheduledTasks,
         pendingChanges: pendingChanges,
+        dreamingHtml: dreamingHtml,
       ),
     },
   );
@@ -62,6 +137,7 @@ String schedulingContentFragment({
   required List<String> systemJobNames,
   required List<ScheduledTaskDefinition> scheduledTasks,
   List<PendingScheduleChange> pendingChanges = const [],
+  String dreamingHtml = '',
 }) => templateLoader.trellis.renderFragment(
   templateLoader.source('scheduling'),
   fragment: 'schedulingContent',
@@ -79,6 +155,7 @@ String schedulingContentFragment({
         ? metricCardTemplate(color: 'info', value: '$heartbeatIntervalMinutes', label: 'Interval (min)')
         : null,
     'heartbeatOn': heartbeatEnabled,
+    'dreamingHtml': dreamingHtml,
     'jobFormHtml': schedulingJobFormFragment(),
     'jobsTableHtml': schedulingJobsFragment(jobs: jobs, systemJobNames: systemJobNames),
     'pendingChangesHtml': schedulingPendingChangesFragment(changes: pendingChanges),

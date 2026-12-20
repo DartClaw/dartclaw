@@ -38,7 +38,7 @@ List<String> channelExposureWarnings(DartclawConfig config, {Iterable<HarnessReg
     for (final row in channel.groupRows.where((row) => row.agent == null)) {
       warnings.add(
         'Channel exposure: ${channel.groupPath} row ${jsonEncode(row.id)} has no bound agent. '
-        'Its turns run as the primary agent on owner memory.',
+        '${row.development ? 'Its turns run as the primary agent on owner memory.' : 'Chat is refused without a restricted container agent.'}',
       );
     }
 
@@ -64,7 +64,7 @@ List<String> channelExposureWarnings(DartclawConfig config, {Iterable<HarnessReg
         final registration = registrationOwning(declared, providerId);
         final reasons = [
           if (placement.modeForAgent(agent) == ExecutionMode.host)
-            'It uses host execution, so its file tools can read knowledge files directly.',
+            'Chat is refused with host execution. Bind a restricted container agent.',
           if (approval != null) 'Codex approval: $approval, so the host guard does not mediate its tool calls in full.',
           if (registration?.toolPolicyWarnings.isNotEmpty ?? false)
             'For provider ${jsonEncode(providerId)}, the host guard mediates only part of its tool calls.',
@@ -84,7 +84,7 @@ List<String> channelExposureWarnings(DartclawConfig config, {Iterable<HarnessReg
       ]) {
         warnings.add(
           'Channel exposure: channels.${channel.key}.$key: open beside rows with domains. '
-          'Conversations no row admits read every shared record as owner.',
+          'Chat without a bound row is refused.',
         );
       }
     }

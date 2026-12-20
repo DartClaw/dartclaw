@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:dartclaw_runtime/src/conversation/turn_completion.dart';
 import 'package:dartclaw_runtime/src/runtime/harness_wiring.dart';
 import 'package:dartclaw_runtime/src/runtime/security_wiring.dart';
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
+import 'package:dartclaw_runtime/src/runtime/channel_development_admission.dart';
+import 'package:dartclaw_runtime/src/mcp/mcp_caller_origin.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawServer, WorkspaceService;
@@ -53,10 +57,26 @@ void main() {
     await writeWorkspacePromptFiles(config.workspaceDir);
     await WorkspaceService(dataDir: tempDir.path).prepareManagedAgents([workspace]);
     final eventBus = EventBus();
-    final createdHarnesses = <FakeAgentHarness>[];
+    final createdHarnesses = <TurnContextHarness>[];
+    var development = true;
+    const row = AllowlistRowRef(ChannelType.slack, AllowlistKind.group, 'C0DEV');
+    final requester = TurnProvenance.channel(
+      channelType: ChannelType.slack,
+      sessionKey: SessionKey.groupShared(channelType: 'slack', groupId: row.rowId),
+      recipientId: row.rowId,
+      senderId: 'U1',
+      requestId: 'original-message',
+      admittingRow: row,
+    );
+    GroupEntry? currentRow(RunOrigin origin) =>
+        origin.admittingRow == row ? GroupEntry(id: row.rowId, development: development) : null;
+    final workRefusal = ChannelDevelopmentAdmission(currentRow).workRefusal;
+    String? replayScope(TurnProvenance? turn) =>
+        channelReplayScope(turn?.admittingRow, currentRow(mcpCallerOrigin(turn)), mode: null, profile: null);
     StorageWiring? storage;
     SecurityWiring? security;
     HarnessWiring? harnessWiring;
+    Completer<TurnContextHarness>? nextWorker;
 
     Future<void> wireStorageAndSecurity() async {
       storage = await wireTestStorage(config: config, eventBus: eventBus, exitFn: _unexpectedExit);
@@ -71,8 +91,10 @@ void main() {
     Future<void> wireRuntime() async {
       final factory = HarnessFactory()
         ..register('claude', (_) {
-          final harness = FakeAgentHarness(promptStrategy: PromptStrategy.append, supportsNoWorkTools: true);
+          final harness = TurnContextHarness(supportsNoWorkTools: true);
           createdHarnesses.add(harness);
+          nextWorker?.complete(harness);
+          nextWorker = null;
           return harness;
         });
       late DartclawServer server;
@@ -85,6 +107,8 @@ void main() {
         security: security!,
         eventBus: eventBus,
         serverRefGetter: () => server,
+        workRefusal: workRefusal,
+        currentChannelReplayScope: replayScope,
       );
       server = composeServer(
         core: ServerCoreDeps(
@@ -121,10 +145,16 @@ void main() {
     final spawnFuture = harnessWiring!.logicalAgentSessions.handleSessionsSpawn({
       'agent': 'search',
       'message': 'Remember amber',
-    });
+    }, provenance: requester);
     await _waitForHarnessCount(createdHarnesses, 2);
     final firstWorker = createdHarnesses.last;
     await firstWorker.turnInvoked;
+    final delegated = firstWorker.activeTurnContext!.provenance!;
+    expect(delegated.delegated, isTrue);
+    expect(
+      (delegated.admittingRow, delegated.sessionKey, delegated.senderId, delegated.requestId),
+      (row, requester.sessionKey, requester.senderId, requester.requestId),
+    );
     firstWorker.emit(ToolUseEvent(toolName: 'file_read', toolId: 'read-1', input: const {'path': 'TOOLS.md'}));
     firstWorker.emit(DeltaEvent('Amber remembered'));
     await pumpEventQueue();
@@ -173,18 +203,24 @@ void main() {
     await _waitForHarnessCount(createdHarnesses, 2);
     final reconstructedWorker = createdHarnesses.last;
     await reconstructedWorker.turnInvoked;
+    expect(reconstructedWorker.activeTurnContext!.provenance, delegated);
     expect(reconstructedWorker.lastAgentId, 'search');
     expect(reconstructedWorker.lastSystemPrompt, contains('SEARCH PERSONA'));
     expect(reconstructedWorker.lastModel, 'sonnet');
     expect(reconstructedWorker.lastEffort, 'low');
-    expect(reconstructedWorker.lastMessages, [
-      {'role': 'user', 'content': 'Remember amber'},
-      {'role': 'assistant', 'content': 'Amber remembered'},
-      {'role': 'user', 'content': 'What did I ask you to remember?'},
-    ]);
+    final input = reconstructedWorker.lastMessages;
+    final originals = await storage!.messages.getMessages(reconstructedSession!.id);
     reconstructedWorker.emit(DeltaEvent('Amber'));
     reconstructedWorker.completeSuccess();
     expect((await sendFuture)['content'], contains(containsPair('text', 'Amber')));
+    expect(input, [
+      {'role': 'user', 'content': '[Channel sender {"id":null}]\nRemember amber'},
+      {'role': 'assistant', 'content': 'Amber remembered', admittedCompletionKey: true},
+      {'role': 'user', 'content': 'What did I ask you to remember?', admittedRequestIdKey: originals.last.id},
+    ]);
+    final expectedScope = replayScope(requester);
+    expect(expectedScope, isNotNull);
+    expect(TurnCompletion.decode(originals[1].metadata)?.channelReplayScope, expectedScope);
 
     final failureFuture = harnessWiring!.logicalAgentSessions.handleSessionsSend({
       'session_id': handle,
@@ -202,6 +238,39 @@ void main() {
           .every((file) => !file.readAsStringSync().contains('READ_ONLY_AGENT_FAILURE_MARKER')),
       isTrue,
     );
+    final before = await storage!.messages.getMessages(reconstructedSession.id);
+    development = false;
+    final denied = await harnessWiring!.logicalAgentSessions.handleSessionsSend({
+      'session_id': handle,
+      'message': 'Revoked request',
+    });
+    expect(denied['isError'], isTrue);
+    expect(denied['content'].toString(), contains('development: true'));
+    expect(createdHarnesses, hasLength(3));
+    expect(
+      (await storage!.messages.getMessages(reconstructedSession.id)).map((message) => message.id),
+      before.map((message) => message.id),
+    );
+
+    development = true;
+    final revokedDuringCreation = eventBus.on<SessionCreatedEvent>().listen((event) {
+      if (event.sessionType == SessionType.logicalAgent.name) development = false;
+    });
+    addTearDown(revokedDuringCreation.cancel);
+    final unexpectedWorker = nextWorker = Completer<TurnContextHarness>();
+    unawaited(
+      unexpectedWorker.future.then((worker) async {
+        await worker.turnInvoked;
+        worker.completeSuccess(const TurnResult(finalText: 'Unexpected answer'));
+      }),
+    );
+    final racedSpawn = await harnessWiring!.logicalAgentSessions
+        .handleSessionsSpawn({'agent': 'search', 'message': 'Revoked during session creation'}, provenance: requester)
+        .timeout(const Duration(seconds: 5));
+    expect(development, isFalse);
+    expect(racedSpawn['isError'], isTrue, reason: racedSpawn.toString());
+    expect(racedSpawn['content'].toString(), contains('development: true'));
+    expect(createdHarnesses, hasLength(3));
   });
 }
 

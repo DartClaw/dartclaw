@@ -104,7 +104,19 @@ void main() {
       tasks.mergeConfigJsonIfStatus('task', {'second': 2}, expectedStatus: TaskStatus.running),
       tasks.mergeConfigJsonIfStatus('task', {'third': 3}, expectedStatus: TaskStatus.running),
     ]);
-    expect((await tasks.getById('task'))!.configJson, {'first': 1, 'second': 2, 'third': 3});
+    final current = (await tasks.getById('task'))!;
+    expect(current.configJson, {'first': 1, 'second': 2, 'third': 3});
+    expect(
+      await tasks.updateMutableFieldsIfStatus(claimed.copyWith(version: 2), expectedStatus: TaskStatus.running),
+      isFalse,
+    );
+    final edited = current.copyWith(title: 'first', sessionId: 'original');
+    expect(await tasks.updateMutableFieldsIfStatus(edited, expectedStatus: current.status), isTrue);
+    expect(
+      await tasks.updateMutableFieldsIfStatus(edited.copyWith(sessionId: 'stale'), expectedStatus: current.status),
+      isFalse,
+    );
+    expect((await tasks.getById('task'))!.sessionId, 'original');
   });
 
   test('two handles serialize concurrent updates through one sidecar', () async {

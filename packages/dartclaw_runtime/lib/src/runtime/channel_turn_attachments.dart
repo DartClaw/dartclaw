@@ -1,12 +1,15 @@
 import 'dart:convert';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show ChannelAttachment, MessageService;
+import 'package:dartclaw_core/dartclaw_core.dart'
+    show ChannelAttachment, ChannelMessage, MessageService, admittedRequestIdKey;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show Message;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+import '../conversation/admitted_exchanges.dart';
 import '../conversation/turn_attachments.dart';
+import '../conversation/turn_completion.dart';
 
 final _log = Logger('ChannelTurnAttachments');
 
@@ -44,53 +47,72 @@ Future<List<Map<String, dynamic>>> stageChannelAttachments(
   return staged;
 }
 
-/// The persisted metadata of a channel user message: the sender's display name and the [staged] manifest, never the
-/// attachments' content.
-String? channelMessageMetadata(String? senderDisplayName, List<Map<String, dynamic>> staged) {
+/// Metadata from the admitting sender and staged attachment manifest.
+String? channelMessageMetadata(
+  String? senderId,
+  String? senderDisplayName,
+  List<Map<String, dynamic>> staged, {
+  List<Map<String, dynamic>> channelSources = const [],
+}) {
   final metadata = <String, dynamic>{
+    'senderId': ?senderId,
     'senderDisplayName': ?senderDisplayName,
     if (staged.isNotEmpty) ...{'richInput': true, 'attachments': staged},
+    if (channelSources.isNotEmpty) 'channelSources': channelSources,
   };
   return metadata.isEmpty ? null : jsonEncode(metadataWithoutAttachmentContent(metadata));
 }
 
-/// The turn entries for [history]: role and content, each message's attachments named in a context block, and the
-/// active message ([activeId], with its [staged] files) carrying their text and its eligible images.
-Future<List<Map<String, dynamic>>> channelTurnEntries(
+/// Stages each source separately so its manifest keeps the right files even if one fails to stage.
+Future<({List<Map<String, dynamic>> attachments, List<Map<String, dynamic>> sources})> stageChannelSources(
   MessageService messages,
   String sessionId,
-  List<Message> history, {
-  required String activeId,
-  required List<Map<String, dynamic>> staged,
-  String? boundTaskId,
-}) async {
-  final directory = p.join(messages.baseDir, sessionId, 'attachments');
-  final entries = <Map<String, dynamic>>[];
-  for (final message in history) {
-    var content = message.content;
-    var images = const <Map<String, dynamic>>[];
-    final metadata = message.role == 'user' ? _decodeMetadata(message.metadata) : null;
-    if (metadata != null && metadata['attachments'] is List) {
-      if (message.id == activeId) {
-        metadata['attachments'] = staged;
-        images = await turnImages(directory, staged);
-      }
-      content = withRichInputContext(content, metadata);
-    }
-    if (message.id == activeId && boundTaskId != null) {
-      content = '$content\n\n[DartClaw channel context: this thread is bound to task ${jsonEncode(boundTaskId)}.]';
-    }
-    entries.add({'role': message.role, 'content': content, if (images.isNotEmpty) 'images': images});
+  List<ChannelMessage> originals,
+  List<ChannelAttachment> attachments,
+) async {
+  if (originals.isEmpty) {
+    return (
+      attachments: await stageChannelAttachments(messages, sessionId, attachments),
+      sources: const <Map<String, dynamic>>[],
+    );
   }
-  return entries;
+  final staged = <Map<String, dynamic>>[];
+  final sources = <Map<String, dynamic>>[];
+  for (final original in originals) {
+    final files = await stageChannelAttachments(messages, sessionId, original.attachments);
+    staged.addAll(files);
+    sources.add(
+      metadataWithoutAttachmentContent({
+        'id': original.id,
+        'text': original.text,
+        'senderId': original.senderJid,
+        'senderDisplayName': ?original.senderDisplayName,
+        'attachments': files,
+      }),
+    );
+  }
+  return (attachments: staged, sources: sources);
 }
 
-Map<String, dynamic>? _decodeMetadata(String? json) {
-  if (json == null) return null;
-  try {
-    final decoded = jsonDecode(json);
-    return decoded is Map<String, dynamic> ? decoded : null;
-  } on FormatException {
-    return null;
+/// Frames the admitted request and its staged attachments. The runner selects prior exchanges.
+Future<Map<String, dynamic>> channelTurnEntry(
+  MessageService messages, {
+  required Message active,
+  required List<Map<String, dynamic>> staged,
+  required String? replayScope,
+  String? boundTaskId,
+}) async {
+  final directory = p.join(messages.baseDir, active.sessionId, 'attachments');
+  final activeEntry = admittedUserEntry(active, staged: staged, channel: true);
+  if (boundTaskId != null) {
+    activeEntry['content'] =
+        '${activeEntry['content']}\n\n[DartClaw channel context: this thread is bound to task ${jsonEncode(boundTaskId)}.]';
   }
+  final images = await turnImages(directory, staged);
+  return {
+    ...activeEntry,
+    admittedRequestIdKey: active.id,
+    channelReplayScopeKey: ?replayScope,
+    if (images.isNotEmpty) 'images': images,
+  };
 }

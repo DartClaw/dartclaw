@@ -1,3 +1,4 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show TemporalKnowledgeGraphService;
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:test/test.dart';
 
@@ -68,6 +69,14 @@ void main() {
     await kg.invalidate(id: id, invalidatedAt: '2026-05-02T00:00:00Z', reason: 'superseded');
 
     expect((await kg.factById(id))?.invalidationReason, 'superseded');
+  });
+
+  test('invalid timeline input rejects the returned Future', () async {
+    final backend = await openPreparedTaskBackend();
+    addTearDown(backend.close);
+    final store = TemporalKnowledgeGraphService(backend);
+    final result = store.timeline(entity: '   ');
+    await expectLater(result, throwsArgumentError);
   });
 
   test('owner column exists and addFact persists caller principal', () async {

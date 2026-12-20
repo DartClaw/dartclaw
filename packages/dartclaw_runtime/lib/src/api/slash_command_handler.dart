@@ -6,9 +6,11 @@ import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
 import 'package:logging/logging.dart';
 import 'package:uuid/uuid.dart';
 
+import '../conversation/conversation_service.dart' show ConversationMutationException;
 import '../emergency/emergency_stop_handler.dart';
 import '../governance/budget_enforcer.dart';
 import '../governance/pause_controller.dart';
+import '../session/session_reset_service.dart';
 import '../task/task_service.dart';
 
 /// Handles parsed Google Chat slash commands.
@@ -19,7 +21,8 @@ class SlashCommandHandler implements SlashCommandExecutor {
   final TaskService? _taskService;
   final SessionService? _sessionService;
   final ChannelManager? _channelManager;
-  final AllowlistRowRef? Function(String? groupId, String peerId)? _admittingRowFor;
+  final SessionResetService? _resetService;
+  final ({AllowlistRowRef? reference, String? bindingProof}) Function(String? groupId, String peerId)? _workGrantFor;
   final BudgetEnforcer? _budgetEnforcer;
   final PauseController? _pauseController;
   final Future<EmergencyStopResult> Function(String stoppedBy)? _onEmergencyStop;
@@ -32,19 +35,21 @@ class SlashCommandHandler implements SlashCommandExecutor {
     TaskService? taskService,
     SessionService? sessionService,
     ChannelManager? channelManager,
-    AllowlistRowRef? Function(String? groupId, String peerId)? admittingRowFor,
+    SessionResetService? resetService,
+    ({AllowlistRowRef? reference, String? bindingProof}) Function(String? groupId, String peerId)? workGrantFor,
     BudgetEnforcer? budgetEnforcer,
     PauseController? pauseController,
     Future<EmergencyStopResult> Function(String stoppedBy)? onEmergencyStop,
     bool Function(String senderId)? isAdmin,
 
-    /// Replays collapsed channel turns when `/resume` drains the queue.
+    /// Replays the original messages when `/resume` drains the queue.
     Future<void> Function(List<PausedChannelTurn>)? onDrain,
     ChatCardBuilder? cardBuilder,
   }) : _taskService = taskService,
        _sessionService = sessionService,
        _channelManager = channelManager,
-       _admittingRowFor = admittingRowFor,
+       _resetService = resetService,
+       _workGrantFor = workGrantFor,
        _budgetEnforcer = budgetEnforcer,
        _pauseController = pauseController,
        _onEmergencyStop = onEmergencyStop,
@@ -62,6 +67,7 @@ class SlashCommandHandler implements SlashCommandExecutor {
     String? senderDisplayName,
     String? spaceType,
     String? sourceMessageId,
+    String? threadId,
   }) async {
     switch (command.name) {
       case 'new':
@@ -71,9 +77,11 @@ class SlashCommandHandler implements SlashCommandExecutor {
           senderJid: senderJid,
           senderDisplayName: senderDisplayName,
           spaceType: spaceType,
+          sourceMessageId: sourceMessageId,
+          threadId: threadId,
         );
       case 'reset':
-        return _handleReset(spaceName: spaceName, senderJid: senderJid, spaceType: spaceType);
+        return _handleReset(spaceName: spaceName, senderJid: senderJid, spaceType: spaceType, threadId: threadId);
       case 'status':
         return _handleStatus();
       case 'pause':
@@ -93,6 +101,8 @@ class SlashCommandHandler implements SlashCommandExecutor {
     required String senderJid,
     String? senderDisplayName,
     String? spaceType,
+    String? sourceMessageId,
+    String? threadId,
   }) async {
     final taskService = _taskService;
     if (taskService == null) {
@@ -115,16 +125,19 @@ class SlashCommandHandler implements SlashCommandExecutor {
     }
 
     final groupId = resolveGroupJid(spaceType: spaceType ?? '', spaceName: spaceName);
-    final origin = RunOrigin(
-      surface: ChannelType.googlechat.name,
-      channelType: ChannelType.googlechat.name,
-      recipientId: spaceName,
-      sessionKey: _deriveSessionKey(spaceName: spaceName, senderJid: senderJid, groupId: groupId),
-      senderId: senderJid,
-      admittingRow: _admittingRowFor?.call(groupId, senderJid),
-    );
-
     try {
+      final grant = _workGrantFor?.call(groupId, senderJid);
+      final origin = RunOrigin(
+        surface: ChannelType.googlechat.name,
+        channelType: ChannelType.googlechat.name,
+        recipientId: spaceName,
+        threadId: threadId,
+        sessionKey: _deriveSessionKey(spaceName: spaceName, senderJid: senderJid, groupId: groupId, threadId: threadId),
+        senderId: senderJid,
+        admittingRow: grant?.reference,
+        requestId: sourceMessageId,
+        workBindingProof: grant?.bindingProof,
+      );
       final task = await taskService.create(
         id: _uuid.v4(),
         title: description,
@@ -144,6 +157,8 @@ class SlashCommandHandler implements SlashCommandExecutor {
         description: task.description,
         createdAt: task.createdAt,
       );
+    } on WorkAdmissionRefused catch (error) {
+      return _cardBuilder.errorNotification(title: 'Channel Work Refused', errorSummary: error.message);
     } on MissingWorktreeDeclarationException catch (error) {
       return _cardBuilder.errorNotification(title: 'Worktree Declaration Required', errorSummary: error.toString());
     } catch (error, stackTrace) {
@@ -175,32 +190,45 @@ class SlashCommandHandler implements SlashCommandExecutor {
   Future<Map<String, dynamic>> _handleReset({
     required String spaceName,
     required String senderJid,
-    String? spaceType,
+    required String? spaceType,
+    required String? threadId,
   }) async {
-    final sessionService = _sessionService;
-    if (sessionService == null) {
+    final sessions = _sessionService;
+    final reset = _resetService;
+    if (sessions == null || reset == null) {
       return _cardBuilder.errorNotification(
         title: 'Service Unavailable',
-        errorSummary: 'Could not reset session -- session service is not available.',
+        errorSummary: 'Could not reset session -- reset service is not available.',
       );
     }
-
     final groupId = resolveGroupJid(spaceType: spaceType ?? '', spaceName: spaceName);
-    final sessionKey = _deriveSessionKey(spaceName: spaceName, senderJid: senderJid, groupId: groupId);
-
+    final admitted = ChannelMessage(
+      channelType: ChannelType.googlechat,
+      senderJid: senderJid,
+      groupJid: groupId,
+      text: '',
+      metadata: {'spaceName': spaceName, threadIdMetadataKey: ?threadId},
+    );
+    final sessionKey = _deriveSessionKey(
+      spaceName: spaceName,
+      senderJid: senderJid,
+      groupId: groupId,
+      threadId: threadId,
+    );
     try {
-      final session = await _findActiveSessionByKey(sessionKey);
+      final session = await sessions.getByKey(sessionKey);
       if (session == null) {
         return _cardBuilder.confirmationCard(title: 'Session Reset', message: 'No active session to reset.');
       }
-
-      await sessionService.updateSessionType(session.id, SessionType.archive);
+      await reset.resetSession(session.id, expectedKey: sessionKey, command: admitted);
       return _cardBuilder.confirmationCard(
         title: 'Session Reset',
         message: 'Session archived. Your next message will start a fresh session.',
       );
+    } on ConversationMutationException catch (error) {
+      return _cardBuilder.errorNotification(title: 'Session Reset Failed', errorSummary: error.message);
     } catch (error, stackTrace) {
-      _log.warning('Failed to archive Google Chat session for key $sessionKey', error, stackTrace);
+      _log.warning('Failed to reset Google Chat session for key $sessionKey', error, stackTrace);
       return _cardBuilder.errorNotification(
         title: 'Session Reset Failed',
         errorSummary: 'Could not reset session -- service unavailable.',
@@ -384,20 +412,20 @@ class SlashCommandHandler implements SlashCommandExecutor {
     }
 
     final queueDepth = pauseController.queueDepth;
-    final collapsed = pauseController.drain();
-    if (collapsed != null && collapsed.isNotEmpty) {
+    final drained = pauseController.drain();
+    if (drained != null && drained.isNotEmpty) {
       try {
-        await _onDrain?.call(collapsed);
+        await _onDrain?.call(drained);
       } catch (e, st) {
         _log.warning('Failed to drain pause queue on /resume', e, st);
       }
     }
 
-    final sessionCount = collapsed?.length ?? 0;
+    final sessionCount = drained?.map((entry) => entry.sessionKey).toSet().length ?? 0;
     final message = queueDepth == 0
         ? 'Agent resumed. No messages were queued while paused.'
         : 'Agent resumed. $queueDepth queued message${queueDepth == 1 ? '' : 's'} '
-              'from $sessionCount session${sessionCount == 1 ? '' : 's'} delivered.';
+              'from $sessionCount session${sessionCount == 1 ? '' : 's'} submitted for processing.';
 
     return _cardBuilder.confirmationCard(title: 'Agent Resumed', message: message);
   }
@@ -437,7 +465,12 @@ class SlashCommandHandler implements SlashCommandExecutor {
     );
   }
 
-  String _deriveSessionKey({required String spaceName, required String senderJid, required String? groupId}) {
+  String _deriveSessionKey({
+    required String spaceName,
+    required String senderJid,
+    required String? groupId,
+    String? threadId,
+  }) {
     final channelManager = _channelManager;
     if (channelManager != null) {
       return channelManager.deriveSessionKey(
@@ -446,30 +479,19 @@ class SlashCommandHandler implements SlashCommandExecutor {
           senderJid: senderJid,
           groupJid: groupId,
           text: '',
-          metadata: {'spaceName': spaceName},
+          metadata: {'spaceName': spaceName, threadIdMetadataKey: ?threadId},
         ),
       );
     }
 
     if (groupId == null) {
-      return SessionKey.dmPerChannelContact(channelType: ChannelType.googlechat.name, peerId: senderJid);
+      return SessionKey.dmPerChannelContact(
+        channelType: ChannelType.googlechat.name,
+        peerId: senderJid,
+        threadId: threadId,
+      );
     }
-    return SessionKey.groupShared(channelType: ChannelType.googlechat.name, groupId: groupId);
-  }
-
-  Future<Session?> _findActiveSessionByKey(String sessionKey) async {
-    final sessionService = _sessionService;
-    if (sessionService == null) {
-      return null;
-    }
-
-    final sessions = await sessionService.listSessions();
-    for (final session in sessions) {
-      if (session.channelKey == sessionKey && session.type != SessionType.archive) {
-        return session;
-      }
-    }
-    return null;
+    return SessionKey.groupShared(channelType: ChannelType.googlechat.name, groupId: groupId, threadId: threadId);
   }
 
   String _statusLabel(TaskStatus status) => switch (status) {

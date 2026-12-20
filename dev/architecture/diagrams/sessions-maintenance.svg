@@ -172,7 +172,7 @@
     <text class="name" x="78" y="539">disk budget</text>
     <g class="badge"><rect x="564" y="527" width="54" height="16" rx="8"/><text x="591" y="539">DELETE</text></g>
     <text class="sub" x="78" y="555">delete archived sessions oldest first until usage &lt;= 80% of max_disk_mb (0)</text>
-    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">disk budget</tspan> · deletes archived sessions oldest first until usage is at most 80% of the budget</text><text class="p2" x="36" y="746">Skips protected (active) sessions and warns when still over budget.</text></g>
+    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">disk budget</tspan> · deletes archived sessions oldest first until usage is at most 80% of the budget</text><text class="p2" x="36" y="746">Skips protected sessions. Delete retires originals and derived search rows.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionmaintenanceservice"><g class="n tint k-host" id="s5">
     <rect class="box" x="40" y="576" width="588" height="44" rx="9"/>

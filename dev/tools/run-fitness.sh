@@ -6,4 +6,5 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-exec dart test --reporter expanded dev/fitness/test/
+source "$REPO_ROOT/dev/tools/test_scratch.sh"
+run_dart_tests "$REPO_ROOT" --reporter expanded dev/fitness/test/

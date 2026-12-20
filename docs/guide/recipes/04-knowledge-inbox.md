@@ -37,8 +37,8 @@ knowledge:
 ```
 
 You only need `enabled: true` to start. The example `knowledge.inbox.domains` labels newly created wiki pages and
-all new facts from extraction. Omit it to leave them unlabelled. The inbox keeps a page's stored labels when it
-updates the page. Evidence drops use their own record labels.
+all new facts from extraction. Omit it to leave them unlabelled. The inbox keeps an existing page's labels and
+[refuses a merge](#wiki-slug-collisions) that would give the source a wider audience. Evidence drops use their own record labels.
 
 ## Inbox Drop Folder
 
@@ -81,7 +81,10 @@ inbox/my-notes.md
   ├── extraction turn (bounded cron session, 1 turn, no tools)
   │     └── memory findings, wiki page, KG facts
   │
-  ├── merge turn (only when a page is already stored at the chosen slug;
+  ├── check the audience of any existing page at the chosen slug
+  │     └── wider than the source → quarantine
+  │
+  ├── merge turn (only for a compatible existing page;
   │   its own bounded cron session, 1 turn, no tools)
   │     └── integrated | unchanged | new, plus the merged body
   │
@@ -128,7 +131,15 @@ If a large source cannot reach acceptable coverage at any effort setting, the bi
 
 ### Wiki slug collisions
 
-Slugs are chosen by the extraction turn, so a follow-up batch on a known topic usually lands on a page that already exists. DartClaw detects that in host code – a page is stored at the slug the extraction named – and then runs a second, page-scoped **merge turn** that is shown the stored page body and the new synthesis, both as data, and returns one of three declarations:
+The extraction turn chooses the slug. Before merging into an existing page, DartClaw checks whether every
+reader of that page could read the source's synthesized output under `knowledge.inbox.domains`. A single matching
+label grants access, so every label on the page must be in the inbox list unless the source is `public`.
+For example, an `[eng]` source can update an `[eng]` or unlabelled page. A `[sales]`, `[eng, sales]` or
+`[public]` page would expose the synthesis to other readers. The file goes directly to quarantine without
+a merge turn, observation or fact. An unlabelled source can update only unlabelled pages.
+
+For an eligible collision, a second, page-scoped **merge turn** receives the stored body and new synthesis
+as data and returns one of three declarations.
 
 | Declaration | What DartClaw writes | Run summary |
 |-------------|----------------------|-------------|
@@ -141,7 +152,11 @@ get the configured default.
 
 The model declares *how* to merge; DartClaw decides whether the declaration is admissible and performs the write. A declaration it cannot read – no `merge` value, one it does not recognise, one naming a different page, or an `integrated` with no body – quarantines the source with that reason and leaves the stored page untouched. So does an `integrated` body under **80%** of the stored body's size that declares nothing removed: the page is the only copy of every prior batch, so a merge that silently drops most of it is refused. That floor is fixed in the code, not a config key.
 
-Nothing durable is written until the merge is settled, so a refused collision leaves no memory observation and no KG fact either. Every other rule is unchanged by which declaration arrives: the frontmatter `sources` list is the union of the stored and new sources, so the provenance chain stays complete. A page whose stored `provenance` differs from the writer's -- a hand-authored page an inbox batch merged into -- becomes `hybrid` rather than being relabelled as machine-authored, which keeps it ranked and labelled as trusted in search. A stored `provenance` value outside that vocabulary – anything this pipeline did not author and does not recognise – is written back untouched rather than promoted, and the wiki lint job reports it so you can classify it yourself. `confidence` becomes the weaker of the stored and incoming values, because a page mixing a curated section with a machine merge is only as strong as its weakest part; a stored value outside `high` / `medium` / `low` is written back untouched – the same rule as provenance – and the wiki lint job reports it as invalid. Frontmatter keys the pipeline does not own (`contradicts`, `related`, and anything you added by hand) are carried through unchanged.
+DartClaw rechecks the reviewed page before writing memory and facts and again at wiki replacement. If the
+page changed, the inbox preserves that edit and quarantines the input. Check existing observations and facts
+before resubmitting. A late change or a failed wiki write can leave those earlier writes in place.
+
+The frontmatter `sources` list combines the stored and new sources. A page whose stored `provenance` differs from the writer's -- a hand-authored page an inbox batch merged into -- becomes `hybrid` rather than being relabelled as machine-authored, which keeps it ranked and labelled as trusted in search. A stored `provenance` value outside that vocabulary – anything this pipeline did not author and does not recognise – is written back untouched rather than promoted, and the wiki lint job reports it so you can classify it yourself. `confidence` becomes the weaker of the stored and incoming values, because a page mixing a curated section with a machine merge is only as strong as its weakest part; a stored value outside `high` / `medium` / `low` is written back untouched – the same rule as provenance – and the wiki lint job reports it as invalid. Frontmatter keys the pipeline does not own (`contradicts`, `related`, and anything you added by hand) are carried through unchanged.
 
 Re-dropping a source the page already covers yields `unchanged`: the body is untouched and the file gains no section. A source new to the page is still added to `sources`, because its knowledge is demonstrably on the page. That is also what makes a retried ingestion safe – both model turns are retried, the durable writes run once.
 

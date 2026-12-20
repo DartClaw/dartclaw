@@ -13,10 +13,12 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         DmAccessController,
         MentionGating,
         ThreadedNotifications,
+        chunkText,
         resolveRecipientId,
         sourceMessageIdMetadataKey,
         threadIdMetadataKey;
-import 'package:dartclaw_kernel/dartclaw_kernel.dart' show ChannelType;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart'
+    show ChannelType, ThreadPublicationAction, ThreadPublicationHandler;
 import 'package:logging/logging.dart';
 
 import 'slack_config.dart';
@@ -113,6 +115,7 @@ class SlackChannel extends Channel {
     SocketModeConnector? socketConnector,
     Future<void> Function(Duration)? reconnectDelay,
     ChannelRunApprovalHandler? runApprovalHandler,
+    ThreadPublicationHandler? publicationHandler,
   }) {
     switch (mode) {
       case 'socket':
@@ -137,7 +140,11 @@ class SlackChannel extends Channel {
       default:
         throw ArgumentError.value(mode, 'mode', 'must be socket or events');
     }
-    final runApprovals = SlackRunApprovals(api: api, handler: runApprovalHandler);
+    final runApprovals = SlackRunApprovals(
+      api: api,
+      handler: runApprovalHandler,
+      publicationHandler: publicationHandler,
+    );
     dispatch
       ..register(SlackEnvelopeKind.event, _handleEvent)
       ..register(SlackEnvelopeKind.slashCommand, _handleSlashCommand)
@@ -198,7 +205,7 @@ class SlackChannel extends Channel {
     if (response.mediaAttachments.isNotEmpty) {
       _log.warning('Outbound Slack media attachments are not supported');
     }
-    if (response.text.isEmpty) return;
+    if (response.text.isEmpty || !response.mayDeliver) return;
 
     final responseUrl = _slashResponseUrls[response.metadata[sourceMessageIdMetadataKey]];
     try {
@@ -207,12 +214,73 @@ class SlackChannel extends Channel {
         return;
       }
       final threadTs = response.metadata[threadIdMetadataKey] as String?;
-      await api.postMessage(channel: recipientJid, text: response.text, threadTs: threadTs);
+      await api.postMessage(
+        channel: recipientJid,
+        text: response.text,
+        threadTs: threadTs,
+        canDeliver: () => response.mayDeliver,
+      );
       if (threadTs != null) _noteParticipation(recipientJid, threadTs);
     } on SlackApiException catch (error) {
       // The chunk is dropped; the session transcript still holds the reply, and later chunks are still tried.
       _log.warning('Dropping a Slack reply to $recipientJid: $error');
     }
+  }
+
+  /// Replies privately to the sender of an authenticated inbound message.
+  Future<void> replyPrivately(ChannelMessage message, String text, {bool Function()? canDeliver}) async {
+    final threadTs = message.threadId;
+    if (threadTs == null) return;
+    await api.postThreadReceipt(
+      channel: resolveRecipientId(message),
+      user: message.senderJid,
+      threadTs: threadTs,
+      text: escapeSlackMarkdown(text),
+      canDeliver: canDeliver,
+    );
+  }
+
+  /// Posts controls into the admitted thread and returns the post identity.
+  Future<String?> postPublicationControls({
+    required String recipient,
+    required String thread,
+    required String text,
+    required String lookup,
+    required List<ThreadPublicationAction> actions,
+    required bool Function() canDeliver,
+  }) async {
+    final response = ChannelResponse(
+      text: escapeSlackMarkdown(text),
+      canDeliver: canDeliver,
+      structuredPayload: {
+        'blocks': [
+          for (final section in chunkText(text, maxSize: 2800))
+            {
+              'type': 'section',
+              'text': {'type': 'plain_text', 'text': section},
+            },
+          {
+            'type': 'actions',
+            'elements': [
+              for (final action in actions)
+                {
+                  'type': 'button',
+                  'action_id': action.id,
+                  'value': lookup,
+                  'text': {'type': 'plain_text', 'text': action.label},
+                  if (action == ThreadPublicationAction.confirm) 'style': 'primary',
+                },
+            ],
+          },
+        ],
+      },
+    );
+    final sent = await _threadedNotifications.sendToThread(
+      recipient,
+      response,
+      threadId: slackThreadIdentity(recipient, thread),
+    );
+    return sent?.messageId;
   }
 
   Future<void> _handleEvent(SlackEnvelope envelope) async {

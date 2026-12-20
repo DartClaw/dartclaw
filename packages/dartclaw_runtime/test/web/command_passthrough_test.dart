@@ -20,13 +20,19 @@ void main() {
     final messages = MessageService(baseDir: root.path);
     final worker = FakeAgentHarness();
     final turns = FakeTurnManager(messages, worker);
-    final handler = localAdminMiddleware()(
-      sessionRoutes(sessions, messages, turns, ownerWorkspaceDir: sessions.baseDir).call,
-    );
     addTearDown(() async {
       await messages.dispose();
       root.deleteSync(recursive: true);
     });
+    final handler = localAdminMiddleware()(
+      sessionRoutes(
+        sessions,
+        messages,
+        turns,
+        ownerWorkspaceDir: sessions.baseDir,
+        onConversationCreated: (created) => addTearDown(created.beginShutdown),
+      ).call,
+    );
     final session = await sessions.createSession();
     const input = '/unowned  keep\tbytes + symbols=%25';
 

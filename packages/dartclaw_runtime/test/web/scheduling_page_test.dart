@@ -479,9 +479,25 @@ scheduling:
     });
 
     test('mutations are declared as non-GET routes under the owning page', () {
-      final mutations = page.declaredRoutes.where((route) => route.method != 'GET');
-      expect(mutations.every((route) => route.path.startsWith('/scheduling/')), isTrue);
-      expect(mutations, hasLength(10));
+      final mutations = page.declaredRoutes
+          .where((route) => route.method != 'GET')
+          .map((route) => '${route.method} ${route.path}');
+      expect(
+        mutations,
+        unorderedEquals([
+          'POST /scheduling/dreaming/<action>',
+          'POST /scheduling/jobs/create',
+          'POST /scheduling/jobs/<name>/update',
+          'POST /scheduling/jobs/<name>/delete',
+          'POST /scheduling/jobs/<name>/run',
+          'POST /scheduling/tasks/create',
+          'POST /scheduling/tasks/<id>/update',
+          'POST /scheduling/tasks/<id>/delete',
+          'POST /scheduling/tasks/<id>/toggle',
+          'POST /scheduling/pending/<changeId>/approve',
+          'POST /scheduling/pending/<changeId>/reject',
+        ]),
+      );
     });
 
     test('unauthenticated requests are refused before any scheduling write', () async {

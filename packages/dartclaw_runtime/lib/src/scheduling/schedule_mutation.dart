@@ -554,7 +554,7 @@ class ScheduleMutationService {
     final jobs = await readJobs();
     final remaining = [
       for (final job in jobs)
-        if (!drop.contains(job['id'] ?? job['name'])) Map<String, dynamic>.from(job),
+        if (!drop.contains(SchedulingConfig.configuredJobId(job))) Map<String, dynamic>.from(job),
     ];
     if (remaining.length == jobs.length) return;
     await commit(remaining);
@@ -707,7 +707,7 @@ class ScheduleMutationService {
       changedIndex++;
     }
     final changed = after.length < before.length ? before[changedIndex] : after[changedIndex];
-    final id = (changed['id'] ?? changed['name']) as String? ?? '';
+    final id = SchedulingConfig.configuredJobId(changed) as String? ?? '';
     return 'Shell jobs are file-only: edit scheduling.jobs in dartclaw.yaml ("$id")';
   }
 }

@@ -2,7 +2,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'dart:convert';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show ChannelMessage;
+import 'package:dartclaw_core/dartclaw_core.dart' show ChannelMessage, threadIdMetadataKey;
 import 'package:logging/logging.dart';
 
 import 'google_chat_utils.dart' as utils;
@@ -279,8 +279,16 @@ class CloudEventAdapter {
     final senderDisplayName = sender?['displayName'] as String?;
     final senderAvatarUrl = sender?['avatarUrl'] as String?;
 
-    final thread = messageResource['thread'];
-    final threadName = (thread is Map) ? thread['name'] as String? : null;
+    final (required: requiresThread, id: threadId) = utils.resolveMessageThread(
+      space,
+      messageResource,
+      spaceType: spaceType,
+      spaceName: spaceName,
+    );
+    if (requiresThread && threadId == null) {
+      _log.warning('Google Chat Space Events rejected: missing or invalid thread for its space');
+      return null;
+    }
     final spaceDisplayName = space?['displayName'] as String?;
 
     return ChannelMessage(
@@ -298,7 +306,9 @@ class CloudEventAdapter {
         'senderAvatarUrl': ?senderAvatarUrl,
         'messageName': ?messageName,
         'messageCreateTime': ?createTimeRaw,
-        if (threadName != null && threadName.isNotEmpty) 'threadName': threadName,
+        threadIdMetadataKey: ?threadId,
+        if (messageResource['attachment'] case final List<Object?> attachments)
+          utils.attachmentMetadataKey: attachments,
       },
     );
   }

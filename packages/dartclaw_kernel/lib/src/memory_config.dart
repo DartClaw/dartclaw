@@ -24,6 +24,9 @@ class MemoryConfig {
   /// Cron schedule for the built-in memory curation job.
   final String curationSchedule;
 
+  /// Whether to review eligible conversations daily.
+  final bool dreamingEnabled;
+
   /// Creates a [MemoryConfig] value.
   factory({
     int maxBytes = 32 * 1024,
@@ -34,6 +37,7 @@ class MemoryConfig {
     String journalSchedule = '0 22 * * *',
     bool curationEnabled = false,
     String curationSchedule = '0 3 * * *',
+    bool dreamingEnabled = false,
   }) {
     _requirePositive(maxBytes, 'memory.max_bytes');
     _requirePositive(archiveAfterDays, 'memory.pruning.archive_after_days');
@@ -46,6 +50,7 @@ class MemoryConfig {
       journalSchedule: journalSchedule,
       curationEnabled: curationEnabled,
       curationSchedule: curationSchedule,
+      dreamingEnabled: dreamingEnabled,
     );
   }
 
@@ -58,7 +63,8 @@ class MemoryConfig {
       journalEnabled = false,
       journalSchedule = '0 22 * * *',
       curationEnabled = false,
-      curationSchedule = '0 3 * * *';
+      curationSchedule = '0 3 * * *',
+      dreamingEnabled = false;
 
   const new _({
     required this.maxBytes,
@@ -69,6 +75,7 @@ class MemoryConfig {
     required this.journalSchedule,
     required this.curationEnabled,
     required this.curationSchedule,
+    required this.dreamingEnabled,
   });
 
   @override
@@ -82,7 +89,8 @@ class MemoryConfig {
           journalEnabled == other.journalEnabled &&
           journalSchedule == other.journalSchedule &&
           curationEnabled == other.curationEnabled &&
-          curationSchedule == other.curationSchedule;
+          curationSchedule == other.curationSchedule &&
+          dreamingEnabled == other.dreamingEnabled;
 
   @override
   int get hashCode => Object.hash(
@@ -94,6 +102,7 @@ class MemoryConfig {
     journalSchedule,
     curationEnabled,
     curationSchedule,
+    dreamingEnabled,
   );
 }
 

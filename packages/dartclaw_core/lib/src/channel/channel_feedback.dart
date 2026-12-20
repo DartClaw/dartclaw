@@ -24,7 +24,18 @@ class FeedbackContext {
   final String? inboundMessageId;
   String? placeholderMessageId;
 
-  new({required this.channel, required this.recipientJid, this.inboundMessageId, this.placeholderMessageId});
+  final bool Function()? _canDeliver;
+
+  /// Whether this turn’s progress or result can still be emitted.
+  bool get mayDeliver => _canDeliver?.call() ?? true;
+
+  new({
+    required this.channel,
+    required this.recipientJid,
+    this.inboundMessageId,
+    this.placeholderMessageId,
+    bool Function()? canDeliver,
+  }) : _canDeliver = canDeliver;
 }
 
 /// Channel-specific progress feedback for a running turn.

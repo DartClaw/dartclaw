@@ -13,6 +13,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show Project, WorkflowRunStatus;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowService, workflowRunProjectId;
 
+import '../scheduling/dreaming_policy.dart';
 import '../task/task_project_ref.dart' show taskProjectId;
 import '../task/task_service.dart';
 import 'run_status_bucket.dart';
@@ -39,6 +40,7 @@ final class RunsListRow {
     this.parentTitle,
     this.approvalStepId,
     this.stepProgress,
+    this.dreamingRun,
   });
 
   final RunKind kind;
@@ -79,6 +81,8 @@ final class RunsListRow {
 
   /// The 1-based current step of a running run and its step count.
   final ({int current, int total})? stepProgress;
+
+  final PromptJobRun? dreamingRun;
 }
 
 /// One page of the runs list.
@@ -320,12 +324,14 @@ final class RunsListQuery {
 
   static RunsListRow _promptJobRow(PromptJobRun fire, _Candidate candidate, DateTime now) {
     final running = fire.status == PromptJobRunStatus.running;
+    final isDreaming = fire.jobId == dreamingJobId;
     return RunsListRow(
       kind: RunKind.scheduledRun,
       id: fire.id,
-      title: fire.jobId,
+      title: isDreaming ? 'Dreaming' : fire.jobId,
       // A fire has no detail page of its own; its job lives on the Scheduling page.
-      href: '/scheduling',
+      href: isDreaming ? '/scheduling#dreaming' : '/scheduling',
+      dreamingRun: isDreaming ? fire : null,
       status: fire.status,
       bucket: candidate.bucket,
       background: true,

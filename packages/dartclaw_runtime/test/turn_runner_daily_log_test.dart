@@ -187,11 +187,10 @@ void main() {
       expect(dailyLogs(), isEmpty);
     });
 
-    test('a main channel turn with the same result appends exactly what it does today', () async {
+    test('a main channel turn with the same result appends nothing', () async {
       await runToolTurn(toolEvents, type: SessionType.channel);
 
-      final content = dailyLog().readAsStringSync();
-      expect(dailyLogToolSummaries(content).single, contains('"path":"notes.md"'));
+      expect(dailyLogs(), isEmpty);
     });
   });
 }

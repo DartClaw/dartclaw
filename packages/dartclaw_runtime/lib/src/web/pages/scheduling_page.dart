@@ -6,6 +6,7 @@ import '../../api/api_helpers.dart';
 import '../../auth/request_auth_context.dart';
 import '../../behavior/heartbeat_job.dart';
 import '../../runtime_config.dart';
+import '../../scheduling/dreaming_policy.dart';
 import '../../scheduling/pending_schedule_change.dart';
 import '../../scheduling/schedule_mutation.dart';
 import '../../scheduling/schedule_service.dart';
@@ -47,6 +48,8 @@ class SchedulingPage extends DashboardPage {
 
   @override
   List<PageRouteDeclaration> get declaredRoutes => const [
+    (method: 'GET', path: '/scheduling/dreaming'),
+    (method: 'POST', path: '/scheduling/dreaming/<action>'),
     (method: 'GET', path: '/scheduling/jobs/form'),
     (method: 'GET', path: '/scheduling/jobs/form/close'),
     (method: 'GET', path: '/scheduling/jobs/<name>/form'),
@@ -69,6 +72,23 @@ class SchedulingPage extends DashboardPage {
   Future<Response> handler(Request request, PageContext context) async {
     final segments = request.requestedUri.pathSegments;
     final action = segments.last;
+    if (segments.length >= 2 && segments[1] == 'dreaming') {
+      final service = scheduleServiceGetter?.call();
+      if (request.method == 'POST') {
+        if (service?.hasJob(dreamingJobId) != true) return Response.notFound('Dreaming is not loaded');
+        switch (action) {
+          case 'run':
+            service!.runJobNow(dreamingJobId);
+          case 'pause':
+            service!.pauseJob(dreamingJobId);
+          case 'resume':
+            service!.resumeJob(dreamingJobId);
+          default:
+            return Response.notFound('Unknown Dreaming action');
+        }
+      }
+      return Response.ok(await _dreaming(context, service), headers: htmlHeaders);
+    }
     final id =
         request.params['name'] ?? request.params['id'] ?? (segments.length >= 4 ? segments[segments.length - 2] : null);
     if (request.method == 'GET' && action == 'form') return _form(id, task: segments.contains('tasks'));
@@ -109,10 +129,26 @@ class SchedulingPage extends DashboardPage {
         systemJobNames: context.systemJobNames,
         scheduledTasks: data.tasks,
         pendingChanges: pendingChanges?.values ?? const [],
+        dreamingHtml: await _dreaming(context, scheduleService),
         restartBannerHtml: context.restartBannerHtml(),
         appName: context.appName,
       ),
       headers: htmlHeaders,
+    );
+  }
+
+  Future<String> _dreaming(PageContext context, ScheduleService? scheduler) async {
+    final stored = configWriter?.readDocument()['memory'];
+    final section = stored is Map ? stored['dreaming'] : null;
+    final saved = section is Map ? section['enabled'] == true : context.config?.memory.dreamingEnabled ?? false;
+    final loaded = scheduler?.hasJob(dreamingJobId) ?? false;
+    return dreamingFragment(
+      saved: saved,
+      loaded: loaded,
+      paused: loaded && scheduler!.isJobPaused(dreamingJobId),
+      running: loaded && scheduler!.isJobRunning(dreamingJobId),
+      next: scheduler?.nextFireFor(dreamingJobId),
+      last: await scheduler?.latestFireFor(dreamingJobId),
     );
   }
 
@@ -417,7 +453,12 @@ class SchedulingPage extends DashboardPage {
         }
       } catch (_) {}
     }
-    jobs.addAll(context.schedulingJobs.where((job) => context.systemJobNames.contains(job['id'] ?? job['name'])));
+    jobs.addAll(
+      context.schedulingJobs.where((job) {
+        final id = SchedulingConfig.configuredJobId(job);
+        return context.systemJobNames.contains(id) && id != dreamingJobId;
+      }),
+    );
     return (jobs: jobs, tasks: tasks);
   }
 }

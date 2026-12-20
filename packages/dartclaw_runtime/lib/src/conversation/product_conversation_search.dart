@@ -1,6 +1,8 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
+import 'admitted_exchanges.dart' show originalMetadata;
+
 /// Product-visible conversation search scope.
 enum ConversationSearchScope { current, global }
 
@@ -19,6 +21,8 @@ final class ProductConversationHit {
     this.attemptProjectId,
     required this.role,
     required this.createdAt,
+    this.senderId,
+    this.senderDisplayName,
     required this.snippet,
     required this.highlightStart,
     required this.highlightEnd,
@@ -33,6 +37,8 @@ final class ProductConversationHit {
   final String? attemptProjectId;
   final String role;
   final DateTime createdAt;
+  final String? senderId;
+  final String? senderDisplayName;
   final String snippet;
   final int highlightStart;
   final int highlightEnd;
@@ -55,6 +61,8 @@ final class ProductConversationHit {
     'attempt_project_id': attemptProjectId,
     'role': role,
     'created_at': createdAt.toUtc().toIso8601String(),
+    if (senderId != null) 'sender_id': senderId,
+    if (senderDisplayName != null) 'sender_display_name': senderDisplayName,
     'snippet': snippet,
     'highlight_start': highlightStart,
     'highlight_end': highlightEnd,
@@ -120,7 +128,7 @@ final class ProductConversationSearchService {
     final outcome = await search.searchAdministrative(
       normalizedQuery,
       principals: eligible.values.map((entry) => entry.principal).toSet(),
-      sessionIds: eligible.keys.toSet(),
+      conversationLifetimes: eligible.map((id, session) => MapEntry(id, session.state.lifetime)),
       limit: limit,
     );
     if (!outcome.succeeded) {
@@ -159,6 +167,7 @@ final class ProductConversationSearchService {
         return const ProductConversationSearchOutcome(results: [], total: 0, failure: 'SEARCH_RESULTS_CHANGED');
       }
       final snippet = _snippet(message.content, normalizedQuery);
+      final metadata = originalMetadata(message);
       revalidated.add(
         ProductConversationHit(
           sessionId: hit.sessionId,
@@ -174,6 +183,8 @@ final class ProductConversationSearchService {
               ?.projectId,
           role: message.role,
           createdAt: message.createdAt,
+          senderId: _speaker(metadata, 'senderId'),
+          senderDisplayName: _speaker(metadata, 'senderDisplayName'),
           snippet: snippet.text,
           highlightStart: snippet.start,
           highlightEnd: snippet.end,
@@ -202,6 +213,7 @@ final class ProductConversationSearchService {
     required String messageId,
     String principal = 'owner',
   }) async {
+    if (!isValidUuid(messageId)) return null;
     final session = await sessions.getSession(sessionId);
     if (session == null) return null;
     final candidate = await _eligible(
@@ -214,7 +226,13 @@ final class ProductConversationSearchService {
     );
     if (candidate == null) return null;
     final message = await messages.getMessage(sessionId, messageId);
-    if (message == null || !candidate.state.includesMessage(message.id)) return null;
+    if (message == null ||
+        (message.role != 'user' && message.role != 'assistant') ||
+        !candidate.state.includesMessage(message.id) ||
+        (await sessions.getConversationState(sessionId)).revision != candidate.state.revision) {
+      return null;
+    }
+    final metadata = originalMetadata(message);
     return ProductConversationHit(
       sessionId: session.id,
       messageId: message.id,
@@ -229,6 +247,8 @@ final class ProductConversationSearchService {
           ?.projectId,
       role: message.role,
       createdAt: message.createdAt,
+      senderId: _speaker(metadata, 'senderId'),
+      senderDisplayName: _speaker(metadata, 'senderDisplayName'),
       snippet: message.content,
       highlightStart: 0,
       highlightEnd: 0,
@@ -243,16 +263,12 @@ final class ProductConversationSearchService {
     required String? currentSessionId,
     required String? projectId,
   }) async {
-    if (!session.retention.isDurable) return null;
+    if (!session.hasSearchableOrigin) return null;
     if (!SessionService.isVisibleToPrincipal(session, principal)) return null;
-    if (session.type == SessionType.task ||
-        session.type == SessionType.logicalAgent ||
-        session.type == SessionType.cron) {
-      return null;
-    }
     if (scope == ConversationSearchScope.current && session.id != currentSessionId) return null;
     if (!_matchesLifecycle(session, lifecycle)) return null;
     final state = await sessions.getConversationState(session.id);
+    if (state.clearing) return null;
     final effectiveProject = state.nextContext?.projectId;
     if (projectId != null && effectiveProject != (projectId.isEmpty ? null : projectId)) return null;
     return _EligibleSession(
@@ -261,6 +277,9 @@ final class ProductConversationSearchService {
       state: state,
     );
   }
+
+  static String? _speaker(Map<String, dynamic>? metadata, String key) =>
+      metadata?[key] is String ? metadata![key] as String : null;
 
   bool _matchesLifecycle(Session session, ConversationSearchLifecycle lifecycle) => switch (lifecycle) {
     ConversationSearchLifecycle.all => true,

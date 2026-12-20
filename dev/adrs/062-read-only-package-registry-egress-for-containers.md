@@ -139,4 +139,4 @@ Add a third bridge surface, `registry`, served by a host-side registry mirror.
 - ADR-015 (container isolation strategy), ADR-051 (bridge binary packaging), ADR-052 (provider web tools denied in
   containers), ADR-055 (container-by-default posture).
 - `packages/dartclaw_bridge/lib/src/bridge_protocol.dart`, `packages/dartclaw_runtime/lib/src/container/gateway/`.
-- Private research: `dartclaw-private/docs/research/devvm-2026-11/research.md` (V1, §5).
+- Development VM study, November 2026 (V1, §5).

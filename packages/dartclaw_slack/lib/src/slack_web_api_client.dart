@@ -153,11 +153,13 @@ class SlackWebApiClient {
     required String text,
     String? threadTs,
     List<Map<String, dynamic>>? blocks,
+    bool Function()? canDeliver,
   }) {
     return _write(channel, () async {
       final body = await _call(
         'chat.postMessage',
         token: _botToken,
+        canDeliver: canDeliver,
         form: {
           'channel': channel,
           'text': text,
@@ -167,6 +169,25 @@ class SlackWebApiClient {
       );
       return body['ts'] as String?;
     });
+  }
+
+  /// Posts a receipt visible only to [user] in the originating thread.
+  Future<void> postThreadReceipt({
+    required String channel,
+    required String user,
+    required String threadTs,
+    required String text,
+    bool Function()? canDeliver,
+  }) async {
+    await _write(
+      channel,
+      () => _call(
+        'chat.postEphemeral',
+        token: _botToken,
+        canDeliver: canDeliver,
+        form: {'channel': channel, 'user': user, 'thread_ts': threadTs, 'text': text},
+      ),
+    );
   }
 
   /// Opens a streamed reply in the thread [threadTs] of [channel] and returns
@@ -181,11 +202,13 @@ class SlackWebApiClient {
     String? recipientTeamId,
     String? recipientUserId,
     String? markdownText,
+    bool Function()? canDeliver,
   }) {
     return _write(channel, () async {
       final body = await _call(
         'chat.startStream',
         token: _botToken,
+        canDeliver: canDeliver,
         form: {
           'channel': channel,
           'thread_ts': threadTs,
@@ -203,22 +226,34 @@ class SlackWebApiClient {
   }
 
   /// Appends [markdownText] (at most 12,000 characters) to the stream message [ts].
-  Future<void> appendStream({required String channel, required String ts, required String markdownText}) {
+  Future<void> appendStream({
+    required String channel,
+    required String ts,
+    required String markdownText,
+    bool Function()? canDeliver,
+  }) {
     return _write(channel, () async {
       await _call(
         'chat.appendStream',
         token: _botToken,
+        canDeliver: canDeliver,
         form: {'channel': channel, 'ts': ts, 'markdown_text': markdownText},
       );
     });
   }
 
   /// Ends the stream message [ts], appending [markdownText] first when given.
-  Future<void> stopStream({required String channel, required String ts, String? markdownText}) {
+  Future<void> stopStream({
+    required String channel,
+    required String ts,
+    String? markdownText,
+    bool Function()? canDeliver,
+  }) {
     return _write(channel, () async {
       await _call(
         'chat.stopStream',
         token: _botToken,
+        canDeliver: canDeliver,
         form: {'channel': channel, 'ts': ts, 'markdown_text': ?markdownText},
       );
     });
@@ -233,11 +268,13 @@ class SlackWebApiClient {
     required String ts,
     required String text,
     List<Map<String, dynamic>>? blocks,
+    bool Function()? canDeliver,
   }) {
     return _write(channel, () async {
       await _call(
         'chat.update',
         token: _botToken,
+        canDeliver: canDeliver,
         form: {'channel': channel, 'ts': ts, 'text': text, if (blocks != null) 'blocks': jsonEncode(blocks)},
       );
     });
@@ -487,15 +524,20 @@ class SlackWebApiClient {
     String method, {
     required String token,
     Map<String, String> form = const {},
-  }) async => (await _exchange(method, token: token, form: form)).body;
+    bool Function()? canDeliver,
+  }) async => (await _exchange(method, token: token, form: form, canDeliver: canDeliver)).body;
 
   Future<({Map<String, dynamic> body, Map<String, String> headers})> _exchange(
     String method, {
     required String token,
     Map<String, String> form = const {},
     int maxAttempts = 2,
+    bool Function()? canDeliver,
   }) async {
     for (var attempt = 1; ; attempt++) {
+      if (canDeliver?.call() == false) {
+        throw const SlackApiException('Slack delivery refused');
+      }
       final http.Response response;
       try {
         response = await _client.post(

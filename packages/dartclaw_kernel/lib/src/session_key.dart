@@ -35,10 +35,7 @@ class SessionKey {
   /// `channelType` is `null` for a per-contact DM key, which spans channels. `recipientId` is the peer of a DM
   /// key and the group of a group key. `threadId` is the key's `:thread:` suffix, when it has one.
   ({String? channelType, String recipientId, String? threadId})? get channelRoute {
-    final parts = identifiers.split(':');
-    final threaded = parts.length >= 4 && parts[parts.length - 2] == 'thread';
-    final base = threaded ? parts.sublist(0, parts.length - 2) : parts;
-    final threadId = threaded ? Uri.decodeComponent(parts.last) : null;
+    final (:base, :threadId) = _channelParts;
     switch (scope) {
       case 'dm' when base.length == 2:
         return (
@@ -55,6 +52,24 @@ class SessionKey {
       default:
         return null;
     }
+  }
+
+  /// Sender component of a group-per-member key.
+  String? get groupMemberId {
+    final parts = _channelParts.base;
+    return scope == 'group' && parts.length == 3 ? Uri.decodeComponent(parts.last) : null;
+  }
+
+  /// The native thread suffix, including on a shared DM key with no peer.
+  String? get channelThreadId => scope == 'dm' || scope == 'group' ? _channelParts.threadId : null;
+
+  ({List<String> base, String? threadId}) get _channelParts {
+    final parts = identifiers.split(':');
+    if ((parts.length >= 4 || (scope == 'dm' && parts.length == 3 && parts.first == 'shared')) &&
+        parts[parts.length - 2] == 'thread') {
+      return (base: parts.sublist(0, parts.length - 2), threadId: Uri.decodeComponent(parts.last));
+    }
+    return (base: parts, threadId: null);
   }
 
   /// Builds the shared primary web session key for [agentId].

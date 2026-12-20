@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DartClaw – Run metrics wireframe</title>
+  <link rel="stylesheet" href="factory-work.css">
+  <script src="factory-work.js" defer></script>
+  <style>
+    .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+    .filters .chips { flex-wrap: wrap; overflow: visible; }
+    .filters .range { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .filters label { display: inline-flex; align-items: center; gap: 6px; }
+    .filters .input { width: 120px; }
+    .filters .count { margin-left: auto; }
+    .metric { display: flex; flex-direction: column; gap: 4px; }
+    .metric-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: #555; }
+    .metric-value { font-size: 30px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+    .metric-def { margin-top: 6px; padding-top: 6px; border-top: 1px solid #eee; }
+    .run-cell .badge { margin-right: 6px; }
+    /* Between 768px and ~1100px the six columns outgrow the box; scroll the table, not the page. */
+    .box.flush { overflow-x: auto; }
+    .footnote { margin: 0; text-align: center; }
+    @media (max-width: 768px) {
+      .filters .count { margin-left: 0; flex-basis: 100%; }
+      .filters label { flex: 1 1 140px; }
+      .filters .input { flex: 1 1 auto; width: auto; }
+      .table tfoot td:empty { display: none; }
+      /* A label plus a long total ("3.1M / 0.5M / 1.2M (1 excluded)") outgrows 375px unless the value may wrap. */
+      .table td.num { white-space: normal; }
+    }
+  </style>
+</head>
+<body data-active="runs">
+  <div class="proto-bar" aria-label="Wireframe controls">
+    <strong>Wireframe</strong>
+    <label for="state">State</label>
+    <select id="state">
+      <option value="default">Last 30 days</option>
+      <option value="custom">Custom range</option>
+      <option value="no-cost">No provider reported cost</option>
+      <option value="empty">No runs in range</option>
+    </select>
+    <span class="proto-note">FR2. Run outcome metrics: the Metrics tab of the Runs page.</span>
+  </div>
+
+  <div class="app">
+    <aside class="rail" data-rail aria-label="Main navigation"></aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false">&#9776;</button>
+        <h1>Runs</h1>
+        <div class="row">
+          <a class="btn" href="new-task.html">New task</a>
+          <a class="btn ghost" href="workflow-list.html">Run workflow</a>
+        </div>
+      </header>
+      <div class="content"><div class="inner">
+
+        <nav class="tabs" aria-label="Runs views">
+          <a class="tab" href="runs-list.html">List</a>
+          <a class="tab active" href="run-metrics.html" aria-current="page">Metrics</a>
+        </nav>
+
+        <div class="filters" role="group" aria-label="Filters">
+          <div class="range">
+            <div class="chips" role="group" aria-label="Time range">
+              <button class="chip" type="button" data-range="7" aria-pressed="false">Last 7 days</button>
+              <button class="chip on" type="button" data-range="30" aria-pressed="true">Last 30 days</button>
+              <button class="chip" type="button" data-range="90" aria-pressed="false">Last 90 days</button>
+              <button class="chip" type="button" data-range="custom" aria-pressed="false">Custom</button>
+            </div>
+            <label class="small muted" data-show="custom">From <input class="input" type="text" value="2026-09-01" aria-label="From date"></label>
+            <label class="small muted" data-show="custom">To <input class="input" type="text" value="2026-09-30" aria-label="To date"></label>
+          </div>
+          <select class="select" aria-label="Project">
+            <option>All projects</option>
+            <option>cookbook</option>
+            <option>website</option>
+          </select>
+          <select class="select" aria-label="Kind">
+            <option>All kinds</option>
+            <option>Tasks</option>
+            <option>Workflow runs</option>
+            <option>Scheduled runs</option>
+          </select>
+          <span class="count small muted" data-show="default no-cost">16 runs · 21 Oct – 20 Nov 2026</span>
+          <span class="count small muted" data-show="custom">16 runs · 1 Sep – 30 Sep 2026 (same sample rows)</span>
+          <span class="count small muted" data-show="empty">0 runs · 21 Oct – 20 Nov 2026</span>
+        </div>
+
+        <!-- Results: every state but empty -->
+        <div data-show="default custom no-cost" style="display:flex; flex-direction:column; gap:16px">
+
+          <section class="grid-3" aria-label="Totals">
+            <div class="box metric">
+              <span class="metric-label">Human interventions</span>
+              <span class="metric-value">23</span>
+              <span>1.6 per run</span>
+              <span class="metric-def small muted">Push-backs, rejections and change requests by a person. Accepts and approvals do not count.</span>
+              <span class="small">2 scheduled runs excluded (n/a)</span>
+            </div>
+            <div class="box metric">
+              <span class="metric-label">Start &rarr; accepted</span>
+              <span class="metric-value">9h 12m</span>
+              <span>46m per run</span>
+              <span class="metric-def small muted">Task: from first running to accepted. Workflow run: from started to completed.</span>
+              <span class="small">4 runs excluded: 2 not accepted yet, 2 scheduled (n/a)</span>
+            </div>
+            <div class="box metric">
+              <span class="metric-label">Tokens</span>
+              <span class="metric-value">4.8M</span>
+              <span>in 3.1M · out 0.5M · cache 1.2M</span>
+              <span data-show="default custom">Estimated USD: $12.40 (partial: 5 runs not reported)</span>
+              <span data-show="no-cost">Estimated USD: not reported</span>
+              <span class="metric-def small muted">Input, output and cache tokens of every turn, input counted the same way for every provider. USD is the provider's own estimate; Codex reports none.</span>
+              <span class="small">1 run excluded (no turns)</span>
+            </div>
+          </section>
+
+          <div class="box flush">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th scope="col">Run</th>
+                  <th scope="col">Project</th>
+                  <th scope="col" class="num">Interventions</th>
+                  <th scope="col" class="num">Start &rarr; accepted</th>
+                  <th scope="col" class="num">Tokens (in / out / cache)</th>
+                  <th scope="col" class="num">Est. USD</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td data-label="Run"><div class="run-cell"><span class="badge">Workflow run</span><a class="title" href="workflow-detail.html">implement-prd: Cookbook search</a><span class="sub">Started 19 Nov 2026</span></div></td>
+                  <td data-label="Project">cookbook</td>
+                  <td class="num" data-label="Interventions">3</td>
+                  <td class="num absent" data-label="Start → accepted">n/a (still running)</td>
+                  <td class="num" data-label="Tokens (in / out / cache)">1.9M / 210k / 640k</td>
+                  <td class="num" data-label="Est. USD"><span data-show="default custom">$4.10 partial</span><span data-show="no-cost">not reported</span></td>
+                </tr>
+                <tr>
+                  <td data-label="Run"><div class="run-cell"><span class="badge">Task</span><a class="title" href="task-detail-coding.html">Add retry to webhook sender</a><span class="sub">Started 18 Nov 2026</span></div></td>
+                  <td data-label="Project">website</td>
+                  <td class="num" data-label="Interventions">2</td>
+                  <td class="num absent" data-label="Start → accepted">n/a (in review)</td>
+                  <td class="num" data-label="Tokens (in / out / cache)">310k / 42k / 95k</td>
+                  <td class="num" data-label="Est. USD"><span data-show="default custom">$1.05</span><span data-show="no-cost">not reported</span></td>
+                </tr>
+                <tr>
+                  <td data-label="Run"><div class="run-cell"><span class="badge">Workflow run</span><a class="title" href="workflow-detail.html">implement-story: Billing export</a><span class="sub">Started 14 Nov 2026</span></div></td>
+                  <td data-label="Project">website</td>
+                  <td class="num" data-label="Interventions">4</td>
+                  <td class="num" data-label="Start → accepted">2h 14m</td>
+                  <td class="num" data-label="Tokens (in / out / cache)">620k / 96k / 210k</td>
+                  <td class="num" data-label="Est. USD">not reported</td>
+                </tr>
+                <tr>
+                  <td data-label="Run"><div class="run-cell"><span class="badge">Task</span><a class="title" href="task-detail-coding.html">Summarise open PRs</a><span class="sub">Started 11 Nov 2026</span></div></td>
+                  <td data-label="Project">website</td>
+                  <td class="num" data-label="Interventions">0</td>
+                  <td class="num" data-label="Start → accepted">4m</td>
+                  <td class="num" data-label="Tokens (in / out / cache)">48k / 6k / 0</td>
+                  <td class="num" data-label="Est. USD"><span data-show="default custom">$0.12</span><span data-show="no-cost">not reported</span></td>
+                </tr>
+                <tr>
+                  <td data-label="Run"><div class="run-cell"><span class="badge">Workflow run</span><a class="title" href="workflow-detail.html">code-review: PR 212</a><span class="sub">Started 7 Nov 2026</span></div></td>
+                  <td data-label="Project">website</td>
+                  <td class="num" data-label="Interventions">1</td>
+                  <td class="num" data-label="Start → accepted">9m</td>
+                  <td class="num" data-label="Tokens (in / out / cache)">140k / 22k / 61k</td>
+                  <td class="num" data-label="Est. USD"><span data-show="default custom">$0.61</span><span data-show="no-cost">not reported</span></td>
+                </tr>
+                <tr>
+                  <td data-label="Run"><div class="run-cell"><span class="badge">Task</span><a class="title" href="task-detail-coding.html">Draft release notes</a><span class="sub">Started 3 Nov 2026</span></div></td>
+                  <td data-label="Project">cookbook</td>
+                  <td class="num" data-label="Interventions">1</td>
+                  <td class="num" data-label="Start → accepted">7m</td>
+                  <td class="num absent" data-label="Tokens (in / out / cache)">n/a (no turns)</td>
+                  <td class="num absent" data-label="Est. USD">n/a</td>
+                </tr>
+                <tr>
+                  <td data-label="Run"><div class="run-cell"><span class="badge">Scheduled run</span><a class="title" href="scheduling-status.html">memory-curation</a><span class="sub">Started 30 Oct 2026</span></div></td>
+                  <td class="muted" data-label="Project">–</td>
+                  <td class="num absent" data-label="Interventions">n/a</td>
+                  <td class="num absent" data-label="Start → accepted">n/a</td>
+                  <td class="num" data-label="Tokens (in / out / cache)">22k / 3k / 0</td>
+                  <td class="num" data-label="Est. USD">not reported</td>
+                </tr>
+                <tr>
+                  <td data-label="Run"><div class="run-cell"><span class="badge">Scheduled run</span><a class="title" href="scheduling-status.html">heartbeat</a><span class="sub">Started 29 Oct 2026</span></div></td>
+                  <td class="muted" data-label="Project">–</td>
+                  <td class="num absent" data-label="Interventions">n/a</td>
+                  <td class="num absent" data-label="Start → accepted">n/a</td>
+                  <td class="num" data-label="Tokens (in / out / cache)">4k / 1k / 0</td>
+                  <td class="num" data-label="Est. USD"><span data-show="default custom">$0.01</span><span data-show="no-cost">not reported</span></td>
+                </tr>
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td data-label="Run">Totals · 16 runs</td>
+                  <td data-label="Project"></td>
+                  <td class="num" data-label="Interventions">23 (2 excluded)</td>
+                  <td class="num" data-label="Start → accepted">9h 12m (4 excluded)</td>
+                  <td class="num" data-label="Tokens (in / out / cache)">3.1M / 0.5M / 1.2M (1 excluded)</td>
+                  <td class="num" data-label="Est. USD"><span data-show="default custom">$12.40 partial</span><span data-show="no-cost">not reported</span></td>
+                </tr>
+              </tfoot>
+            </table>
+            <nav class="pager" aria-label="Pages">
+              <button class="btn ghost sm" type="button" disabled>Previous</button>
+              <span class="small">Page 1 of 2</span>
+              <button class="btn ghost sm" type="button">Next</button>
+            </nav>
+          </div>
+
+          <p class="footnote small muted">Rows are top-level runs. A workflow run's child tasks are summed into their run, not listed.</p>
+        </div>
+
+        <!-- Empty: no runs in range -->
+        <div class="box" data-show="empty">
+          <div class="empty">
+            <div class="placeholder" aria-hidden="true">icon</div>
+            <strong>No runs in this range</strong>
+            <p style="margin:0">Widen the range or clear the project and kind filters.</p>
+            <button class="btn ghost" type="button">Last 90 days</button>
+          </div>
+        </div>
+
+        <div class="anno">
+          <b>Design notes</b>
+          <ul>
+            <li><b>Design system mapping:</b> wide container (<code>.content-inner--wide</code>); tabs <code>.tabs</code>; range chips are <code>button.chip[aria-pressed]</code>; selects are the canon select; cards are <code>.card.card-metric</code> with the value on <code>.t-metric</code> and the definition on <code>.t-caption</code>, and they carry no semantic colour because none of the three is good or bad by itself; table <code>.data-table</code>; missing values <code>.value-absent</code> with the reason as text; empty state <code>.empty-state</code>.</li>
+            <li><b>Open for the reviewer:</b> FR2 asks for "totals". A summed duration is drawn with a per-run mean beside it; the alternative is a median.</li>
+            <li>The same rows and totals are what the CLI summary prints (table and JSON).</li>
+            <li>At 768px and below the three cards stack and each table row restacks into a labelled block.</li>
+          </ul>
+        </div>
+
+      </div></div>
+    </main>
+  </div>
+
+  <script>
+    // Single-select range chips follow the page state: Custom in "custom", Last 30 days otherwise.
+    document.addEventListener('wireframe:state', (e) => {
+      const pressed = e.detail === 'custom' ? 'custom' : '30';
+      document.querySelectorAll('[data-range]').forEach((chip) => {
+        const on = chip.dataset.range === pressed;
+        chip.classList.toggle('on', on);
+        chip.setAttribute('aria-pressed', String(on));
+      });
+    });
+  </script>
+</body>
+</html>

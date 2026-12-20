@@ -52,6 +52,8 @@ import 'workflow_turn_adapter.dart';
 import 'bash_process_owner.dart';
 import 'bash_step_runner.dart' show retryOwnedBashProcesses;
 
+part 'workflow_recovery.dart';
+
 /// Returns the required variables that are missing from [variables], applying
 /// the single canonical rule shared by standalone starts and the server start
 /// route: a variable is missing only when it is `required`, has no
@@ -104,6 +106,7 @@ class WorkflowService {
   final List<String>? _bashStepEnvAllowlist;
   final List<String>? _bashStepExtraStripPatterns;
   final BashProcessOwner _bashProcessOwner;
+  final String? Function(RunOrigin origin)? _workRefusal;
 
   // Cancellation tokens per run ID.
   final _cancelFlags = <String, bool>{};
@@ -207,6 +210,7 @@ class WorkflowService {
        _structuredOutputFallbackRecorder = options.structuredOutputFallbackRecorder,
        _skillIntrospector = options.skillIntrospector,
        _providerAuthPreflight = options.providerAuthPreflight,
+       _workRefusal = options.workRefusal,
        _skillPreflightConfig = options.skillPreflightConfig,
        _persistencePorts = persistencePorts,
        _gateFeedback = switch (persistencePorts) {
@@ -245,6 +249,7 @@ class WorkflowService {
     bool inline = false,
     WorkflowApprovalPolicy? approvals,
   }) async {
+    if (_workRefusal?.call(origin) case final refusal?) throw StateError(refusal);
     // A projectId supplied out-of-band satisfies a declared PROJECT variable
     // before validation, mirroring the server start route so required-variable
     // validation is mode-independent.
@@ -440,20 +445,27 @@ class WorkflowService {
   /// post must match the run's live approval interaction; with [expect] or
   /// [resolver], a refusal throws [WorkflowApprovalRefused] rather than
   /// [StateError], and [resolver] is recorded on the consumed interaction.
-  /// With neither, nonce and post are not checked.
+  /// [mayAct] checks the current origin under the run lock before scoped actions.
   ///
   /// Web/API approval of an execution-surface hold requires the
   /// [executionSurfaceCandidate] the operator reviewed.
   Future<WorkflowRun> resume(
     String runId, {
     WorkflowApprovalExpectation? expect,
+    bool Function(RunOrigin)? mayAct,
     WorkflowApprovalResolver? resolver,
     String? executionSurfaceCandidate,
   }) async {
     _requirePauseConfirmed(runId, approvalResolution: expect != null || resolver != null);
     return _withRunLock(
       runId,
-      () => _resume(runId, expect: expect, resolver: resolver, executionSurfaceCandidate: executionSurfaceCandidate),
+      () => _resume(
+        runId,
+        expect: expect,
+        mayAct: mayAct,
+        resolver: resolver,
+        executionSurfaceCandidate: executionSurfaceCandidate,
+      ),
     );
   }
 
@@ -472,10 +484,12 @@ class WorkflowService {
   Future<WorkflowRun> _resume(
     String runId, {
     WorkflowApprovalExpectation? expect,
+    bool Function(RunOrigin)? mayAct,
     WorkflowApprovalResolver? resolver,
     String? executionSurfaceCandidate,
   }) async {
-    var run = await _requireRun(runId);
+    var run = await _requireRun(runId, mayAct: mayAct);
+    _requireWorkContinuation(run, approvalResolution: expect != null || resolver != null);
     _requirePauseConfirmed(runId, run: run, approvalResolution: expect != null || resolver != null);
     if (expect != null) _checkExpectation(run, expect);
     if (run.status != WorkflowRunStatus.paused && run.status != WorkflowRunStatus.awaitingApproval) {
@@ -591,6 +605,7 @@ class WorkflowService {
   /// Retries a failed workflow from its persisted resume cursor.
   Future<WorkflowRun> retry(String runId) async {
     var run = await _requireRun(runId);
+    _requireWorkContinuation(run);
     if (run.status != WorkflowRunStatus.failed) {
       throw StateError('Cannot retry workflow in ${run.status.name} state (only failed workflows can be retried)');
     }
@@ -664,13 +679,16 @@ class WorkflowService {
     String runId, {
     String? feedback,
     WorkflowApprovalExpectation? expect,
+    bool Function(RunOrigin)? mayAct,
     WorkflowApprovalResolver? resolver,
-  }) => _withRunLock(runId, () => _cancel(runId, feedback: feedback, expect: expect, resolver: resolver));
+  }) =>
+      _withRunLock(runId, () => _cancel(runId, feedback: feedback, expect: expect, mayAct: mayAct, resolver: resolver));
 
   Future<void> _cancel(
     String runId, {
     String? feedback,
     WorkflowApprovalExpectation? expect,
+    bool Function(RunOrigin)? mayAct,
     WorkflowApprovalResolver? resolver,
   }) async {
     var run = await _repository.getById(runId);
@@ -679,6 +697,7 @@ class WorkflowService {
       if (attributed) throw ArgumentError('Workflow run not found: $runId');
       return;
     }
+    _requireWorkScope(run, mayAct);
     if (expect != null) _checkExpectation(run, expect);
     if (run.status.terminal) {
       if (attributed) {
@@ -725,7 +744,7 @@ class WorkflowService {
     // Host-side wiring is responsible for reacting to running->cancelled task
     // transitions and terminating any active turn bound to the task session.
     final runTasks = await _taskService.listByWorkflowRunIds([runId]);
-    final workflowTasks = runTasks.where((t) => t.status == TaskStatus.queued || t.status == TaskStatus.running);
+    final workflowTasks = runTasks.where((t) => t.status.canTransitionTo(TaskStatus.cancelled));
     for (final task in workflowTasks) {
       try {
         await _taskService.transition(task.id, TaskStatus.cancelled, trigger: 'workflow-cancel');
@@ -750,15 +769,23 @@ class WorkflowService {
     String runId, {
     required String feedback,
     WorkflowApprovalExpectation? expect,
+    bool Function(RunOrigin)? mayAct,
     WorkflowApprovalResolver? resolver,
-  }) => _withRunLock(runId, () => _requestChanges(runId, feedback: feedback, expect: expect, resolver: resolver));
+  }) => _withRunLock(
+    runId,
+    () => _requestChanges(runId, feedback: feedback, expect: expect, mayAct: mayAct, resolver: resolver),
+  );
 
   /// Throws [WorkflowApprovalRefused] unless [requestChanges] with [expect] would
   /// pass every check but the feedback's.
-  Future<void> checkRequestChanges(String runId, {WorkflowApprovalExpectation? expect}) =>
-      _withRunLock(runId, () async => _requireChangesOpen(await _requireRun(runId), expect));
+  Future<void> checkRequestChanges(
+    String runId, {
+    WorkflowApprovalExpectation? expect,
+    bool Function(RunOrigin)? mayAct,
+  }) => _withRunLock(runId, () async => _requireChangesOpen(await _requireRun(runId, mayAct: mayAct), expect));
 
   WorkflowRevisionState _requireChangesOpen(WorkflowRun run, WorkflowApprovalExpectation? expect) {
+    _requireWorkContinuation(run, approvalResolution: true);
     if (expect != null) _checkExpectation(run, expect);
     final stepId = run.contextJson['_approval.pending.stepId'];
     if (run.status != WorkflowRunStatus.awaitingApproval || stepId is! String) {
@@ -787,9 +814,10 @@ class WorkflowService {
     String runId, {
     required String feedback,
     WorkflowApprovalExpectation? expect,
+    bool Function(RunOrigin)? mayAct,
     WorkflowApprovalResolver? resolver,
   }) async {
-    final run = await _requireRun(runId);
+    final run = await _requireRun(runId, mayAct: mayAct);
     final revision = _requireChangesOpen(run, expect);
     final text = feedback.trim();
     if (text.isEmpty) {
@@ -964,7 +992,8 @@ class WorkflowService {
         interaction.stepId != expect.stepId ||
         post == null ||
         post.channelType != expect.channelType ||
-        post.messageId != expect.messageId) {
+        post.messageId != expect.messageId ||
+        (expect.route != null && (!post.routeRecorded || post.route != expect.route))) {
       throw const WorkflowApprovalRefused(WorkflowApprovalRefusal.invalidNonce, 'Approval button is not valid');
     }
     if (interaction.isResolved) {
@@ -1025,84 +1054,6 @@ class WorkflowService {
         _log.severe('Failed to rehydrate approval timeout for workflow run ${run.id}', e, st);
       }
     }
-  }
-
-  /// Recovers a single incomplete run from its persisted definition and context.
-  Future<void> _recoverRun(WorkflowRun run) async {
-    // Load definition from snapshot.
-    WorkflowDefinition definition;
-    try {
-      definition = WorkflowDefinition.fromJson(run.definitionJson);
-    } catch (e) {
-      _log.warning('Cannot recover workflow ${run.id}: failed to parse definition JSON: $e');
-      return;
-    }
-    _ensureTaskPersistenceAvailable(_persistencePorts, definition);
-
-    final executionCursor = _resumeCursor(run, definition);
-    final context = await _loadResumeContext(run, executionCursor);
-    await _rehydrateWorkflowWorktreeBinding(run);
-    if (executionCursor != null) {
-      _logResumeCursor(run, executionCursor, action: 'Recovering');
-      _cancelFlags.remove(run.id);
-      _spawnExecutor(
-        run,
-        definition,
-        context,
-        startFromStepIndex: executionCursor.stepIndex,
-        startCursor: executionCursor,
-      );
-      return;
-    }
-
-    final currentStep = definition.steps.elementAtOrNull(run.currentStepIndex);
-    final heldPromotion = currentStep != null && context['${currentStep.id}.promotion'] == 'held';
-    // A completed task may still be waiting for Git delivery or a revision
-    // round. Recover at the workflow checkpoint in those cases.
-    if (heldPromotion || run.contextJson.containsKey(workflowRevisionContextKey)) {
-      _log.info("Recovering workflow '${definition.name}' (${run.id}) from checkpoint at step ${run.currentStepIndex}");
-      _cancelFlags.remove(run.id);
-      _spawnExecutor(run, definition, context, startFromStepIndex: run.currentStepIndex);
-      return;
-    }
-
-    // Standard recovery: find the last completed step.
-    final allTasks = await _taskService.list();
-    final workflowTasks = allTasks.where((t) => t.workflowRunId == run.id).toList();
-
-    int resumeStepIndex = run.currentStepIndex;
-
-    // Find interrupted (non-terminal, in-progress) task — re-run from that step.
-    Task? interruptedTask;
-    for (final t in workflowTasks) {
-      if (!t.status.terminal && t.stepIndex != null) {
-        interruptedTask = t;
-        break;
-      }
-    }
-
-    // If no interrupted task, find the highest completed step index.
-    if (interruptedTask == null) {
-      for (final t in workflowTasks) {
-        if (t.status.terminal && t.stepIndex != null) {
-          if (interruptedTask == null || t.stepIndex! > interruptedTask.stepIndex!) {
-            interruptedTask = t;
-          }
-        }
-      }
-      // Resume from the step after the last completed one.
-      if (interruptedTask?.stepIndex != null) {
-        resumeStepIndex = interruptedTask!.stepIndex! + 1;
-      }
-    } else {
-      // Re-run the interrupted step.
-      resumeStepIndex = interruptedTask.stepIndex!;
-    }
-
-    _log.info("Recovering workflow '${definition.name}' (${run.id}) from step $resumeStepIndex");
-
-    _cancelFlags.remove(run.id);
-    _spawnExecutor(run, definition, context, startFromStepIndex: resumeStepIndex);
   }
 
   /// Shuts down all active executors gracefully.
@@ -1228,6 +1179,7 @@ class WorkflowService {
     WorkflowExecutionCursor? startCursor,
   }) {
     final executor = WorkflowExecutor(
+      workRefusal: _workRefusal,
       executionContext: StepExecutionContext(
         taskService: _taskService,
         eventBus: _eventBus,
@@ -1342,10 +1294,15 @@ class WorkflowService {
     executors.add(future);
   }
 
-  Future<WorkflowRun> _requireRun(String runId) async {
+  Future<WorkflowRun> _requireRun(String runId, {bool Function(RunOrigin)? mayAct}) async {
     final run = await _repository.getById(runId);
     if (run == null) throw ArgumentError('Workflow run not found: $runId');
+    _requireWorkScope(run, mayAct);
     return run;
+  }
+
+  void _requireWorkScope(WorkflowRun run, bool Function(RunOrigin)? mayAct) {
+    if (mayAct?.call(run.origin) == false) throw ArgumentError('Workflow run not found: ${run.id}');
   }
 
   Future<void> _rehydrateWorkflowWorktreeBinding(WorkflowRun run) async {

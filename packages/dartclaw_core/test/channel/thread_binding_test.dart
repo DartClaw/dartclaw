@@ -88,6 +88,35 @@ void main() {
       if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
     });
 
+    test('failed writes publish nothing and a later write can still commit', () async {
+      final file = File('${tempDir.path}/missing/bindings.json');
+      final failed = ThreadBindingStore(file);
+      await expectLater(failed.create(makeBinding()), throwsA(isA<FileSystemException>()));
+      expect(failed.lookupByTask('task-abc'), isEmpty);
+      file.parent.createSync();
+      await failed.create(makeBinding(taskId: 'saved'));
+      final reopened = ThreadBindingStore(file);
+      await reopened.load();
+      expect(reopened.lookupByTask('saved'), hasLength(1));
+    });
+
+    test('a create, concurrent delete and unrelated create publish in order through restart', () async {
+      final binding = makeBinding();
+      final create = store.create(binding);
+      expect(store.lookupByTask(binding.targetId), isEmpty);
+      final removed = store.deleteByTaskId(binding.targetId);
+      final other = store.create(makeBinding(threadId: 'another', taskId: 'other'));
+      await create;
+      expect((await removed).single.targetId, binding.targetId);
+      await other;
+      final reopened = ThreadBindingStore(tempFile);
+      await reopened.load();
+      for (final view in [store, reopened]) {
+        expect(view.lookupByTask(binding.targetId), isEmpty);
+        expect(view.lookupByTask('other'), hasLength(1));
+      }
+    });
+
     test('create() followed by lookupByThread() returns the binding', () async {
       final b = makeBinding();
       await store.create(b);

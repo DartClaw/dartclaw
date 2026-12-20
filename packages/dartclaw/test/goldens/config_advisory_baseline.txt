@@ -725,6 +725,10 @@
   (none)
 === memory.curation.schedule#type-nonstring ===
   THREW: memory.curation.schedule must be a string.
+=== memory.dreaming#scalar ===
+  [blocking] Invalid type for dreaming: "int" — using defaults
+=== memory.dreaming.enabled#type-nonbool ===
+  (none)
 === memory.journal#scalar ===
   THREW: memory.journal must be a map.
 === memory.journal.enabled#type-nonbool ===
@@ -898,13 +902,13 @@
 === sessions.model#type-nonstring ===
   [blocking] Invalid type for model: "int" — using defaults
 === sessions.reset_hour#above-max ===
-  (none)
+  [blocking] Invalid value for sessions.reset_hour: 24 — using default
 === sessions.reset_hour#below-min ===
-  (none)
+  [blocking] Invalid value for sessions.reset_hour: -2 — using default
 === sessions.reset_hour#type-nonstring ===
-  [blocking] Invalid type for reset_hour: "bool" — using default
+  [blocking] Invalid type for reset_hour: "bool" — using defaults
 === sessions.reset_hour#type-string ===
-  [blocking] Invalid type for reset_hour: "String" — using default
+  [blocking] Invalid type for reset_hour: "String" — using defaults
 === source_dir#type-nonstring ===
   [blocking] Invalid type for source_dir: "int" — ignoring
 === static_dir#type-nonstring ===

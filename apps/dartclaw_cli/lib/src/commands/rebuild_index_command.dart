@@ -172,7 +172,11 @@ class RebuildIndexCommand extends Command<void> {
                 PostgresFtsIndex.withinTransaction(tx, table: PostgresFtsTable.memoryChunks, language: language),
           );
       final reconciler = _indexReconciler ?? CanonicalIndexReconciler(healthStore: health, target: target);
-      Stream<List<SearchDocument>> documents(MemoryCorpusService corpus, MemoryCorpusManifest sourceManifest) async* {
+      Stream<List<SearchDocument>> documents(
+        MemoryCorpusService corpus,
+        MemoryCorpusManifest sourceManifest, {
+        String principal = 'owner',
+      }) async* {
         for (final path in sourceManifest.paths) {
           if (path == 'MEMORY.md' || path == 'MEMORY.audit.md' || path.startsWith('memory/legacy/')) continue;
           final selection = await corpus.selectPaths([path]);
@@ -180,7 +184,7 @@ class RebuildIndexCommand extends Command<void> {
               selection.fingerprint != sourceManifest.fingerprint) {
             throw StateError('Canonical memory changed during index reconciliation');
           }
-          yield MemoryIndexProjection.documents(selection.corpus);
+          yield MemoryIndexProjection.documents(selection.corpus, principal: principal);
         }
       }
 
@@ -210,7 +214,8 @@ class RebuildIndexCommand extends Command<void> {
         try {
           final scopedResult = await CanonicalIndexReconciler(healthStore: scoped.health, target: target)
               .reconcileBatched(
-                rowBatches: () => documents(scoped.corpus, scoped.manifest),
+                rowBatches: () =>
+                    documents(scoped.corpus, scoped.manifest, principal: scoped.workspace.storagePrincipal),
                 canonicalRevision: scoped.manifest.collectionRevision,
                 canonicalFingerprint: scoped.manifest.fingerprint,
                 authenticateComplete: () => scoped.corpus.authenticate(scoped.manifest),

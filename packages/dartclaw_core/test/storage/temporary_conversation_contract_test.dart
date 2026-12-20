@@ -50,7 +50,7 @@ void main() {
     expect(
       ConversationIndexProjection.document(
         message: (await messages.getMessages(temporary.id)).single,
-        sessionType: SessionType.user,
+        originType: SessionType.user,
         retention: ConversationRetention.process,
       ),
       isNull,

@@ -5,7 +5,8 @@ extension _ConversationServicePersistence on ConversationService {
     await _ensureRecovered(sessionId);
     return mutations.run(sessionId, () async {
       final state = await sessions.getConversationState(sessionId);
-      return _ensureContext(sessionId, state);
+      final snapshot = await _ensureContext(sessionId, state);
+      return presentContextTelemetry(snapshot, sessionId, turns);
     });
   }
 
@@ -16,6 +17,9 @@ extension _ConversationServicePersistence on ConversationService {
       if (telemetry.sessionId != sessionId) {
         throw ConversationMutationException(400, 'TELEMETRY_SESSION_MISMATCH', 'Telemetry belongs to another session');
       }
+      final clearedAt = state.clearedAt;
+      if (state.clearing || clearedAt != null && !telemetry.observedAt.isAfter(clearedAt)) return state;
+      if (state.telemetry?.observedAt.isAfter(telemetry.observedAt) == true) return state;
       state = state.recordTelemetry(telemetry);
       await sessions.updateConversationState(sessionId, state);
       _broadcast(sessionId, state.revision);
@@ -179,7 +183,7 @@ extension _ConversationServicePersistence on ConversationService {
     });
   }
 
-  Future<void> _verifyCommittedSubmission(String sessionId, ConversationSubmissionClaim submission) async {
+  Future<Message> _verifyCommittedSubmission(String sessionId, ConversationSubmissionClaim submission) async {
     if (submission.commitState != SubmissionCommitState.committed) {
       throw StateError('Submission ${submission.submissionId} is not committed');
     }
@@ -219,7 +223,7 @@ extension _ConversationServicePersistence on ConversationService {
       }
     }
 
-    if (submission.attachments.isEmpty) return;
+    if (submission.attachments.isEmpty) return message;
     if (durable) {
       final expectedManifest = <String, Object?>{
         'submissionId': submission.submissionId,
@@ -249,6 +253,7 @@ extension _ConversationServicePersistence on ConversationService {
         }
       }
     }
+    return message;
   }
 
   Future<void> _ensureRecovered(String sessionId) {
@@ -358,6 +363,7 @@ extension _ConversationServicePersistence on ConversationService {
         messageId: submission.messageId,
         content: submission.message,
         metadata: metadata.isEmpty ? null : jsonEncode(metadata),
+        queuedEdit: _isPendingQueueItem(submission),
       );
     }
     await _hit('transcript_append', submission);
@@ -488,11 +494,14 @@ extension _ConversationServicePersistence on ConversationService {
     if (current == null) {
       throw ConversationMutationException(404, 'QUEUE_ITEM_NOT_FOUND', 'Queue item not found', current: state);
     }
-    if (current.workState != ConversationWorkState.queued && current.workState != ConversationWorkState.held) {
+    if (!_isPendingQueueItem(current)) {
       throw ConversationMutationException(409, 'QUEUE_ITEM_ALREADY_SENT', 'Already sent', current: state);
     }
     return current;
   }
+
+  bool _isPendingQueueItem(ConversationSubmissionClaim item) =>
+      item.workState == ConversationWorkState.queued || item.workState == ConversationWorkState.held;
 
   void _requireRevision(ConversationState state, int expected) {
     if (state.revision != expected) {
@@ -582,6 +591,8 @@ extension _ConversationServicePersistence on ConversationService {
         final destination = projectId == null ? 'General chat' : (project?.name ?? projectId);
         next = ConversationState(
           revision: next.revision,
+          lifetime: next.lifetime,
+          clearedAt: next.clearedAt,
           submissions: next.submissions,
           records: [
             ...next.records,
@@ -629,6 +640,8 @@ extension _ConversationServicePersistence on ConversationService {
     );
     final initialized = ConversationState(
       revision: persist ? state.revision + 1 : state.revision,
+      lifetime: state.lifetime,
+      clearedAt: state.clearedAt,
       submissions: state.submissions,
       records: state.records,
       branches: state.branches,

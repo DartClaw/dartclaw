@@ -340,10 +340,10 @@ void main() {
     expect(primaryPrompt, contains('User prompt'));
     expect(primaryPrompt, contains('Tool prompt'));
     expect(primaryPrompt, contains('## Agent prompt'));
-    expect(primaryPrompt, contains('## Recent Errors'));
-    expect(primaryPrompt, contains('Recent error'));
+    expect(primaryPrompt, isNot(contains('## Recent Errors')));
+    expect(primaryPrompt, isNot(contains('Recent error')));
     expect(primaryPrompt, isNot(contains('Recent learning')));
-    expect(primaryPrompt, contains('memory_read tool'));
+    expect(primaryPrompt, isNot(contains('memory_read tool')));
 
     expect(taskPrompt, contains('Soul prompt'));
     expect(taskPrompt, isNot(contains('Changed after wiring')));
@@ -353,7 +353,6 @@ void main() {
     expect(taskPrompt, isNot(contains('User prompt')));
     expect(taskPrompt, isNot(contains('## Recent Errors')));
     expect(taskPrompt, isNot(contains('## Recent learning')));
-    expect(taskPrompt.length, lessThan(primaryPrompt.length));
 
     final secondWorkerLease = await harnessWiring!.executions.acquire(
       executionRequest(providerId: 'claude', sessionId: 'other-session'),
@@ -687,7 +686,7 @@ void main() {
       await _pollFor(() => createdHarnesses.length, (length) => length == harnessCount + 1);
       final logicalAgentHarness = createdHarnesses.last;
       await logicalAgentHarness.turnInvoked;
-      final internalSessionId = logicalAgentHarness.lastSessionId;
+      final internalSessionId = logicalAgentHarness.lastSessionId!;
       expect(logicalAgentHarness.lastAgentId, agent);
       expect(logicalAgentHarness.lastSystemPrompt, contains(persona));
       expect(logicalAgentHarness.lastModel, model);
@@ -712,14 +711,16 @@ void main() {
       expect(followUpHarness.lastSystemPrompt, contains(persona));
       expect(followUpHarness.lastModel, model);
       expect(followUpHarness.lastEffort, effort);
-      expect(followUpHarness.lastMessages, [
-        {'role': 'user', 'content': 'Handle this'},
-        {'role': 'assistant', 'content': '$agent result'},
-        {'role': 'user', 'content': 'Continue this'},
-      ]);
+      final input = followUpHarness.lastMessages;
+      final active = (await storage!.messages.getMessages(internalSessionId)).last;
       followUpHarness.emit(DeltaEvent('$agent follow-up'));
       followUpHarness.completeSuccess();
       final followUp = await followUpFuture;
+      expect(input, [
+        {'role': 'user', 'content': 'Handle this'},
+        {'role': 'assistant', 'content': '$agent result', admittedCompletionKey: true},
+        {'role': 'user', 'content': 'Continue this', admittedRequestIdKey: active.id},
+      ]);
       expect(followUp['isError'], isNull);
       expect(followUp['content'], contains(containsPair('text', '$agent follow-up')));
     }

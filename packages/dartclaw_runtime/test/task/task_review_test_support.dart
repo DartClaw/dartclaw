@@ -149,6 +149,7 @@ class FeedbackRecordingTaskService extends TaskService {
     Map<String, dynamic>? configJson,
     String trigger = 'system',
     ReviewFeedback? feedback,
+    int? expectedVersion,
   }) async {
     if (trigger != 'system') {
       handed.add(feedback);
@@ -158,7 +159,15 @@ class FeedbackRecordingTaskService extends TaskService {
         throw Exception('review_feedback is unavailable');
       }
     }
-    return super.transition(taskId, newStatus, now: now, configJson: configJson, trigger: trigger, feedback: feedback);
+    return super.transition(
+      taskId,
+      newStatus,
+      now: now,
+      configJson: configJson,
+      trigger: trigger,
+      feedback: feedback,
+      expectedVersion: expectedVersion,
+    );
   }
 }
 

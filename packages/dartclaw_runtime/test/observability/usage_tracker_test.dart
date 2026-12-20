@@ -74,6 +74,46 @@ void main() {
     });
   });
 
+  test('parallel turns survive rotation, midnight and restart with the warning intact', () async {
+    final day = DateTime.utc(2026, 3, 15, 23, 59);
+    final midnight = day.add(const Duration(minutes: 1));
+    final events = [
+      for (var i = 0; i < 50; i++) makeEvent(sessionId: 'session-$i', timestamp: day),
+      makeEvent(sessionId: 'session-0', timestamp: midnight),
+      makeEvent(sessionId: 'session-0', timestamp: midnight),
+    ];
+    final tracker = UsageTracker(
+      dataDir: tempDir.path,
+      kv: kvService,
+      maxFileSizeBytes: events.take(30).fold<int>(0, (size, event) => size + jsonEncode(event.toJson()).length + 1),
+    );
+    final key = tracker.dailyKeyFor(day);
+    final records = Future.wait([
+      for (final event in events) tracker.record(event),
+      tracker.markBudgetWarningPosted(key, timestamp: day),
+    ]);
+    await tracker.drain();
+    await kvService.dispose();
+    await records;
+    final kv = KvService(filePath: kvService.filePath);
+    addTearDown(kv.dispose);
+    final reopened = UsageTracker(dataDir: tempDir.path, kv: kv);
+    final total = await reopened.dailySummaryForDate(key);
+    expect(total?['total_input_tokens'], 5000);
+    expect(total?['total_output_tokens'], 2500);
+    expect(total?['by_agent'], {
+      'main': {'turns': 50, 'input': 5000, 'output': 2500},
+    });
+    expect(total?['budget_warning_posted_at'], day.toIso8601String());
+    final next = await reopened.dailySummaryForDate(reopened.dailyKeyFor(midnight));
+    expect(next?['total_input_tokens'], 200);
+    expect(next?.containsKey('budget_warning_posted_at'), isFalse);
+    expect([
+      ...await File('${tracker.usageFilePath}.1').readAsLines(),
+      ...await File(tracker.usageFilePath).readAsLines(),
+    ], events.map((event) => jsonEncode(event.toJson())));
+  });
+
   group('UsageTracker.dailyKeyFor', () {
     String keyIn(String timezone, DateTime at) =>
         UsageTracker(dataDir: tempDir.path, timezone: timezone).dailyKeyFor(at);

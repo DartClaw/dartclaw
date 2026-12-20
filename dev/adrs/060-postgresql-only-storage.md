@@ -143,7 +143,7 @@ file-backed authorities and ADR-055's independent container-isolation policy.
 - [ADR-054: one authority per concern](054-model-first-delegation-and-one-authority-per-concern.md)
 - [ADR-055: container isolation posture](055-container-by-default-posture.md)
 - [ADR-059: doctor preserves config refusals](059-doctor-preserves-config-load-refusals.md)
-- [Product scope](../state/PRODUCT.md)
+- [Product scope](../PRODUCT.md)
 - [PostgreSQL operations and storage inventory](../../docs/guide/postgresql.md)
 - [Current backend selection](../../packages/dartclaw_core/lib/src/storage/database_backend_selection.dart)
 - [Runtime wiring](../../packages/dartclaw_runtime/lib/src/runtime/storage_wiring.dart)

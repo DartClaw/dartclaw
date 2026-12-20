@@ -31,34 +31,23 @@ sealed class WorkflowLifecycleEvent extends DartclawEvent {
 
 /// Fired when a workflow run changes status.
 // NOT_ALERTABLE: workflow lifecycle telemetry — surfaced via SSE only
-final class WorkflowRunStatusChangedEvent extends WorkflowLifecycleEvent {
-  @override
-  final String runId;
+final class WorkflowRunStatusChangedEvent({
+  @override required final String runId,
 
   /// Name of the workflow definition being executed.
-  final String definitionName;
+  required final String definitionName,
 
   /// Previous status before the transition.
-  final WorkflowRunStatus oldStatus;
+  required final WorkflowRunStatus oldStatus,
 
   /// New status after the transition.
-  final WorkflowRunStatus newStatus;
+  required final WorkflowRunStatus newStatus,
 
   /// Error message when transitioning to paused or failed.
-  final String? errorMessage;
+  final String? errorMessage,
 
-  @override
-  final DateTime timestamp;
-
-  new({
-    required this.runId,
-    required this.definitionName,
-    required this.oldStatus,
-    required this.newStatus,
-    this.errorMessage,
-    required this.timestamp,
-  });
-
+  @override required final DateTime timestamp,
+}) extends WorkflowLifecycleEvent {
   factory fromJson(Map<String, dynamic> json) => WorkflowRunStatusChangedEvent(
     runId: _requiredString(json, 'runId'),
     definitionName: _optionalString(json, 'definitionName') ?? '',
@@ -85,62 +74,45 @@ final class WorkflowRunStatusChangedEvent extends WorkflowLifecycleEvent {
 
 /// Fired when a workflow step completes (success or failure).
 // NOT_ALERTABLE: workflow lifecycle telemetry — surfaced via SSE only
-final class WorkflowStepCompletedEvent extends WorkflowLifecycleEvent {
-  @override
-  final String runId;
+final class WorkflowStepCompletedEvent({
+  @override required final String runId,
 
   /// Identifier of the completed step.
-  final String stepId;
+  required final String stepId,
 
   /// Human-readable step name.
-  final String stepName;
+  required final String stepName,
 
   /// 0-based index of the step in the definition.
-  final int stepIndex;
+  required final int stepIndex,
 
   /// Total number of steps in the definition.
-  final int totalSteps;
+  required final int totalSteps,
 
   /// Identifier of the child task that executed the step.
-  final String taskId;
+  required final String taskId,
 
   /// Optional short label that scopes repeated step executions.
-  final String? displayScope;
+  final String? displayScope,
 
   /// Whether the step completed successfully.
-  final bool success;
+  required final bool success,
 
   /// Semantic outcome the executor recorded for the step (`succeeded`,
   /// `failed`, `cancelled`, `needsInput`/`blocked`, `skipped`), or null when the
   /// emit site has no per-step outcome.
-  final String? outcome;
+  final String? outcome,
 
   /// Human-readable reason the step settled with this [outcome], or null when
   /// none was recorded. For a failed or blocked step this is the operator-facing
   /// explanation surfaced inline in the console.
-  final String? reason;
+  final String? reason,
 
   /// Tokens consumed by this step, or null when accounting is unavailable.
-  final int? tokenCount;
+  required final int? tokenCount,
 
-  @override
-  final DateTime timestamp;
-
-  new({
-    required this.runId,
-    required this.stepId,
-    required this.stepName,
-    required this.stepIndex,
-    required this.totalSteps,
-    required this.taskId,
-    this.displayScope,
-    required this.success,
-    this.outcome,
-    this.reason,
-    required this.tokenCount,
-    required this.timestamp,
-  });
-
+  @override required final DateTime timestamp,
+}) extends WorkflowLifecycleEvent {
   factory fromJson(Map<String, dynamic> json) {
     final stepId = _requiredString(json, 'stepId');
     return WorkflowStepCompletedEvent(
@@ -186,77 +158,53 @@ final class WorkflowStepCompletedEvent extends WorkflowLifecycleEvent {
 
 /// Fired when a workflow-owned harness worker finishes a turn.
 // NOT_ALERTABLE: workflow progress telemetry — surfaced via SSE only
-final class WorkflowCliTurnProgressEvent extends DartclawEvent {
+final class WorkflowCliTurnProgressEvent({
   /// Task whose workflow-owned CLI invocation emitted the progress signal.
-  final String taskId;
+  required final String taskId,
 
   /// DartClaw session that owns the workflow task.
-  final String sessionId;
+  required final String sessionId,
 
   /// Provider ID (`codex`, `claude`, ...).
-  final String provider;
+  required final String provider,
 
   /// 1-based turn index within the workflow prompt chain.
-  final int turnIndex;
+  required final int turnIndex,
 
   /// Additive known tokens accumulated by this workflow step.
-  final int cumulativeTokens;
+  required final int cumulativeTokens,
 
   /// Known input tokens accumulated by this workflow step.
-  final int inputTokens;
+  required final int inputTokens,
 
   /// Known output tokens accumulated by this workflow step.
-  final int outputTokens;
+  required final int outputTokens,
 
   /// Known cache-read tokens accumulated by this workflow step.
-  final int cacheReadTokens;
+  required final int cacheReadTokens,
 
   /// Known cache-write tokens accumulated by this workflow step.
-  final int cacheWriteTokens;
+  required final int cacheWriteTokens,
 
   /// Whether every turn included in these counters was fully measured.
-  final bool tokenUsageComplete;
+  final bool tokenUsageComplete = false,
 
-  @override
-  final DateTime timestamp;
-
-  new({
-    required this.taskId,
-    required this.sessionId,
-    required this.provider,
-    required this.turnIndex,
-    required this.cumulativeTokens,
-    required this.inputTokens,
-    required this.outputTokens,
-    required this.cacheReadTokens,
-    required this.cacheWriteTokens,
-    this.tokenUsageComplete = false,
-    required this.timestamp,
-  });
-
+  @override required final DateTime timestamp,
+}) extends DartclawEvent {
   @override
   String toString() =>
       'WorkflowCliTurnProgressEvent(task: $taskId, provider: $provider, '
       'turn: $turnIndex, cumulative: $cumulativeTokens)';
 }
 
-final class WorkflowCliStallEvent extends DartclawEvent {
-  final String provider;
-  final String stepName;
-  final Duration silentDuration;
-  final String action;
+final class WorkflowCliStallEvent({
+  required final String provider,
+  required final String stepName,
+  required final Duration silentDuration,
+  required final String action,
 
-  @override
-  final DateTime timestamp;
-
-  new({
-    required this.provider,
-    required this.stepName,
-    required this.silentDuration,
-    required this.action,
-    required this.timestamp,
-  });
-
+  @override required final DateTime timestamp,
+}) extends DartclawEvent {
   @override
   String toString() =>
       'WorkflowCliStallEvent(provider: $provider, step: $stepName, silentDuration: $silentDuration, action: $action)';
@@ -264,34 +212,23 @@ final class WorkflowCliStallEvent extends DartclawEvent {
 
 /// Fired when all steps in a parallel group complete (success or partial failure).
 // NOT_ALERTABLE: workflow lifecycle telemetry — surfaced via SSE only
-final class ParallelGroupCompletedEvent extends WorkflowLifecycleEvent {
-  @override
-  final String runId;
+final class ParallelGroupCompletedEvent({
+  @override required final String runId,
 
   /// Step IDs in the parallel group, in definition order.
-  final List<String> stepIds;
+  required final List<String> stepIds,
 
   /// Number of steps that completed successfully.
-  final int successCount;
+  required final int successCount,
 
   /// Number of steps that failed.
-  final int failureCount;
+  required final int failureCount,
 
   /// Total tokens consumed by all steps in the group.
-  final int totalTokens;
+  required final int totalTokens,
 
-  @override
-  final DateTime timestamp;
-
-  new({
-    required this.runId,
-    required this.stepIds,
-    required this.successCount,
-    required this.failureCount,
-    required this.totalTokens,
-    required this.timestamp,
-  });
-
+  @override required final DateTime timestamp,
+}) extends WorkflowLifecycleEvent {
   factory fromJson(Map<String, dynamic> json) => ParallelGroupCompletedEvent(
     runId: _requiredString(json, 'runId'),
     stepIds: _requiredStringList(json, 'stepIds'),
@@ -318,34 +255,23 @@ final class ParallelGroupCompletedEvent extends WorkflowLifecycleEvent {
 }
 
 /// Fired when a workflow run's cumulative token consumption reaches the warning threshold.
-final class WorkflowBudgetWarningEvent extends WorkflowLifecycleEvent {
-  @override
-  final String runId;
+final class WorkflowBudgetWarningEvent({
+  @override required final String runId,
 
   /// Name of the workflow definition.
-  final String definitionName;
+  required final String definitionName,
 
   /// Fraction of token budget consumed (0.0–1.0+).
-  final double consumedPercent;
+  required final double consumedPercent,
 
   /// Actual tokens consumed at time of warning.
-  final int consumed;
+  required final int consumed,
 
   /// Token budget limit that is being approached.
-  final int limit;
+  required final int limit,
 
-  @override
-  final DateTime timestamp;
-
-  new({
-    required this.runId,
-    required this.definitionName,
-    required this.consumedPercent,
-    required this.consumed,
-    required this.limit,
-    required this.timestamp,
-  });
-
+  @override required final DateTime timestamp,
+}) extends WorkflowLifecycleEvent {
   factory fromJson(Map<String, dynamic> json) => WorkflowBudgetWarningEvent(
     runId: _requiredString(json, 'runId'),
     definitionName: _requiredString(json, 'definitionName'),
@@ -374,34 +300,23 @@ final class WorkflowBudgetWarningEvent extends WorkflowLifecycleEvent {
 
 /// Fired after each loop iteration completes (whether or not the exit gate passed).
 // NOT_ALERTABLE: workflow loop telemetry — surfaced via SSE only
-final class LoopIterationCompletedEvent extends WorkflowLifecycleEvent {
-  @override
-  final String runId;
+final class LoopIterationCompletedEvent({
+  @override required final String runId,
 
   /// ID of the loop definition.
-  final String loopId;
+  required final String loopId,
 
   /// Completed iteration number (1-based).
-  final int iteration;
+  required final int iteration,
 
   /// Maximum iterations configured for this loop.
-  final int maxIterations;
+  required final int maxIterations,
 
   /// Whether the exit gate passed on this iteration.
-  final bool gateResult;
+  required final bool gateResult,
 
-  @override
-  final DateTime timestamp;
-
-  new({
-    required this.runId,
-    required this.loopId,
-    required this.iteration,
-    required this.maxIterations,
-    required this.gateResult,
-    required this.timestamp,
-  });
-
+  @override required final DateTime timestamp,
+}) extends WorkflowLifecycleEvent {
   factory fromJson(Map<String, dynamic> json) => LoopIterationCompletedEvent(
     runId: _requiredString(json, 'runId'),
     loopId: _requiredString(json, 'loopId'),
@@ -429,57 +344,41 @@ final class LoopIterationCompletedEvent extends WorkflowLifecycleEvent {
 
 /// Fired when a single iteration of a map/fan-out step completes.
 // NOT_ALERTABLE: progress telemetry — surfaced via SSE only
-final class MapIterationCompletedEvent extends WorkflowLifecycleEvent {
-  @override
-  final String runId;
+final class MapIterationCompletedEvent({
+  @override required final String runId,
 
   /// Identifier of the map step.
-  final String stepId;
+  required final String stepId,
 
   /// 0-based index of this iteration in the collection.
-  final int iterationIndex;
+  required final int iterationIndex,
 
   /// Total number of items in the collection.
-  final int totalIterations;
+  required final int totalIterations,
 
   /// Item's `id` field if present (e.g. "s01"). Null if items have no `id`.
-  final String? itemId;
+  final String? itemId,
 
   /// Task that executed this iteration.
-  final String taskId;
+  required final String taskId,
 
   /// Whether the iteration completed successfully.
-  final bool success;
+  required final bool success,
 
   /// Semantic outcome the executor recorded for the iteration's child step
   /// (`succeeded`, `failed`, `needsInput`/`blocked`), or null for aggregate/
   /// cancelled events with no per-child outcome.
-  final String? outcome;
+  final String? outcome,
 
   /// Human-readable reason the iteration settled with this [outcome], or null
   /// when none was recorded. Surfaced inline for failed/blocked iterations.
-  final String? reason;
+  final String? reason,
 
   /// Tokens consumed by this iteration, or null when accounting is unavailable.
-  final int? tokenCount;
+  required final int? tokenCount,
 
-  @override
-  final DateTime timestamp;
-
-  new({
-    required this.runId,
-    required this.stepId,
-    required this.iterationIndex,
-    required this.totalIterations,
-    this.itemId,
-    required this.taskId,
-    required this.success,
-    this.outcome,
-    this.reason,
-    required this.tokenCount,
-    required this.timestamp,
-  });
-
+  @override required final DateTime timestamp,
+}) extends WorkflowLifecycleEvent {
   factory fromJson(Map<String, dynamic> json) => MapIterationCompletedEvent(
     runId: _requiredString(json, 'runId'),
     stepId: _requiredString(json, 'stepId'),
@@ -519,24 +418,20 @@ final class MapIterationCompletedEvent extends WorkflowLifecycleEvent {
 
 /// Fired when a workflow approval step requests a decision.
 // NOT_ALERTABLE: workflow approval telemetry — surfaced via SSE only
-final class WorkflowApprovalRequestedEvent extends WorkflowLifecycleEvent {
-  @override
-  final String runId;
+final class WorkflowApprovalRequestedEvent({
+  @override required final String runId,
 
   /// Identifier of the approval step.
-  final String stepId;
+  required final String stepId,
 
   /// Resolved approval message (the step's prompt).
-  final String message;
+  required final String message,
 
   /// Optional timeout in seconds before the approval auto-cancels.
-  final int? timeoutSeconds;
+  final int? timeoutSeconds,
 
-  @override
-  final DateTime timestamp;
-
-  new({required this.runId, required this.stepId, required this.message, this.timeoutSeconds, required this.timestamp});
-
+  @override required final DateTime timestamp,
+}) extends WorkflowLifecycleEvent {
   factory fromJson(Map<String, dynamic> json) => WorkflowApprovalRequestedEvent(
     runId: _requiredString(json, 'runId'),
     stepId: _requiredString(json, 'stepId'),
@@ -563,43 +458,30 @@ final class WorkflowApprovalRequestedEvent extends WorkflowLifecycleEvent {
 
 /// Fired when an approval step is resolved (approved or rejected).
 // NOT_ALERTABLE: workflow approval telemetry — surfaced via SSE only
-final class WorkflowApprovalResolvedEvent extends WorkflowLifecycleEvent {
-  @override
-  final String runId;
+final class WorkflowApprovalResolvedEvent({
+  @override required final String runId,
 
   /// Identifier of the approval step that was resolved.
-  final String stepId;
+  required final String stepId,
 
   /// Whether the approval was accepted (true) or rejected (false). Always
   /// false when [changesRequested].
-  final bool approved;
+  required final bool approved,
 
   /// Optional rejection feedback from the operator.
-  final String? feedback;
+  final String? feedback,
 
   /// Whether the gate was sent back to its revise step rather than approved or rejected.
-  final bool changesRequested;
+  final bool changesRequested = false,
 
   /// The request-changes round this resolution started, when [changesRequested].
-  final int? revision;
+  final int? revision,
 
   /// The gate's bound on request-changes rounds, when [changesRequested].
-  final int? maxRevisions;
+  final int? maxRevisions,
 
-  @override
-  final DateTime timestamp;
-
-  new({
-    required this.runId,
-    required this.stepId,
-    required this.approved,
-    this.feedback,
-    this.changesRequested = false,
-    this.revision,
-    this.maxRevisions,
-    required this.timestamp,
-  });
-
+  @override required final DateTime timestamp,
+}) extends WorkflowLifecycleEvent {
   factory fromJson(Map<String, dynamic> json) => WorkflowApprovalResolvedEvent(
     runId: _requiredString(json, 'runId'),
     stepId: _requiredString(json, 'stepId'),
@@ -633,52 +515,37 @@ final class WorkflowApprovalResolvedEvent extends WorkflowLifecycleEvent {
 
 /// Fired when all iterations of a map/fan-out step have settled.
 // NOT_ALERTABLE: progress telemetry — surfaced via SSE only
-final class MapStepCompletedEvent extends WorkflowLifecycleEvent {
-  @override
-  final String runId;
+final class MapStepCompletedEvent({
+  @override required final String runId,
 
   /// Identifier of the map step.
-  final String stepId;
+  required final String stepId,
 
   /// Human-readable name of the step.
-  final String stepName;
+  required final String stepName,
 
   /// Total number of items in the collection.
-  final int totalIterations;
+  required final int totalIterations,
 
   /// Number of iterations that completed successfully.
-  final int successCount;
+  required final int successCount,
 
   /// Number of iterations that failed.
-  final int failureCount;
+  required final int failureCount,
 
   /// Number of iterations that were cancelled (e.g. due to budget exhaustion).
-  final int cancelledCount;
+  required final int cancelledCount,
 
   /// Number of iterations that settled blocked (`needsInput`, recoverable),
   /// distinct from a hard failure. Defaults to 0 for callers that do not track
   /// blocked items.
-  final int blockedCount;
+  final int blockedCount = 0,
 
   /// Aggregate tokens consumed across all completed iterations.
-  final int totalTokens;
+  required final int totalTokens,
 
-  @override
-  final DateTime timestamp;
-
-  new({
-    required this.runId,
-    required this.stepId,
-    required this.stepName,
-    required this.totalIterations,
-    required this.successCount,
-    required this.failureCount,
-    required this.cancelledCount,
-    this.blockedCount = 0,
-    required this.totalTokens,
-    required this.timestamp,
-  });
-
+  @override required final DateTime timestamp,
+}) extends WorkflowLifecycleEvent {
   factory fromJson(Map<String, dynamic> json) => MapStepCompletedEvent(
     runId: _requiredString(json, 'runId'),
     stepId: _requiredString(json, 'stepId'),
@@ -723,30 +590,20 @@ final class MapStepCompletedEvent extends WorkflowLifecycleEvent {
 /// [foreachStepId] field identifies the step that triggered the run-level
 /// transition.
 // NOT_ALERTABLE: workflow governance telemetry — surfaced via SSE only
-final class WorkflowSerializationEnactedEvent extends WorkflowLifecycleEvent {
-  @override
-  final String runId;
+final class WorkflowSerializationEnactedEvent({
+  @override required final String runId,
 
   /// Identifier of the foreach step that entered serial mode.
-  final String foreachStepId;
+  required final String foreachStepId,
 
   /// Zero-based index of the iteration whose merge conflict triggered escalation.
-  final int failingIterationIndex;
+  required final int failingIterationIndex,
 
   /// Attempt number (1-based) of the failing merge attempt.
-  final int failedAttemptNumber;
+  required final int failedAttemptNumber,
 
-  @override
-  final DateTime timestamp;
-
-  new({
-    required this.runId,
-    required this.foreachStepId,
-    required this.failingIterationIndex,
-    required this.failedAttemptNumber,
-    required this.timestamp,
-  });
-
+  @override required final DateTime timestamp,
+}) extends WorkflowLifecycleEvent {
   factory fromJson(Map<String, dynamic> json) => WorkflowSerializationEnactedEvent(
     runId: _requiredString(json, 'runId'),
     foreachStepId: _requiredString(json, 'foreachStepId'),
@@ -776,21 +633,17 @@ final class WorkflowSerializationEnactedEvent extends WorkflowLifecycleEvent {
 ///
 /// The cursor advances past the step without pausing the run.
 // NOT_ALERTABLE: workflow control-flow telemetry — surfaced via SSE only
-final class StepSkippedEvent extends WorkflowLifecycleEvent {
-  @override
-  final String runId;
+final class StepSkippedEvent({
+  @override required final String runId,
 
   /// Identifier of the skipped step.
-  final String stepId;
+  required final String stepId,
 
   /// The entryGate expression that evaluated false.
-  final String reason;
+  required final String reason,
 
-  @override
-  final DateTime timestamp;
-
-  new({required this.runId, required this.stepId, required this.reason, required this.timestamp});
-
+  @override required final DateTime timestamp,
+}) extends WorkflowLifecycleEvent {
   factory fromJson(Map<String, dynamic> json) => StepSkippedEvent(
     runId: _requiredString(json, 'runId'),
     stepId: _requiredString(json, 'stepId'),

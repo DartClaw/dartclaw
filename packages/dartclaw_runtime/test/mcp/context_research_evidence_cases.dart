@@ -31,12 +31,14 @@ void _evidenceCases(Directory Function() workspace, TemporalKnowledgeGraphServic
 
     ContextResearchTool research({
       bool toolless = true,
-      ContextResearchSynthesizer synthesize = _candidateSynthesizer,
+      Future<String> Function(ContextResearchSynthesisRequest) synthesize = _candidateSynthesizer,
       ContextResearchSourceLinker? link,
+      TemporalKnowledgeGraphService? overrideGraph,
+      WikiSearchSource? wiki,
     }) {
       final authority = KnowledgeReadAuthority(
-        kg: graph(),
-        wiki: WikiSearchSource(workspaceDir: workspace().path),
+        kg: overrideGraph ?? graph(),
+        wiki: wiki ?? WikiSearchSource(workspaceDir: workspace().path),
         mcpClients: [
           McpClientConfig(
             name: 'eng-ide',
@@ -61,16 +63,88 @@ void _evidenceCases(Directory Function() workspace, TemporalKnowledgeGraphServic
         authority: authority,
         scopeResolver: (_) async => const ContextResearchScope.sharedOnly(),
         sourceLinker: link,
-        synthesizer: (request) {
+        synthesizer: ContextResearchSynthesizer.fromText((request) {
           inputs.add(request);
           return synthesize(request);
-        },
+        }),
       );
     }
 
     Map<String, dynamic> packet(ToolResult result) => _decodeResult(result)['packet'] as Map<String, dynamic>;
     Iterable<Map<String, dynamic>> refs(ToolResult result) =>
         (packet(result)['sourceList'] as List).cast<Map<String, dynamic>>();
+
+    test('preserves attribution and diagnostics for verified inputs and separates scoped empty answers from incomplete research', () async {
+      const request = {'query': 'release'};
+      final scoped = research();
+      final absent = await scoped.callWithContext(request, client) as ToolResultText;
+      fixture.add('hidden', 'release contains a hidden proposal', ['sales']);
+      await graph().addFact(
+        entity: 'release',
+        predicate: 'date',
+        value: 'Hidden deadline',
+        validFrom: '2026-01-01',
+        source: 'hidden private locator',
+        domains: DomainLabels.parse(['sales'], field: 'domains'),
+      );
+      final hiddenOnly = await scoped.callWithContext(request, client) as ToolResultText;
+      expect(hiddenOnly.content, absent.content);
+      expect(_decodeResult(hiddenOnly)['status'], 'no_sources_found');
+      expect(_decodeResult(hiddenOnly)['metrics'], containsPair('sourcesCount', 0));
+      expect(inputs, isEmpty);
+
+      fixture.add('admitted', 'release includes an unconfirmed proposal', ['eng']);
+      final partial = research(
+        toolless: false,
+        overrideGraph: _ThrowingKg(fixture),
+        synthesize: (input) async {
+          expect(input.candidates.map((c) => c.sourceRef.locator), ['wiki/a.md', 'wiki/b.md']);
+          Map<String, String> wikiRef(String locator) => {'layer': 'wiki', 'role': 'wiki', 'locator': locator};
+          return jsonEncode({
+            'statements': [
+              {
+                'text': 'Supported release schedule.',
+                'sourceRefs': [wikiRef('wiki/a.md')],
+              },
+              {
+                'text': 'Separate unsupported claim.',
+                'sourceRefs': [wikiRef('wiki/unavailable.md')],
+              },
+              {
+                'text': 'Long trailing statement ${'x' * 1600}',
+                'sourceRefs': [wikiRef('wiki/b.md')],
+              },
+            ],
+          });
+        },
+      );
+      final noInput = await partial.callWithContext(request, client) as ToolResultText;
+      expect(_decodeResult(noInput)['status'], 'no_sources_found');
+      expect(packet(noInput), containsPair('degradedLayers', ['kg']));
+      expect(packet(noInput), containsPair('withheldLayers', ['evidence']));
+      expect(packet(noInput)['statements'], isEmpty);
+      expect(noInput.content, isNot(absent.content));
+      expect(inputs, isEmpty);
+
+      writeReleaseWiki('a', 'release present in one healthy layer');
+      writeReleaseWiki('b', 'release has an independent citation');
+      final result = await partial.callWithContext({...request, 'token_budget': 180}, client);
+      expect(_decodeResult(result)['status'], 'ok');
+      expect(packet(result), containsPair('degradedLayers', ['kg']));
+      expect(packet(result), containsPair('withheldLayers', ['evidence']));
+      expect(_decodeResult(result)['metrics'], allOf(containsPair('truncated', true), containsPair('sourcesCount', 2)));
+      final statements = (packet(result)['statements'] as List).cast<Map<String, dynamic>>();
+      expect(statements, hasLength(2));
+      expect(statements.first['text'], 'Supported release schedule.');
+      expect((statements.first['sourceRefs'] as List).single, containsPair('locator', 'wiki/a.md'));
+      expect(statements.last, {'text': 'Separate unsupported claim.', 'sourceRefs': [], 'unattributed': true});
+      expect(refs(result).map((ref) => ref['locator']), ['wiki/a.md']);
+      expect(inputs, hasLength(1));
+      expect(
+        partial.description,
+        allOf(contains('degradedLayers'), contains('withheldLayers'), contains('incomplete')),
+      );
+    });
 
     test('keeps conflicting layers separate and attaches only the stored evidence URL', () async {
       writeReleaseWiki('release', 'release runs on Fridays');
@@ -139,32 +213,49 @@ void _evidenceCases(Directory Function() workspace, TemporalKnowledgeGraphServic
       );
     });
 
-    test('appends eight admitted hits after the unchanged capped list for live and delegated turns', () async {
-      for (var i = 0; i < 30; i++) {
-        fixture.add('sales-$i', 'release release release', ['sales']);
-        writeReleaseWiki('release-$i', 'release on Fridays');
-      }
-      for (var i = 0; i < 10; i++) {
-        fixture.add('eng-$i', 'release on Tuesday', ['eng']);
-      }
-      fixture.add('public', 'release near noon', ['public']);
-      for (final delegated in [false, true]) {
-        final caller = engineering(delegated: delegated);
-        await research(toolless: false).callWithContext({'query': 'release'}, caller);
-        final without = inputs.last.candidates;
-        await research().callWithContext({'query': 'release'}, caller);
-        final withEvidence = inputs.last.candidates;
-        expect(without, hasLength(24));
-        expect(
-          withEvidence.take(without.length).map((c) => c.sourceRef.toJson()),
-          without.map((c) => c.sourceRef.toJson()),
-        );
-        expect(withEvidence.skip(without.length).map((c) => c.sourceRef.locator), [
-          for (var i = 0; i < 8; i++) evidenceFixtureLocator('eng-$i'),
-        ]);
-        expect(withEvidence.any((c) => c.sourceRef.layer == CitationLayer.memory), isFalse);
-      }
-    });
+    test(
+      'withholds the packet when any supplied input fails revalidation and checks the healthy set at its cap',
+      () async {
+        for (var i = 0; i < 30; i++) {
+          fixture.add('sales-$i', 'release release release', ['sales']);
+          writeReleaseWiki('release-$i', 'release on Fridays');
+        }
+        for (var i = 0; i < 10; i++) {
+          fixture.add('eng-$i', 'release on Tuesday', ['eng']);
+        }
+        fixture.add('public', 'release near noon', ['public']);
+        for (final delegated in [false, true]) {
+          final caller = engineering(delegated: delegated);
+          await research(toolless: false).callWithContext({'query': 'release'}, caller);
+          final without = inputs.last.candidates;
+          final wiki = _CountingWiki(workspace().path);
+          final afterSynthesis = <String>[];
+          final result = await research(
+            wiki: wiki,
+            synthesize: (request) async {
+              expect(wiki.reopened, isEmpty);
+              fixture.reopened.clear();
+              afterSynthesis.addAll(request.candidates.skip(24).map((c) => c.sourceRef.locator));
+              // A claim without citations still requires checking every input once.
+              return '{"statements":[{"text":"Unattributed claim.","sourceRefs":[]}]}';
+            },
+          ).callWithContext({'query': 'release'}, caller);
+          expect(_decodeResult(result)['status'], 'ok');
+          final withEvidence = inputs.last.candidates;
+          expect(without, hasLength(24));
+          expect(
+            withEvidence.take(without.length).map((c) => c.sourceRef.toJson()),
+            without.map((c) => c.sourceRef.toJson()),
+          );
+          expect(withEvidence.skip(without.length).map((c) => c.sourceRef.locator), [
+            for (var i = 0; i < 8; i++) evidenceFixtureLocator('eng-$i'),
+          ]);
+          expect(withEvidence.any((c) => c.sourceRef.layer == CitationLayer.memory), isFalse);
+          expect(wiki.reopened, withEvidence.take(24).map((c) => c.sourceRef.locator));
+          expect(fixture.reopened, afterSynthesis);
+        }
+      },
+    );
 
     test('hidden and tombstoned-only answers equal an absent query for a filtered client', () async {
       fixture.add('sales', 'pricing', ['sales']);
@@ -221,19 +312,22 @@ void _evidenceCases(Directory Function() workspace, TemporalKnowledgeGraphServic
       expect(inputs, hasLength(1));
     });
 
-    test('drops evidence tombstoned between retrieval and citation assembly', () async {
+    test('withholds the packet when any supplied input fails revalidation after an evidence tombstone', () async {
       fixture.add('eng', 'release moved to Tuesdays', ['eng']);
+      writeReleaseWiki('release', 'release on Fridays');
       final result = await research(
+        link: (_, _, _) => fail('The withdrawn packet must not mint a link.'),
         synthesize: (request) {
-          expect(request.candidates.single.sourceRef.locator, evidenceFixtureLocator('eng'));
+          expect(request.candidates.map((c) => c.sourceRef.locator), [
+            'wiki/release.md',
+            evidenceFixtureLocator('eng'),
+          ]);
           fixture.records.remove('eng');
           return _candidateSynthesizer(request);
         },
       ).callWithContext({'query': 'release'}, engineering());
-      expect(refs(result), isEmpty);
-      expect(packet(result)['statements'], [
-        {'text': 'release moved to Tuesdays', 'sourceRefs': [], 'unattributed': true},
-      ]);
+      expect((result as ToolResultError).message, 'Error: context_research inputs could not be verified');
+      expect(inputs, hasLength(1));
     });
   });
 }

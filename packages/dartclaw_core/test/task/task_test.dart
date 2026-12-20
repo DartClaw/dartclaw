@@ -237,6 +237,13 @@ void main() {
         expect(updated.completedAt, timestamp);
       });
 
+      test('review to running counts each push-back exactly once', () {
+        final task = createTask(status: TaskStatus.review, configJson: const {'pushBackCount': 1});
+        final running = task.transition(TaskStatus.running);
+        expect(running.configJson['pushBackCount'], 2);
+        expect(running.transition(TaskStatus.review).transition(TaskStatus.running).configJson['pushBackCount'], 3);
+      });
+
       test('review to queued increments pushBackCount', () {
         final task = createTask(
           status: TaskStatus.review,

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 688" width="1000" height="688" role="img" aria-labelledby="title desc">
   <title id="title">Session reset</title>
-  <desc id="desc">Three triggers, the daily timer, the idle timer and the reset endpoint, call SessionResetService.resetSession. It first resets provider continuity, which throws BusyTurnException while a turn is active, and only then archives a keyed session (an empty one untitled) and creates a fresh one under the same key, or clears an unkeyed session in place.</desc>
+  <desc id="desc">HTTP, chat commands and timers enter the session reset boundary. After target validation and continuity reset, a keyed session archives and an unkeyed chat starts a new lifetime in place.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -90,7 +90,7 @@
 
   <text class="kick" x="24" y="32">FLOW · SessionResetService.resetSession</text>
   <text class="title" x="24" y="58">Session reset</text>
-  <text class="lede" x="24" y="80">Provider continuity resets first; the session is archived or cleared only after that succeeds.</text>
+  <text class="lede" x="24" y="80">Validate the current target, then end its provider continuity and archive or clear the session.</text>
 
   <g class="k-store"><rect class="band" x="24" y="412" width="952" height="134" rx="14"/><text class="kick" x="40" y="434">BY SESSION SHAPE</text></g>
 
@@ -110,9 +110,9 @@
     <rect class="box" x="24" y="104" width="290" height="70" rx="9"/>
     <text class="name" x="36" y="127">daily reset</text>
     <g class="badge"><rect x="264" y="115" width="40" height="16" rx="8"/><text x="284" y="127">LIVE</text></g>
-    <text class="sub" x="36" y="145">sessions.reset_hour, default 4, local time</text>
-    <text class="sub" x="36" y="161">main, channel and cron sessions</text>
-    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">daily reset</tspan> · a negative sessions.reset_hour disables the daily timer; the timer reschedules itself each day</text><text class="p2" x="36" y="660">It acts on main, channel and cron sessions only. A BusyTurnException is logged and that session waits for the next trigger.</text></g>
+    <text class="sub" x="36" y="145">04:00 if omitted · −1 disables</text>
+    <text class="sub" x="36" y="161">shared threads require an explicit hour</text>
+    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">daily reset</tspan> · sessions.reset_hour: -1 disables the daily timer</text><text class="p2" x="36" y="660">It acts on shared threads require an explicit hour only. A BusyTurnException is logged and that session waits for the next trigger.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionresetservice"><g class="n tint k-host" id="idle">
     <rect class="box" x="354" y="104" width="290" height="70" rx="9"/>
@@ -124,17 +124,17 @@
   </g></a>
   <a href="../session-state-architecture.md#sessionresetservice"><g class="n tint k-host" id="api">
     <rect class="box" x="684" y="104" width="292" height="70" rx="9"/>
-    <text class="name mono-name" x="696" y="127">POST /api/sessions/&lt;id&gt;/reset</text>
-    <text class="sub" x="696" y="145">any non-archive, non-task session</text>
-    <text class="sub" x="696" y="161">409 SESSION_BUSY while a turn is active</text>
-    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">POST /api/sessions/&lt;id&gt;/reset</tspan> · the only trigger that reaches sessions other than main, channel and cron</text><text class="p2" x="36" y="660">Archived and task sessions get 403. The route resets continuity itself, in the session mutation chain, then calls resetSession.</text></g>
+    <text class="name mono-name" x="696" y="127">HTTP and chat commands</text>
+    <text class="sub" x="696" y="145">POST /api/sessions/&lt;id&gt;/reset</text>
+    <text class="sub" x="696" y="161">web confirmation or Google Chat /reset</text>
+    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">explicit reset</tspan> · HTTP targets the session ID and Google Chat targets the admitted thread</text><text class="p2" x="36" y="660">Web command confirmations carry a revision. The reset service checks it before changing the conversation.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionresetservice"><g class="n solid k-host" id="reset">
     <rect class="box" x="24" y="214" width="952" height="70" rx="9"/>
     <text class="name mono-name" x="36" y="237">resetSession(id)</text>
     <text class="sub" x="36" y="255">session_reset_service.dart</text>
-    <text class="sub" x="36" y="271">bound to TurnManager.resetSessionContinuity in server_composition.dart</text>
-    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">resetSession(id)</tspan> · the order inside it is the invariant: provider continuity first, session archive or clear second</text><text class="p2" x="36" y="660">A failed reset therefore never archives a session whose provider state is still live.</text></g>
+    <text class="sub" x="36" y="271">validate target, route and binding in the mutation chain</text>
+    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">resetSession(id)</tspan> · reset uses the same channel binding authority as admission</text><text class="p2" x="36" y="660">Shared and per-contact DM keys need one stored route for HTTP or timer reset.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionresetservice"><g class="n tint k-host" id="cont">
     <rect class="box" x="24" y="312" width="420" height="70" rx="9"/>
@@ -155,8 +155,8 @@
     <g class="step"><circle cx="60" cy="468" r="10"/><text x="60" y="472">2</text></g>
     <text class="name" x="78" y="469">keyed, with messages</text>
     <text class="sub" x="78" y="487">archive, then a fresh session</text>
-    <text class="sub" x="78" y="503">same key and type</text>
-    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">keyed, with messages</tspan> · the old session becomes type archive, titled from its title or its creation date</text><text class="p2" x="36" y="660">getOrCreateByKey then creates the replacement with the same key and type at once.</text></g>
+    <text class="sub" x="78" y="503">same key and validated execution</text>
+    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">keyed, with messages</tspan> · the old session becomes type archive, titled from its title or its creation date</text><text class="p2" x="36" y="660">The replacement uses the current validated channel binding.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionresetservice"><g class="n tint k-store" id="empty">
     <rect class="box" x="354" y="446" width="292" height="84" rx="9"/>
@@ -170,9 +170,9 @@
     <rect class="box" x="668" y="446" width="292" height="84" rx="9"/>
     <g class="step"><circle cx="688" cy="468" r="10"/><text x="688" y="472">2</text></g>
     <text class="name" x="706" y="469">unkeyed</text>
-    <text class="sub" x="706" y="487">messages and attachments cleared</text>
-    <text class="sub" x="706" y="503">in place, no archive is created</text>
-    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">unkeyed</tspan> · user sessions without a channel key are cleared in place</text><text class="p2" x="36" y="660">clearMessages, then the attachments directory is deleted; the session keeps its id.</text></g>
+    <text class="sub" x="706" y="487">retire claims, files and messages</text>
+    <text class="sub" x="706" y="503">new lifetime, same session ID</text>
+    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">unkeyed</tspan> · user sessions without a channel key are cleared in place</text><text class="p2" x="36" y="660">Advance the lifetime before removing files. Restart finishes an interrupted clear before admitting work.</text></g>
   </g></a>
   <g transform="translate(24,566)">
     <g class="solid k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">reset entry</text>

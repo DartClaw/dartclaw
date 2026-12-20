@@ -37,6 +37,7 @@ class RecordingMessageQueue extends MessageQueue {
                recipientId,
                threadId,
                attachments = const [],
+               originals = const [],
              }) async => 'ok'),
        );
 

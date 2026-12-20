@@ -76,7 +76,7 @@ void main() {
     final raw = await ConversationSearchService(
       index: fixture.index,
       userIds: const {'owner', 'agent:a'},
-    ).searchAdministrative('exact', sessionIds: {fixture.owner.id, fixture.agent.id}, limit: 1);
+    ).searchAdministrative('exact', conversationLifetimes: {fixture.owner.id: 0, fixture.agent.id: 0}, limit: 1);
     final topSessionId = raw.hits.single.sessionId;
     fixture.sessions.revalidationMutation = () async {
       await fixture.sessions.updateSessionType(topSessionId, SessionType.archive);
@@ -96,7 +96,7 @@ void main() {
     final raw = await ConversationSearchService(
       index: fixture.index,
       userIds: const {'owner', 'agent:a'},
-    ).searchAdministrative('exact', sessionIds: {fixture.owner.id, fixture.agent.id}, limit: 1);
+    ).searchAdministrative('exact', conversationLifetimes: {fixture.owner.id: 0, fixture.agent.id: 0}, limit: 1);
     final nonPageSessionId = {fixture.owner.id, fixture.agent.id}.difference({raw.hits.single.sessionId}).single;
     fixture.sessions.revalidationMutation = () async {
       final state = await fixture.sessions.getConversationState(nonPageSessionId);
@@ -140,7 +140,7 @@ void main() {
       SearchDocument(
         id: message.id,
         chunks: [message.content],
-        metadata: {'session_id': temporary.id, 'role': message.role},
+        metadata: {'session_id': ConversationIndexProjection.scopeId(temporary.id, 0), 'role': message.role},
         timestamp: message.createdAt,
       ),
     ], userId: 'owner');
@@ -207,7 +207,7 @@ final class _SearchRouteFixture {
     SearchDocument document(Message message) => SearchDocument(
       id: message.id,
       chunks: [message.content],
-      metadata: {'session_id': message.sessionId, 'role': message.role},
+      metadata: {'session_id': ConversationIndexProjection.scopeId(message.sessionId, 0), 'role': message.role},
       timestamp: message.createdAt,
     );
     await index.upsert([document(ownerMessage)], userId: 'owner');
@@ -237,7 +237,6 @@ final class _SearchRouteFixture {
       conversation: conversation,
       inbox: inbox,
       turns: turns,
-      sessionMutations: mutations,
       search: product,
       catalog: HumanCommandCatalog(harnessFactory: HarnessFactory()),
       contextCapabilities: const {},

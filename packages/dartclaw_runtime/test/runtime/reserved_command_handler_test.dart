@@ -8,6 +8,8 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnManager;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:test/test.dart';
 
+import '../task/channel_notification_test_support.dart';
+
 void main() {
   late FakeChannel channel;
   late TestEventBus eventBus;
@@ -54,6 +56,13 @@ void main() {
       pauseController: pauseController,
       replayPausedTurns: (_) async {},
       threadBindingStore: threadBindingStore,
+      workAuthority: loadedNotificationOrigin,
+      callerOrigin: () => testWorkOrigin(
+        message.channelType,
+        resolveRecipientId(message),
+        threadId: channel.threadedNotifications?.extractThread(message.metadata),
+        sender: message.senderJid,
+      ),
     );
   }
 
@@ -152,6 +161,7 @@ void main() {
         description: 'Fix login',
         configJson: const {'needsWorktree': false},
         autoStart: true,
+        origin: testWorkOrigin(ChannelType.googlechat, 'admin@s.whatsapp.net', threadId: 'thread-full'),
       );
       final store = await createBindingStore();
 
@@ -195,6 +205,7 @@ void main() {
         description: terminalId,
         configJson: const {'needsWorktree': false},
         autoStart: true,
+        origin: testWorkOrigin(ChannelType.googlechat, 'admin@s.whatsapp.net', threadId: 'thread-terminal'),
       );
       await taskService.transition(terminalId, TaskStatus.cancelled);
       final store = await createBindingStore();
@@ -214,6 +225,64 @@ void main() {
       expect(channel.sentMessages.single.$2.text, 'Task $terminalId is cancelled — cannot bind to a completed task.');
     });
 
+    test('concurrent /bind commands allow only one task to claim a free thread', () async {
+      final store = await createBindingStore();
+      const ids = ['a', 'b'];
+      for (final id in ids) {
+        await taskService.create(
+          id: id,
+          title: id,
+          description: id,
+          origin: testWorkOrigin(ChannelType.googlechat, 'admin@s.whatsapp.net', threadId: 'T'),
+        );
+      }
+      final results = await Future.wait([
+        for (final id in ids)
+          handle(
+            ChannelMessage(
+              channelType: ChannelType.googlechat,
+              senderJid: 'admin@s.whatsapp.net',
+              text: '/bind $id',
+              metadata: const {'threadName': 'T'},
+            ),
+            threadBindingStore: store,
+          ),
+      ]);
+      expect(results, unorderedEquals(['executed', 'rejected']));
+      await store.load();
+      expect(store.lookupByThread('googlechat', 'T')?.targetId, ids[results.indexOf('executed')]);
+    });
+
+    test('/unbind preserves a replacement binding that is committing', () async {
+      final store = await createBindingStore();
+      await taskService.create(
+        id: 'a',
+        title: 'a',
+        description: 'a',
+        origin: testWorkOrigin(ChannelType.googlechat, 'admin@s.whatsapp.net', threadId: 'T'),
+      );
+      final now = DateTime.utc(2026);
+      await store.create(
+        ThreadBinding.task(channelType: 'googlechat', threadId: 'T', taskId: 'a', createdAt: now, lastActivity: now),
+      );
+      final replacement = store.create(
+        ThreadBinding.run(channelType: 'googlechat', threadId: 'T', runId: 'other', createdAt: now, lastActivity: now),
+      );
+      await handle(
+        ChannelMessage(
+          channelType: ChannelType.googlechat,
+          senderJid: 'admin@s.whatsapp.net',
+          text: '/unbind',
+          metadata: const {'threadName': 'T'},
+        ),
+        threadBindingStore: store,
+      );
+      await replacement;
+      expect(channel.sentMessages.single.$2.text, 'No binding found for this thread.');
+      await store.load();
+      expect(store.lookupByRun('other'), hasLength(1));
+    });
+
     test('/bind preserves an existing binding and /unbind removes it with full-ID replies', () async {
       const boundId = 'already-bound-task-full-id';
       const otherId = 'other-live-task-full-id';
@@ -224,6 +293,7 @@ void main() {
           description: id,
           configJson: const {'needsWorktree': false},
           autoStart: true,
+          origin: testWorkOrigin(ChannelType.googlechat, 'admin@s.whatsapp.net', threadId: 'thread-bound'),
         );
       }
       final store = await createBindingStore();
@@ -251,7 +321,7 @@ void main() {
 
       expect(differentTaskResult, 'rejected');
       expect(store.lookupByThread('googlechat', 'thread-bound')?.targetId, boundId);
-      expect(channel.sentMessages.single.$2.text, 'Already bound to task $boundId — /unbind first.');
+      expect(channel.sentMessages.single.$2.text, 'Thread is already bound.');
 
       channel.sentMessages.clear();
       final sameTaskResult = await handle(
@@ -311,6 +381,7 @@ void main() {
           description: id,
           configJson: const {'needsWorktree': false},
           autoStart: true,
+          origin: testWorkOrigin(ChannelType.googlechat, 'spaces/AAAA', threadId: 'spaces/AAAA/threads/CCCC'),
         );
       }
       final store = await createBindingStore();
@@ -339,13 +410,14 @@ void main() {
       expect(store.lookupByTask(groupTaskId), isEmpty);
     });
 
-    test('/bind and /unbind refuse a thread a workflow run holds, naming the run, and leave its binding', () async {
+    test('/bind and /unbind keep a workflow binding without naming the run', () async {
       await taskService.create(
         id: 'task-live',
         title: 'Live',
         description: 'Live',
         configJson: const {'needsWorktree': false},
         autoStart: true,
+        origin: testWorkOrigin(ChannelType.googlechat, 'admin@s.whatsapp.net', threadId: 'thread-run'),
       );
       final store = await createBindingStore();
       final now = DateTime.now();
@@ -366,11 +438,11 @@ void main() {
       );
 
       expect(await handle(inRunThread('/bind task-live'), threadBindingStore: store), 'rejected');
-      expect(channel.sentMessages.single.$2.text, 'This thread belongs to workflow run run-7.');
+      expect(channel.sentMessages.single.$2.text, 'Thread is already bound.');
 
       channel.sentMessages.clear();
-      expect(await handle(inRunThread('/unbind'), threadBindingStore: store), 'rejected');
-      expect(channel.sentMessages.single.$2.text, contains('run-7'));
+      expect(await handle(inRunThread('/unbind'), threadBindingStore: store), 'executed');
+      expect(channel.sentMessages.single.$2.text, 'No binding found for this thread.');
       expect(store.lookupByRun('run-7'), hasLength(1), reason: 'only the run ending releases its thread');
       expect(store.lookupByTask('task-live'), isEmpty);
     });

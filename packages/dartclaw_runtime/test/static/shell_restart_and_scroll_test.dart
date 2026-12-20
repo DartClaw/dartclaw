@@ -31,6 +31,10 @@ void main() {
   test('auto-scroll honours pre-mutation intent at the threshold boundary', () async {
     await runHarness(_scrollIntentHarness, ['shared.js']);
   });
+
+  test('a replacement context can warn while its predecessor banner is still mounted', () async {
+    await runHarness(_contextWarningHarness, ['dc_shell_controller.js', 'dc_chat_controller.js']);
+  });
 }
 
 /// Shared DOM shim: enough of an element tree for the banner seam and the
@@ -105,6 +109,71 @@ globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
 
 const visible = () => !banner.hasAttribute('hidden') && !banner.hasAttribute('inert');
 const dormant = () => banner.hasAttribute('hidden') && banner.hasAttribute('inert');
+''';
+
+const _contextWarningHarness = r'''
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+globalThis.Stimulus = { Controller: class {} };
+let mounted = null;
+const chat = { prepend: (banner) => { mounted = banner; } };
+globalThis.document = {
+  getElementById: (id) => mounted?.id === id ? mounted : null,
+  querySelector: (selector) => selector === '.chat-area' ? chat : null,
+  createElement: () => ({ dataset: {}, setAttribute() {}, remove() { mounted = null; } }),
+};
+
+async function load(url) {
+  const source = (await readFile(new URL(url), 'utf8'))
+    .replace(/import \{[\s\S]*?\} from '\.\/shared\.js';/, '');
+  return (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).default;
+}
+const Shell = await load(process.argv[1]);
+const shell = new Shell();
+shell.currentSessionPathId = () => 'chat-1';
+
+function deliver(sessionId, contextId, usagePercent, observedAt) {
+  shell.showContextWarning({
+    data: JSON.stringify({ sessionId, contextId, usagePercent, observedAt, message: `Context window ${usagePercent}% used` }),
+  });
+}
+
+deliver('chat-2', 'sibling', 95, '2026-12-15T10:00:00.000Z');
+assert.equal(mounted, null);
+deliver('chat-1', 'first', 92, '2026-12-15T10:00:00.000Z');
+assert.match(mounted.innerHTML, /92%/);
+const original = mounted;
+deliver('chat-1', 'first', 96, '2026-12-15T10:00:05.000Z');
+assert.equal(mounted, original);
+deliver('chat-1', 'next', 98, '2026-12-15T10:01:00.000Z');
+assert.match(mounted.innerHTML, /98%/);
+const replacement = mounted;
+deliver('chat-1', 'first', 92, '2026-12-15T10:00:00.000Z');
+assert.equal(mounted, replacement);
+
+const Chat = await load(process.argv[2]);
+const composer = new Chat();
+Object.assign(composer, {
+  element: { dataset: { sessionId: 'chat-1' }, querySelector: (selector) => document.getElementById(selector.slice(1)) },
+  conversationRevision: 0,
+  renderQueue() {}, renderRequestStrip() {}, updateSendState() {}, handleVisibleReadBoundary() {},
+});
+let snapshot;
+globalThis.fetch = async () => ({ ok: true, json: async () => snapshot });
+snapshot = { revision: 1, telemetry: { contextId: 'first', observedAt: '2026-12-15T10:00:00.000Z' } };
+await composer.refreshConversationState();
+assert.equal(mounted, replacement);
+snapshot = {
+  revision: 2,
+  telemetry: { contextId: 'next', observedAt: '2026-12-15T10:01:00.000Z' },
+  effective_context: { usage: '98%' },
+};
+await composer.refreshConversationState();
+assert.equal(mounted, replacement);
+snapshot = { revision: 3, telemetry: { observedAt: '2026-12-15T10:02:00.000Z' } };
+await composer.refreshConversationState();
+assert.equal(mounted, null);
 ''';
 
 const _restartStateHarness =

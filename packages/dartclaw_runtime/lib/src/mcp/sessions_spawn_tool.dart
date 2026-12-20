@@ -54,7 +54,7 @@ class SessionsSpawnTool extends ContextualMcpTool {
     if (_restrictedReaderFor(context.turn) case final reader?) {
       return ToolResult.error('$name is refused for reader ${reader.id}');
     }
-    final result = await _sessions.handleSessionsSpawn(args);
+    final result = await _sessions.handleSessionsSpawn(args, provenance: context.turn);
     final text = extractMcpText(result);
     if (result['isError'] == true) return ToolResult.error(text);
     return ToolResult.text(jsonEncode({'session_id': result['sessionId'], 'result': text}));

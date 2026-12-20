@@ -10,6 +10,8 @@ import 'package:dartclaw_runtime/src/mcp/sessions_spawn_tool.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTemporalKnowledgeGraphService;
 import 'package:test/test.dart';
 
+import 'mcp_test_support.dart' show checkedLogicalAgentReply;
+
 const _owner = McpCallerContext(authorityId: 'owner', sourceEvent: 'test');
 
 void main() {
@@ -69,10 +71,18 @@ void main() {
     );
     var dispatches = 0;
     final sessions = LogicalAgentSessionService(
-      dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-        dispatches++;
-        return 'result';
-      },
+      dispatch:
+          ({
+            required sessionId,
+            required message,
+            required agentId,
+            required createSession,
+            required provenance,
+            required checkResponse,
+          }) async {
+            dispatches++;
+            return checkedLogicalAgentReply('result', checkResponse);
+          },
       agents: {'search': searchAgent},
     );
     final spawn = SessionsSpawnTool(sessions: sessions, restrictedReaderFor: authority.restrictedReaderFor);
@@ -116,8 +126,14 @@ void main() {
 
 LogicalAgentSessionService _sessions(AgentDefinition searchAgent) {
   return LogicalAgentSessionService(
-    dispatch: ({required sessionId, required message, required agentId, required createSession}) async =>
-        'Search result for: $message',
+    dispatch: ({
+      required sessionId,
+      required message,
+      required agentId,
+      required createSession,
+      required provenance,
+      required checkResponse,
+    }) => checkedLogicalAgentReply('Search result for: $message', checkResponse),
     agents: {'search': searchAgent},
   );
 }

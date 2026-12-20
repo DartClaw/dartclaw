@@ -10,6 +10,7 @@ import 'package:shelf_router/shelf_router.dart';
 
 import '../concurrency/session_mutation_coordinator.dart';
 import '../conversation/conversation_service.dart';
+import '../conversation/session_findings.dart';
 import '../conversation/human_command_catalog.dart';
 import '../conversation/inbox_service.dart';
 import '../conversation/product_conversation_search.dart';
@@ -26,6 +27,7 @@ import 'session_export_routes.dart';
 import 'session_lifecycle_routes.dart';
 import 'session_inbox_routes.dart';
 import 'session_message_routes.dart';
+import 'session_summary_routes.dart';
 import 'session_routes_support.dart';
 import 'session_turn_status_routes.dart';
 import 'sse_broadcast.dart';
@@ -59,6 +61,7 @@ Router sessionRoutes(
   ConversationInboxService? inboxService,
   ProductConversationSearchService? conversationSearch,
   HumanCommandCatalog? commandCatalog,
+  SessionFindings? sessionFindings,
   ConversationFailpoint? conversationFailpoint,
   void Function(ConversationService conversation)? onConversationCreated,
   AttachmentWriteFailpoint? attachmentWriteFailpoint,
@@ -66,7 +69,7 @@ Router sessionRoutes(
   ProcessAttachmentOwner? processAttachmentOwner,
 }) {
   final router = Router();
-  final sessionMutations = inboxService?.mutations ?? SessionMutationCoordinator();
+  final sessionMutations = inboxService?.mutations ?? sessionFindings?.mutations ?? SessionMutationCoordinator();
   final inbox =
       inboxService ??
       ConversationInboxService(
@@ -92,6 +95,7 @@ Router sessionRoutes(
     titleAgents: logicalAgentSessions,
     processAttachmentResolver: processAttachments.resolve,
     processAttachmentCopier: processAttachments.copy,
+    clearProcessAttachments: processAttachments.clearSession,
     redactor: redactor,
     approvalResponder: (sessionId, turnId, requestId, approved) =>
         turns.resolveToolApproval(sessionId: sessionId, turnId: turnId, requestId: requestId, approved: approved),
@@ -350,6 +354,7 @@ Router sessionRoutes(
     defaultProvider: defaultProvider,
   );
   registerSessionInboxRoutes(router, inbox: inbox, modelCatalogues: modelCatalogues);
+  if (sessionFindings != null) registerSessionSummaryRoutes(router, sessionFindings);
   if (conversationSearch != null && commandCatalog != null) {
     registerConversationSearchCommandRoutes(
       router,
@@ -358,7 +363,6 @@ Router sessionRoutes(
       conversation: conversation,
       inbox: inbox,
       turns: turns,
-      sessionMutations: sessionMutations,
       search: conversationSearch,
       catalog: commandCatalog,
       contextCapabilities: contextCapabilities,
@@ -366,6 +370,9 @@ Router sessionRoutes(
       resetService: resetService,
     );
   }
+
+  resetService?.bindSessionContinuityResetter(turns.resetSessionContinuity);
+  resetService?.bindConversationClear(mutations: sessionMutations, clear: conversation.clearForReset);
 
   // Session lifecycle (delete / resume / archive / reset).
   registerSessionLifecycleRoutes(

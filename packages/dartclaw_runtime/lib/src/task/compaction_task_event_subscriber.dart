@@ -34,12 +34,12 @@ class CompactionTaskEventSubscriber {
 
   Future<void> _recordIfActiveTask(CompactionCompletedEvent event) async {
     final sessionId = event.sessionId;
-    if (sessionId.isEmpty) return;
+    final taskId = event.taskId;
+    if (taskId == null) return;
 
     try {
-      final runningTasks = await _tasks.list(status: TaskStatus.running);
-      final task = runningTasks.where((t) => t.sessionId == sessionId).firstOrNull;
-      if (task == null) {
+      final task = await _tasks.get(taskId);
+      if (task == null || task.sessionId != sessionId || task.status != TaskStatus.running) {
         _log.fine('Compaction in session $sessionId — no active task, EventBus only');
         return;
       }
@@ -48,6 +48,8 @@ class CompactionTaskEventSubscriber {
         trigger: event.trigger,
         sessionId: sessionId,
         preTokens: event.preTokens,
+        postTokens: event.postTokens,
+        contextId: event.contextId,
       );
     } catch (e, st) {
       _log.warning('Failed to record compaction task event for session $sessionId', e, st);

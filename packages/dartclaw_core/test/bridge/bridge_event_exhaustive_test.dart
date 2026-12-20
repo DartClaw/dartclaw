@@ -2,8 +2,8 @@
 //
 // The switch below is exhaustive over the sealed hierarchy, so adding a subtype
 // breaks compilation here until it is handled. It replaces the guard that lived
-// in the deleted barrel_export_test.dart; no runtime consumer enumerates
-// BridgeEvent (the turn runner branches with if/else), so nothing else forces a
+// in the deleted barrel_export_test.dart. A runtime consumer can ignore events
+// it does not own, so nothing else forces a
 // new subtype to be considered.
 
 import 'package:dartclaw_core/dartclaw_core.dart';
@@ -18,6 +18,8 @@ String _describe(BridgeEvent event) => switch (event) {
   ProviderProgressBridgeEvent() => 'progress',
   BackgroundTasksOutstandingEvent() => 'background_tasks_outstanding',
   SystemInitEvent() => 'init',
+  ProviderContextStartedEvent() => 'provider_context_started',
+  ContextReadingBridgeEvent() => 'context_reading',
   CompactionStartingBridgeEvent() => 'compaction_starting',
   CompactionCompletedBridgeEvent() => 'compaction_completed',
 };
@@ -33,6 +35,8 @@ void main() {
       ProviderProgressBridgeEvent(kind: 'agent_thought_chunk', text: 'thinking'),
       BackgroundTasksOutstandingEvent(count: 1),
       SystemInitEvent(contextWindow: 200000),
+      ProviderContextStartedEvent(true),
+      ContextReadingBridgeEvent(100000, 200000),
       CompactionStartingBridgeEvent(),
       CompactionCompletedBridgeEvent(),
     ].map(_describe).toList();

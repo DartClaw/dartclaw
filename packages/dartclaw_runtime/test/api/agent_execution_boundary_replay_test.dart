@@ -94,7 +94,7 @@ void main() {
 
     await tasks.transition(task.id, TaskStatus.failed, now: DateTime.parse('2026-03-10T10:02:00Z'));
     final ssePayload = await nextFrame(iterator);
-    await Future<void>.delayed(Duration.zero);
+    await lifecycleManager.dispose();
 
     final replay = <String, dynamic>{
       'alerts': adapter.delivered

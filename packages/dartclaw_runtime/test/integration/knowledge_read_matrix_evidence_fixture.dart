@@ -4,8 +4,7 @@ Future<void> _proveEvidenceMemory(
   DartclawRuntime runtime,
   DartclawConfig config,
   DatabaseBackend backend, {
-  required McpProtocolHandler plain,
-  required McpProtocolHandler agent,
+  required List<McpProtocolHandler> channels,
 }) async {
   String locator(String id) => 'evidence:git%3Adartclaw:$id';
   String url(String id) => 'https://example.test/dartclaw/commit/$id';
@@ -66,12 +65,6 @@ Future<void> _proveEvidenceMemory(
     return resultText(result);
   }
 
-  Future<String> callChannel(McpProtocolHandler caller, String tool, Map<String, Object?> args) async {
-    final result = toolResult(await callTool(caller, tool, arguments: args));
-    expect(result['isError'], isNot(true), reason: resultText(result));
-    return resultText(result);
-  }
-
   List<Map<String, dynamic>> records(String raw) =>
       ((jsonDecode(raw) as Map<String, dynamic>)['results'] as List).cast<Map<String, dynamic>>();
   List<String> evidenceIds(String raw) =>
@@ -80,8 +73,6 @@ Future<void> _proveEvidenceMemory(
           .map((result) => result['locator'] as String)
           .toList();
   Future<String> ownerRead(String id) => callOwner('memory_read', {'locator': locator(id)});
-  Future<String> channelRead(McpProtocolHandler caller, String id) =>
-      callChannel(caller, 'memory_read', {'locator': locator(id)});
 
   void expectAttribution(Map<String, dynamic> record, String id) {
     expect(record, containsPair('role', 'evidence'));
@@ -98,18 +89,17 @@ Future<void> _proveEvidenceMemory(
   final initial = await callOwner('memory_search', release);
   expect(records(initial).map((record) => record['locator']), contains('wiki/release.md'));
   expect(evidenceIds(initial), unorderedEquals([locator('a'), locator('b'), locator('open')]));
-  expect(await callChannel(plain, 'memory_search', release), initial);
-  expect(evidenceIds(await callChannel(agent, 'memory_search', release)), isEmpty);
-  final agentMissing = await channelRead(agent, missingId);
-  expect(records(agentMissing), isEmpty);
   for (final (id, body) in [('a', 'release A'), ('b', 'release B'), ('open', 'release open')]) {
     expectAttribution(records(initial).singleWhere((record) => record['locator'] == locator(id)), id);
     final raw = await ownerRead(id);
     final read = records(raw).single;
     expectAttribution(read, id);
     expect(read['content'], body);
-    expect(await channelRead(plain, id), raw);
-    expect(await channelRead(agent, id), agentMissing, reason: id);
+    for (final channel in channels) {
+      final result = toolResult(await callTool(channel, 'memory_read', arguments: {'locator': locator(id)}));
+      expect(result['isError'], isTrue, reason: id);
+      expect(resultText(result), isNot(anyOf(contains(body), contains(url(id)))));
+    }
   }
 
   await ingest([b, open]);
@@ -214,15 +204,19 @@ Future<void> _proveEvidenceMemory(
       for (final id in ['eng-1', 'eng-2', 'eng-3', 'eng-4', 'both', 'public', 'open']) locator(id),
     ]),
   );
-  expect(await callChannel(plain, 'memory_search', {...release, 'limit': 50}), matrix);
-  expect(evidenceIds(await callChannel(agent, 'memory_search', {...release, 'limit': 50})), isEmpty);
   for (final id in representatives) {
     final opened = await ownerRead(id);
     expectAttribution(records(opened).single, id);
-    expect(await channelRead(plain, id), opened);
-    expect(await channelRead(agent, id), agentMissing, reason: id);
   }
   expect(await ownerRead('tombstone'), await ownerRead(missingId));
-  expect(await channelRead(plain, 'tombstone'), await channelRead(plain, missingId));
-  expect(await channelRead(agent, 'tombstone'), agentMissing);
+  for (final channel in channels) {
+    final search = toolResult(await callTool(channel, 'memory_search', arguments: {...release, 'limit': 50}));
+    expect(search['isError'], isTrue);
+    final missing = toolResult(await callTool(channel, 'memory_read', arguments: {'locator': locator(missingId)}));
+    for (final id in [...representatives, 'tombstone']) {
+      final read = toolResult(await callTool(channel, 'memory_read', arguments: {'locator': locator(id)}));
+      expect(read['isError'], isTrue, reason: id);
+      expect(resultText(read), resultText(missing), reason: id);
+    }
+  }
 }

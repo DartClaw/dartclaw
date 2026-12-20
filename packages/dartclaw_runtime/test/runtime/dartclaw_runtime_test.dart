@@ -278,9 +278,10 @@ void main() {
     // delete exactly this branch.
     _git(repoDir.path, ['branch', 'dartclaw/workflow/embedderrun']);
 
-    final runtime = await build(headless: true, runtimeCwd: repoDir.path);
+    final tasks = InMemoryTaskRepository();
+    final runtime = await build(headless: true, runtimeCwd: repoDir.path, taskRepositoryFactory: (_) => tasks);
     // The sweep only looks at tasks carrying a workflow run id, so give it one.
-    await runtime.taskService.create(
+    await TaskService(tasks).create(
       id: 'embedder-task',
       title: 'Workflow step',
       description: 'Workflow step',
@@ -343,6 +344,7 @@ void main() {
     test('refuses a no-project worktree task before host Git runs', () async {
       final task = await runtime.taskService.create(
         id: 'no-project-worktree',
+        origin: const RunOrigin(surface: 'api'),
         title: 'No-project worktree task',
         description: 'Must fail at worktree setup.',
         autoStart: true,
@@ -357,6 +359,7 @@ void main() {
     test('refuses a task naming _local before host Git runs', () async {
       final task = await runtime.taskService.create(
         id: 'explicit-local',
+        origin: const RunOrigin(surface: 'api'),
         title: 'Explicit _local task',
         description: 'Must fail at project resolution.',
         autoStart: true,
@@ -382,6 +385,7 @@ void main() {
         }
         final task = await runtime.taskService.create(
           id: 'read-only-no-project',
+          origin: const RunOrigin(surface: 'api'),
           title: 'Read-only task',
           description: 'Looks around the workspace.',
           autoStart: true,
@@ -436,6 +440,7 @@ void main() {
 
     final task = await runtime.taskService.create(
       id: 'default-project-worktree',
+      origin: const RunOrigin(surface: 'api'),
       title: 'Default-project worktree task',
       description: 'Adds a file.',
       autoStart: true,

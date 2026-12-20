@@ -21,8 +21,8 @@ void main() {
       return SlashCommandHandler(
         pauseController: pauseController,
         isAdmin: isAdmin ?? (jid) => jid == adminJid,
-        onDrain: (collapsed) async {
-          drainedSessions.add(collapsed);
+        onDrain: (drained) async {
+          drainedSessions.add(drained);
         },
       );
     }
@@ -111,7 +111,7 @@ void main() {
         expect(_confirmationTitle(response), contains('Resumed'));
       });
 
-      test('resume with queued messages — calls onDrain with collapsed turns', () async {
+      test('resume with queued messages — calls onDrain with the original message', () async {
         final controller = PauseController();
         controller.pause('alice');
         final fakeChannel = _FakeCh();

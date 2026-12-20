@@ -81,6 +81,7 @@ void main() {
               id: 'C0ENG',
               domains: DomainLabels.parse(['eng'], field: 'domains'),
             ),
+            const GroupEntry(id: 'C0DEV', development: true),
           ],
           ChannelType.signal: const [GroupEntry(id: 'grp-1')],
         },
@@ -311,7 +312,7 @@ void main() {
     expect(audit.tool, 'kg_query');
   });
 
-  test('authentic client identity outranks channel provenance and an unadmitted turn reads as owner', () {
+  test('named clients retain their scope and a channel without a loaded reader has no read authority', () {
     final turn = _channel(ChannelType.slack, AllowlistKind.group, 'C0ENG').turn;
     expect(
       authority
@@ -335,7 +336,7 @@ void main() {
             ),
           )
           ?.id,
-      'owner',
+      isNull,
     );
   });
 
@@ -366,13 +367,13 @@ void main() {
       expect(authority.readerFor(caller)?.id, reader);
       expect(authority.restrictedReaderFor(caller.turn)?.id, restriction);
     }
-    for (final turn in [
-      null,
-      const TurnProvenance.web(),
-      const TurnProvenance.cron(jobId: 'scheduled'),
-      TurnProvenance.channel(channelType: ChannelType.slack, sessionKey: 'open', delegated: true),
+    for (final (turn, reader) in [
+      (null, 'owner'),
+      (const TurnProvenance.web(), 'owner'),
+      (const TurnProvenance.cron(jobId: 'scheduled'), 'owner'),
+      (TurnProvenance.channel(channelType: ChannelType.slack, sessionKey: 'open', delegated: true), null),
     ]) {
-      expect(authority.readerForTurn(turn)?.id, 'owner');
+      expect(authority.readerForTurn(turn)?.id, reader);
       expect(authority.restrictedReaderFor(turn), isNull);
     }
     expect(File(logger.auditFilePath).existsSync(), isFalse);
@@ -394,19 +395,17 @@ void main() {
     );
   });
 
-  test('refused owner memory is audited once with the delegated reader and caller', () async {
+  test('a private memory refusal is audited once with the delegated reader and caller', () async {
     final eng = _channel(ChannelType.slack, AllowlistKind.group, 'C0ENG', delegated: true);
     final plain = _channel(ChannelType.signal, AllowlistKind.group, 'grp-1', delegated: true);
     final missing = _channel(ChannelType.slack, AllowlistKind.group, 'C0GONE', delegated: true);
-    for (final (caller, principal) in [(eng, 'agent:helper'), (plain, 'owner'), (_owner, 'owner')]) {
-      expect(await authority.refuseOwnerMemory(caller, memoryPrincipal: principal, tool: 'memory_read'), isNull);
-    }
-    expect(File(logger.auditFilePath).existsSync(), isFalse);
-
-    final expected = [(eng, 'channel:slack:group:C0ENG'), (missing, 'channel:slack:group:C0GONE')];
-    for (final (caller, reader) in expected) {
-      final refusal = await authority.refuseOwnerMemory(caller, memoryPrincipal: 'owner', tool: 'memory_read');
-      expect(refusal?.id, reader);
+    final expected = [
+      (eng, 'channel:slack:group:C0ENG'),
+      (plain, 'channel:signal:group:grp-1'),
+      (missing, 'channel:slack:group:C0GONE'),
+    ];
+    for (final (caller, _) in expected) {
+      await authority.auditPrivateMemoryRefusal(caller, tool: 'memory_read');
     }
     final entries = File(logger.auditFilePath).readAsLinesSync().map((line) {
       return AuditEntry.fromJson(jsonDecode(line) as Map<String, dynamic>);
@@ -597,7 +596,7 @@ void main() {
           caller,
           'context_research',
           query: 'release',
-          entities: const ['release', 'absent', 'missing'],
+          graphLimit: 8,
           excerptRunes: 2000,
           evidenceLimit: 8,
         );
@@ -646,11 +645,12 @@ void main() {
         (_client('open'), null),
       ]) {
         final result = await read(reads, caller);
-        final hit = result.evidence.single;
+        final (result: hit, :sourceTime) = result.evidence.single;
         expect(
           (hit.source, hit.role, hit.provenance, hit.url, hit.author),
           ('git:dartclaw', 'evidence', 'third-party', 'https://example.com/c/1', 'kim'),
         );
+        expect(sourceTime, DateTime.utc(2026));
         expect(result.evidenceDegraded, isFalse);
         expect(searches.last.$1, 'release');
         expect(searches.last.$2, 8);
@@ -721,28 +721,17 @@ void main() {
         ),
         _owner,
       );
-      expect(result.evidence.single.text, 'release runs on Tuesdays');
+      expect(result.evidence.single.result.text, 'release runs on Tuesdays');
       expect(result.evidenceDegraded, isTrue);
     });
 
     test('scoped wiki and graph reads filter before candidate ranking, preserving unscoped order', () async {
-      const filteredFacts = ['public', 'eng-sales', 'eng', 'eng', 'eng-sales', 'public'];
-      const unfilteredFacts = [
-        'unlabelled',
-        'public',
-        'eng-sales',
-        'sales',
-        'eng',
-        'eng',
-        'sales',
-        'eng-sales',
-        'public',
-        'unlabelled',
-      ];
+      const filteredFacts = ['public', 'eng-sales', 'eng'];
+      const unfilteredFacts = ['unlabelled', 'public', 'eng-sales', 'sales', 'eng'];
       for (final (caller, pages, facts) in [
         (eng, scopedPages, filteredFacts),
         (delegated, scopedPages, filteredFacts),
-        (publicOnly, ['eng-public'], ['public', 'public']),
+        (publicOnly, ['eng-public'], ['public']),
         (_owner, unfilteredPages, unfilteredFacts),
         (plain, unfilteredPages, unfilteredFacts),
         (_client('open'), unfilteredPages, unfilteredFacts),
@@ -847,6 +836,10 @@ void main() {
 
 final class _UnavailableGraph extends TemporalKnowledgeGraphService {
   new(super.backend);
+
+  @override
+  Future<List<KnowledgeFact>> researchFacts(String question, {required int limit, DomainLabels? anyLabelOf}) async =>
+      throw StateError('graph unavailable');
 
   @override
   Future<KnowledgeFact?> factById(int id, {DomainLabels? anyLabelOf}) async => throw StateError('graph unavailable');

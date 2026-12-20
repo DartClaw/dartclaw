@@ -62,7 +62,7 @@ void main() {
           agent: 'reporter',
           domains: DomainLabels.parse(['eng'], field: 'domains'),
         ),
-        const GroupEntry(id: 'C0PLAIN'),
+        const GroupEntry(id: 'C0PLAIN', development: true),
       ],
     }),
   );
@@ -153,7 +153,7 @@ scheduling:
 
   List<(String, String)> auditRows() => [for (final entry in audit.entries) (entry.tool ?? '', entry.decision ?? '')];
 
-  test('schedule_upsert refuses filtered and unloaded channel readers before writing a job', () async {
+  test('schedule_upsert refuses channel origins before writing a job', () async {
     final configWrites = _RecordingConfigWriter(configPath: configPath);
     addTearDown(configWrites.dispose);
     final handler = McpProtocolHandler()
@@ -181,7 +181,12 @@ scheduling:
       expect(configWrites.updates, isEmpty);
     }
 
-    final allowed = _result(await _call(asReader('C0PLAIN'), 'schedule_upsert', arguments));
+    final grantedChannel = _result(await _call(asReader('C0PLAIN'), 'schedule_upsert', arguments));
+    expect(grantedChannel['isError'], isTrue);
+    expect(_text(grantedChannel), contains('the schedule cannot retain its origin'));
+    expect(configWrites.updates, isEmpty);
+
+    final allowed = _result(await _call(handler, 'schedule_upsert', arguments));
     expect(allowed['isError'], isNull);
     expect(_payload(allowed), {'id': 'weekly', 'created': true, 'schedule': '0 9 * * 1', 'loaded': false});
     expect(configWrites.updates.single['scheduling.jobs'], [arguments]);

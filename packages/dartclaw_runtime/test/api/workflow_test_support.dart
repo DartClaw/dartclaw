@@ -13,6 +13,7 @@ import 'dart:async';
 
 import 'package:dartclaw_core/dartclaw_core.dart' show EventBus, KvService, MessageService, RunOrigin;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService, channelReviewResolver;
+import 'package:dartclaw_runtime/src/task/channel_work_authority.dart';
 import 'package:dartclaw_runtime/src/task/workflow_run_control.dart' show WorkflowRunControl;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
@@ -158,6 +159,7 @@ class FakeWorkflowService extends WorkflowService {
   Future<WorkflowRun> resume(
     String runId, {
     WorkflowApprovalExpectation? expect,
+    bool Function(RunOrigin)? mayAct,
     WorkflowApprovalResolver? resolver,
     String? executionSurfaceCandidate,
   }) async {
@@ -178,6 +180,7 @@ class FakeWorkflowService extends WorkflowService {
     String runId, {
     required String feedback,
     WorkflowApprovalExpectation? expect,
+    bool Function(RunOrigin)? mayAct,
     WorkflowApprovalResolver? resolver,
   }) async {
     calls.add('requestChanges:$runId');
@@ -194,6 +197,7 @@ class FakeWorkflowService extends WorkflowService {
     String runId, {
     String? feedback,
     WorkflowApprovalExpectation? expect,
+    bool Function(RunOrigin)? mayAct,
     WorkflowApprovalResolver? resolver,
   }) async {
     calls.add('cancel:$runId');
@@ -217,8 +221,10 @@ WorkflowRunControl testRunControl(
   WorkflowService workflows, {
   bool Function(String senderId)? isAdmin,
   GuardAuditLogger? auditLogger,
+  ChannelWorkAuthority workAuthority = const ChannelWorkAuthority.unavailable(),
 }) => WorkflowRunControl(
   workflows: workflows,
+  workAuthority: workAuthority,
   isAdmin: isAdmin ?? (_) => true,
   channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
     channelType: channelType,

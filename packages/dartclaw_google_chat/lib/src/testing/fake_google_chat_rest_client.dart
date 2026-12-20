@@ -133,7 +133,10 @@ class FakeGoogleChatRestClient extends GoogleChatRestClient {
     String? quotedMessageLastUpdateTime,
     String? textWithoutQuote,
     bool fallbackOnQuoteFailure = true,
+    bool Function()? canDeliver,
+    String? privateViewer,
   }) async {
+    if (canDeliver?.call() == false) return (messageName: null, threadName: null, usedQuotedMessageMetadata: false);
     // A quote on a text send is what distinguishes a quote-fallback send from a
     // plain one; no production caller quotes a card or a plain send.
     final isQuoteFallback = card == null && quotedMessageName != null;
@@ -217,7 +220,8 @@ class FakeGoogleChatRestClient extends GoogleChatRestClient {
   }
 
   @override
-  Future<bool> editMessage(String messageName, String newText) async {
+  Future<bool> editMessage(String messageName, String newText, {bool Function()? canDeliver}) async {
+    if (canDeliver?.call() == false) return false;
     editedMessages.add((messageName, newText));
     final callback = onEditMessage;
     if (callback != null) {
@@ -227,7 +231,13 @@ class FakeGoogleChatRestClient extends GoogleChatRestClient {
   }
 
   @override
-  Future<bool> editCardMessage(String messageName, Map<String, dynamic> card, String text) async {
+  Future<bool> editCardMessage(
+    String messageName,
+    Map<String, dynamic> card,
+    String text, {
+    bool Function()? canDeliver,
+  }) async {
+    if (canDeliver?.call() == false) return false;
     editedCards.add((messageName, Map<String, dynamic>.from(card), text));
     return !failEdit;
   }

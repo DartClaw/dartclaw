@@ -48,7 +48,9 @@ ComposedConfigJobs composeConfigJobs(
     try {
       job = ScheduledJob.fromConfig(entry);
     } catch (e) {
-      _configJobsLog.warning('Invalid scheduled job config "${entry['id'] ?? entry['name'] ?? '?'}": $e — skipping');
+      _configJobsLog.warning(
+        'Invalid scheduled job config "${SchedulingConfig.configuredJobId(entry) ?? '?'}": $e — skipping',
+      );
       continue;
     }
     // Task entries reach the scheduler through the parsed definitions below,

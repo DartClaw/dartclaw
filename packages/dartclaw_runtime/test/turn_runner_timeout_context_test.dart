@@ -106,29 +106,35 @@ void main() {
   }
 
   test('delegated usage reaches observers while context keeps the root input measure', () async {
-    final worker = FakeAgentHarness(supportsCachedTokens: true);
-    final contextMonitor = ContextMonitor(reserveTokens: 0)..update(contextWindow: 1000);
+    final worker = ContextReadingHarness();
+    SessionContextTelemetry? telemetry;
     final usageTracker = _RecordingUsageTracker(dataDir: tempDir.path);
-    final runner = buildRunner(worker, contextMonitor: contextMonitor, usageTracker: usageTracker);
+    final runner = buildRunner(worker, usageTracker: usageTracker);
+    runner.setContextTelemetryObserver((value) async => telemetry = value);
     final session = await sessions.getOrCreateMainSession();
-    scheduleTurnCompletion(
-      worker,
-      result: const TurnResult(
-        inputTokens: 100,
-        outputTokens: 88,
-        mainSessionInputTokens: 100,
-        claudeUsageSnapshot: ClaudeUsageSnapshot(
-          nativeSessionId: 'native-1',
-          models: {
-            'root': ClaudeModelUsage(input: 100, output: 88, cacheRead: 0, cacheWrite: 0),
-            'delegate': ClaudeModelUsage(input: 400, output: 633, cacheRead: 20, cacheWrite: 10),
-          },
-          totalCostUsd: 0.5,
+    final request = await messages.insertMessage(sessionId: session.id, role: 'user', content: 'Delegate');
+    unawaited(() async {
+      await worker.turnInvoked;
+      worker.emit(ProviderContextStartedEvent(false));
+      worker.emit(ContextReadingBridgeEvent(100, 1000));
+      worker.completeSuccess(
+        const TurnResult(
+          inputTokens: 100,
+          outputTokens: 88,
+          providerInput: ProviderTurnInput.fresh,
+          claudeUsageSnapshot: ClaudeUsageSnapshot(
+            nativeSessionId: 'native-1',
+            models: {
+              'root': ClaudeModelUsage(input: 100, output: 88, cacheRead: 0, cacheWrite: 0),
+              'delegate': ClaudeModelUsage(input: 400, output: 633, cacheRead: 20, cacheWrite: 10),
+            },
+            totalCostUsd: 0.5,
+          ),
         ),
-      ),
-    );
+      );
+    }());
     final turnId = await runner.startTurn(session.id, [
-      {'role': 'user', 'content': 'Delegate'},
+      {'role': 'user', 'content': request.content, admittedRequestIdKey: request.id},
     ]);
     final outcome = await runner.waitForOutcome(session.id, turnId);
     final observed = await usageTracker.recorded.future;
@@ -138,7 +144,7 @@ void main() {
     expect(observed.inputTokens, 500);
     expect(observed.outputTokens, 721);
     expect(observed.tokenUsageComplete, isTrue);
-    expect(contextMonitor.lastContextTokens, 100);
+    expect((telemetry?.usedTokens, telemetry?.contextWindowTokens), (100, 1000));
   });
 
   test('effective provider backstop survives an override and its runner timer cannot win after return', () async {

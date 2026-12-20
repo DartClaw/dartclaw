@@ -31,7 +31,7 @@ void main() {
     expect(SessionService.isVisibleToPrincipal(session, 'owner'), isTrue);
     expect(SessionService.isVisibleToPrincipal(session, 'agent:peer'), isFalse);
     expect(
-      ConversationIndexProjection.document(message: message, sessionType: session.type, retention: session.retention),
+      ConversationIndexProjection.document(message: message, originType: session.type, retention: session.retention),
       isNull,
     );
     expect(root.listSync(recursive: true), isEmpty);

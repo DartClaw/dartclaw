@@ -19,6 +19,20 @@ typedef MemoryIndexReconciler = FutureOr<void> Function(
 
 final _log = Logger('MemoryApplyService');
 
+/// The reviewed corpus identity, originally supplied IDs, and protected commit binding.
+final class const MemoryApplyDecision({
+  required final String collectionId,
+  required final Set<String> includedIds,
+  required final Future<String> Function(
+    CanonicalMemoryCorpus current,
+    CanonicalMemoryCorpus replacement,
+    Map<String, Map<String, Object?>> outcomes,
+  )
+  seal,
+  required final Future<void> Function() beforeMarker,
+  final Map<String, CanonicalMemoryEntry> restorations = const {},
+});
+
 /// Atomically applies closed personal-memory change sets through collection CAS.
 ///
 /// Canonical commit and derived-index outcomes are reported separately. Model input
@@ -67,8 +81,9 @@ final class MemoryApplyService {
     Map<String, dynamic> params, {
     required String userId,
     required MemorySourceRef provenance,
+    MemoryApplyDecision? decision,
   }) async {
-    final result = await _apply(params, userId: userId, provenance: provenance);
+    final result = await _apply(params, userId: userId, provenance: provenance, decision: decision);
     // The result reaches the calling model only; a scheduled curation run that
     // is refused every fire would otherwise look like a clean run in the log.
     if (result['failure'] case final Map<String, Object?> failure) {
@@ -91,13 +106,14 @@ final class MemoryApplyService {
     Map<String, dynamic> params, {
     required String userId,
     required MemorySourceRef provenance,
+    required MemoryApplyDecision? decision,
   }) async {
     final parsed = _parseRequest(params);
     if (parsed.requestError case final error?) {
       return _rejectedResult(parsed.operations, _lastKnownRevision(), error);
     }
     final sessionRef = provenance.sessionRef;
-    final scope = sessionRef == null ? null : _runScopes[sessionRef];
+    final scope = decision?.includedIds ?? (sessionRef == null ? null : _runScopes[sessionRef]);
     if (scope != null) {
       final outOfScope = _boundedReferenceFailures(parsed.operations, scope);
       if (outOfScope.isNotEmpty) {
@@ -105,7 +121,6 @@ final class MemoryApplyService {
       }
     }
 
-    _PreparedApply? prepared;
     var priorRecordIds = <String>{};
     Object? indexFailure;
     try {
@@ -138,10 +153,31 @@ final class MemoryApplyService {
         include: (_, _) => false,
         recordIds: targetIds,
         paths: selectedPaths,
-        prepare: (current) {
+        prepare: (current) async {
+          if (decision != null && current.index.metadata.collectionId != decision.collectionId) {
+            throw StateError('The selected collection changed');
+          }
           priorRecordIds = _recordIds(current);
-          prepared = _prepare(current, parsed.operations, provenance, _now().toUtc());
-          return MemoryCorpusChange(value: prepared!, replacement: prepared!.replacement);
+          final value = _prepare(
+            current,
+            parsed.operations,
+            provenance,
+            _now().toUtc(),
+            decision?.restorations ?? const {},
+          );
+          final replacement = value.replacement;
+          final witness = decision == null || replacement == null
+              ? null
+              : await decision.seal(current, replacement, {
+                  for (final entry in value.records.entries)
+                    entry.key: entry.value.withCollectionRevision(parsed.expectedRevision! + 1).toJson(),
+                });
+          return MemoryCorpusChange(
+            value: value,
+            replacement: replacement,
+            commitWitness: witness,
+            beforeMarker: decision?.beforeMarker,
+          );
         },
         afterCommit: (value, committed) async {
           try {
@@ -223,6 +259,7 @@ final class MemoryApplyService {
     List<_ApplyOperation> operations,
     MemorySourceRef provenance,
     DateTime now,
+    Map<String, CanonicalMemoryEntry> restorations,
   ) {
     final entries = <String, _LocatedEntry>{};
     for (final topic in current.topics) {
@@ -329,12 +366,15 @@ final class MemoryApplyService {
           records[operation.correlationId] = _ApplyRecord(outcome: 'changed', entryId: id);
         case _ReviseOperation():
           final prior = entries[operation.target.id]!;
-          final content = operation.content.trim();
+          final restored = restorations[prior.entry.id];
+          final content = restored?.content ?? operation.content.trim();
+          final summary = restored?.summary ?? _summary(content);
           final archived = operation.state == 'archived';
           final isNoOp =
+              restored == null &&
               prior.entry.topic == operation.topic &&
               prior.entry.content == content &&
-              prior.entry.summary == _summary(content) &&
+              prior.entry.summary == summary &&
               prior.archived == archived;
           if (isNoOp) {
             records[operation.correlationId] = _ApplyRecord(outcome: 'exactNoOp', entryId: prior.entry.id);
@@ -346,11 +386,11 @@ final class MemoryApplyService {
               id: prior.entry.id,
               revision: prior.entry.revision + 1,
               topic: operation.topic,
-              summary: _summary(content),
+              summary: summary,
               content: content,
               created: prior.entry.created,
               updated: now,
-              provenance: provenance,
+              provenance: restored?.provenance ?? provenance,
             ),
           );
           records[operation.correlationId] = _ApplyRecord(outcome: 'changed', entryId: prior.entry.id);

@@ -239,7 +239,9 @@ DartclawServer _composeRuntimeServer(
       providerStatus: providerStatus,
       memoryFile: storage.memoryFile,
       memoryStatusService: scheduling.memoryStatusService,
-      memoryAdminService: scheduling.memoryStatusService == null ? null : MemoryAdminService(storage: storage),
+      memoryAdminService: scheduling.memoryStatusService == null
+          ? null
+          : MemoryAdminService(storage: storage, findings: channel.sessionFindings),
       inspectMemorySearch: storage.inspectMemorySearch,
       conversationSearch: storage.conversationSearch,
       memoryPruner: scheduling.memoryPruner,
@@ -252,6 +254,7 @@ DartclawServer _composeRuntimeServer(
       gitSync: scheduling.gitSync,
     ),
     web: ServerWebDeps(
+      sessionFindings: channel.sessionFindings,
       inboxService: scheduling.inboxService,
       conversationSearch: ProductConversationSearchService(
         search: storage.conversationSearch,

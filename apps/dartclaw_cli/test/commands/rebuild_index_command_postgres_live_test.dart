@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_cli/src/commands/rebuild_index_command.dart';
+import 'package:dartclaw_cli/src/commands/cleanup_command.dart';
 import 'package:dartclaw_cli/src/runner.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -24,6 +25,121 @@ void main() {
     server: ServerConfig(dataDir: temp.path),
     database: DatabaseConfig(ftsLanguage: language),
   );
+
+  test('offline rebuild applies the supported schema transition only with intact foreign keys', () async {
+    await withPostgresBackend((backend, namespace) async {
+      final settings = config();
+      await seedCanonicalMemory(settings.workspaceDir);
+      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+      await backend.execute('ALTER TABLE prompt_job_runs DROP COLUMN details');
+      await backend.execute('ALTER TABLE kg_facts DROP COLUMN publication_witness');
+      await backend.execute('ALTER TABLE task_artifacts DROP CONSTRAINT task_artifacts_task_id_fkey');
+
+      final refused = await _run(settings, namespace);
+      expect(refused.code, isNonZero);
+      expect(refused.lines.join(' '), contains('foreign key task_artifacts.task_id'));
+      expect(
+        await backend.query('''
+        SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema()
+          AND ((table_name = 'prompt_job_runs' AND column_name = 'details')
+            OR (table_name = 'kg_facts' AND column_name = 'publication_witness'))
+      '''),
+        isEmpty,
+      );
+
+      await backend.execute(
+        'ALTER TABLE task_artifacts ADD FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE',
+      );
+      final rebuilt = await _run(settings, namespace);
+      expect(rebuilt.code, 0, reason: rebuilt.lines.join(' '));
+      await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
+    });
+  });
+
+  test('offline cleanup retires a fork copy without rebuilding vectors', () async {
+    await withPostgresBackend((backend, namespace) async {
+      final settings = DartclawConfig(
+        server: ServerConfig(dataDir: temp.path),
+        database: const DatabaseConfig(),
+        search: SearchConfig(backend: _vectorEnabled ? 'hybrid' : 'lexical'),
+        sessions: SessionConfig(
+          maintenanceConfig: const SessionMaintenanceConfig(
+            pruneAfterDays: 0,
+            maxSessions: 0,
+            cronRetentionHours: 0,
+            maxDiskMb: 1,
+          ),
+        ),
+      );
+      await _prepare(settings);
+      await seedCanonicalMemory(settings.workspaceDir);
+      final sessions = SessionService(baseDir: settings.sessionsDir);
+      final messages = MessageService(baseDir: settings.sessionsDir);
+      final parent = await sessions.createSession();
+      final fork = await sessions.createSession();
+      final original = await messages.insertMessage(sessionId: parent.id, role: 'user', content: 'sharedcopyneedle');
+      final copy = await messages.insertMessageWithIdentity(
+        sessionId: fork.id,
+        messageId: original.id,
+        role: original.role,
+        content: original.content,
+        createdAt: original.createdAt,
+      );
+      await messages.dispose();
+      await sessions.updateSessionType(parent.id, SessionType.archive);
+      File(p.join(settings.sessionsDir, parent.id, 'archived-file')).writeAsBytesSync(List<int>.filled(900000, 0));
+      var embeds = 0;
+      EmbeddingProvider provider() => CallbackEmbeddingProvider(
+        embedDocuments: (texts) async {
+          embeds += texts.length;
+          return [
+            for (final _ in texts) [1, 0],
+          ];
+        },
+      );
+      final before = await _run(
+        settings,
+        namespace,
+        json: true,
+        embeddingProviderFactory: _vectorEnabled ? provider : null,
+      );
+      expect(before.code, 0, reason: before.lines.join('\n'));
+      final index = PostgresFtsIndex(backend, table: PostgresFtsTable.conversationChunks, language: 'english');
+      final forkKey = ConversationIndexProjection.documentId(fork.id, copy.id);
+      expect(await index.count(userId: 'owner'), 2);
+      final embeddingCalls = embeds;
+
+      final lines = <String>[];
+      var exitCode = 0;
+      final runner = DartclawRunner()
+        ..addCommand(
+          CleanupCommand(
+            config: settings,
+            taskBackendFactory: (_) => _openTestBackend(namespace),
+            writeLine: lines.add,
+            exitFn: (code) => exitCode = code,
+          ),
+        );
+      await runner.run(['cleanup', '--enforce']);
+      expect(exitCode, 0, reason: lines.join('\n'));
+
+      expect(await sessions.getSession(parent.id), isNull);
+      expect((await index.search('sharedcopyneedle', userId: 'owner')).map((row) => row.id), [forkKey]);
+      if (_vectorEnabled) {
+        final vectors = PostgresVectorIndex(backend, table: VectorTable.conversationChunks);
+        expect((await vectors.list(userId: 'owner')).map((vector) => vector.documentId), [forkKey]);
+      }
+      expect(embeds, embeddingCalls);
+      final rebuilt = await _run(
+        settings,
+        namespace,
+        json: true,
+        embeddingProviderFactory: _vectorEnabled ? provider : null,
+      );
+      expect(rebuilt.code, 0, reason: rebuilt.lines.join('\n'));
+      expect((await index.search('sharedcopyneedle', userId: 'owner')).map((row) => row.id), [forkKey]);
+    });
+  });
 
   test('managed PostgreSQL rebuild isolates corpora, recovers vector failures and clears empty sources', () async {
     await withPostgresBackend((backend, namespace) async {
@@ -404,8 +520,6 @@ Future<({int code, List<String> lines})> _run(
 }) async {
   final lines = <String>[];
   var code = 0;
-  final uri = Uri.parse(Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!);
-  final dsn = uri.replace(queryParameters: {...uri.queryParameters, 'sslmode': 'disable'}).toString();
   final runner = DartclawRunner()
     ..addCommand(
       RebuildIndexCommand(
@@ -414,7 +528,7 @@ Future<({int code, List<String> lines})> _run(
         exitFn: (value) => code = value,
         indexReconciler: reconciler,
         embeddingProviderFactory: embeddingProviderFactory,
-        taskBackendFactory: (_) => PostgresBackend.open(dsn: dsn, poolSize: 3, namespace: namespace),
+        taskBackendFactory: (_) => _openTestBackend(namespace),
       ),
     );
   await runner.run(['rebuild-index', if (json) '--json']);
@@ -427,3 +541,9 @@ List<String> _databaseFiles(Directory directory) => directory
     .map((file) => file.path)
     .where((path) => path.contains('.db') || path.contains('.dartclaw-rebuild-'))
     .toList();
+
+Future<PostgresBackend> _openTestBackend(String namespace) {
+  final uri = Uri.parse(Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!);
+  final dsn = uri.replace(queryParameters: {...uri.queryParameters, 'sslmode': 'disable'}).toString();
+  return PostgresBackend.open(dsn: dsn, poolSize: 3, namespace: namespace);
+}

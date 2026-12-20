@@ -5,6 +5,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/src/bridge/bridge_events.dart';
 import 'package:dartclaw_core/src/harness/agent_harness.dart';
 import 'package:dartclaw_core/src/harness/codex_harness.dart';
+import 'package:dartclaw_core/src/harness/conversation_history.dart';
 import 'package:dartclaw_core/src/harness/harness_launch_options.dart';
 import 'package:dartclaw_core/src/harness/process_types.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
@@ -423,23 +424,24 @@ void main() {
           expect(result.outputTokens, 34);
           expect(result.cacheReadTokens, 7);
           expect(result.tokenUsageComplete, isTrue);
-          expect(events.length, 6);
-          expect(events[0], isA<DeltaEvent>());
+          expect(events.length, 7);
+          expect(events[0], isA<ProviderContextStartedEvent>());
+          expect(events[1], isA<DeltaEvent>());
           expect(
-            events[1],
+            events[2],
             isA<ProviderProgressBridgeEvent>()
                 .having((event) => event.kind, 'kind', 'codex_reasoning')
                 .having((event) => event.text, 'text', 'thinking'),
           );
-          expect(events[2], isA<ToolUseEvent>());
-          expect(events[3], isA<ToolResultEvent>());
+          expect(events[3], isA<ToolUseEvent>());
+          expect(events[4], isA<ToolResultEvent>());
           expect(
-            events[4],
+            events[5],
             isA<ToolApprovalWaitEvent>()
                 .having((event) => event.requestId, 'requestId', '3')
                 .having((event) => event.toolName, 'toolName', 'shell'),
           );
-          expect(events[5], isA<ToolApprovalResolvedEvent>().having((event) => event.requestId, 'requestId', '3'));
+          expect(events[6], isA<ToolApprovalResolvedEvent>().having((event) => event.requestId, 'requestId', '3'));
           expect(
             fake.sentMessages.any(
               (message) =>
@@ -743,44 +745,57 @@ void main() {
         expect((turnStartMessages[1]['params'] as Map<String, dynamic>)['threadId'], 'thread-b');
       });
 
-      test('replays prior messages on a fresh thread and uses provider settings', () async {
-        final (:harness, :fake) = await _startedHarness(
-          providerOptions: const {'sandbox': ' workspace-write ', 'approval': ' on-request '},
-        );
+      for (final admitted in [false, true]) {
+        final historySource = admitted ? 'admitted exchanges' : 'prior messages';
+        test('replays $historySource on a fresh thread and uses provider settings', () async {
+          final (:harness, :fake) = await _startedHarness(
+            providerOptions: const {'sandbox': ' workspace-write ', 'approval': ' on-request '},
+          );
 
-        final turnFuture = harness.turn(
-          sessionId: 'sess-history',
-          messages: [
-            {'role': 'user', 'content': 'first ask'},
-            {'role': 'assistant', 'content': 'first answer'},
-            {'role': 'user', 'content': 'current ask'},
-          ],
-          systemPrompt: 'test',
-          model: 'gpt-5',
-          directory: '/tmp/workspace',
-        );
+          final turnFuture = harness.turn(
+            sessionId: 'sess-history',
+            messages: [
+              {'role': 'user', 'content': 'first ask'},
+              {
+                'role': 'assistant',
+                'content': admitted ? '[Turn failed]' : 'first answer',
+                if (admitted) admittedCompletionKey: true,
+              },
+              if (admitted) ...[
+                {'role': 'user', 'content': 'excluded request'},
+                {'role': 'assistant', 'content': 'excluded delta'},
+              ],
+              {'role': 'user', 'content': 'current ask', if (admitted) admittedRequestIdKey: 'admitted-request'},
+            ],
+            systemPrompt: 'test',
+            model: 'gpt-5',
+            directory: '/tmp/workspace',
+          );
 
-        await pumpEventLoop();
-        await respondToLatestThreadStart(fake);
+          await pumpEventLoop();
+          await respondToLatestThreadStart(fake);
 
-        final threadStartMessage = fake.sentMessages.singleWhere((message) => message['method'] == 'thread/start');
-        final threadParams = threadStartMessage['params'] as Map<String, dynamic>;
-        final turnStartMessage = fake.sentMessages.singleWhere((message) => message['method'] == 'turn/start');
-        final params = turnStartMessage['params'] as Map<String, dynamic>;
+          final threadStartMessage = fake.sentMessages.singleWhere((message) => message['method'] == 'thread/start');
+          final threadParams = threadStartMessage['params'] as Map<String, dynamic>;
+          final turnStartMessage = fake.sentMessages.singleWhere((message) => message['method'] == 'turn/start');
+          final params = turnStartMessage['params'] as Map<String, dynamic>;
 
-        expect(threadParams['sandbox'], 'workspace-write');
-        expect(threadParams['approvalPolicy'], 'on-request');
-        expect(params['model'], 'gpt-5');
-        expect(params['cwd'], '/tmp/workspace');
-        expect(params['sandboxPolicy'], {'type': 'workspaceWrite'});
-        expect(params['approvalPolicy'], 'on-request');
+          expect(threadParams['sandbox'], 'workspace-write');
+          expect(threadParams['approvalPolicy'], 'on-request');
+          expect(params['model'], 'gpt-5');
+          expect(params['cwd'], '/tmp/workspace');
+          expect(params['sandboxPolicy'], {'type': 'workspaceWrite'});
+          expect(params['approvalPolicy'], 'on-request');
 
-        fake.emitTurnCompleted(inputTokens: 11, outputTokens: 22, cachedInputTokens: 7);
-        await turnFuture;
-        final input = (params['input'] as List).single as Map;
-        expect(input['text'], contains('[user]: first ask\n[assistant]: first answer\n</conversation_history>'));
-        expect(input['text'], endsWith('\n\ncurrent ask'));
-      });
+          fake.emitTurnCompleted(inputTokens: 11, outputTokens: 22, cachedInputTokens: 7);
+          await turnFuture;
+          final input = (params['input'] as List).single as Map;
+          final answer = admitted ? '[Turn failed]' : 'first answer';
+          expect(input['text'], contains('[user]: first ask\n[assistant]: $answer\n</conversation_history>'));
+          expect(input['text'], isNot(contains('excluded')));
+          expect(input['text'], endsWith('\n\ncurrent ask'));
+        });
+      }
 
       test('a configured sandbox travels on the thread, not as a spawn override Codex does not know', () async {
         // codex-cli 0.162.1 `--strict-config` rejects `sandbox_permissions` as an
@@ -1121,48 +1136,47 @@ void main() {
     });
 
     group('compaction events', () {
-      test('emits CompactionStartingBridgeEvent on contextCompaction item/started', () async {
+      test('correlates compaction items to the live root turn', () async {
         final (:harness, :fake) = await _startedHarness();
-
         final events = _collectEvents(harness);
-
-        await pumpEventLoop();
-        fake.emitItemStarted('contextCompaction', 'compact-1');
-        await pumpEventLoop();
-
-        expect(events.any((e) => e is CompactionStartingBridgeEvent), isTrue);
-        expect(events.any((e) => e is CompactionCompletedBridgeEvent), isFalse);
-      });
-
-      test('emits CompactionCompletedBridgeEvent on contextCompaction item/completed', () async {
-        final (:harness, :fake) = await _startedHarness();
-
-        final events = _collectEvents(harness);
-
-        await pumpEventLoop();
-        fake.emitItemCompleted('contextCompaction', 'compact-1');
-        await pumpEventLoop();
-
-        expect(events.any((e) => e is CompactionCompletedBridgeEvent), isTrue);
-        expect(events.any((e) => e is CompactionStartingBridgeEvent), isFalse);
-      });
-
-      test('emits both compaction events for a full compaction cycle', () async {
-        final (:harness, :fake) = await _startedHarness();
-
-        final events = _collectEvents(harness);
-
-        await pumpEventLoop();
-        fake.emitItemStarted('contextCompaction', 'compact-2');
-        fake.emitItemCompleted('contextCompaction', 'compact-2');
-        await pumpEventLoop();
-
-        final compactionEvents = events
-            .where((e) => e is CompactionStartingBridgeEvent || e is CompactionCompletedBridgeEvent)
-            .toList();
-        expect(compactionEvents, hasLength(2));
-        expect(compactionEvents[0], isA<CompactionStartingBridgeEvent>());
-        expect(compactionEvents[1], isA<CompactionCompletedBridgeEvent>());
+        final turn = harness.turn(
+          sessionId: 'session',
+          messages: [
+            {'role': 'user', 'content': 'Compact'},
+          ],
+          systemPrompt: '',
+        );
+        await respondToLatestThreadStart(fake, threadId: 'thread-1');
+        await waitForSentMessage(fake, 'turn/start');
+        fake.emitLine({
+          'method': 'turn/started',
+          'params': {
+            'threadId': 'thread-1',
+            'turn': {'id': 'active'},
+          },
+        });
+        fake.emitLine({
+          'method': 'item/started',
+          'params': {
+            'threadId': 'thread-1',
+            'turnId': 'active',
+            'item': {'type': 'contextCompaction', 'id': 'compact-1'},
+          },
+        });
+        for (final (threadId, turnId) in [('child', 'active'), ('thread-1', 'stale'), ('thread-1', 'active')]) {
+          fake.emitLine({
+            'method': 'item/completed',
+            'params': {
+              'threadId': threadId,
+              'turnId': turnId,
+              'item': {'type': 'contextCompaction', 'id': 'compact-1'},
+            },
+          });
+        }
+        fake.emitTurnCompleted(inputTokens: 1, outputTokens: 2);
+        await turn;
+        expect(events.whereType<CompactionStartingBridgeEvent>().single.id, 'compact-1');
+        expect(events.whereType<CompactionCompletedBridgeEvent>().single.id, 'compact-1');
       });
 
       test('thread/compactedNotification produces no bridge event', () async {

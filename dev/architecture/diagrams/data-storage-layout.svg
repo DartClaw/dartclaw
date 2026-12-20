@@ -172,7 +172,7 @@
     <text class="mono" x="572" y="489">task_artifacts · goals · task_events · turns</text>
     <text class="mono" x="572" y="505">workflow_runs · kg_facts · dartclaw_schema</text>
     <text class="mono" x="572" y="521">review_feedback · prompt_job_runs · improvement_*</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">authoritative tables</tspan> · tasks, executions, runs, traces, facts, review feedback, prompt-job runs, improvement proposals</text><text class="p2" x="36" y="800">PostgresSchemaGate bootstraps an empty schema, accepts the exact one, applies the 0.28.x transition, refuses any other shape: back up, then recreate.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">authoritative tables</tspan> · tasks, executions, runs, traces, facts, review feedback, prompt-job runs, improvement proposals</text><text class="p2" x="36" y="800">PostgresSchemaGate bootstraps an empty schema, accepts the exact one, applies the 0.30 transition, refuses any other shape: back up, then recreate.</text></g>
   </g></a>
   <a href="../data-model.md#4-standalone-execution-checkpoint"><g class="n tint k-store" id="execjson">
     <rect class="box" x="560" y="600" width="408" height="76" rx="9"/>

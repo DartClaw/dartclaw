@@ -6,6 +6,7 @@ import 'package:yaml/yaml.dart';
 
 import 'package:dartclaw_signal/dartclaw_signal.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/config/channel_config_resolver.dart';
 import 'package:dartclaw_whatsapp/dartclaw_whatsapp.dart';
 import 'package:path/path.dart' as p;
 import 'package:shelf_router/shelf_router.dart';
@@ -308,6 +309,37 @@ channels:
       expect(storedRows('group_allowlist'), [
         {'id': '120363041234567890@g.us', 'agent': 'ana'},
       ]);
+    });
+
+    // ADR-071 keeps the grant on its original row when a different ID is edited.
+    test('preserves development grants when settings edit other rows', () async {
+      File(configPath).writeAsStringSync('''
+channels:
+  whatsapp:
+    enabled: true
+    dm_allowlist:
+      - id: $boundJid
+        development: true
+    group_allowlist:
+      - id: 120363041234567890@g.us
+        development: true
+''');
+      final client = api(createRouter(waController: DmAccessController(mode: DmAccessMode.allowlist)));
+      for (final (kind, id) in [('dm', plainJid), ('group', '120363099999999999@g.us')]) {
+        final route = '/api/config/channels/whatsapp/$kind-allowlist';
+        await client.expectResponse('POST', route, json: {'entry': id}, status: kind == 'group' ? 201 : 200);
+        await client.expectResponse('DELETE', route, json: {'entry': id}, status: 200);
+      }
+
+      expect(storedRows('dm_allowlist'), [
+        {'id': boundJid, 'development': true},
+      ]);
+      expect(storedRows('group_allowlist'), [
+        {'id': '120363041234567890@g.us', 'development': true},
+      ]);
+      final config = loadDartclawConfig(configPath: configPath);
+      final whatsapp = channelAllowlists(config).singleWhere((channel) => channel.type == ChannelType.whatsapp);
+      expect(whatsapp.lists.expand((list) => list.rows).map((row) => row.development), [true, true]);
     });
   });
 }

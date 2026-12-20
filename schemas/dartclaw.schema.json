@@ -1,5 +1,5 @@
 {
-  "$id": "https://raw.githubusercontent.com/DartClaw/dartclaw/v0.30.0/schemas/dartclaw.schema.json",
+  "$id": "https://raw.githubusercontent.com/DartClaw/dartclaw/v0.31.0/schemas/dartclaw.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -251,7 +251,7 @@
       "description": "Channel integrations keyed by channel name. The built-in channels are declared field by field; any other map-valued key is loaded as the definition of a channel registered by a deployer. Read-only: an object-valued field is written wholesale, so a settable container would carry the read-only Google Chat service account and audience claim past their own refusal. The individual channel fields keep their own tiers. (file-only, not settable via API or CLI)",
       "properties": {
         "debounce_window_ms": {
-          "description": "Milliseconds inbound messages from one session are coalesced into a single turn. Default 1000; 0 starts a turn per message. (restart required)",
+          "description": "Milliseconds to wait before dispatching consecutive messages from the same sender and route as one turn. The default is 1000. A value of 0 starts a turn per message. (restart required)",
           "minimum": 0,
           "type": "integer"
         },
@@ -318,6 +318,10 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "development": {
+                        "description": "Trust this row with the configured development environment. Defaults to false and cannot be true on a row with domains. (restart required)",
+                        "type": "boolean"
                       },
                       "domains": {
                         "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
@@ -431,6 +435,10 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "development": {
+                        "description": "Trust this row with the configured development environment. Defaults to false and cannot be true on a row with domains. (restart required)",
+                        "type": "boolean"
                       },
                       "domains": {
                         "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
@@ -632,7 +640,7 @@
           ]
         },
         "max_queue_depth": {
-          "description": "Messages held per session key while a turn is running. Default 100; a message beyond it is refused with a busy reply. (restart required)",
+          "description": "Pending messages per session key, including debounce and paused messages. At the limit (default 100), the sender gets a busy or queue-full reply. (restart required)",
           "minimum": 1,
           "type": "integer"
         },
@@ -689,6 +697,10 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "development": {
+                        "description": "Trust this row with the configured development environment. Defaults to false and cannot be true on a row with domains. (restart required)",
+                        "type": "boolean"
                       },
                       "domains": {
                         "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
@@ -773,6 +785,10 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "development": {
+                        "description": "Trust this row with the configured development environment. Defaults to false and cannot be true on a row with domains. (restart required)",
+                        "type": "boolean"
                       },
                       "domains": {
                         "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
@@ -908,6 +924,10 @@
                         "pattern": "\\S",
                         "type": "string"
                       },
+                      "development": {
+                        "description": "Trust this row with the configured development environment. Defaults to false and cannot be true on a row with domains. (restart required)",
+                        "type": "boolean"
+                      },
                       "domains": {
                         "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
                         "items": {
@@ -990,6 +1010,10 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "development": {
+                        "description": "Trust this row with the configured development environment. Defaults to false and cannot be true on a row with domains. (restart required)",
+                        "type": "boolean"
                       },
                       "domains": {
                         "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
@@ -1163,6 +1187,10 @@
                         "pattern": "\\S",
                         "type": "string"
                       },
+                      "development": {
+                        "description": "Trust this row with the configured development environment. Defaults to false and cannot be true on a row with domains. (restart required)",
+                        "type": "boolean"
+                      },
                       "domains": {
                         "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
                         "items": {
@@ -1263,6 +1291,10 @@
                         "minLength": 1,
                         "pattern": "\\S",
                         "type": "string"
+                      },
+                      "development": {
+                        "description": "Trust this row with the configured development environment. Defaults to false and cannot be true on a row with domains. (restart required)",
+                        "type": "boolean"
                       },
                       "domains": {
                         "description": "Shared records with any of these labels or the public label are visible to this row. Omit for all shared records. An empty list sees only public records. Requires a bound agent and token authentication. (restart required)",
@@ -1478,7 +1510,7 @@
           "type": "integer"
         },
         "reserve_tokens": {
-          "description": "Tokens held back from the window so a compaction flush always fits. (reload)",
+          "description": "Remaining context tokens below which automatic capture is considered for providers without a native hook. (reload)",
           "minimum": 1,
           "type": "integer"
         },
@@ -1586,7 +1618,7 @@
           "additionalProperties": false,
           "properties": {
             "enabled": {
-              "description": "Associate a thread with a task, enable /bind, and post task notifications as new threads. Replies stay in the channel conversation and carry the bound task ID. Applies on every channel that threads (Google Chat, Slack). The one thread per workflow run in the workflow.chat_notifications channel does not depend on it. (restart required)",
+              "description": "Enable task thread bindings through /bind, task_bind and the API. Replies stay in the channel conversation and carry the bound task ID. Applies on every channel that threads (Google Chat, Slack). Task and workflow notices use their own delivery routes regardless of this flag. (restart required)",
               "type": "boolean"
             },
             "idle_timeout_minutes": {
@@ -1877,12 +1909,12 @@
               "additionalProperties": false,
               "properties": {
                 "max_pause_queued": {
-                  "description": "Messages held back per sender while a turn is paused. 0 drops them. (restart required)",
+                  "description": "Messages held per sender across conversations during `/pause`. Set 0 to disable this extra limit. The regular queue limits still apply. (restart required)",
                   "minimum": 0,
                   "type": "integer"
                 },
                 "max_queued": {
-                  "description": "Messages held back per sender once the limit is hit; further ones are dropped. 0 drops immediately. (restart required)",
+                  "description": "Pending messages allowed per sender in one conversation queue, including debounce and paused messages. A value of 0 leaves the per-sender limit off. (restart required)",
                   "minimum": 0,
                   "type": "integer"
                 },
@@ -2467,6 +2499,19 @@
             "schedule": {
               "description": "Cron expression driving the curation run. (restart required)",
               "type": "string"
+            }
+          },
+          "type": [
+            "null",
+            "object"
+          ]
+        },
+        "dreaming": {
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Review newly completed conversations daily and prepare private proposals for approval. Off by default. (restart required)",
+              "type": "boolean"
             }
           },
           "type": [
@@ -3235,7 +3280,7 @@
           ]
         },
         "reset_hour": {
-          "description": "Local hour at which main, channel and cron sessions are archived and restarted under the same key. -1 keeps them until idle timeout or maintenance. User-created sessions are never reset. (reload)",
+          "description": "Local hour for daily rollover of eligible keyed sessions. Omission uses 04:00 and keeps shared team threads. An explicit hour includes those threads. -1 disables daily rollover. Idle and explicit reset remain available. (reload)",
           "maximum": 23,
           "minimum": -1,
           "type": "integer"
@@ -3406,7 +3451,7 @@
               ]
             },
             "recipient": {
-              "description": "Conversation identifier on the notification channel, such as a Slack channel ID. Each run opens one thread here where the channel threads. Needs channel. (restart required)",
+              "description": "Conversation identifier on the notification channel, such as a Slack channel ID. Runs started outside chat open one thread here where the channel threads. Needs channel. (restart required)",
               "type": [
                 "null",
                 "string"

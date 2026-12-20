@@ -29,6 +29,9 @@
          tl:utext="${heartbeatMetricCardsHtml}">heartbeat metrics</div>
   </div>
 
+  <p id="dreaming-announcement" class="sr-only" aria-live="polite" aria-atomic="true"></p>
+  <tl:block tl:utext="${dreamingHtml}"></tl:block>
+
   <div class="section-toolbar">
     <h2 class="section-header">Scheduled Jobs</h2>
     <button class="btn btn-primary btn-sm" type="button" data-icon="plus"
@@ -226,3 +229,34 @@
     </tbody>
   </table></div>
 </div>
+
+
+<section tl:fragment="dreaming" id="dreaming" class="card heartbeat-card" aria-labelledby="dreaming-heading"
+         hx-target="#dreaming" hx-swap="outerHTML" tl:attr="hx-get=${refresh},hx-trigger=${refreshTrigger}">
+  <div class="heartbeat-header">
+    <h2 class="section-header" id="dreaming-heading">Dreaming</h2>
+    <span class="status-badge" tl:text="${status}">Off</span>
+  </div>
+  <p>Next run <strong tl:text="${next}">Unscheduled</strong></p>
+  <div class="heartbeat-header" tl:if="${loaded}">
+    <button class="btn btn-primary" type="button" id="dreaming-run" hx-post="/scheduling/dreaming/run"
+            hx-target="#dreaming" hx-swap="outerHTML" tl:attr="disabled=${running ? true : null}">Run now</button>
+    <button class="btn btn-secondary" type="button" id="dreaming-pause-resume" tl:unless="${paused}" hx-post="/scheduling/dreaming/pause"
+            hx-target="#dreaming" hx-swap="outerHTML">Pause</button>
+    <button class="btn btn-secondary" type="button" id="dreaming-pause-resume" tl:if="${paused}" hx-post="/scheduling/dreaming/resume"
+            hx-target="#dreaming" hx-swap="outerHTML">Resume</button>
+  </div>
+  <a tl:unless="${loaded}" href="/settings#memory">Open Memory settings</a>
+  <div id="dreaming-outcome" tabindex="-1">
+    <h3 class="section-header">Last run</h3>
+    <p id="dreaming-current-outcome" tl:text="${result}">First run pending</p>
+    <p class="muted" tl:if="${recordedAt}" tl:text="${recordedAt}"></p>
+    <div tl:if="${metrics}">
+      <p tl:each="metric : ${metrics}" tl:text="${metric}"></p>
+    </div>
+  </div>
+  <div class="heartbeat-header">
+    <a id="dreaming-open-reviews" href="/memory?view=reviews">Open Memory reviews</a>
+    <a id="dreaming-run-history" href="/runs?background=1">Run history</a>
+  </div>
+</section>

@@ -97,8 +97,8 @@
     <g class="e f-review t-rejected"><path d="M820,306 L858,330"/><text class="el" x="826" y="348">reject</text></g>
     <g class="e f-running t-accepted"><path d="M540,250 V100 H920 V148"/><text class="el" x="730" y="94" text-anchor="middle">reviewMode: auto-accept</text></g>
     <g class="e f-review t-running"><path d="M750,250 V218 H580 V248"/><text class="el" x="665" y="212" text-anchor="middle">push-back</text></g>
-    <g class="e dash f-running t-interrupted"><path d="M470,250 V152 H392"/></g>
-    <g class="e dash f-interrupted t-queued"><path d="M310,188 V248"/></g>
+    <g class="e f-running t-interrupted"><path d="M470,250 V152 H392"/><text class="el" x="431" y="144" text-anchor="middle">interruption</text></g>
+    <g class="e f-interrupted t-queued"><path d="M310,188 V248"/><text class="el" x="318" y="220">restart task</text></g>
     <g class="e bad f-draft t-cancelled"><path d="M110,322 V418"/><text class="el" x="118" y="376">cancel</text></g>
     <g class="e bad f-queued t-cancelled"><path d="M290,322 V418"/><text class="el" x="298" y="376">cancel</text></g>
     <g class="e bad f-running t-cancelled"><path d="M450,322 V418"/><text class="el" x="458" y="376">cancel</text></g>
@@ -123,9 +123,8 @@
   <a href="../task-execution-architecture.md#34-execution-core"><g class="n solid k-host" id="running">
     <rect class="box" x="440" y="250" width="170" height="72" rx="10"/>
     <text class="name mono-name" x="454" y="273">running</text>
-    <g class="badge"><rect x="549" y="261" width="49" height="16" rx="8"/><text x="573.5" y="273">LEASE</text></g>
-    <text class="sub" x="454" y="291">holds an execution lease</text>
-    <g class="d"><text class="p1" x="36" y="586"><tspan class="b">running</tspan> · set by checkout once the execution lease is acquired; startedAt is stamped here</text><text class="p2" x="36" y="606">A finished turn goes to review, or straight to accepted when reviewMode is auto-accept.</text></g>
+    <text class="sub" x="454" y="291">checked out or revising</text>
+    <g class="d"><text class="p1" x="36" y="586"><tspan class="b">running</tspan> · checkout or push-back records startedAt before dispatch</text><text class="p2" x="36" y="606">A finished turn goes to review, or straight to accepted when reviewMode is auto-accept.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#6-review"><g class="n tint k-ext" id="review">
     <rect class="box" x="680" y="250" width="140" height="72" rx="10"/>
@@ -134,12 +133,12 @@
     <g class="chip k-neu"><rect x="694" y="297" width="64" height="16" rx="8"/><text x="701" y="309">→ queued</text></g>
     <g class="d"><text class="p1" x="36" y="586"><tspan class="b">review</tspan> · TaskReviewService applies accept, reject or push_back</text><text class="p2" x="36" y="606">push_back runs feedback as the task origin's reader. review → queued is also valid.</text></g>
   </g></a>
-  <a href="../task-execution-architecture.md#24-state-machine"><g class="n ghost k-neu" id="interrupted">
+  <a href="../task-execution-architecture.md#24-state-machine"><g class="n tint k-ext" id="interrupted">
     <rect class="box" x="220" y="116" width="170" height="72" rx="10"/>
     <text class="name mono-name" x="234" y="139">interrupted</text>
-    <text class="sub" x="234" y="157">never entered today</text>
+    <text class="sub" x="234" y="157">outcome uncertain</text>
     <g class="chip k-sec"><rect x="234" y="163" width="82" height="16" rx="8"/><text x="241" y="175">→ cancelled</text></g>
-    <g class="d"><text class="p1" x="36" y="586"><tspan class="b">interrupted</tspan> · valid edges exist, but no production code moves a task here</text><text class="p2" x="36" y="606">Reserved: running → interrupted, then queued or cancelled.</text></g>
+    <g class="d"><text class="p1" x="36" y="586"><tspan class="b">interrupted</tspan> · server startup found a running task or a revision could not finish</text><text class="p2" x="36" y="606">Check external effects before restarting or cancelling. Recovery never requeues this task automatically.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#62-accept-flow"><g class="n solid k-store" id="accepted">
     <rect class="box" x="860" y="150" width="120" height="72" rx="10"/>
@@ -173,7 +172,7 @@
     <g class="tint k-ext"><rect class="box" x="76" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="98" y="10">waits on a human</text>
     <g class="solid k-store"><rect class="box" x="210" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="232" y="10">success</text>
     <g class="tint k-sec"><rect class="box" x="296" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="318" y="10">ended without success</text>
-    <g class="ghost k-neu"><rect class="box" x="458" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="480" y="10">reserved</text>
+    <g class="tint k-neu"><rect class="box" x="458" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="480" y="10">draft</text>
     <g class="e main"><path d="M556,6 H588"/></g><text class="lg" x="596" y="10">main path</text>
     <g class="e"><path d="M676,6 H708"/></g><text class="lg" x="716" y="10">transition</text>
     <g class="e bad"><path d="M790,6 H822"/></g><text class="lg" x="830" y="10">failure or cancel</text>

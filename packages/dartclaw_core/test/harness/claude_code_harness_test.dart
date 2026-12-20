@@ -1450,137 +1450,33 @@ void main() {
     // ----- PreCompact hook + CompactBoundary ----------------------------------
 
     group('PreCompact hook callback', () {
-      test('waits for asynchronous observation before acknowledging compaction', () async {
-        final observerStarted = Completer<void>();
-        final observerSettled = Completer<void>();
+      test('acknowledges idle hooks without attributing them to a host turn', () async {
         final fake = makeCapturingClaudeProcess();
-        final h = buildClaudeHarness(processFactory: capturingInitFactory(process: fake));
-        h.onCompactionStarting = (_, _) async {
-          observerStarted.complete();
-          await observerSettled.future;
-        };
-        addTeardownAsync(() => h.dispose());
-
-        await h.start();
+        final harness = buildClaudeHarness(processFactory: capturingInitFactory(process: fake));
+        addTeardownAsync(harness.dispose);
+        await harness.start();
+        final events = <CompactionStartingBridgeEvent>[];
+        final subscription = harness.events
+            .where((event) => event is CompactionStartingBridgeEvent)
+            .cast<CompactionStartingBridgeEvent>()
+            .listen(events.add);
+        addTearDown(subscription.cancel);
         fake.emitStdout(
           jsonEncode({
             'type': 'control_request',
-            'request_id': 'req-observe-before-ack',
+            'request_id': 'idle-compact',
             'request': {
               'subtype': 'hook_callback',
-              'input': {'hook_event_name': 'PreCompact', 'session_id': 'provider-session', 'trigger': 'auto'},
+              'input': {'hook_event_name': 'PreCompact', 'session_id': 'native', 'trigger': 'manual'},
             },
           }),
         );
-
-        await observerStarted.future;
-        expect(
-          fake.capturedStdinJson.where(
-            (message) => (message['response'] as Map?)?['request_id'] == 'req-observe-before-ack',
-          ),
-          isEmpty,
-        );
-
-        observerSettled.complete();
         await pumpEventQueue();
+        expect(events, isEmpty);
         expect(
-          fake.capturedStdinJson.where(
-            (message) => (message['response'] as Map?)?['request_id'] == 'req-observe-before-ack',
-          ),
+          fake.capturedStdinJson.where((message) => (message['response'] as Map?)?['request_id'] == 'idle-compact'),
           hasLength(1),
         );
-      });
-
-      test('PreCompact hook callback invokes onCompactionStarting with sessionId and trigger', () async {
-        String? capturedSessionId;
-        String? capturedTrigger;
-        late CapturingFakeProcess fake;
-
-        final h = ClaudeCodeHarness(
-          cwd: '/tmp',
-          processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
-            fake = makeCapturingClaudeProcess();
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
-            return fake;
-          },
-          commandProbe: defaultClaudeCommandProbe,
-          delayFactory: noOpClaudeDelay,
-          environment: const {'ANTHROPIC_API_KEY': 'sk-test-key'},
-        );
-        h.onCompactionStarting = (sid, trigger) {
-          capturedSessionId = sid;
-          capturedTrigger = trigger;
-        };
-        addTeardownAsync(() => h.dispose());
-
-        await h.start();
-
-        fake.emitStdout(
-          jsonEncode({
-            'type': 'control_request',
-            'request_id': 'req-compact',
-            'request': {
-              'subtype': 'hook_callback',
-              'input': {'hook_event_name': 'PreCompact', 'session_id': 'sess-abc', 'trigger': 'auto'},
-            },
-          }),
-        );
-
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-
-        expect(capturedSessionId, 'sess-abc');
-        expect(capturedTrigger, 'auto');
-        // Response must be allow: true
-        expect(
-          fake.capturedStdinJson,
-          contains(containsPair('response', containsPair('response', allOf(containsPair('continue', true))))),
-        );
-      });
-
-      test('compact_boundary stdout message invokes onCompactionCompleted with trigger and preTokens', () async {
-        String? capturedTrigger;
-        int? capturedPreTokens;
-        final fake = makeClaudeFakeProcess();
-
-        final h = buildClaudeHarness(processFactory: capturingInitFactory(process: fake));
-        h.onCompactionCompleted = (trigger, preTokens) {
-          capturedTrigger = trigger;
-          capturedPreTokens = preTokens;
-        };
-        addTeardownAsync(() => h.dispose());
-
-        await h.start();
-        fake.emitStdout(
-          jsonEncode({'type': 'system', 'subtype': 'compact_boundary', 'trigger': 'manual', 'pre_tokens': 99000}),
-        );
-
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-
-        expect(capturedTrigger, 'manual');
-        expect(capturedPreTokens, 99000);
-      });
-
-      test('compact_boundary with null pre_tokens calls onCompactionCompleted with null', () async {
-        int? callCount = 0;
-        int? capturedPreTokens = -1; // sentinel
-        final fake = makeClaudeFakeProcess();
-
-        final h = buildClaudeHarness(processFactory: capturingInitFactory(process: fake));
-        h.onCompactionCompleted = (trigger, preTokens) {
-          callCount = (callCount ?? 0) + 1;
-          capturedPreTokens = preTokens;
-        };
-        addTeardownAsync(() => h.dispose());
-
-        await h.start();
-        fake.emitStdout(jsonEncode({'type': 'system', 'subtype': 'compact_boundary', 'trigger': 'auto'}));
-
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-
-        expect(callCount, 1);
-        expect(capturedPreTokens, isNull);
       });
 
       test('supportsPreCompactHook returns true', () {

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DatabaseBackend;
 
 import 'prompt_job_run.dart';
@@ -13,22 +15,15 @@ class PromptJobRunRepository {
   static const _maxLimit = 500;
   static const _columns =
       'id, job_id, started_at, ended_at, status, session_id, error, input_tokens, output_tokens, '
-      'cache_read_tokens, cache_write_tokens';
+      'cache_read_tokens, cache_write_tokens, details';
 
   /// Stores [run] as one INSERT.
   Future<void> insert(PromptJobRun run) async {
-    await _backend.execute('INSERT INTO prompt_job_runs ($_columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+    await _backend.execute('INSERT INTO prompt_job_runs ($_columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
       run.id,
       run.jobId,
       storedUtcTime(run.startedAt),
-      _storedOrNull(run.endedAt),
-      run.status.name,
-      run.sessionId,
-      run.error,
-      run.inputTokens,
-      run.outputTokens,
-      run.cacheReadTokens,
-      run.cacheWriteTokens,
+      ..._outcomeValues(run),
     ]);
   }
 
@@ -45,21 +40,10 @@ class PromptJobRunRepository {
       '''
       UPDATE prompt_job_runs
       SET ended_at = ?, status = ?, session_id = ?, error = ?, input_tokens = ?, output_tokens = ?,
-        cache_read_tokens = ?, cache_write_tokens = ?
+        cache_read_tokens = ?, cache_write_tokens = ?, details = ?
       WHERE id = ? AND status = ?
       ''',
-      [
-        _storedOrNull(run.endedAt),
-        run.status.name,
-        run.sessionId,
-        run.error,
-        run.inputTokens,
-        run.outputTokens,
-        run.cacheReadTokens,
-        run.cacheWriteTokens,
-        run.id,
-        PromptJobRunStatus.running.name,
-      ],
+      [..._outcomeValues(run), run.id, PromptJobRunStatus.running.name],
     );
     return changed > 0;
   }
@@ -153,7 +137,21 @@ class PromptJobRunRepository {
     outputTokens: row['output_tokens'] as int,
     cacheReadTokens: row['cache_read_tokens'] as int,
     cacheWriteTokens: row['cache_write_tokens'] as int,
+    details: switch (row['details']) {
+      final String details => PromptJobRunDetails.fromJson(jsonDecode(details) as Map<String, Object?>),
+      _ => null,
+    },
   );
 }
 
-String? _storedOrNull(DateTime? time) => time == null ? null : storedUtcTime(time);
+List<Object?> _outcomeValues(PromptJobRun run) => [
+  run.endedAt == null ? null : storedUtcTime(run.endedAt!),
+  run.status.name,
+  run.sessionId,
+  run.error,
+  run.inputTokens,
+  run.outputTokens,
+  run.cacheReadTokens,
+  run.cacheWriteTokens,
+  run.details == null ? null : jsonEncode(run.details!.toJson()),
+];

@@ -269,6 +269,7 @@ final class AcpHarness extends AgentHarness
     final effectiveTimeout = _activeTurnContext?.turnTimeout ?? turnTimeout;
     final deadline = effectiveTimeout > Duration.zero ? DateTime.now().add(effectiveTimeout) : null;
 
+    var checkingAuthority = false;
     try {
       final interruptedSession = _activeTurnCompleter!.future.then<String?>((_) => null);
       final acpSessionId = await _withinTurnDeadline(
@@ -289,11 +290,20 @@ final class AcpHarness extends AgentHarness
       var terminateAfterTurn = false;
       AcpHarnessException? promptError;
       try {
+        if (_activeTurnContext?.verifyBeforeDispatch case final verify?) {
+          checkingAuthority = true;
+          await verify();
+          checkingAuthority = false;
+        }
         final currentMessage = _messageText(messages.last['content']);
         final priorMessages = messages.length > 1
             ? messages.sublist(0, messages.length - 1)
             : const <Map<String, dynamic>>[];
-        final history = buildReplaySafeHistory(priorMessages, historyConfig);
+        final history = buildReplaySafeHistory(
+          priorMessages,
+          historyConfig,
+          admitted: messages.last.containsKey(admittedRequestIdKey),
+        );
         final effectiveMessage = history.isEmpty ? currentMessage : '$history\n\n$currentMessage';
         final prompt = _promptText(effectiveMessage, systemPrompt);
         final promptFuture = client.prompt(sessionId: acpSessionId, text: prompt);
@@ -335,6 +345,8 @@ final class AcpHarness extends AgentHarness
       }
       return response;
     } catch (error) {
+      // Host refusals are not provider failures.
+      if (checkingAuthority) rethrow;
       if (error is TimeoutException) {
         final stopFuture = stop();
         await stopFuture;

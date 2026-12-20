@@ -28,6 +28,7 @@ import 'package:test/test.dart';
 
 import '../api/workflow_test_support.dart' show testRunControl;
 import '../guard_audit_test_support.dart';
+import '../task/channel_notification_test_support.dart';
 import 'mcp_test_support.dart' show harnessRunning, resultPayload, toolResult;
 
 Future<Map<String, dynamic>> _rpc(McpProtocolHandler handler, String method, [Map<String, dynamic>? params]) async {
@@ -83,6 +84,7 @@ void main() {
       workflows,
       isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
       auditLogger: audit,
+      workAuthority: loadedNotificationOrigin,
     );
     return McpProtocolHandler()
       ..registerTool(WorkflowResumeTool(control: control))
@@ -97,6 +99,7 @@ void main() {
     String? errorMessage,
     String message = 'Ship it?',
     int currentStepIndex = 1,
+    RunOrigin? origin,
   }) async {
     final definition = WorkflowDefinition(
       name: 'ship-it',
@@ -110,6 +113,7 @@ void main() {
     final awaiting = status == WorkflowRunStatus.awaitingApproval;
     final run = WorkflowRun(
       id: id,
+      origin: origin ?? testWorkOrigin(ChannelType.slack, 'C1'),
       definitionName: definition.name,
       status: status,
       startedAt: now,
@@ -135,7 +139,8 @@ void main() {
   TurnProvenance turn(ChannelType channel, {String? sender, String recipient = 'C1', String? thread}) =>
       TurnProvenance.channel(
         channelType: channel,
-        sessionKey: 'agent:main:group:${channel.name}:$recipient',
+        sessionKey: SessionKey.groupShared(channelType: channel.name, groupId: recipient, threadId: thread),
+        admittingRow: AllowlistRowRef(channel, AllowlistKind.group, recipient),
         recipientId: recipient,
         threadId: thread,
         senderId: sender,
@@ -144,8 +149,9 @@ void main() {
   group('workflow_cancel', () {
     test('an admin sender cancels with feedback; a non-admin is refused, and each is audited once', () async {
       adminSenders = ['U-A'];
-      await insertRun('run-1');
-      await insertRun('run-2');
+      final origin = testWorkOrigin(ChannelType.slack, 'C1', threadId: 'C1:1700.1');
+      await insertRun('run-1', origin: origin);
+      await insertRun('run-2', origin: origin);
       final slackAdmin = turn(ChannelType.slack, sender: 'U-A', thread: 'C1:1700.1');
       final slackOther = turn(ChannelType.slack, sender: 'U-B', thread: 'C1:1700.1');
 
@@ -216,9 +222,10 @@ void main() {
 
     test('a WhatsApp DM admin and a Signal group admin resume; a non-admin in the group is refused', () async {
       adminSenders = ['+4670000001', '+4670000002'];
-      await insertRun('run-wa');
-      await insertRun('run-sig');
-      final refusedBefore = jsonEncode((await insertRun('run-sig-2')).toJson());
+      await insertRun('run-wa', origin: testWorkOrigin(ChannelType.whatsapp, '+4670000001', sender: '+4670000001'));
+      final signal = testWorkOrigin(ChannelType.signal, 'group-1', sender: '+4670000002');
+      await insertRun('run-sig', origin: signal);
+      final refusedBefore = jsonEncode((await insertRun('run-sig-2', origin: signal)).toJson());
 
       final whatsapp = toolResult(
         await _call(
@@ -304,15 +311,14 @@ void main() {
       expect(audit.entries.single.peerId, isNull);
     });
 
-    test('resolves, audited, where admin_senders is empty and every sender is an admin', () async {
+    test('a sender-less push-back cannot resume a run even when admin_senders is empty', () async {
       await insertRun('run-1');
-
       final result = toolResult(
         await _call(newHandler().forCaller(harnessRunning(() => pushBack)), 'workflow_resume', {'run_id': 'run-1'}),
       );
-
-      expect(result['isError'], isNot(true));
-      expect(audit.entries.single.decision, 'allow');
+      expect(resultPayload(result)['reason'], 'needs_chat_turn');
+      expect((await repository.getById('run-1'))!.status, WorkflowRunStatus.awaitingApproval);
+      expect(audit.entries.single.decision, 'deny');
     });
   });
 
@@ -475,13 +481,20 @@ void main() {
         full,
         isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
         auditLogger: audit,
+        workAuthority: loadedNotificationOrigin,
       );
       return McpProtocolHandler()
         ..registerTool(WorkflowRequestChangesTool(control: control))
         ..registerTool(WorkflowStatusTool(workflows: full));
     }
 
-    Future<void> insertGate(String id, {String? revise = 'draft', int revision = 0, int? maxRevisions}) async {
+    Future<void> insertGate(
+      String id, {
+      String? revise = 'draft',
+      int revision = 0,
+      int? maxRevisions,
+      RunOrigin? origin,
+    }) async {
       final definition = WorkflowDefinition(
         name: 'revisable',
         description: 'A gate that revises its draft',
@@ -501,6 +514,7 @@ void main() {
       await repository.insert(
         WorkflowRun(
           id: id,
+          origin: origin ?? testWorkOrigin(ChannelType.slack, 'C1'),
           definitionName: definition.name,
           status: WorkflowRunStatus.awaitingApproval,
           startedAt: now,
@@ -521,9 +535,10 @@ void main() {
 
     test('an admin on Slack, WhatsApp and Signal resolves; a non-admin is refused naming admin senders', () async {
       adminSenders = ['U-A', '+4670000001', '+4670000002'];
-      for (final id in ['run-slack', 'run-wa', 'run-sig', 'run-other']) {
-        await insertGate(id);
-      }
+      await insertGate('run-slack', origin: testWorkOrigin(ChannelType.slack, 'C1', threadId: 'C1:1700.1'));
+      await insertGate('run-wa', origin: testWorkOrigin(ChannelType.whatsapp, '+4670000001', sender: '+4670000001'));
+      await insertGate('run-sig', origin: testWorkOrigin(ChannelType.signal, 'group-1', sender: '+4670000002'));
+      await insertGate('run-other');
       final calls = <(String, TurnProvenance)>[
         ('run-slack', turn(ChannelType.slack, sender: 'U-A', thread: 'C1:1700.1')),
         ('run-wa', turn(ChannelType.whatsapp, sender: '+4670000001', recipient: '+4670000001')),

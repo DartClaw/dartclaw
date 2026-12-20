@@ -1,5 +1,6 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnRunner, TurnManager;
@@ -8,14 +9,19 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
 import '../concurrency/session_lock_manager.dart' show SessionLockNow, SessionLockTimerFactory;
+import '../config/channel_config_resolver.dart' show channelAllowlists;
+import '../conversation/turn_completion.dart' show channelReplayScopeKey;
 import '../knowledge/knowledge_read_authority.dart';
+import '../memory/conversation_memory_audience.dart';
 import '../mcp/harness_mcp_bearers.dart';
+import '../mcp/mcp_caller_origin.dart';
 import '../mcp/step_tools_caller_policy.dart';
 import '../mcp/mcp_server.dart'
     show McpCaller, McpCallerContext, McpCallerIdentity, McpCallerPolicy, mcpStewardPrincipal;
 import 'model_catalogue_discovery.dart';
 import 'storage_wiring.dart';
 import 'security_wiring.dart';
+import '../task/delegated_turn_provenance.dart';
 import 'provider_resolution.dart'
     show
         codexGuardBypassApproval,
@@ -26,6 +32,7 @@ import 'provider_resolution.dart'
         selectedCredentialRefusal;
 
 part 'harness_wiring_guards.dart';
+part 'harness_wiring_logical_sessions.dart';
 part 'harness_wiring_memory.dart';
 part 'harness_wiring_model_catalogue.dart';
 part 'harness_wiring_provider_support.dart';
@@ -36,9 +43,6 @@ part 'harness_wiring_provider_support.dart';
 /// usage tracker, health service, context management, logical-agent sessions, behavior
 /// service, self-improvement, SSE broadcast, and auth state.
 class HarnessWiring {
-  static const _preCompactObservationMaxBytes = 32 * 1024;
-  static const _preCompactMessageCount = 12;
-
   /// Logical-agent sessions require the interactive lane, which headless
   /// compositions deliberately do not expose through the callback.
   static const _noServerSurface =
@@ -65,6 +69,8 @@ class HarnessWiring {
     PlatformCapabilities? platformCapabilities,
     SessionLockTimerFactory? turnTimerFactory,
     SessionLockNow? turnNow,
+    String? Function(RunOrigin origin)? workRefusal,
+    String? Function(TurnProvenance?)? currentChannelReplayScope,
   }) : _headless = headless,
        _workflowProviderScope = workflowProviderScope,
        _harnessRegistrars = harnessRegistrars,
@@ -82,11 +88,15 @@ class HarnessWiring {
        _configNotifier = configNotifier,
        _turnTimerFactory = turnTimerFactory,
        _turnNow = turnNow,
+       _currentChannelReplayScope = currentChannelReplayScope,
+       _workRefusal = workRefusal,
        _environment = environment ?? Platform.environment,
        _platformCapabilities =
            platformCapabilities ?? PlatformCapabilities(environment: environment ?? Platform.environment);
 
   final DartclawConfig config;
+  final String? Function(TurnProvenance?)? _currentChannelReplayScope;
+  final String? Function(RunOrigin origin)? _workRefusal;
   final String _dataDir;
 
   /// The repository agents spawn in and whose `.dartclaw/` holds project behavior files.
@@ -288,6 +298,7 @@ class HarnessWiring {
       : McpCallerIdentity(
           authorityId: logicalAgentId == null ? mcpStewardPrincipal : 'agent:$logicalAgentId',
           sessionId: turn.sessionId,
+          taskId: turn.taskId,
           agentId: logicalAgentId,
         );
 
@@ -295,17 +306,38 @@ class HarnessWiring {
   ///
   /// [MemoryCallerKind] comes from host-set facts only: a scheduled turn's provenance, or the deployment caller's own
   /// marker. Never from tool arguments.
-  Future<WorkspaceMemoryContext> memoryContextFor(McpCallerContext caller, {MemoryAccess access = MemoryAccess.read}) =>
-      _storage.memoryContextForCaller(
-        sessionId: caller.sessionId,
-        agentId: caller.agentId,
-        callerKind: caller.turn?.surface == 'cron'
-            ? MemoryCallerKind.scheduled
-            : caller.deployment
-            ? MemoryCallerKind.deployment
-            : MemoryCallerKind.ordinary,
+  Future<WorkspaceMemoryContext?> memoryContextFor(
+    McpCallerContext caller, {
+    MemoryAccess access = MemoryAccess.read,
+  }) async {
+    final sessionId = caller.sessionId;
+    if (caller.deployment && sessionId == null && caller.turn == null) {
+      return _storage.memoryContextForCaller(
+        sessionId: null,
+        agentId: null,
+        callerKind: MemoryCallerKind.deployment,
         access: access,
       );
+    }
+    final session = sessionId == null ? null : await _storage.sessions.getSession(sessionId);
+    final audience = ConversationMemoryAudience.resolve(session, caller.turn);
+    if (audience == ConversationMemoryAudience.channel && caller.turn?.channelType == null) {
+      throw StateError('Channel memory access requires admitted turn provenance');
+    }
+    if (audience == ConversationMemoryAudience.unresolved) {
+      throw StateError('Memory access requires a pinned session workspace');
+    }
+    if (!audience.canReadPrivateCorpus) return null;
+    if (access == MemoryAccess.write && !audience.canWritePrivateCorpus) {
+      throw StateError('Temporary conversations cannot write memory');
+    }
+    return _storage.memoryContextForCaller(
+      sessionId: sessionId,
+      agentId: caller.agentId,
+      callerKind: caller.turn?.surface == 'cron' ? MemoryCallerKind.scheduled : MemoryCallerKind.ordinary,
+      access: access,
+    );
+  }
 
   void _revokeMcpBearer(AgentHarness harness) {
     final bearer = _mcpBearerByHarness.remove(harness);
@@ -320,13 +352,6 @@ class HarnessWiring {
 
   /// Binds the knowledge read authority once the server composes its MCP tools.
   set knowledgeReadAuthority(KnowledgeReadAuthority value) => _knowledgeReadAuthority = value;
-
-  /// Whether a turn must be kept out of owner memory even when the server surface is absent.
-  bool refusesOwnerMemory(TurnProvenance? turn, {required String memoryPrincipal}) {
-    final authority = _knowledgeReadAuthority;
-    if (authority == null) return memoryPrincipal == 'owner' && turn?.admittingRow != null;
-    return authority.restrictedOwnerMemoryReader(turn, memoryPrincipal: memoryPrincipal) != null;
-  }
 
   /// Binds the single credential-health writer, built several wiring steps
   /// after this class and therefore not a constructor argument.
@@ -505,6 +530,7 @@ class HarnessWiring {
     );
     final staticPrompt = await _behavior.composeStaticPrompt(
       scope: _primaryLaneEnabled ? PromptScope.primary : PromptScope.task,
+      includePrivateMemory: false,
     );
     _ownerWorkerPrompt = _primaryLaneEnabled
         ? await _behavior.composeStaticPrompt(scope: PromptScope.task)
@@ -513,7 +539,11 @@ class HarnessWiring {
     final memoryCorpus = _storage.personalMemoryCorpus;
     if (memoryCorpus != null) {
       for (final context in _storage.memoryContexts) {
-        final selfImprovement = SelfImprovementService(workspaceDir: context.directory, corpusService: context.corpus);
+        final selfImprovement = SelfImprovementService(
+          workspaceDir: context.directory,
+          corpusService: context.corpus,
+          principal: context.principal,
+        );
         _selfImprovementByPrincipal[context.principal] = selfImprovement;
         if (context.principal == 'owner') _selfImprovement = selfImprovement;
         final handlers = createMemoryHandlers(
@@ -585,6 +615,7 @@ class HarnessWiring {
       'attach_media': CanonicalTool.attachMedia,
       'wiki_write': CanonicalTool.wikiWrite,
       'context_research': CanonicalTool.contextResearch,
+      'conversation_lookup': CanonicalTool.conversationLookup,
       'feedback_list': CanonicalTool.feedbackList,
       'improvement_signals': CanonicalTool.improvementSignals,
       for (final tool in _semanticMcpTools)
@@ -801,7 +832,6 @@ class HarnessWiring {
         _harness = primaryHarness;
         primaryBearer?.bind(primaryHarness);
         _primaryContainer?.bindActiveTurn(() => _activeTurnContextOf(primaryHarness));
-        _wireCompactionCallbacks(primaryHarness);
       }
     } catch (e, st) {
       _log.severe('Failed to start harness', e, st);
@@ -832,10 +862,6 @@ class HarnessWiring {
       reserveTokens: config.context.reserveTokens,
       warningThreshold: config.context.warningThreshold,
     );
-    // Compaction cycle state is shared across runners, but flush suppression is
-    // resolved per runner inside TurnRunner from that harness's capability.
-    // CompactionCompletedEvent advances the shared cycle counter for dedup.
-    _eventBus.on<CompactionCompletedEvent>().listen((_) => _contextMonitor.onCompactionCompleted());
     // The primary agent's container is a single-use authority: once it dies its
     // bridges are gone and nothing re-acquires it (auto-recovery is deliberately
     // deferred). Emit a distinct, operator-actionable signal — separate from the
@@ -853,7 +879,7 @@ class HarnessWiring {
     _resetService = SessionResetService(
       sessions: _storage.sessions,
       messages: _storage.messages,
-      resetHour: config.sessions.resetHour,
+      resetHour: config.sessions.configuredResetHour,
       idleTimeoutMinutes: config.sessions.idleTimeoutMinutes,
     );
 
@@ -883,113 +909,7 @@ class HarnessWiring {
             usageTracker: _usageTracker,
           )..contentGuardMonitor = _security.contentGuardMonitor);
 
-    _logicalAgentSessions = LogicalAgentSessionService(
-      dispatch: ({required sessionId, required message, required agentId, required createSession}) async {
-        final definition =
-            _logicalAgentSessions.agentDefinition(agentId) ?? (throw StateError('Unknown agent: $agentId'));
-        final trimmedModel = definition.model?.trim();
-        final trimmedEffort = definition.effort?.trim();
-        final agentProviderId = logicalAgentProviderId(definition, defaultProviderId);
-        Session? session;
-        if (createSession) {
-          final policy = _policyResolver.resolveForAgent(definition, providerId: agentProviderId);
-          session = await _storage.sessions.getOrCreateByKey(
-            sessionId,
-            type: SessionType.logicalAgent,
-            provider: agentProviderId,
-            securityProfile: policy.containerProfile,
-            executionMode: policy.mode,
-            workspace: definition.workspace,
-          );
-        } else {
-          session = await _storage.sessions.getByKey(sessionId);
-          if (session == null || session.type != SessionType.logicalAgent) {
-            throw StateError('Unknown logical-agent session: $sessionId');
-          }
-        }
-        if (session.provider == null) {
-          throw StateError('Logical-agent session is missing its pinned provider: $sessionId');
-        }
-        // A session pinned before execution mode existed carries only a
-        // profile; the resolver derives its mode and TurnManager persists the
-        // derived value forward. A missing mode is never itself a rejection.
-        final sessionPolicy = _policyResolver.resolveForPinnedSession(
-          sessionId: session.id,
-          executionMode: session.executionMode,
-          securityProfile: session.securityProfile,
-        );
-        AgentWorkspace.requireCurrent(
-          sessionId: session.id,
-          agentId: agentId,
-          pinned: session.workspace,
-          configured: definition.workspace,
-        );
-
-        final turns = turnManagerGetter() ?? (throw StateError(_noServerSurface));
-        final agentScope = sessionPolicy.containerProfile == SecurityProfile.restricted.id
-            ? PromptScope.restricted
-            : PromptScope.task;
-        final agentBehavior = _agentMap.containsKey(agentId)
-            ? agentWorkerBehavior(agentId, agentScope)
-            : _snapshotBehavior(definition.prompt);
-        final turnId = await turns.reserveTurn(
-          session.id,
-          agentName: agentId,
-          model: trimmedModel == null || trimmedModel.isEmpty ? null : trimmedModel,
-          effort: trimmedEffort == null || trimmedEffort.isEmpty ? null : trimmedEffort,
-          behaviorOverride: agentBehavior,
-          // TaskToolFilterGuard matches canonical names only; `tools:` may be spelled provider-natively.
-          allowedTools: definition.allowedTools.map(ToolPolicyCascade.normalizeEntry).toSet().toList(growable: false),
-          workerPolicy: sessionPolicy,
-          outputSchema: definition.outputSchema,
-          outputSchemaWhenSupported: true,
-          promptScope: agentScope,
-        );
-        try {
-          await _storage.messages.insertMessage(sessionId: session.id, role: 'user', content: message);
-          final history = await _storage.messages.getMessages(session.id);
-          turns.executeTurn(
-            session.id,
-            turnId,
-            [
-              for (final entry in history) {'role': entry.role, 'content': entry.content},
-            ],
-            source: createSession ? 'sessions_spawn' : 'sessions_send',
-            agentName: agentId,
-          );
-        } catch (_) {
-          turns.releaseTurn(session.id, turnId);
-          rethrow;
-        }
-        final outcome = await turns.waitForOutcome(session.id, turnId);
-        if (outcome.status != TurnStatus.completed) {
-          throw StateError('Agent turn failed: ${outcome.errorMessage}');
-        }
-        return outcome.responseText ?? (throw StateError('No assistant response in session'));
-      },
-      discardSession: (sessionId) async {
-        final session = await _storage.sessions.getByKey(sessionId);
-        if (session == null) {
-          await _storage.sessions.removeKeyMapping(sessionId);
-          return;
-        }
-        try {
-          final turns = turnManagerGetter() ?? (throw StateError(_noServerSurface));
-          await turns.resetProviderSessionContinuity(session.id);
-        } finally {
-          try {
-            if (session.type == SessionType.logicalAgent) {
-              await _storage.sessions.updateSessionType(session.id, SessionType.archive);
-            }
-          } finally {
-            await _storage.sessions.removeKeyMapping(sessionId);
-          }
-        }
-      },
-      agents: _agentMap,
-      contentGuard: _security.contentGuard,
-      auditLogger: _security.auditLogger,
-    );
+    _wireLogicalAgentSessions(defaultProviderId, turnManagerGetter);
 
     // Build global turn rate limiter (shared across all runners).
     final globalRateLimiter = config.governance.rateLimits.global.enabled
@@ -1032,16 +952,31 @@ class HarnessWiring {
       },
       sessions: _storage.sessions,
       turnState: _storage.turnStateStore,
-      dailyLogEligible: (session) => session.retention.isDurable,
+      currentChannelReplayScope: _currentChannelReplayScope,
+      providerPolicyScope: (agentId) {
+        final target = resolveProviderTarget(config, providerId, registeredProviders: _registrarProviderEntries);
+        return [
+          target.executable,
+          target.family,
+          target.options,
+          config.providers[providerId]?.auth?.name,
+          config.agent.model,
+          config.agent.effort,
+          _security.providerPolicyScope(agentId),
+        ];
+      },
       kv: _storage.kvService,
       guardChain: guardChain,
       taskToolFilterGuard: toolFilter,
       lockManager: _lockManager,
       resetService: _resetService,
       contextMonitor: _contextMonitor,
+      writeCompactionObservation: _writeCompactionObservation,
       redactor: _messageRedactor,
       selfImprovement: selfImprovement,
       usageTracker: _usageTracker,
+      historyConfig: config.agent.history,
+      recoveryExecutions: () => _executions,
       sseBroadcast: _sseBroadcast,
       globalRateLimiter: globalRateLimiter,
       budgetEnforcer: budgetEnforcer,
@@ -1076,10 +1011,16 @@ class HarnessWiring {
               waitWarningAfter: const Duration(seconds: 30),
               stuckAfter: const Duration(seconds: 120),
             )
-          : (request) => primaryRunner.admitTurn(request.sessionId, isHumanInput: request.isHumanInput),
+          : (request) => primaryRunner.admitTurn(
+              request.sessionId,
+              isHumanInput: request.isHumanInput,
+              provenance: request.provenance,
+              taskId: request.taskId,
+            ),
       releaseAdmission: primaryRunner?.releaseAdmission ?? _lockManager.release,
       whenAdmissionCapacityAvailable: _lockManager.whenCapacityAvailable,
       createWorker: (request) async {
+        final recovery = request.surface == ExecutionSurface.recovery;
         final entry = providerEntries[request.providerId];
         final allowedProfiles = providerProfiles[request.providerId];
         final containerProfile = request.policy.containerProfile;
@@ -1158,24 +1099,28 @@ class HarnessWiring {
         final workerFilter = TaskToolFilterGuard(
           denyEmptyAllowlist: request.surface == ExecutionSurface.workflow || executionAllowedTools != null,
         )..allowedTools = executionAllowedTools;
-        final workerGuardChain = _buildRunnerGuardChain(
-          _security.guardChain,
-          workerFilter,
-          _security.toolPolicyCascade,
-        );
+        final workerGuardChain = recovery
+            ? GuardChain(guards: [workerFilter])
+            : _buildRunnerGuardChain(_security.guardChain, workerFilter, _security.toolPolicyCascade);
         final disallowedTools = workerDisallowedTools(
           containerProfile: containerProfile,
           hostDisallowedTools: _harnessConfig.disallowedTools,
           userDisallowedTools: config.agent.disallowedTools,
         );
-        final workerBearer = request.policy.isContainer || _harnessConfig.mcpServerUrl == null
+        final workerBearer = recovery || request.policy.isContainer || _harnessConfig.mcpServerUrl == null
             ? null
             : _mintMcpBearer(logicalAgentId: request.logicalAgentId, tools: executionAllowedTools);
-        final workerHarnessConfig = _harnessConfig.copyWith(
-          appendSystemPrompt: workerPrompt,
-          disallowedTools: disallowedTools,
-          mcpGatewayToken: workerBearer?.bearer,
-        );
+        final workerHarnessConfig = recovery
+            ? HarnessLaunchOptions(
+                model: _harnessConfig.model,
+                effort: _harnessConfig.effort,
+                disallowedTools: disallowedTools,
+              )
+            : _harnessConfig.copyWith(
+                appendSystemPrompt: workerPrompt,
+                disallowedTools: disallowedTools,
+                mcpGatewayToken: workerBearer?.bearer,
+              );
         try {
           final providerEnvironment = buildProviderSpawnEnvironment(
             target: resolveProviderTarget(config, request.providerId, registeredProviders: _registrarProviderEntries),
@@ -1205,9 +1150,11 @@ class HarnessWiring {
               environment: {
                 ...request.policy.isContainer ? containerEnvironment : requestEnvironment,
                 ...providerEnvironment,
+                if (recovery) ...request.policy.isContainer ? containerEnvironment : requestEnvironment,
               },
               containerEnvironment: containerEnvironment,
               prepareSubscriptionHome: _subscriptionHomeFor(request.providerId),
+              reportPermissionDenials: !recovery,
             ),
           );
           try {
@@ -1224,7 +1171,6 @@ class HarnessWiring {
             }
             Error.throwWithStackTrace(error, stackTrace);
           }
-          _wireCompactionCallbacks(workerHarness);
           final runner = buildRunner(
             harness: workerHarness,
             guardChain: workerGuardChain,
@@ -1495,6 +1441,7 @@ class HarnessWiring {
     String? skillWorkspaceDir,
     Map<String, String> containerEnvironment = const {},
     Future<String?> Function()? prepareSubscriptionHome,
+    bool reportPermissionDenials = true,
   }) {
     return HarnessFactoryConfig(
       declaredCanonicalTools: declaredCanonicalTools,
@@ -1505,9 +1452,11 @@ class HarnessWiring {
       turnTimeout: config.governance.turnLimits.turnTimeout > Duration.zero
           ? config.governance.turnLimits.turnTimeout + const Duration(seconds: 60)
           : Duration.zero,
-      onPermissionDenied: (toolName, reason) {
-        _eventBus.fire(ToolPermissionDeniedEvent(toolName: toolName, reason: reason, timestamp: DateTime.now()));
-      },
+      onPermissionDenied: !reportPermissionDenials
+          ? null
+          : (toolName, reason) {
+              _eventBus.fire(ToolPermissionDeniedEvent(toolName: toolName, reason: reason, timestamp: DateTime.now()));
+            },
       harnessConfig: harnessConfig,
       historyConfig: config.agent.history,
       providerOptions: providerOptions,
@@ -1519,14 +1468,6 @@ class HarnessWiring {
       prepareSubscriptionHome: prepareSubscriptionHome,
       platformCapabilities: _platformCapabilities,
     );
-  }
-
-  Future<void> _refuseTemporaryMemoryWrite(String toolName, String? sessionId) async {
-    if (sessionId == null || (toolName != 'memory_apply' && toolName != 'memory_observe')) return;
-    final session = await _storage.sessions.getSession(sessionId);
-    if (session?.retention == ConversationRetention.process) {
-      throw StateError('Temporary conversations cannot write memory');
-    }
   }
 
   void _warnToolPolicyEnforcementBoundaries(String defaultProviderId) {
@@ -1569,14 +1510,20 @@ class HarnessWiring {
     if (!_security.containersEnabled) return;
     if (config.agent.execution == ExecutionMode.container) return;
     if (config.agent.disallowedTools.isNotEmpty) return;
-    if (!anyChannelEnabled(config)) return;
+    if (!channelAllowlists(config)
+        .where((channel) => channel.enabled)
+        .any(
+          (channel) => [...channel.groupRows, ...channel.dmRows].any((row) => row.development && row.agent == null),
+        )) {
+      return;
+    }
 
     _log.warning(
       'Container isolation is available, but the primary agent runs on the host with every tool while a channel '
-      'is enabled — untrusted channel content reaches a lane that runs as the login user. '
+      'grants development access to the primary agent. That lane runs as the login user. '
       'Set agent.execution: container, and withhold the tools this deployment does not need with '
       'agent.disallowed_tools '
-      '(see docs/guide/security.md § Hardening the primary agent for untrusted channels).',
+      '(see docs/guide/security.md § Hardening the primary agent for channel work).',
     );
   }
 }

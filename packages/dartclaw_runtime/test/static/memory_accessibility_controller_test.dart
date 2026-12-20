@@ -8,6 +8,11 @@ void main() {
   test('file controls preserve programmatic state and keyboard behavior', () async {
     await expectNodeHarness(_accessibilityHarness, [(await controller).absolute.uri.toString()]);
   });
+
+  test('cancelling whole-set rejection restores focus to the same decision control', () async {
+    final asset = await controllerAsset('dc_session_summary_controller.js');
+    await expectNodeHarness(_reviewDecisionHarness, [asset.absolute.uri.toString()]);
+  });
 }
 
 const _accessibilityHarness = r'''
@@ -176,4 +181,41 @@ controller.openRemoveDialog({ currentTarget: trigger });
 assert(dialog.open, 'remove confirmation did not open');
 dialog.close();
 assert(trigger.focused, 'remove confirmation did not restore focus');
+''';
+
+const _reviewDecisionHarness = r'''
+import { readFile } from 'node:fs/promises';
+import { strict as assert } from 'node:assert';
+
+globalThis.Stimulus = {Controller: class {}};
+globalThis.document = {
+  activeElement: null,
+  createElement: tag => ({
+    tag, childNodes: [],
+    append(...nodes) { this.childNodes.push(...nodes); },
+    replaceChildren(...nodes) { this.childNodes = nodes; },
+    addEventListener(_, action) { this.click = action; },
+    querySelector(selector) { return this.childNodes.find(node => node.tag === selector); },
+    focus() { document.activeElement = this; }
+  }),
+};
+const source = await readFile(new URL(process.argv[1]), 'utf8');
+const module = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+const controller = new module.default();
+const decisions = [];
+controller.decide = (_review, _summary, action) => decisions.push(action);
+const detail = document.createElement('section');
+const controls = controller.backControls('summary-1');
+controller.reviewActions({status: 'pending', id: 'review-1'}, 'summary-1', detail, controls);
+const original = controls.childNodes.find(node => node.textContent === 'Reject set');
+original.click();
+const confirm = controls.childNodes.find(node => node.textContent === 'Confirm rejection');
+assert.equal(document.activeElement, confirm);
+assert.deepEqual(decisions, []);
+controls.childNodes.find(node => node.textContent === 'Keep review').click();
+assert.equal(document.activeElement, original);
+assert.deepEqual(decisions, []);
+original.click();
+controls.childNodes.find(node => node.textContent === 'Confirm rejection').click();
+assert.deepEqual(decisions, ['reject']);
 ''';

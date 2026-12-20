@@ -41,6 +41,7 @@ void main() {
     expect(first.sessionService.baseDir, p.join(config.standaloneDir, 'sessions'));
     await first.taskService.create(
       id: 'persisted-task',
+      origin: const RunOrigin(surface: 'cli'),
       title: 'Persisted task',
       description: 'Survives process restart',
       provider: 'claude',
@@ -120,7 +121,7 @@ void main() {
     expect(Directory(p.join(config.standaloneDir, 'sessions')).existsSync(), isTrue);
     first.taskExecutor!.stopPolling();
     final run = await first.workflowService.start(
-      origin: RunOrigin.unknown,
+      origin: const RunOrigin(surface: 'cli'),
       const WorkflowDefinition(
         name: 'persisted-workflow',
         description: 'Records one completed workflow turn',
@@ -197,7 +198,7 @@ void main() {
     final owner = await (await stage()).completeForExecution({'claude'});
     owner.taskExecutor!.stopPolling();
     final run = await owner.workflowService.start(
-      origin: RunOrigin.unknown,
+      origin: const RunOrigin(surface: 'cli'),
       const WorkflowDefinition(
         name: 'externally-paused-workflow',
         description: 'Pauses before a second step',
@@ -301,7 +302,7 @@ void main() {
           ],
         ),
         const {},
-        origin: RunOrigin.unknown,
+        origin: const RunOrigin(surface: 'cli'),
       );
       final deadline = DateTime.now().add(const Duration(seconds: 5));
       while (await status(run.id) != WorkflowRunStatus.awaitingApproval && DateTime.now().isBefore(deadline)) {

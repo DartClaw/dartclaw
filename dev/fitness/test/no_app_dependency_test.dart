@@ -13,7 +13,7 @@
 // `dependencies:` half overlaps `dependency_direction_test.dart`, which already
 // fails a production edge as an upward or declared-but-unimported one; it is
 // kept here deliberately, because that gate decides from a tier assignment in
-// dev/package_tiers.txt while this one decides from apps/ membership, and the
+// dev/config/package_tiers.txt while this one decides from apps/ membership, and the
 // message an operator gets should name the application package directly. The
 // two definitions cannot drift silently: an app absent from the tier file fails
 // dependency_direction_test's unassigned-member check.

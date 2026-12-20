@@ -97,7 +97,15 @@ void main() {
         ),
         same(wiring.ownerMemoryContext),
       );
-      await contextA.file.appendDailyLog('agent-a-incremental-marker');
+      await contextA.file.appendDailyLog(
+        'agent-a-incremental-marker',
+        source: MemorySourceRef(
+          originKind: MemoryOriginKind.dailyLog,
+          sourceLocator: 'test/agent-a-incremental-marker',
+          sourceEvent: 'turn:fixture',
+          audiencePrincipal: contextA.principal,
+        ),
+      );
       expect(
         (await wiring.memoryIndex.search('incremental', userId: 'agent:a')).single.chunk,
         contains('agent-a-incremental-marker'),
@@ -110,7 +118,7 @@ void main() {
     }
   });
 
-  test('a filtered channel turn reads only its bound agent memory', () async {
+  test('pins the workspace of a filtered route independently of its reader', () async {
     final agent = _agent(root, 'eng-helper');
     final config = _config(root, [agent]);
     await _prepare(config);
@@ -215,14 +223,28 @@ void main() {
       providers: ProvidersConfig(
         entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 0)},
       ),
-      credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'fixture-key')}),
+      credentials: const CredentialsConfig(
+        entries: {
+          'anthropic': CredentialEntry(apiKey: 'fixture-key'),
+          'slack-bot': CredentialEntry(apiKey: 'fixture-bot'),
+          'slack-signing': CredentialEntry(apiKey: 'fixture-signing'),
+        },
+      ),
       gateway: const GatewayConfig(token: 'fixture-gateway-token'),
       // Content classification would invoke the host CLI independently of the fake harness.
       security: const SecurityConfig(contentGuardEnabled: false),
       channels: const ChannelConfig(
         channelConfigs: {
           'slack': {
-            'dm_allowlist': ['U0ANA'],
+            'enabled': true,
+            'mode': 'events',
+            'bot_token_credential': 'slack-bot',
+            'signing_secret_credential': 'slack-signing',
+            'group_access': 'allowlist',
+            'dm_allowlist': [
+              {'id': 'U0ANA', 'development': true},
+              'U0BOB',
+            ],
             'group_allowlist': [
               {
                 'id': 'C0ENG',
@@ -309,10 +331,12 @@ void main() {
 
     const eng = 'channel:slack:group:C0ENG';
     const gone = 'channel:slack:group:C0GONE';
+    const ungranted = 'channel:slack:dm:U0BOB';
     final restrictedSessions = [
       (ownerSession, eng),
       (await runtime.sessionService.createSession(type: SessionType.task), eng),
       (await runtime.sessionService.createSession(type: SessionType.task), gone),
+      (ownerSession, ungranted),
     ];
     final sessionsBefore = (await runtime.sessionService.listSessions()).map((session) => session.id).toSet();
     for (final (session, row) in restrictedSessions) {
@@ -333,7 +357,12 @@ void main() {
       for (final (tool, arguments) in [('sessions_spawn', spawnArgs), ('sessions_send', sendArgs)]) {
         final result = toolResult(await callTool(caller, tool, arguments: arguments));
         expect(result['isError'], isTrue, reason: '$tool for $row');
-        expect(resultText(result), contains(row));
+        final reason = switch ((row, tool)) {
+          (ungranted, 'sessions_spawn') => 'development: true',
+          (ungranted, 'sessions_send') => 'belongs to a different work origin',
+          _ => row,
+        };
+        expect(resultText(result), contains(reason));
       }
     }
     expect((await runtime.sessionService.listSessions()).map((session) => session.id).toSet(), sessionsBefore);
@@ -342,17 +371,13 @@ void main() {
     expect(
       denied.map((entry) => (entry.decision, entry.reader, entry.principal, entry.tool)),
       unorderedEquals([
-        for (final row in [eng, eng, gone])
+        for (final row in [eng, eng, gone, ungranted])
           for (final tool in ['memory_search', 'memory_read']) ('deny', row, mcpStewardPrincipal, tool),
         ('deny', gone, mcpStewardPrincipal, 'context_research'),
       ]),
     );
 
-    for (final turn in [
-      channelTurn('channel:slack:dm:U0ANA'),
-      const TurnProvenance.web(),
-      const TurnProvenance.cron(jobId: 'job'),
-    ]) {
+    for (final turn in [const TurnProvenance.web(), const TurnProvenance.cron(jobId: 'job')]) {
       final caller = mcp.forCaller(harnessRunning(() => turn, sessionId: ownerSession.id));
       for (final (tool, args) in [
         ('memory_search', {'query': 'OWNER-ONLY'}),
@@ -373,7 +398,17 @@ void main() {
         turn: () => channelTurn(eng, delegated: false),
       ),
     );
-    final private = toolResult(await callTool(boundAgent, 'memory_search', arguments: {'query': 'ONLY'}));
+    final privateRefusal = toolResult(await callTool(boundAgent, 'memory_search', arguments: {'query': 'ONLY'}));
+    expect(privateRefusal['isError'], isTrue);
+    expect(resultText(privateRefusal), isNot(anyOf(contains('ENG-HELPER-ONLY'), contains('OWNER-ONLY'))));
+    final ownerAgent = mcp.forCaller(
+      McpCaller(
+        identity: () =>
+            McpCallerIdentity(authorityId: 'agent:eng-helper', sessionId: agentSession.id, agentId: agent.id),
+        turn: () => const TurnProvenance.web(),
+      ),
+    );
+    final private = toolResult(await callTool(ownerAgent, 'memory_search', arguments: {'query': 'ONLY'}));
     expect(private['isError'], isNull);
     expect(resultText(private), contains('ENG-HELPER-ONLY'));
     expect(resultText(private), isNot(contains('OWNER-ONLY')));

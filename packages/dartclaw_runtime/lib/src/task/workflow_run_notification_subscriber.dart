@@ -16,6 +16,8 @@ import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 
 import 'channel_notification_delivery.dart';
+import '../knowledge/source_link_sharing.dart';
+import 'channel_work_authority.dart';
 
 const _maxPostedTextLength = 1000;
 
@@ -66,7 +68,7 @@ class WorkflowRunNotificationSubscriber {
   final String? _baseUrl;
   final IssueApprovalInteraction? _issueInteraction;
   final BindApprovalPost? _bindPost;
-  final ChannelNotificationDelivery _delivery = ChannelNotificationDelivery();
+  final ChannelNotificationDelivery _delivery;
   final Map<String, Future<void>> _chains = {};
   final Set<String> _editWarned = {};
   StreamSubscription<WorkflowLifecycleEvent>? _subscription;
@@ -87,13 +89,16 @@ class WorkflowRunNotificationSubscriber {
     String? baseUrl,
     IssueApprovalInteraction? issueInteraction,
     BindApprovalPost? bindPost,
+    ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable(),
+    SourceLinkSharing? sourceLinks,
   }) : _lookupRun = lookupRun,
        _channelManager = channelManager,
        _configured = configured,
        _threadBindings = threadBindings,
        _baseUrl = baseUrl,
        _issueInteraction = issueInteraction,
-       _bindPost = bindPost;
+       _bindPost = bindPost,
+       _delivery = ChannelNotificationDelivery(authority: authority, sourceLinks: sourceLinks);
 
   Set<_Event> get _events => _configured?.events ?? WorkflowChatNotificationsConfig.defaultEvents;
 
@@ -178,34 +183,39 @@ class WorkflowRunNotificationSubscriber {
     if (notification == null) return;
     final subject = 'workflow run ${run.id}';
     final origin = run.origin;
-    final originChannelType = origin.channelType;
-    final originRecipient = origin.recipientId;
-    if (originChannelType != null && originRecipient != null) {
-      final channel = _channelOf(originChannelType);
-      if (channel == null) {
-        _log.warning('No registered channel found for ${origin.channelType} while posting $subject');
-        return;
-      }
+    if (origin.isChannelOrigin) {
+      final destination = _delivery.originRoute(_channelManager, origin, subject);
+      if (destination == null) return;
+      final (:channel, :route, :canDeliver) = destination;
       final threads = channel.threadedNotifications;
-      if (threads == null) {
-        await _delivery.sendPlain(channel, originRecipient, notification, subject: subject);
-        return;
-      }
-      final threadId = origin.threadId;
-      if (threadId != null) {
+      final threadId = route.threadId;
+      if (threads != null && threadId != null) {
         final interaction = await _issue(run, event, hold);
         final post = await _delivery.sendInThread(
           channel,
           threads,
-          originRecipient,
-          threads.render(_withActions(notification, interaction, run)),
+          route.recipientId,
+          _delivery.guard(
+            threads.render(_withActions(notification, interaction, run)),
+            canDeliver,
+            recipient: origin.admittingRow,
+          ),
           notification: notification,
           threadId: threadId,
           subject: subject,
         );
-        await _bind(run, interaction, channel, originRecipient, post);
-        return;
+        await _bind(run, interaction, channel, route.recipientId, post);
+      } else {
+        final response = threads?.render(notification) ?? ChannelResponse(text: notification.text);
+        await _delivery.sendRendered(
+          channel,
+          route.recipientId,
+          _delivery.guard(response, canDeliver, recipient: origin.admittingRow),
+          notification: notification,
+          subject: subject,
+        );
       }
+      return;
     }
 
     final configured = _configured;
@@ -219,7 +229,7 @@ class WorkflowRunNotificationSubscriber {
     }
 
     final interaction = await _issue(run, event, hold);
-    final response = threads.render(_withActions(notification, interaction, run));
+    final response = _delivery.guard(threads.render(_withActions(notification, interaction, run)), () => true);
     final channelType = channel.type.name;
     final binding = store.lookupByRun(run.id).where((b) => b.channelType == channelType).firstOrNull;
     if (binding != null) {
@@ -329,7 +339,12 @@ class WorkflowRunNotificationSubscriber {
       final bound = await bind(
         run.id,
         nonce: interaction.nonce,
-        post: WorkflowApprovalPost(channelType: channel.type.name, recipientId: recipientId, messageId: post.messageId),
+        post: WorkflowApprovalPost(
+          channelType: channel.type.name,
+          recipientId: recipientId,
+          threadId: post.threadId,
+          messageId: post.messageId,
+        ),
       );
       if (!bound) _log.warning('The approval post of workflow run ${run.id} was resolved before it could be bound');
     } catch (error, stackTrace) {
@@ -382,29 +397,44 @@ class WorkflowRunNotificationSubscriber {
   Future<void> _edit(WorkflowRun run, WorkflowApprovalInteraction interaction, String text, String status) async {
     final post = interaction.post;
     if (post == null) return;
-    final channel = _channelOf(post.channelType);
+    final origin = run.origin;
+    final isChannelOrigin = origin.isChannelOrigin;
+    final destination = isChannelOrigin
+        ? _delivery.originRoute(_channelManager, origin, 'workflow run ${run.id} approval edit')
+        : null;
+    final matchesRoute = isChannelOrigin
+        ? destination?.route == post.route
+        : ChannelWorkAuthority.matchesConfiguredDestination(_configured, post.route);
+    if (origin.surface == RunOrigin.unknown.surface || !post.routeRecorded || !matchesRoute) {
+      if (_editWarned.add(run.id)) {
+        _log.warning('Approval edit refused for workflow run ${run.id}: original post unavailable');
+      }
+      return;
+    }
+    final channel = destination?.channel ?? _channelOf(post.channelType);
     final threads = channel?.threadedNotifications;
     var edited = false;
     Object? failure;
     if (channel != null && threads != null) {
       try {
+        final response = threads.render(
+          ChannelNotification(
+            kind: ChannelNotificationKind.run,
+            id: run.id,
+            text: text,
+            title: run.definitionName,
+            status: status,
+            // Block and card renderings show the body, not the fallback text.
+            body: text,
+            facts: {'Run': run.id, 'Step': interaction.stepId},
+            createdAt: run.startedAt,
+            updatedAt: DateTime.now(),
+          ),
+        );
         edited = await threads.edit(
           post.recipientId,
           post.messageId,
-          threads.render(
-            ChannelNotification(
-              kind: ChannelNotificationKind.run,
-              id: run.id,
-              text: text,
-              title: run.definitionName,
-              status: status,
-              // Block and card renderings show the body, not the fallback text.
-              body: text,
-              facts: {'Run': run.id, 'Step': interaction.stepId},
-              createdAt: run.startedAt,
-              updatedAt: DateTime.now(),
-            ),
-          ),
+          _delivery.guard(response, destination?.canDeliver ?? () => true, recipient: origin.admittingRow),
         );
       } catch (error) {
         failure = error;
@@ -413,7 +443,7 @@ class WorkflowRunNotificationSubscriber {
     if (edited || !_editWarned.add(run.id)) return;
     _log.warning(
       'Could not edit the approval post of workflow run ${run.id} in ${post.channelType} ${post.recipientId}'
-      '${failure == null ? '' : ' ($failure)'}',
+      '${failure == null ? '' : ' (${failure.runtimeType})'}',
     );
   }
 

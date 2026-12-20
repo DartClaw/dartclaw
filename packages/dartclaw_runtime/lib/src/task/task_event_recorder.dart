@@ -130,16 +130,20 @@ class TaskEventRecorder {
     required String trigger,
     required String sessionId,
     int? preTokens,
+    int? postTokens,
+    String? contextId,
   }) async {
     final details = <String, dynamic>{'trigger': trigger, 'sessionId': sessionId};
     if (preTokens != null) details['preTokens'] = preTokens;
+    if (postTokens != null) details['postTokens'] = postTokens;
+    if (contextId != null) details['contextId'] = contextId;
     await _record(taskId, TaskEventKind.compaction, details);
   }
 
   Future<void> _record(String taskId, TaskEventKind kind, Map<String, dynamic> details) async {
     final event = TaskEvent(id: _uuid.v4(), taskId: taskId, timestamp: DateTime.now(), kind: kind, details: details);
     await _eventService.insert(event);
-    _eventBus?.fire(
+    _eventBus?.fireAfterCommit(
       TaskEventCreatedEvent(
         taskId: taskId,
         eventId: event.id,

@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart'
-    show ChannelReviewError, ChannelReviewMergeConflict, ChannelReviewResult, ChannelReviewSuccess;
+    show ChannelActionRoute, ChannelReviewError, ChannelReviewMergeConflict, ChannelReviewResult, ChannelReviewSuccess;
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
 import 'package:dartclaw_google_chat/testing.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeGoogleJwtVerifier;
@@ -34,6 +34,10 @@ Future<Response> _post(GoogleChatWebhookHandler handler, Object payload) {
 }
 
 void main() {
+  Map<String, Object> privateError(String message) => {
+    'text': message,
+    'privateMessageViewer': {'name': 'users/123'},
+  };
   late GoogleChatWebhookHandler handler;
   late List<(String, String)> reviewCalls;
   late List<(String?, String?)> reviewActors;
@@ -47,11 +51,12 @@ void main() {
       channel: GoogleChatChannel(config: const GoogleChatConfig(), restClient: FakeGoogleChatRestClient()),
       jwtVerifier: FakeGoogleJwtVerifier(),
       config: const GoogleChatConfig(),
-      reviewHandler: (taskId, action, {String? comment, String? channelType, String? senderId}) async {
-        reviewCalls.add((taskId, action));
-        reviewActors.add((channelType, senderId));
-        return reviewResult;
-      },
+      reviewHandler:
+          (taskId, action, {String? comment, String? channelType, String? senderId, ChannelActionRoute? route}) async {
+            reviewCalls.add((taskId, action));
+            reviewActors.add((channelType, senderId));
+            return reviewResult;
+          },
     );
   });
 
@@ -64,10 +69,12 @@ void main() {
 
   test('a click carrying no user reaches the review handler with no sender', () async {
     final payload = _payload()..remove('user');
+    reviewResult = const ChannelReviewError('Missing sender');
 
-    await _post(handler, payload);
+    final response = await _post(handler, payload);
 
     expect(reviewActors, [('googlechat', null)]);
+    expect(await response.readAsString(), '{}');
   });
 
   test('routes accept button clicks through the review handler', () async {
@@ -134,7 +141,7 @@ void main() {
     final response = await _post(handler, _payload(parameters: const []));
 
     expect(reviewCalls, isEmpty);
-    expect(await response.readAsString(), '{"text":"Invalid button action: missing task ID."}');
+    expect(jsonDecode(await response.readAsString()), privateError('Invalid button action: missing task ID.'));
   });
 
   test('returns an error when parameters are null or malformed', () async {
@@ -152,8 +159,8 @@ void main() {
     );
 
     expect(reviewCalls, isEmpty);
-    expect(await nullResponse.readAsString(), '{"text":"Invalid button action: missing task ID."}');
-    expect(await malformedResponse.readAsString(), '{"text":"Invalid button action: missing task ID."}');
+    expect(jsonDecode(await nullResponse.readAsString()), privateError('Invalid button action: missing task ID.'));
+    expect(jsonDecode(await malformedResponse.readAsString()), privateError('Invalid button action: missing task ID.'));
   });
 
   test('returns an error when no review handler is configured', () async {
@@ -165,7 +172,7 @@ void main() {
 
     final response = await _post(handler, _payload());
 
-    expect(await response.readAsString(), '{"text":"Review actions are not available."}');
+    expect(jsonDecode(await response.readAsString()), privateError('Review actions are not available.'));
   });
 
   test('returns merge conflict cards for conflict results', () async {
@@ -176,6 +183,7 @@ void main() {
     final cardEntry = ((body['cardsV2'] as List).single as Map<String, dynamic>)['card'] as Map<String, dynamic>;
 
     expect((cardEntry['header'] as Map<String, dynamic>)['title'], 'Merge Conflict');
+    expect(body['privateMessageViewer'], {'name': 'users/123'});
   });
 
   test('returns plain-text errors for failed reviews', () async {
@@ -183,6 +191,6 @@ void main() {
 
     final response = await _post(handler, _payload());
 
-    expect(await response.readAsString(), '{"text":"Task task123 is not in review."}');
+    expect(jsonDecode(await response.readAsString()), privateError('Task task123 is not in review.'));
   });
 }

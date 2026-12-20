@@ -57,6 +57,7 @@ enum MemoryRole {
 /// Identifies the closed set of canonical memory capture paths.
 enum MemoryOriginKind {
   turn,
+  dailyLog,
   journal,
   inbox,
   curation,
@@ -76,10 +77,18 @@ final class MemorySourceRef {
   /// Capture origins require [sourceEvent]; manual and migration references
   /// require it to be absent. Throws [ArgumentError] when either contract is
   /// violated.
-  new({this.originKind, required this.sourceLocator, this.sourceEvent, this.caller, this.sessionRef}) {
+  new({
+    this.originKind,
+    required this.sourceLocator,
+    this.sourceEvent,
+    this.caller,
+    this.sessionRef,
+    this.audiencePrincipal,
+  }) {
     _requireText(sourceLocator, 'sourceLocator');
     if (sourceEvent != null) _requireText(sourceEvent!, 'sourceEvent');
     if (caller != null) _requireText(caller!, 'caller');
+    if (audiencePrincipal != null) _requireText(audiencePrincipal!, 'audiencePrincipal');
     if (sessionRef != null) _requireText(sessionRef!, 'sessionRef');
     if (originKind == null || originKind == MemoryOriginKind.migration) {
       if (sourceEvent != null) {
@@ -95,6 +104,30 @@ final class MemorySourceRef {
   final String? sourceEvent;
   final String? caller;
   final String? sessionRef;
+  final String? audiencePrincipal;
+
+  /// Whether an entry can be supplied again to its personal corpus.
+  ///
+  /// The 0.30 automatic writers could share a corpus across conversations.
+  /// A missing audience on their derivatives proves no reuse grant.
+  bool canReuseIn(String principal) {
+    final audience = audiencePrincipal;
+    if (audience != null) return audience == principal;
+    // In 0.30 only the deployment credential could apply an entry without a pinned session.
+    if (originKind == MemoryOriginKind.turn &&
+        sourceLocator == 'authority:system' &&
+        caller == 'mcp-bridge:memory_apply' &&
+        sessionRef == null) {
+      return principal == 'owner';
+    }
+    return switch (originKind) {
+      MemoryOriginKind.turn ||
+      MemoryOriginKind.dailyLog ||
+      MemoryOriginKind.journal ||
+      MemoryOriginKind.curation => false,
+      _ => !const {'daily-log', 'errors.md', 'runtime-error', 'runtime-learning'}.contains(sourceLocator),
+    };
+  }
 
   /// Whether every optional replay discriminator is present on both references and equal.
   ///
@@ -107,20 +140,22 @@ final class MemorySourceRef {
       caller != null &&
       caller == other.caller &&
       sessionRef != null &&
-      sessionRef == other.sessionRef;
+      sessionRef == other.sessionRef &&
+      audiencePrincipal == other.audiencePrincipal;
 
   bool _hasSameFieldsAs(MemorySourceRef other) =>
       originKind == other.originKind &&
       sourceLocator == other.sourceLocator &&
       sourceEvent == other.sourceEvent &&
       caller == other.caller &&
-      sessionRef == other.sessionRef;
+      sessionRef == other.sessionRef &&
+      audiencePrincipal == other.audiencePrincipal;
 
   @override
   bool operator ==(Object other) => identical(this, other) || other is MemorySourceRef && isExactReplayOf(other);
 
   @override
-  int get hashCode => Object.hash(originKind, sourceLocator, sourceEvent, caller, sessionRef);
+  int get hashCode => Object.hash(originKind, sourceLocator, sourceEvent, caller, sessionRef, audiencePrincipal);
 }
 
 /// Identifies a canonical collection and its positive mutation revision.

@@ -21,6 +21,8 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
 import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
+import 'channel_notification_test_support.dart';
+
 /// The private run-context key the executor records the follow-up draft under.
 const workflowFollowUpContextKey = '_followUp';
 
@@ -100,6 +102,7 @@ void main() {
       manager.registerChannel(channel);
     }
     final subscriber = WorkflowRunNotificationSubscriber(
+      authority: loadedNotificationOrigin,
       lookupRun: (id) async => runs[id],
       channelManager: manager,
       configured: configured,
@@ -224,15 +227,7 @@ void main() {
         threadedNotifications: googleChatThreads,
       );
       subscribe([slack, googleChat], configured: configuredSlack);
-      addRun(
-        'run-2',
-        const RunOrigin(
-          surface: 'googlechat',
-          channelType: 'googlechat',
-          recipientId: 'spaces/AAA',
-          threadId: 'spaces/AAA/threads/T1',
-        ),
-      );
+      addRun('run-2', testWorkOrigin(ChannelType.googlechat, 'spaces/AAA', threadId: 'spaces/AAA/threads/T1'));
 
       status('run-2', WorkflowRunStatus.pending, WorkflowRunStatus.running);
       await settle();
@@ -391,7 +386,7 @@ void main() {
       expect(slack.sentMessages, isEmpty);
     });
 
-    test('a run with no origin thread on a threaded channel falls to the configured channel', () async {
+    test('a run with no origin thread on a threaded channel uses the original conversation for a plain post', () async {
       subscribe([slack], configured: configuredSlack);
       addRun(
         'run-1',
@@ -406,8 +401,8 @@ void main() {
       status('run-1', WorkflowRunStatus.pending, WorkflowRunStatus.running);
       await settle();
 
-      expect(slackThreads.sends.single.recipientId, 'CNOTIFY');
-      expect(slackThreads.sends.single.threadKey, 'run-run-1');
+      expect(slackThreads.sends, isEmpty);
+      expect(slack.sentMessages.single.$1, 'C1');
     });
 
     test('nothing is posted without a configured channel, and never for an unknown origin', () async {
@@ -457,7 +452,7 @@ void main() {
         'a run started from a WhatsApp ${origin.name} posts plain messages there and not to the configured channel',
         () async {
           subscribe([whatsapp, slack], configured: configuredSlack);
-          addRun('run-1', RunOrigin(surface: 'whatsapp', channelType: 'whatsapp', recipientId: origin.recipient));
+          addRun('run-1', testWorkOrigin(ChannelType.whatsapp, origin.recipient));
 
           status('run-1', WorkflowRunStatus.pending, WorkflowRunStatus.running);
           approval('run-1');
@@ -477,13 +472,13 @@ void main() {
       'an origin channel that is not registered posts nothing and warns, never falling to the configured channel',
       () async {
         subscribe([slack], configured: configuredSlack);
-        addRun('run-1', const RunOrigin(surface: 'signal', channelType: 'signal', recipientId: '+4670000000'));
+        addRun('run-1', testWorkOrigin(ChannelType.signal, '+4670000000'));
 
         status('run-1', WorkflowRunStatus.pending, WorkflowRunStatus.running);
         await settle();
 
         expect(slackThreads.sends, isEmpty);
-        expect(warnings('signal'), isNotEmpty);
+        expect(warnings('workflow run run-1: original conversation unavailable'), hasLength(1));
       },
     );
   });
@@ -635,7 +630,7 @@ void main() {
       slackThreads.sendError = StateError('disconnected');
       subscribe([slack, whatsapp], configured: configuredSlack);
       addRun('run-1', web);
-      addRun('run-wa', const RunOrigin(surface: 'whatsapp', channelType: 'whatsapp', recipientId: 'dm@s.whatsapp.net'));
+      addRun('run-wa', testWorkOrigin(ChannelType.whatsapp, 'dm@s.whatsapp.net'));
       whatsapp.throwOnSend = true;
 
       status('run-wa', WorkflowRunStatus.pending, WorkflowRunStatus.running);
@@ -913,7 +908,7 @@ void main() {
 
     test('a channel with no threaded capability never issues one and posts plain text', () async {
       subscribeWithInteractions([whatsapp]);
-      addRun('run-1', const RunOrigin(surface: 'whatsapp', channelType: 'whatsapp', recipientId: '+4670'));
+      addRun('run-1', testWorkOrigin(ChannelType.whatsapp, '+4670'));
 
       approval('run-1');
       await settle();

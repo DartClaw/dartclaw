@@ -5,7 +5,7 @@ topology, the deployment model and the service wiring that assembles it. It stay
 invariants and failure modes live in the document named for it in the [Subsystem Index](#subsystem-index), and this
 document owns only package topology, tier order, the composition root, service wiring and the deployment model.
 
-**Current through**: 0.30.0
+**Current through**: 0.31.0
 
 ---
 
@@ -19,7 +19,7 @@ document owns only package topology, tier order, the composition root, service w
 | **Outpost pattern** | Purpose-built CLI tools in the best language for the job (GOWA in Go for WhatsApp, `signal-cli` for Signal), driven as subprocesses with structured I/O |
 | **Auditable** | Dependency direction, per-package `lib/` size targets and the package count are enforced mechanically ([Architecture Governance](architecture-governance.md), [ADR-033](../adrs/033-architectural-governance-via-fitness-functions.md)) |
 
-Product-level philosophy and scale: [PRODUCT.md](../state/PRODUCT.md). Two rules bind every subsystem: model-first
+Product-level philosophy and scale: [PRODUCT.md](../PRODUCT.md). Two rules bind every subsystem: model-first
 delegation and one authority per concern ([ADR-054](../adrs/054-model-first-delegation-and-one-authority-per-concern.md)).
 
 ---
@@ -152,7 +152,7 @@ Startup order matters. Local orphan-turn state is scanned before PostgreSQL open
 before the schema gate, and serving runners acknowledge orphan records only after storage wiring returns. Headless and
 one-shot clients skip the interlock and the scan. The interlock is a PostgreSQL session advisory lock on a dedicated
 connection, so a second serving instance on the same database is refused. The schema gate creates an empty schema, accepts
-the exact current one, applies the one admitted transition from the released 0.29 shape, and refuses every other shape
+the exact current one, applies the one admitted transition from the released 0.30 shape, and refuses every other shape
 without mutating it. Entities, write safety, retention and recovery are in [Data Model](data-model.md).
 
 [![Serving startup order](diagrams/system-storage-startup.svg)](diagrams/system-storage-startup.svg)
@@ -310,21 +310,50 @@ Search adds no agent session, credential or model judgment ([ADR-050](../adrs/05
 
 **`context_research`** is the Context Engine's one-call retrieval tool ([ADR-042](../adrs/042-context-research-synthesis-and-citation-model.md)).
 It combines the caller's permitted private memory with shared wiki pages, temporal-KG facts and attributed evidence.
-`KnowledgeReadAuthority` resolves the reader, filters shared records at retrieval, and checks citations against the same
-caller. Delegated work from a filtered row reads that row's shared records without private memory. An unresolved reader
+`KnowledgeReadAuthority` resolves the reader and filters shared records at retrieval. Before returning, research
+revalidates the live reader and private scope and reopens every supplied source against its in-call version. A failed
+check withholds the packet before links are minted. Delegated work from a filtered row reads that row's shared records
+without private memory. An unresolved reader
 receives no shared records and one refusal audit entry. The Knowledge Hub resolves citations as owner.
+The graph service matches literal entity names inside a normalized question. A reader-filtered SELECT ranks currently
+effective facts ahead of other versions and returns at most eight rows by default. This quota applies to research.
+An exact entity query defaults to the current instant and applies the same validity rules at an explicit `as_of`.
+Timelines list all visible versions. The synthesis input identifies published facts by ID and carries their
+effective intervals and invalidation timestamps.
 The tool deduplicates results, then synthesizes a `CitationPacket` through a worker that can reach no DartClaw MCP tool.
 The default harness's capability controls whether evidence is included. Evidence uses an independent retrieval budget,
-requires native work-tool denial, and is cited with its original URL and author. When an admitted hit is excluded by the
-capability gate the packet records `withheldLayers`. A reply outside the synthesis schema fails the call. The tool reruns
-retrieval and synthesis for each request.
+requires native work-tool denial, and carries its stored timestamp, URL and author into synthesis. When an admitted hit
+is excluded by the capability gate the packet records `withheldLayers`. Failed retrieval reports `degradedLayers`.
+Both diagnostics survive empty results. An empty admitted source set costs zero synthesis calls. A reply outside the
+synthesis schema fails the call. Each request reruns retrieval, and over-budget packets drop citations used only by
+removed statements.
+
+### Session summary and private findings
+
+[![Session summary and private findings](diagrams/system-session-summary.svg)](diagrams/system-session-summary.svg)
+
+The authenticated chat action and the native thread command both call `SessionFindings`. It selects successful
+exchanges from one active conversation, reopens each coalesced original by its own identity, and keeps earlier
+rereads separate from the requested range. Personal conversations can compare with their bounded canonical
+corpus snapshot. A shared thread gets source-only notes.
+
+The request uses the conversation provider on a fail-fast worker with an empty tool grant, one turn and a
+15-second deadline. Providers must be able to enforce the empty grant and constrain the output. The host checks
+all supplied original versions and the live audience before committing notes or a separate private change set.
+Scheduled callers can commit progress with the same artifact write. The explicit command leaves that cursor
+unchanged.
+
+Opening a summary, source or change set rechecks the active lifetime, scope and original versions. Native
+delivery also checks the loaded destination Reader and thread. A participant-scoped group history cannot be
+posted to the full thread. Native refusals use a source-free receipt to the authenticated requester. Archive,
+clear and deletion retire the private artifact without a model call.
 
 ---
 
 ## Package Architecture
 
 A Dart pub workspace with 16 members: 14 packages under `packages/`, `apps/dartclaw_cli` and the non-shipping
-`dev/fitness` gates. `dev/package_tiers.txt` is the sole authority for dependency direction: **an import or re-export
+`dev/fitness` gates. `dev/config/package_tiers.txt` is the sole authority for dependency direction: **an import or re-export
 may only point at a strictly lower tier, and same-tier edges are forbidden.** There is no per-edge exception mechanism
 ([ADR-034](../adrs/034-enforced-package-dependency-direction.md), [ADR-056](../adrs/056-package-topology-consolidation.md);
 the gates are in [Architecture Governance](architecture-governance.md)).
@@ -450,7 +479,7 @@ and single-threaded; isolates are used only for blocking git clone, fetch and pu
 | [Observability & Operations](observability-operations-architecture.md) | Health, alerts, audit mechanics, usage, logging, SSE |
 | [Context Map](context-map.md) | Bounded contexts and context-mapping patterns |
 | [Architecture Governance](architecture-governance.md) | Fitness functions and structural gates |
-| [LEARNINGS](../state/LEARNINGS.md), [UBIQUITOUS_LANGUAGE](../state/UBIQUITOUS_LANGUAGE.md) | Known traps; canonical terms |
+| [LEARNINGS](../LEARNINGS.md), [UBIQUITOUS_LANGUAGE](../UBIQUITOUS_LANGUAGE.md) | Known traps; canonical terms |
 | [User-facing architecture overview](../../docs/guide/architecture.md) | Operator-oriented summary |
 
 ### Key ADRs

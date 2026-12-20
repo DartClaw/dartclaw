@@ -30,6 +30,7 @@ final class MemoryCaptureContext {
     this.sourceEvent,
     this.caller,
     this.sessionRef,
+    this.audiencePrincipal,
   });
 
   final String userId;
@@ -38,6 +39,7 @@ final class MemoryCaptureContext {
   final String? sourceEvent;
   final String? caller;
   final String? sessionRef;
+  final String? audiencePrincipal;
 
   MemorySourceRef toSourceRef() => MemorySourceRef(
     originKind: originKind,
@@ -45,6 +47,7 @@ final class MemoryCaptureContext {
     sourceEvent: sourceEvent,
     caller: caller,
     sessionRef: sessionRef,
+    audiencePrincipal: audiencePrincipal,
   );
 }
 
@@ -66,6 +69,7 @@ typedef MemoryHandlers = ({
   MemoryApplyService applyService,
   MemoryObserveWithContext apply,
   MemoryObserveWithContext observe,
+  Future<bool> Function(String text, MemoryCaptureContext context, bool Function() stillAllowed) recordObservation,
   MemoryReadWithContext search,
   MemoryReadWithContext read,
 });
@@ -112,7 +116,7 @@ MemoryHandlers createMemoryHandlers({
         canonicalFingerprint: baseFingerprint,
       );
       final baseHealthy = priorHealth.isCurrent(baseRevision, baseFingerprint);
-      final documents = MemoryIndexProjection.documents(replacement);
+      final documents = MemoryIndexProjection.documents(replacement, principal: userId);
       await memoryIndex.upsert(documents, userId: userId, retire: priorRecordIds);
       await searchBackend.indexAfterWrite();
       await memoryIndex.verifyIntegrity();
@@ -142,7 +146,11 @@ MemoryHandlers createMemoryHandlers({
             reconcileCanonical(replacement, priorRecordIds, baseRevision, baseFingerprint, userId),
   );
 
-  Future<Map<String, dynamic>> capture(Map<String, dynamic> params, MemoryCaptureContext context) async {
+  Future<Map<String, dynamic>> capture(
+    Map<String, dynamic> params,
+    MemoryCaptureContext context, {
+    bool Function()? stillAllowed,
+  }) async {
     _requireOnlyKeys(params, const {'text', 'role'});
     final text = _requiredString(params, 'text');
     if (text.trim().isEmpty) throw ArgumentError.value(text, 'text', 'must not be empty');
@@ -162,7 +170,7 @@ MemoryHandlers createMemoryHandlers({
       late CanonicalMemoryCorpus replacement;
       var priorRecordIds = <String>{};
       entryRevision = 1;
-      final result = await corpus.changeSelected<int>(
+      final result = await corpus.changeSelected<bool>(
         expectedRevision: manifest.collectionRevision,
         include: (_, _) => false,
         paths: [
@@ -172,6 +180,7 @@ MemoryHandlers createMemoryHandlers({
             'learnings.md',
         ],
         prepare: (current) {
+          if (stillAllowed?.call() == false) return const MemoryCorpusChange(value: false);
           priorRecordIds = _corpusRecordIds(current);
           replacement = switch (role) {
             MemoryRole.observation => _addObservation(
@@ -191,7 +200,7 @@ MemoryHandlers createMemoryHandlers({
             ),
             _ => throw StateError('Unsupported capture role: ${role.wireName}'),
           };
-          return MemoryCorpusChange(value: 0, replacement: replacement);
+          return MemoryCorpusChange(value: true, replacement: replacement);
         },
         afterCommit: (_, _) async {
           try {
@@ -207,6 +216,7 @@ MemoryHandlers createMemoryHandlers({
           }
         },
       );
+      if (result.value == false) return const {'isError': true};
       if (!result.wasCommitted) continue;
       collectionRevision = result.collectionRevision;
       break;
@@ -240,12 +250,43 @@ MemoryHandlers createMemoryHandlers({
       limit: limit,
       userId: context.userId,
     );
-    final collectionRevision = outcome.canonicalRevision ?? (await corpus.manifest()).collectionRevision;
+    var collectionRevision = outcome.canonicalRevision ?? (await corpus.manifest()).collectionRevision;
+    final visible = <MemorySearchResult>[];
+    var staleMemory = false;
+    for (final result in outcome.results) {
+      if (result.entryId case final id?) {
+        final selection = await corpus.selectRecord(id);
+        if (selection == null) continue;
+        final current = _canonicalByLocator(selection.corpus, id, context.userId);
+        if (current == null) continue;
+        if (selection.collectionRevision != collectionRevision ||
+            current['role'] != result.role ||
+            current['entryRevision'] != result.entryRevision ||
+            current['provenance'] != result.provenance) {
+          staleMemory = true;
+          continue;
+        }
+      }
+      visible.add(result);
+      if (visible.length == limit) break;
+    }
+    if (outcome.results.any((result) => result.entryId != null)) {
+      // Shared retrieval and canonical rereads can outlast the personal index's last health check.
+      final currentRevision = (await corpus.manifest()).collectionRevision;
+      if (currentRevision != collectionRevision) {
+        staleMemory = true;
+        collectionRevision = currentRevision;
+        visible.removeWhere((result) => result.entryId != null);
+      }
+    }
     return _toolJson({
       'collectionRevision': collectionRevision,
-      'results': outcome.results.take(limit).map((result) => result.toRetrievalJson()).toList(growable: false),
-      'degradedLayers': outcome.degradedLayers,
-      'degradations': outcome.degradations.map((item) => item.toJson()).toList(growable: false),
+      'results': visible.map((result) => result.toRetrievalJson()).toList(growable: false),
+      'degradedLayers': {...outcome.degradedLayers, if (staleMemory) 'memory'}.toList(),
+      'degradations': [
+        for (final item in outcome.degradations) item.toJson(),
+        if (staleMemory) const MemorySearchDegradation(layer: 'memory', reason: 'indexChangedDuringSearch').toJson(),
+      ],
     });
   }
 
@@ -273,7 +314,7 @@ MemoryHandlers createMemoryHandlers({
       final selection = await corpus.selectRecord(locator);
       collectionRevision = selection?.collectionRevision ?? (await corpus.manifest()).collectionRevision;
       final current = selection?.corpus;
-      final canonical = current == null ? null : _canonicalByLocator(current, locator);
+      final canonical = current == null ? null : _canonicalByLocator(current, locator, context.userId);
       if (canonical != null) {
         records.add(canonical);
       } else if (current != null && _isAuditLocator(current, locator)) {
@@ -303,12 +344,20 @@ MemoryHandlers createMemoryHandlers({
       );
       collectionRevision = selection.collectionRevision;
       final current = selection.corpus;
-      records.addAll(_canonicalByTopic(current, role, topic).take(limit));
+      records.addAll(_canonicalByTopic(current, role, topic, context.userId).take(limit));
     }
     return _boundedReadResult(records.take(limit).toList(growable: false), collectionRevision: collectionRevision);
   }
 
-  return (applyService: applyService, apply: apply, observe: capture, search: search, read: read);
+  return (
+    applyService: applyService,
+    apply: apply,
+    observe: capture,
+    recordObservation: (text, context, stillAllowed) async =>
+        (await capture({'text': text, 'role': 'observation'}, context, stillAllowed: stillAllowed))['isError'] != true,
+    search: search,
+    read: read,
+  );
 }
 
 Future<void> _verifyIndexedDocuments(
@@ -428,18 +477,18 @@ Set<String> _corpusRecordIds(CanonicalMemoryCorpus corpus) => {
   ...?corpus.learnings?.entries.map((entry) => entry.id),
 };
 
-Map<String, Object?>? _canonicalByLocator(CanonicalMemoryCorpus corpus, String locator) {
+Map<String, Object?>? _canonicalByLocator(CanonicalMemoryCorpus corpus, String locator, String principal) {
   for (final document in corpus.topics) {
     for (final entry in document.entries) {
-      if (entry.locator == locator) return _entryResult(entry, 'topic');
+      if (entry.locator == locator && entry.provenance.canReuseIn(principal)) return _entryResult(entry, 'topic');
     }
   }
   for (final entry in corpus.archive?.entries ?? const <CanonicalMemoryEntry>[]) {
-    if (entry.locator == locator) return _entryResult(entry, 'archive');
+    if (entry.locator == locator && entry.provenance.canReuseIn(principal)) return _entryResult(entry, 'archive');
   }
   for (final document in corpus.observations) {
     for (final entry in document.observations) {
-      if (entry.id == locator) {
+      if (entry.id == locator && entry.provenance.canReuseIn(principal)) {
         return {
           'role': 'observation',
           'provenance': entry.provenance.sourceLocator,
@@ -452,7 +501,7 @@ Map<String, Object?>? _canonicalByLocator(CanonicalMemoryCorpus corpus, String l
     }
   }
   for (final entry in corpus.learnings?.entries ?? const <CanonicalMemoryLearning>[]) {
-    if (entry.locator == locator) {
+    if (entry.locator == locator && entry.provenance.canReuseIn(principal)) {
       return {
         'role': 'learning',
         'provenance': entry.provenance.sourceLocator,
@@ -466,12 +515,17 @@ Map<String, Object?>? _canonicalByLocator(CanonicalMemoryCorpus corpus, String l
   return null;
 }
 
-Iterable<Map<String, Object?>> _canonicalByTopic(CanonicalMemoryCorpus corpus, MemoryRole role, String topic) sync* {
+Iterable<Map<String, Object?>> _canonicalByTopic(
+  CanonicalMemoryCorpus corpus,
+  MemoryRole role,
+  String topic,
+  String principal,
+) sync* {
   final entries = role == MemoryRole.topic
       ? corpus.topics.where((document) => document.topic == topic).expand((document) => document.entries)
       : (corpus.archive?.entries ?? const <CanonicalMemoryEntry>[]).where((entry) => entry.topic == topic);
   for (final entry in entries) {
-    yield _entryResult(entry, role.wireName);
+    if (entry.provenance.canReuseIn(principal)) yield _entryResult(entry, role.wireName);
   }
 }
 

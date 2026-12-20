@@ -246,12 +246,16 @@ void main() {
       expect(fields.map((field) => field.entry).toSet(), hasLength(1));
       final entry = fields.first.entry! as ObjectEntry;
       expect(entry.requiredFields, ['id']);
-      expect(entry.fields.keys, unorderedEquals(['id', 'name', 'project', 'model', 'effort', 'agent', 'domains']));
+      expect(
+        entry.fields.keys,
+        unorderedEquals(['id', 'name', 'project', 'model', 'effort', 'agent', 'domains', 'development']),
+      );
       expect(entry.fields['id']!.minLength, 1);
       expect(entry.fields['id']!.pattern, r'\S');
       expect(entry.fields['agent']!.type, ConfigFieldType.string);
       expect(entry.fields['agent']!.pattern, r'\S');
       expect(entry.fields['domains']!.type, ConfigFieldType.stringList);
+      expect(entry.fields['development']!.type, ConfigFieldType.bool_);
     });
 
     test('JSON key mapping is complete and stable for representative fields', () {

@@ -43,6 +43,7 @@ void main() {
         recipientId,
         threadId,
         attachments = const [],
+        originals = const [],
       }) async => 'ok',
     ),
     config: const ChannelConfig.defaults(),

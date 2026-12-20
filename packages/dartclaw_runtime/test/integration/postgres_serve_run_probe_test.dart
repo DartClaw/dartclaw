@@ -3,6 +3,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
@@ -24,8 +25,8 @@ void main() {
   setUpAll(initEmbeddedTemplates);
   tearDownAll(resetTemplates);
 
-  test('PostgreSQL serve build, turn, signed webhook, and shutdown create no local database artifacts', () async {
-    await withPostgresBackend((backend, _) async {
+  test('PostgreSQL serve interrupts killed work and handles a turn and webhook without local databases', () async {
+    await withPostgresBackend((backend, namespace) async {
       final dataDir = Directory.systemTemp.createTempSync('postgres_serve_probe_');
       DartclawRuntime? runtime;
       try {
@@ -34,6 +35,11 @@ void main() {
         await seedCanonicalMemory(config.workspaceDir);
         final configFile = File(p.join(dataDir.path, 'dartclaw.yaml'))..writeAsStringSync('# PostgreSQL probe\n');
         final key = 1000000 + Random.secure().nextInt(1000000000);
+
+        await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+        final timeline = TaskEventService(backend);
+        await _killAfterCheckout(namespace);
+        expect((await DatabaseTaskRepository(backend).getById('orphan'))?.status, TaskStatus.running);
 
         runtime = await DartclawRuntime.build(
           config,
@@ -50,6 +56,15 @@ void main() {
           runWorkflowSkillsBootstrap: false,
           providerAuthPreflight: FakeProviderAuthPreflight(),
         );
+        final recovered = (await runtime.taskService.get('orphan'))!;
+        expect(recovered.status, TaskStatus.interrupted);
+        expect(recovered.version, 3);
+        expect(recovered.completedAt, isNull);
+        expect(recovered.agentExecution?.startedAt, isNotNull);
+        expect(recovered.agentExecution?.completedAt, isNull);
+        final history = await timeline.listForTask('orphan');
+        expect(history.last.details['trigger'], 'restart');
+        expect(history.map((event) => event.details['newStatus']), ['queued', 'running', 'interrupted']);
         final server = runtime.server!;
 
         final createResponse = await server.handler(
@@ -102,6 +117,24 @@ void main() {
       }
     });
   });
+}
+
+Future<void> _killAfterCheckout(String namespace) async {
+  final library = await Isolate.resolvePackageUri(Uri.parse('package:dartclaw_runtime/dartclaw_runtime.dart'));
+  final fixture = library!.resolve('../test/integration/_fixtures/task_checkout_probe.dart');
+  final child = await Process.start(Platform.resolvedExecutable, [fixture.toFilePath(), namespace]);
+  final errors = child.stderr.transform(utf8.decoder).join();
+  try {
+    final lines = child.stdout.transform(utf8.decoder).transform(const LineSplitter());
+    expect(await lines.first.timeout(const Duration(seconds: 20)), 'checked out');
+  } finally {
+    final killed = child.kill(ProcessSignal.sigkill);
+    final exitCode = await child.exitCode;
+    final diagnostics = await errors;
+    if (diagnostics.isNotEmpty) printOnFailure(diagnostics);
+    expect(killed, isTrue);
+    expect(exitCode, isNot(0));
+  }
 }
 
 DartclawConfig _config(Directory dataDir) => DartclawConfig(

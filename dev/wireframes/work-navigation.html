@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DartClaw – Work-first navigation wireframe</title>
+  <link rel="stylesheet" href="factory-work.css">
+  <script src="factory-work.js" defer></script>
+  <style>
+    .cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .outline { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
+    .outline li { padding: 3px 8px; border-left: 3px solid #ddd; margin-bottom: 2px; }
+    .outline li.fixed { border-left-color: #777; }
+    .outline li.changed { background: #fffbe6; border-left-color: #b59f3b; }
+    .outline li.indent { margin-left: 16px; }
+    @media (max-width: 768px) { .cmp { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body data-active="">
+  <div class="proto-bar" aria-label="Wireframe controls">
+    <strong>Wireframe</strong>
+    <label for="state">State</label>
+    <select id="state">
+      <option value="default">Default – 3 waiting, changes tagged</option>
+      <option value="clean">Default – as shipped, no tags</option>
+      <option value="none-waiting">Nothing waiting on you</option>
+      <option value="runs-active">On the Runs page</option>
+      <option value="waiting-active">On Runs filtered to waiting</option>
+      <option value="system-open">System menu open, on Health</option>
+      <option value="tasks-off">Tasks disabled, workflows on</option>
+      <option value="workflows-off">Workflow service absent, tasks on</option>
+      <option value="both-off">Tasks disabled and no workflow service</option>
+    </select>
+    <span class="proto-note">FR5. The rail is the subject; the main column holds the design notes. On a narrow screen the rail opens as the drawer (&#9776;).</span>
+  </div>
+
+  <div class="app">
+    <aside class="rail" data-rail="manual" aria-label="Main navigation"></aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false">&#9776;</button>
+        <h1>Work-first navigation</h1>
+      </header>
+      <div class="content"><div class="inner narrow">
+
+        <div class="box">
+          <h2>What changes in the rail</h2>
+          <div class="cmp">
+            <div>
+              <h3 class="muted">Today (0.28.1)</h3>
+              <ul class="outline">
+                <li class="fixed">Header, Search, New chat</li>
+                <li class="fixed">Project scope, view options</li>
+                <li class="fixed">"N waiting on you" (chats)</li>
+                <li>Pinned · Agent</li>
+                <li>Channels</li>
+                <li>Running (live tasks)</li>
+                <li>Workflows (live runs)</li>
+                <li>Chats, Archived, Projects</li>
+                <li class="fixed">System &#9652; (collapsed): Health, Settings, Memory, Knowledge, Scheduling, <b>Tasks</b>, Projects, <b>Workflows</b></li>
+              </ul>
+            </div>
+            <div>
+              <h3>0.29</h3>
+              <ul class="outline">
+                <li class="fixed">Header, Search, New chat</li>
+                <li class="fixed changed"><b>Work</b> – always expanded, never scrolls away</li>
+                <li class="fixed changed indent">Runs</li>
+                <li class="fixed changed indent">Workflows</li>
+                <li class="fixed changed indent">Waiting on you <span class="badge solid">3</span></li>
+                <li class="fixed changed indent">Improvements</li>
+                <li class="fixed">Project scope, view options</li>
+                <li class="fixed changed">"N <b>chats</b> waiting on you" (reworded)</li>
+                <li>Pinned · Agent</li>
+                <li>Channels</li>
+                <li class="changed"><s>Running (live tasks)</s> removed</li>
+                <li class="changed"><s>Workflows (live runs)</s> removed</li>
+                <li>Chats, Archived, Projects</li>
+                <li class="fixed changed">System &#9652;: Health, Settings, Memory, Knowledge, Scheduling, Projects</li>
+              </ul>
+            </div>
+          </div>
+          <p class="small muted" style="margin:10px 0 0">Dark edge = fixed region of the rail. Highlight = changed by FR5. Everything else scrolls as today.</p>
+        </div>
+
+        <div class="box">
+          <h2>Entries</h2>
+          <table class="table" style="margin-top:8px">
+            <thead><tr><th>Entry</th><th>Opens</th><th>Marked current when</th><th>Shown when</th></tr></thead>
+            <tbody>
+              <tr><td data-label="Entry"><span><b>Runs</b></span></td><td data-label="Opens"><span><a href="runs-list.html">runs-list.html</a> (<code>/runs</code>)</span></td><td data-label="Current when"><span>Runs list unfiltered or filtered to anything but waiting, and its Metrics tab</span></td><td data-label="Shown when"><span>Tasks enabled or workflow service exists</span></td></tr>
+              <tr><td data-label="Entry"><span><b>Workflows</b></span></td><td data-label="Opens"><span>Existing <code>/workflows</code>, reduced to definitions and launch (its run list goes)</span></td><td data-label="Current when"><span>Workflows page</span></td><td data-label="Shown when"><span>Workflow service exists</span></td></tr>
+              <tr><td data-label="Entry"><span><b>Waiting on you</b> + count</span></td><td data-label="Opens"><span><a href="runs-list.html#state=waiting">Runs list filtered to waiting</a> (<code>/runs?status=waiting</code>)</span></td><td data-label="Current when"><span>Runs list filtered to waiting (Runs is then not marked)</span></td><td data-label="Shown when"><span>Tasks enabled or workflow service exists. Count hidden at 0, entry stays</span></td></tr>
+              <tr><td data-label="Entry"><span><b>Improvements</b></span></td><td data-label="Opens"><span><a href="improvement-inbox.html">improvement-inbox.html</a> (<code>/improvements</code>)</span></td><td data-label="Current when"><span>Inbox, either tab</span></td><td data-label="Shown when"><span>Workflow service exists; renders with zero proposals too</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="anno">
+          <b>Design system mapping</b>
+          <ul>
+            <li>Work label: <code>.sidebar-section-label</code>. Entries: <code>.sidebar-nav-item</code> with a Lucide icon and the existing accent notch for the current page. Rows stay on the 13px chrome tier (DESIGN.md § Typography, sidebar rail).</li>
+            <li>Count: the existing <code>.nav-badge</code>. It replaces <code>#tasks-badge</code> and <code>#workflows-badge</code>, which leave with their System entries. It is the only count in the group; Improvements carries none, so the rail has one attention signal for work.</li>
+            <li>The waiting count is a number beside a label, so it reads without colour or motion. No pulsing dot on the entry: the pulse stays on the rows it counts (one attention treatment per object).</li>
+            <li>Work sits in the fixed part of the rail, between Search and the project scope, so it stays one click away however long the chat list is. The scope selector stays directly above the chat list it scopes.</li>
+            <li>Timeline has no System entry today (it is a sub-page of Knowledge, <code>kg_timeline_page.dart</code>) and gains none; the PRD's "keeps Timeline" means its route stays.</li>
+            <li>System keeps its closed-trigger naming ("System · Health"). With Tasks and Workflows gone it never names a work page.</li>
+            <li>Mobile (768px and below): unchanged drawer contract. Work is the first group inside the drawer, so runs are two taps away: menu, then Runs. The whole drawer scrolls there, so an open System menu never pushes entries out of reach.</li>
+          </ul>
+        </div>
+
+        <div class="box">
+          <h2>Decisions</h2>
+          <ol style="margin:8px 0 0; padding-left:20px">
+            <li><b>Two "waiting on you" signals.</b> The rail already has a chats button with that wording, and the chat view filter uses it too. The Work entry keeps the PRD's label and the chats button gains the noun ("2 chats waiting on you").</li>
+            <li><b>Live sections go.</b> The rail's live Running and Workflows rows and the two count badges are removed: the Runs list is the one place that shows what is running, and the waiting count is the rail's one signal for work (planning decision, 2026-11-20).</li>
+            <li><b>Landing page unchanged.</b> <code>/</code> still opens the chat. The PRD's "opens on the work" is met by the group's position, not by a new start page.</li>
+            <li><b>Metrics has no rail entry.</b> It is a tab on the Runs page (see <a href="run-metrics.html">run-metrics.html</a>), which keeps the group at the four entries FR5 names.</li>
+          </ol>
+        </div>
+
+      </div></div>
+    </main>
+  </div>
+
+  <script>
+    document.addEventListener('wireframe:state', (e) => {
+      const rail = document.querySelector('[data-rail]');
+      const states = {
+        'default': { annotate: true },
+        'clean': {},
+        'none-waiting': { waiting: 0 },
+        'runs-active': { active: 'runs' },
+        'waiting-active': { active: 'waiting' },
+        'system-open': { active: 'system:Health' },
+        'tasks-off': { tasks: false },
+        'workflows-off': { workflows: false },
+        'both-off': { tasks: false, workflows: false },
+      };
+      rail.innerHTML = window.factoryRailHtml(states[e.detail] || {});
+    });
+    // The rail is this page's subject, so a narrow screen starts with the drawer open.
+    document.addEventListener('DOMContentLoaded', () => {
+      if (matchMedia('(max-width: 768px)').matches) document.body.classList.add('drawer-open');
+    });
+  </script>
+</body>
+</html>

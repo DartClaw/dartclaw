@@ -61,15 +61,23 @@ class KgAddTool extends ContextualMcpTool {
 
   @override
   Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
-    final refusal = await contextualWriteGuard?.call(context);
-    if (refusal != null) return refusal;
+    final (id, refusal) = await writeFact(args, context);
+    return refusal ?? _jsonText({'status': 'added', 'id': id});
+  }
+
+  /// Contextual graph admission used by both the tool and a verified channel publication.
+  Future<ToolResult?> writeRefusal(McpCallerContext context) async => contextualWriteGuard?.call(context);
+
+  Future<(int?, ToolResult?)> writeFact(Map<String, dynamic> args, McpCallerContext context) async {
+    final refusal = await writeRefusal(context);
+    if (refusal != null) return (null, refusal);
     DomainLabels domains;
     try {
       domains = args.containsKey('domains')
           ? DomainLabels.parse(args['domains'], field: 'domains')
           : DomainLabels.empty;
     } on FormatException catch (error) {
-      return ToolResult.error(error.message);
+      return (null, ToolResult.error(error.message));
     }
     final principal = principalProvider();
     final entity = _string(args, 'entity');
@@ -90,8 +98,10 @@ class KgAddTool extends ContextualMcpTool {
         decision: 'deny',
         reason: 'contradiction',
       );
-      if (failure != null) return failure;
-      return _jsonText({'status': 'contradiction', 'contradictions': _contradictionsJson(contradictions)});
+      return (
+        null,
+        failure ?? _jsonText({'status': 'contradiction', 'contradictions': _contradictionsJson(contradictions)}),
+      );
     }
     final failure = await _auditFailureResult(
       auditLogger,
@@ -100,7 +110,7 @@ class KgAddTool extends ContextualMcpTool {
       decision: 'allow',
       reason: 'entity=$entity predicate=$predicate',
     );
-    if (failure != null) return failure;
+    if (failure != null) return (null, failure);
     final id = await kg.addFact(
       entity: entity,
       predicate: predicate,
@@ -111,7 +121,7 @@ class KgAddTool extends ContextualMcpTool {
       owner: principal,
       domains: domains,
     );
-    return _jsonText({'status': 'added', 'id': id});
+    return (id, null);
   }
 }
 

@@ -58,7 +58,9 @@ When a sender exceeds the per-sender limit, the message is rejected before any a
 
 ## Daily Token Budget
 
-`governance.budget` caps the total tokens consumed across all sessions in a calendar day:
+`governance.budget` checks the tokens reported by completed turns across all sessions in a calendar day.
+Parallel turns already admitted can exceed the allowance because the check reserves no tokens.
+Use a provider spending limit if you need a hard ceiling.
 
 ```yaml
 governance:
@@ -119,7 +121,7 @@ Three reserved commands give an admin sender immediate control over the server, 
 |---------|--------|
 | `/stop` | Cancels every task currently in `running` or `queued` state, cancels all active turns, and emits an `emergency_stop` SSE broadcast. Tasks already in `draft`, `review`, or `accepted` states are untouched. |
 | `/pause` | Sets a server-wide pause flag. Inbound messages from any sender are held in a bounded per-sender queue instead of starting agent work. |
-| `/resume` | Atomically clears the pause flag and drains the queue. Per-sender queued messages are collapsed into a single structured prompt before delivery, so the agent sees one coalesced input rather than a flood. |
+| `/resume` | Atomically clears the pause flag and returns the original messages to the normal queue in arrival order. Consecutive messages can share one turn when their sender and route match. |
 
 These commands bypass the per-sender rate limiter — a paused server can always be resumed by an admin. They are server-wide: there is no per-task or per-channel scope. Non-admin senders who invoke them get a permission-denied response and the agent state is unchanged.
 

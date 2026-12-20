@@ -19,6 +19,7 @@ import 'codex_config_generator.dart';
 import 'codex_protocol_adapter.dart';
 import 'codex_protocol_utils.dart';
 import 'codex_settings.dart';
+import 'conversation_history.dart';
 import 'harness_launch_options.dart';
 import 'process_lifecycle.dart';
 import 'process_types.dart';
@@ -58,6 +59,7 @@ class CodexHarness extends BaseHarness
     implements
         HarnessToolApprovalResponder,
         EffectiveContextCapabilityProvider,
+        ContextReadingSource,
         ModelCatalogueProvider,
         NativeSkillCapabilityProvider,
         HarnessLiveTurnOverrides {
@@ -123,6 +125,7 @@ class CodexHarness extends BaseHarness
   final Set<String> _reportedQuestionItems = <String>{};
   CodexEnvironment? _environment;
   String? _activeProviderSessionId;
+  ProviderTurnInput? _providerInput;
   String? _activeThreadId;
   String? _activeTurnId;
   final Map<String, ({String turnId, Timer timer})> _pendingOperatorApprovals = {};
@@ -231,6 +234,9 @@ class CodexHarness extends BaseHarness
 
   @override
   bool get supportsSessionContinuity => true;
+
+  @override
+  bool retainsContext(String sessionId) => _threads.containsKey(sessionId);
 
   @override
   bool get supportsProviderSessionResume => _environment?.supportsProviderSessionResume ?? false;
@@ -472,14 +478,24 @@ class CodexHarness extends BaseHarness
           );
       _activeThreadId = threadId;
       if (durable) _activeProviderSessionId = threadId;
+      if (activeTurnContext?.verifyBeforeDispatch case final verify?) await verify();
 
+      final inputPath = switch ((thread, providerSessionId)) {
+        (null, null) => ProviderTurnInput.fresh,
+        (null, _) => ProviderTurnInput.resumed,
+        _ => ProviderTurnInput.live,
+      };
       final payload = adapter.buildTurnRequest(
         message: stringifyMessageContent(messages.last['content']),
         systemPrompt: systemPrompt.trim().isEmpty ? null : systemPrompt,
         threadId: threadId,
-        history: thread == null && providerSessionId == null && messages.length > 1
+        history: inputPath == ProviderTurnInput.fresh && messages.length > 1
             ? messages.sublist(0, messages.length - 1)
             : null,
+        admittedHistory: messages.last.containsKey(admittedRequestIdKey),
+        onReplayPrepared: (complete) {
+          _providerInput = complete ? inputPath : ProviderTurnInput.partial;
+        },
         settings: CodexSettings.buildDynamicSettings(
           model: model ?? harnessConfig.model,
           effort: effort ?? harnessConfig.effort,
@@ -500,6 +516,7 @@ class CodexHarness extends BaseHarness
         'sandbox=${sandboxPolicy?['type'] ?? 'not-set'}',
       );
       stopwatch.start();
+      emitEvent(ProviderContextStartedEvent(_providerInput == ProviderTurnInput.live));
       _writeLine(payload);
 
       final result = await _withinTurnDeadline(
@@ -797,6 +814,16 @@ class CodexHarness extends BaseHarness
     if (_isUnrelatedTurnNotification(decoded)) {
       return;
     }
+    late final params = mapValue(decoded?['params']);
+    if (decoded?['method'] == 'thread/tokenUsage/updated' && _isActiveRoot(params)) {
+      emitEvent(switch (params?['tokenUsage']) {
+        {'last': {'inputTokens': final int used}, 'modelContextWindow': final int window} => ContextReadingBridgeEvent(
+          used,
+          window,
+        ),
+        _ => ContextReadingBridgeEvent(null, null),
+      });
+    }
     _recordUserInputQuestion(decoded);
     _emitCompletedAgentMessageFallback(line);
     _handlePendingResponse(line);
@@ -868,6 +895,7 @@ class CodexHarness extends BaseHarness
                     stopReason: stopReason ?? 'completed',
                     finalText: finalText,
                     providerSessionId: _activeProviderSessionId,
+                    providerInput: _providerInput,
                     inputTokens: inputTokens ?? 0,
                     outputTokens: outputTokens ?? 0,
                     cacheReadTokens: cacheReadTokens ?? 0,
@@ -888,19 +916,24 @@ class CodexHarness extends BaseHarness
         // compaction is handled via CodexProtocolAdapter. No-op here.
         break;
 
-      case proto.CompactionStarted():
-        _log.info('Compaction started');
-        // TurnRunner translates bridge-level compaction signals into the
-        // shared DartclawEvents stream for observers and alerts.
-        emitEvent(CompactionStartingBridgeEvent());
+      case proto.CompactionStarted(:final id):
+        if (id != null && _isActiveRoot(params)) {
+          emitEvent(CompactionStartingBridgeEvent(id: id));
+        }
 
-      case proto.CompactionCompleted():
-        _log.info('Compaction completed');
-        // TurnRunner translates bridge-level compaction signals into the
-        // shared DartclawEvents stream for observers and alerts.
-        emitEvent(CompactionCompletedBridgeEvent());
+      case proto.CompactionCompleted(:final id):
+        if (id != null && _isActiveRoot(params)) {
+          emitEvent(CompactionCompletedBridgeEvent(id: id));
+        }
     }
   }
+
+  bool _isActiveRoot(Map<String, dynamic>? params) =>
+      _turnCompleter?.isCompleted == false &&
+      _activeThreadId != null &&
+      params?['threadId'] == _activeThreadId &&
+      _activeTurnId != null &&
+      params?['turnId'] == _activeTurnId;
 
   bool _isUnrelatedTurnNotification(Map<String, dynamic>? decoded) {
     final method = stringValue(decoded?['method']);

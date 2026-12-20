@@ -10,6 +10,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import '../concurrency/repo_lock.dart';
 import '../events/dartclaw_event.dart';
 import '../events/event_bus.dart';
+import '../scoping/allowlist_row_ref.dart';
 import 'atomic_write.dart';
 import 'conversation_state.dart';
 import 'uuid_validation.dart';
@@ -30,9 +31,15 @@ abstract interface class SessionServiceObserver {
   /// Called after a type change has been persisted.
   void onSessionTypeChanged(String sessionId, SessionType oldType, SessionType newType);
 
-  /// Called after delete protection passes and before the session directory is removed.
+  /// Called after the conversation's authoritative session record has been removed.
   void onSessionDeleting(String sessionId, Session? session);
 }
+
+/// Private artifacts retired with their source conversation lifetime.
+enum ConversationArtifact { conversationRecovery, conversationFindings }
+
+/// A single route admitted to a DM conversation whose key omits its channel.
+typedef ChannelDmRoute = ({AllowlistRowRef row, String recipientId});
 
 /// Manages session CRUD operations backed by NDJSON file storage.
 class SessionService {
@@ -313,22 +320,85 @@ class SessionService {
     );
   }
 
+  static const _dmRouteKey = 'channelDmRoute';
+
+  /// Records a collapsed DM's first route during creation and retires the evidence on a collision.
+  Future<Session> getOrCreateCollapsedDm(
+    String key, {
+    required ChannelDmRoute route,
+    String? provider,
+    String? securityProfile,
+    ExecutionMode? executionMode,
+    AgentWorkspace? workspace,
+  }) => _repoLock.acquire(
+    p.join(baseDir, '.session_keys.json'),
+    () => _getOrCreateByKeyLocked(
+      key,
+      type: SessionType.channel,
+      provider: provider,
+      securityProfile: securityProfile,
+      executionMode: executionMode,
+      workspace: workspace,
+      dmRoute: route,
+    ),
+  );
+
+  /// Returns one proven collapsed DM route. Missing or retired evidence cannot authorize a reset.
+  Future<ChannelDmRoute?> readChannelDmRoute(String id) => _changeChannelDmRoute(id, observed: null);
+
+  Future<ChannelDmRoute?> _changeChannelDmRoute(
+    String id, {
+    required ChannelDmRoute? observed,
+    bool created = false,
+  }) async {
+    if (!isValidUuid(id)) return null;
+    final file = File(p.join(baseDir, id, 'meta.json'));
+    return _repoLock.acquire(file.path, () async {
+      if (!await file.exists()) return null;
+      final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      if (json['type'] != SessionType.channel.name) return null;
+      final recorded = switch (json[_dmRouteKey]) {
+        {'row': final String ref, 'recipientId': final String recipientId} => (
+          row: AllowlistRowRef.parse(ref),
+          recipientId: recipientId,
+        ),
+        _ => null,
+      };
+      if (observed == null) return recorded;
+      if (created) {
+        json[_dmRouteKey] = {'row': observed.row.id, 'recipientId': observed.recipientId};
+        await atomicWriteJson(file, json);
+        return observed;
+      }
+      // A lifetime with mixed routes or unknown history can never regain single-route evidence.
+      if (recorded != null && recorded != observed) {
+        json.remove(_dmRouteKey);
+        await atomicWriteJson(file, json);
+      }
+      return null;
+    });
+  }
+
   /// Returns the active session mapped to [key], without creating one.
   Future<Session?> getByKey(String key) {
     return _repoLock.acquire(p.join(baseDir, '.session_keys.json'), () async {
-      final keyIndex = await _readKeyIndex(File(p.join(baseDir, '.session_keys.json')));
+      final keyIndex = await _readKeyIndex(File(p.join(baseDir, '.session_keys.json'))) ?? await _recoverMissingKeys();
       final id = keyIndex[key];
       if (id == null) return null;
       final session = await getSession(id);
-      return session == null || session.type == SessionType.archive || session.channelKey != key ? null : session;
+      if (session == null || session.type == SessionType.archive || !_matchesKey(session, id, key)) return null;
+      return session;
     });
   }
+
+  // The index alone cannot authorize adopting a private conversation into a channel.
+  static bool _matchesKey(Session session, String id, String key) => session.id == id && session.channelKey == key;
 
   /// Removes the deterministic mapping for [key] without deleting its session.
   Future<void> removeKeyMapping(String key) {
     return _repoLock.acquire(p.join(baseDir, '.session_keys.json'), () async {
       final indexFile = File(p.join(baseDir, '.session_keys.json'));
-      final keyIndex = await _readKeyIndex(indexFile);
+      final keyIndex = await _readKeyIndex(indexFile) ?? await _recoverMissingKeys();
       if (keyIndex.remove(key) != null) {
         await atomicWriteJson(indexFile, keyIndex);
       }
@@ -342,16 +412,20 @@ class SessionService {
     String? securityProfile,
     ExecutionMode? executionMode,
     AgentWorkspace? workspace,
+    ChannelDmRoute? dmRoute,
   }) async {
     final indexFile = File(p.join(baseDir, '.session_keys.json'));
 
-    final keyIndex = await _readKeyIndex(indexFile);
+    final storedIndex = await _readKeyIndex(indexFile);
+    final keyIndex = storedIndex ?? await _recoverMissingKeys();
 
-    // Check if key already maps to a session
     final existingId = keyIndex[key];
     if (existingId != null) {
       final session = await getSession(existingId);
       if (session != null && session.type != SessionType.archive) {
+        if (!_matchesKey(session, existingId, key)) {
+          throw FormatException('Session key index conflicts with metadata for $existingId');
+        }
         final bindingAgentId = workspace?.agentId ?? session.workspace?.agentId ?? 'unconfigured';
         AgentWorkspace.requireCurrent(
           sessionId: session.id,
@@ -359,18 +433,17 @@ class SessionService {
           pinned: session.workspace,
           configured: workspace,
         );
-        // Lazy migration: update type/channelKey if needed (e.g. old sessions without type)
+        if (storedIndex == null) await atomicWriteJson(indexFile, keyIndex);
+        if (dmRoute != null) await _changeChannelDmRoute(session.id, observed: dmRoute);
         // A null executionMode argument means "caller has no opinion" — never
         // clear a mode already pinned on disk.
         final resolvedMode = executionMode ?? session.executionMode;
         if (session.type != type ||
-            session.channelKey != key ||
             session.provider != provider ||
             session.securityProfile != securityProfile ||
             session.executionMode != resolvedMode) {
           final migrated = session.copyWith(
             type: type,
-            channelKey: key,
             provider: provider,
             securityProfile: securityProfile,
             executionMode: resolvedMode,
@@ -393,21 +466,42 @@ class SessionService {
       executionMode: executionMode,
       workspace: workspace,
     );
+    if (dmRoute != null) await _changeChannelDmRoute(session.id, observed: dmRoute, created: true);
     keyIndex[key] = session.id;
     await atomicWriteJson(indexFile, keyIndex);
     return session;
   }
 
-  Future<Map<String, String>> _readKeyIndex(File indexFile) async {
-    if (indexFile.existsSync()) {
-      try {
-        final raw = jsonDecode(await indexFile.readAsString());
-        if (raw is Map) return Map<String, String>.from(raw);
-      } catch (e) {
-        _log.fine('Session key index corrupted or unreadable — using empty index: $e');
-      }
+  Future<Map<String, String>?> _readKeyIndex(File indexFile) async {
+    if (FileSystemEntity.typeSync(indexFile.path, followLinks: false) == FileSystemEntityType.notFound) {
+      return null;
     }
-    return {};
+    final raw = jsonDecode(await indexFile.readAsString());
+    if (raw is! Map<String, dynamic> || raw.values.any((id) => id is! String || !isValidUuid(id))) {
+      throw FormatException('Invalid session key index at ${indexFile.path}');
+    }
+    return raw.cast<String, String>();
+  }
+
+  Future<Map<String, String>> _recoverMissingKeys() async {
+    final keys = <String, String>{};
+    final dir = Directory(baseDir);
+    if (!dir.existsSync()) return keys;
+    await for (final entry in dir.list(followLinks: false)) {
+      if (entry is! Directory) continue;
+      final id = p.basename(entry.path);
+      if (!isValidUuid(id)) continue;
+      final session = await getSession(id);
+      final key = session?.channelKey;
+      // Archives can share a key with their replacement. Logical handles can
+      // be revoked without deleting the metadata retained for diagnostics.
+      if (session == null || key == null || !protectedTypes.contains(session.type)) continue;
+      if (session.id != id || keys.containsKey(key)) {
+        throw FormatException('Cannot recover an unambiguous session key index from $baseDir');
+      }
+      keys[key] = id;
+    }
+    return keys;
   }
 
   /// Updates session type (e.g. archive→user for resume).
@@ -448,30 +542,138 @@ class SessionService {
     if (process != null) return process;
     final metaFile = File(p.join(baseDir, id, 'meta.json'));
     if (!metaFile.existsSync()) throw StateError('Session does not exist: $id');
-    final json = jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+    return _conversationState(jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>);
+  }
+
+  static ConversationState _conversationState(Map<String, dynamic> json) {
     final value = json['conversationState'];
     if (value == null) return ConversationState();
     if (value is! Map) throw const FormatException('conversationState must be an object');
     return ConversationState.fromJson(Map<String, dynamic>.from(value));
   }
 
+  static const _providerContextKey = 'providerContext';
+  static final _privateFields = [
+    _providerContextKey,
+    _dmRouteKey,
+    ...ConversationArtifact.values.map((kind) => kind.name),
+  ];
+
+  /// Consumes the durable native context proof for the current conversation lifetime.
+  ///
+  /// The caller holds turn admission and takes the proof before entering the provider.
+  /// A crash or failed outcome then leaves no proof for that potentially altered context.
+  Future<String?> takeProviderContext(String id, int lifetime) async =>
+      (await _changeProviderContext(id, lifetime, null))?.previous;
+
+  /// Records a provider context if successful settlement still belongs to the current lifetime.
+  Future<bool> recordProviderContext(String id, int lifetime, String proof) async =>
+      await _changeProviderContext(id, lifetime, proof) != null;
+
+  Future<({String? previous})?> _changeProviderContext(String id, int lifetime, String? proof) async {
+    return _mutateConversationMeta(id, lifetime, (file, json) async {
+      final previous = json.remove(_providerContextKey);
+      if (proof != null) json[_providerContextKey] = proof;
+      if (proof != null || previous != null) await atomicWriteJson(file, json);
+      return (previous: previous is String ? previous : null);
+    });
+  }
+
+  /// Reads a private artifact in the session's active durable lifetime.
+  Future<Map<String, dynamic>?> readConversationArtifact(String id, int lifetime, ConversationArtifact kind) =>
+      _mutateConversationMeta<Map<String, dynamic>?>(
+        id,
+        lifetime,
+        (_, json) async => json[kind.name] as Map<String, dynamic>?,
+      );
+
+  /// Commits a fenced artifact mutation without recreating a retired session or overwriting another attempt.
+  Future<bool> writeConversationArtifact(
+    String id,
+    int lifetime,
+    ConversationArtifact kind, {
+    required String? generation,
+    required Map<String, dynamic> next,
+    required bool Function() stillAllowed,
+  }) async =>
+      await _mutateConversationMeta(id, lifetime, (file, json) async {
+        final old = json[kind.name] as Map<String, dynamic>?;
+        if (old?['generation'] != generation || !stillAllowed()) return false;
+        json[kind.name] = next;
+        secureWriteFileSync(file, jsonEncode(json));
+        return true;
+      }) ??
+      false;
+
+  Future<T?> _mutateConversationMeta<T>(
+    String id,
+    int lifetime,
+    Future<T> Function(File, Map<String, dynamic>) action,
+  ) async {
+    if (!isValidUuid(id) || _processSessions.containsKey(id)) return null;
+    final file = File(p.join(baseDir, id, 'meta.json'));
+    return _repoLock.acquire(file.path, () async {
+      if (!await file.exists()) return null;
+      final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      final state = json['conversationState'] as Map?;
+      if (json['type'] == SessionType.archive.name ||
+          state?['clearing'] == true ||
+          (state?['lifetime'] ?? 0) != lifetime) {
+        return null;
+      }
+      return action(file, json);
+    });
+  }
+
   /// Atomically replaces the session's ordinary-conversation state.
   Future<void> updateConversationState(String id, ConversationState state) async {
     if (!isValidUuid(id)) throw ArgumentError('Invalid session ID');
-    if (_processSessions.containsKey(id)) {
+    if (_processSessions[id] case final session?) {
       _processConversationStates[id] = state;
-      await touchUpdatedAt(id);
+      _processSessions[id] = _conversationStateSession(session, state);
       return;
     }
     final metaFile = File(p.join(baseDir, id, 'meta.json'));
     if (!metaFile.existsSync()) throw StateError('Session does not exist: $id');
     await _repoLock.acquire(metaFile.path, () async {
       final json = jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+      final session = _conversationStateSession(Session.fromJson(json), state);
+      if (state.clearing) {
+        for (final field in [
+          ..._privateFields,
+          'settledAt',
+          'readMessageCursor',
+          'attentionReadEventId',
+          'dismissedAttentionEventIds',
+          'titleProvenance',
+          'automaticTitleAttempted',
+        ]) {
+          json.remove(field);
+        }
+      }
+      json.addAll(session.toJson());
       json['conversationState'] = state.toJson();
-      final session = Session.fromJson(json);
-      json.addAll(session.copyWith(updatedAt: DateTime.now()).toJson());
       await atomicWriteJson(metaFile, json);
     });
+  }
+
+  Session _conversationStateSession(Session session, ConversationState state) {
+    final updatedAt = DateTime.now();
+    if (!state.clearing) return session.copyWith(updatedAt: updatedAt);
+    final automaticTitle =
+        session.titleProvenance == SessionTitleProvenance.automaticFallback ||
+        session.titleProvenance == SessionTitleProvenance.automaticGenerated;
+    return session.copyWith(
+      updatedAt: updatedAt,
+      settledAt: null,
+      readMessageCursor: 0,
+      attentionReadEventId: null,
+      dismissedAttentionEventIds: const [],
+      title: automaticTitle ? null : session.title,
+      titleProvenance: automaticTitle ? null : session.titleProvenance,
+      titleRevision: session.titleRevision + 1,
+      automaticTitleAttempted: false,
+    );
   }
 
   /// Atomically updates inbox metadata and advances the conversation revision.
@@ -504,10 +706,7 @@ class SessionService {
         if (!metaFile.existsSync()) throw StateError('Session does not exist: $id');
         json = jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
         session = Session.fromJson(json);
-        final rawState = json['conversationState'];
-        state = rawState == null
-            ? ConversationState()
-            : ConversationState.fromJson(Map<String, dynamic>.from(rawState as Map));
+        state = _conversationState(json);
       }
       if (state.revision != expectedConversationRevision) {
         throw ConversationRevisionMismatch(expectedConversationRevision, state.revision);
@@ -533,7 +732,7 @@ class SessionService {
         _processSessions[id] = nextSession;
         _processConversationStates[id] = nextState;
       } else {
-        final next = nextSession.toJson()..['conversationState'] = nextState.toJson();
+        final next = _sessionMeta(nextSession, json)..['conversationState'] = nextState.toJson();
         await atomicWriteJson(metaFile, next);
       }
       return (session: nextSession, state: nextState);
@@ -564,11 +763,30 @@ class SessionService {
       );
       return 1;
     }
+    final indexFile = File(p.join(baseDir, '.session_keys.json'));
+    final keyIndex = await _readKeyIndex(indexFile) ?? {};
     final metaFile = File(p.join(baseDir, id, 'meta.json'));
-    if (!metaFile.existsSync()) {
-      await _removeMappingsForSessionIdLocked(id);
-      return 0;
-    }
+    final exists = metaFile.existsSync();
+    final sessionForEvent = exists
+        ? await _repoLock.acquire(metaFile.path, () => _deleteSessionFiles(id, metaFile))
+        : null;
+    final originalLength = keyIndex.length;
+    keyIndex.removeWhere((_, sessionId) => sessionId == id);
+    if (keyIndex.length != originalLength) await atomicWriteJson(indexFile, keyIndex);
+    if (!exists) return 0;
+    _notify(() => _observer?.onSessionDeleting(id, sessionForEvent));
+    eventBus?.fire(
+      SessionEndedEvent(
+        sessionId: id,
+        sessionKey: sessionForEvent?.channelKey,
+        sessionType: sessionForEvent?.type.name ?? 'unknown',
+        timestamp: DateTime.now(),
+      ),
+    );
+    return 1;
+  }
+
+  Future<Session?> _deleteSessionFiles(String id, File metaFile) async {
     Session? sessionForEvent;
     try {
       final json = jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
@@ -581,19 +799,9 @@ class SessionService {
       if (e is StateError) rethrow;
       // Malformed meta — allow delete
     }
-    _notify(() => _observer?.onSessionDeleting(id, sessionForEvent));
     final dir = Directory(p.join(baseDir, id));
     await dir.delete(recursive: true);
-    await _removeMappingsForSessionIdLocked(id);
-    eventBus?.fire(
-      SessionEndedEvent(
-        sessionId: id,
-        sessionKey: sessionForEvent?.channelKey,
-        sessionType: sessionForEvent?.type.name ?? 'unknown',
-        timestamp: DateTime.now(),
-      ),
-    );
-    return 1;
+    return sessionForEvent;
   }
 
   /// Resolves the authoritative persistence boundary for storage consumers.
@@ -618,17 +826,6 @@ class SessionService {
     }
   }
 
-  Future<void> _removeMappingsForSessionIdLocked(String id) async {
-    final indexFile = File(p.join(baseDir, '.session_keys.json'));
-    final keyIndex = await _readKeyIndex(indexFile);
-    final originalLength = keyIndex.length;
-    keyIndex.removeWhere((_, sessionId) => sessionId == id);
-    if (keyIndex.length != originalLength) {
-      await atomicWriteJson(indexFile, keyIndex);
-    }
-  }
-
-  /// Writes updated session metadata to disk.
   Future<void> _updateSession(Session session) async {
     final metaFile = File(p.join(baseDir, session.id, 'meta.json'));
     await _writeSessionMeta(metaFile, session);
@@ -639,11 +836,14 @@ class SessionService {
       final existing = metaFile.existsSync()
           ? jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>
           : <String, dynamic>{};
-      final next = session.toJson();
-      if (existing['conversationState'] case final conversationState?) {
-        next['conversationState'] = conversationState;
-      }
-      await atomicWriteJson(metaFile, next);
+      await atomicWriteJson(metaFile, _sessionMeta(session, existing));
     });
   }
+
+  static Map<String, dynamic> _sessionMeta(Session session, Map<String, dynamic>? existing) => {
+    ...session.toJson(),
+    'conversationState': ?existing?['conversationState'],
+    if (session.type != SessionType.archive)
+      for (final key in _privateFields) key: ?existing?[key],
+  };
 }

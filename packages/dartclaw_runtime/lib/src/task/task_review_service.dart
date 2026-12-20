@@ -2,35 +2,27 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:logging/logging.dart';
 import 'package:uuid/uuid.dart';
 
+import 'channel_work_authority.dart';
 import 'execution_surface.dart';
 import 'host_worktree_git.dart';
 import 'merge_executor.dart';
 import 'pr_creator.dart';
 import 'remote_push_service.dart';
 import 'review_resolvers.dart';
-import 'task_event_recorder.dart';
 import 'task_file_guard.dart';
 import 'task_project_ref.dart';
 import 'task_service.dart';
 import 'worktree_cleanup.dart';
 import 'worktree_manager.dart';
 
-/// Callback to deliver push-back feedback as a new turn message.
-///
-/// Invoked by [TaskReviewService] after a `push_back` transitions a task
-/// from `review` to `running`, only for a task whose [origin] is a chat
-/// origin ([RunOrigin.chat]). Delivery is best-effort — a failed callback
-/// does not roll back the state transition.
-typedef PushBackFeedbackDelivery = Future<void> Function({
-  required String taskId,
-  required RunOrigin origin,
-  required String feedback,
-});
+/// Runs a revision on the original channel. Completes on successful work,
+/// even if posting its reply failed. Throws if the turn could not complete.
+typedef PushBackFeedbackDelivery = Future<void> Function({required Task task, required String feedback});
 
 /// The feedback row recording [resolver]'s [resolution] of [task]'s review at [at]: the one row builder of every task
 /// review path, so each row carries the task's project and workflow run alike.
@@ -124,6 +116,7 @@ class TaskReviewService {
   static final _log = Logger('TaskReviewService');
 
   final TaskService _tasks;
+  final ChannelWorkAuthority _workAuthority;
   final WorktreeManager? _worktreeManager;
   final TaskFileGuard? _taskFileGuard;
   final MergeExecutor? _mergeExecutor;
@@ -134,12 +127,12 @@ class TaskReviewService {
   final String _mergeStrategy;
   final String _baseRef;
   final PushBackFeedbackDelivery? _pushBackFeedbackDelivery;
-  final TaskEventRecorder? _eventRecorder;
   final GitRunner _runGit;
   final Map<String, Future<void>> _reviewLocks = <String, Future<void>>{};
 
   new({
     required TaskService tasks,
+    ChannelWorkAuthority workAuthority = const ChannelWorkAuthority.unavailable(),
     WorktreeManager? worktreeManager,
     TaskFileGuard? taskFileGuard,
     MergeExecutor? mergeExecutor,
@@ -150,9 +143,9 @@ class TaskReviewService {
     String mergeStrategy = 'squash',
     String baseRef = 'main',
     PushBackFeedbackDelivery? pushBackFeedbackDelivery,
-    TaskEventRecorder? eventRecorder,
     GitRunner? processRunner,
   }) : _tasks = tasks,
+       _workAuthority = workAuthority,
        _worktreeManager = worktreeManager,
        _taskFileGuard = taskFileGuard,
        _mergeExecutor = mergeExecutor,
@@ -163,7 +156,6 @@ class TaskReviewService {
        _mergeStrategy = mergeStrategy,
        _baseRef = baseRef,
        _pushBackFeedbackDelivery = pushBackFeedbackDelivery,
-       _eventRecorder = eventRecorder,
        _runGit = processRunner ?? runGit;
 
   /// Builds a channel-facing review handler backed by this service, recording each click's sender as
@@ -171,15 +163,17 @@ class TaskReviewService {
   ///
   /// A click that names no channel type or sender is refused, because its row could not say who resolved it.
   ChannelReviewHandler channelReviewHandler({required List<String> adminSenders, String trigger = 'channel'}) {
-    return (taskId, action, {String? comment, String? channelType, String? senderId}) async {
+    return (taskId, action, {String? comment, String? channelType, String? senderId, ChannelActionRoute? route}) async {
       if (channelType == null || senderId == null) {
         return const ChannelReviewError('This review click names no sender, so it cannot be recorded.');
       }
+      if (route == null) return ChannelReviewError('No task found with ID ${_shortTaskId(taskId)}.');
       return reviewForChannel(
         taskId,
         action,
         comment: comment,
         trigger: trigger,
+        route: route,
         resolver: channelReviewResolver(channelType: channelType, senderId: senderId, adminSenders: adminSenders),
       );
     };
@@ -193,10 +187,20 @@ class TaskReviewService {
     String? comment,
     required String trigger,
     required ReviewResolver resolver,
+    RunOrigin? channelCaller,
+    ChannelActionRoute? route,
   }) async {
     return _withTaskLock(
       taskId,
-      () => _reviewUnlocked(taskId, action, comment: comment, trigger: trigger, resolver: resolver),
+      () => _reviewUnlocked(
+        taskId,
+        action,
+        comment: comment,
+        trigger: trigger,
+        resolver: resolver,
+        channelCaller: channelCaller,
+        route: route,
+      ),
     );
   }
 
@@ -207,8 +211,9 @@ class TaskReviewService {
     String? comment,
     String trigger = 'channel',
     required ReviewResolver resolver,
+    required ChannelActionRoute route,
   }) async {
-    final result = await review(taskId, action, comment: comment, trigger: trigger, resolver: resolver);
+    final result = await review(taskId, action, comment: comment, trigger: trigger, resolver: resolver, route: route);
     return switch (result) {
       ReviewSuccess(:final task) => ChannelReviewSuccess(taskTitle: task.title, action: action),
       ReviewExecutionSurfaceHold(:final message) => ChannelReviewError(message),
@@ -230,6 +235,8 @@ class TaskReviewService {
     String? comment,
     required String trigger,
     required ReviewResolver resolver,
+    required RunOrigin? channelCaller,
+    required ChannelActionRoute? route,
   }) async {
     final normalizedAction = action.trim();
     if (normalizedAction.isEmpty) {
@@ -246,9 +253,8 @@ class TaskReviewService {
     }
 
     final trimmedComment = comment?.trim();
-    if (targetStatus == TaskStatus.running &&
-        normalizedAction == 'push_back' &&
-        (trimmedComment == null || trimmedComment.isEmpty)) {
+    final isPushBack = normalizedAction == 'push_back';
+    if (isPushBack && (trimmedComment == null || trimmedComment.isEmpty)) {
       return const ReviewInvalidRequest('comment must not be empty for push_back', field: 'comment');
     }
 
@@ -258,12 +264,14 @@ class TaskReviewService {
 
     try {
       task = await _tasks.get(taskId);
-      if (task == null) {
+      if (task == null ||
+          (channelCaller != null && !await _workAuthority.allowsTask(_tasks, task, channelCaller)) ||
+          (route != null && !await _canReviewFromPost(task, route, resolver.id))) {
         return ReviewNotFound(taskId);
       }
-
       oldStatus = task.status;
-      if (!oldStatus.canTransitionTo(targetStatus)) {
+      // Only the executor can accept directly from running under its automatic review policy.
+      if (oldStatus != TaskStatus.review) {
         return ReviewInvalidTransition(
           taskId: taskId,
           oldStatus: oldStatus,
@@ -350,15 +358,13 @@ class TaskReviewService {
       }
 
       final transitionTime = DateTime.now();
-      final transitionConfig = (targetStatus == TaskStatus.running && normalizedAction == 'push_back')
-          ? _withPushBackComment(task.transition(targetStatus, now: transitionTime).configJson, trimmedComment!)
-          : null;
 
       final updated = await _tasks.transition(
         taskId,
         targetStatus,
         now: transitionTime,
-        configJson: transitionConfig,
+        configJson: isPushBack ? {...task.configJson, 'pushBackComment': trimmedComment} : null,
+        expectedVersion: task.version,
         trigger: trigger,
         feedback: taskReviewFeedback(
           task,
@@ -373,21 +379,9 @@ class TaskReviewService {
         ),
       );
 
-      final isPushBack =
-          targetStatus == TaskStatus.running && normalizedAction == 'push_back' && trimmedComment != null;
-      if (isPushBack) {
-        await _eventRecorder?.recordPushBack(taskId, comment: trimmedComment);
-        final delivery = _pushBackFeedbackDelivery;
-        if (delivery != null) {
-          final origin = task.origin;
-          if (origin.chat != null) {
-            try {
-              await delivery(taskId: taskId, origin: origin, feedback: trimmedComment);
-            } catch (error, stackTrace) {
-              _log.warning('Failed to deliver push-back feedback for task $taskId', error, stackTrace);
-            }
-          }
-        }
+      if (isPushBack && updated.deliveryOrigin.chat != null) {
+        // A review from the active conversation must return before its revision can reserve that session.
+        unawaited(_completeChannelRevision(updated, trimmedComment!));
       }
 
       // The worktree goes only after the transition commits: an accept whose transition fails keeps it, so a retry
@@ -415,6 +409,8 @@ class TaskReviewService {
     } on TamperedWorktreeException catch (error) {
       _log.warning('Refusing to ${_displayAction(normalizedAction)} task $taskId: $error');
       return ReviewActionFailed(error.toString());
+    } on WorkAdmissionRefused catch (error) {
+      return ReviewActionFailed(error.message);
     } on StateError {
       final currentTask = await _tasks.get(taskId);
       final previousStatus = oldStatus ?? currentTask?.status ?? TaskStatus.draft;
@@ -431,6 +427,17 @@ class TaskReviewService {
         stackTrace,
       );
       return const ReviewActionFailed('Review action failed. Please try again or use the web UI.');
+    }
+  }
+
+  Future<bool> _canReviewFromPost(Task task, ChannelActionRoute route, String? sender) async {
+    if (sender == null || sender.isEmpty) return false;
+    try {
+      return _workAuthority.allowsInteraction(await _tasks.workOrigin(task), route, sender);
+    } on FormatException {
+      return false;
+    } on StateError {
+      return false;
     }
   }
 
@@ -614,6 +621,28 @@ class TaskReviewService {
     failureLabel: 'PR artifact "$name"',
   );
 
+  Future<void> _completeChannelRevision(Task task, String feedback) async {
+    var status = TaskStatus.review;
+    try {
+      final deliver = _pushBackFeedbackDelivery;
+      if (deliver == null) throw StateError('Channel execution unavailable');
+      await deliver(task: task, feedback: feedback);
+    } catch (error) {
+      _log.warning('Failed to deliver push-back feedback for task ${task.id} (${error.runtimeType})');
+      status = TaskStatus.interrupted;
+    }
+    try {
+      await _tasks.transition(
+        task.id,
+        status,
+        expectedVersion: task.version,
+        configJson: {...task.configJson}..remove('pushBackComment'),
+      );
+    } catch (error) {
+      _log.warning('Could not settle push-back for task ${task.id} (${error.runtimeType})');
+    }
+  }
+
   Future<T> _withTaskLock<T>(String taskId, Future<T> Function() action) async {
     final previous = _reviewLocks[taskId];
     final completer = Completer<void>();
@@ -675,14 +704,6 @@ class TaskReviewService {
   }
 
   String _displayAction(String action) => action == 'push_back' ? 'push back' : action;
-
-  Map<String, dynamic> _withPushBackComment(Map<String, dynamic> configJson, String comment) {
-    final updated = Map<String, dynamic>.from(configJson);
-    final currentCount = updated['pushBackCount'];
-    updated['pushBackCount'] = (currentCount is num ? currentCount.toInt() : 0) + 1;
-    updated['pushBackComment'] = comment;
-    return updated;
-  }
 
   Future<Project?> _cleanupProjectForTask(Task task) async {
     final projectId = taskProjectId(task);

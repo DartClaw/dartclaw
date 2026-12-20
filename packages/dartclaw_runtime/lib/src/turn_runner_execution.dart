@@ -88,7 +88,6 @@ extension TurnRunnerExecution on TurnRunner {
       cacheWriteTokens: cacheWrite,
       tokenUsageComplete: complete && _kv != null,
       claudeUsageSnapshot: snapshot,
-      mainSessionInputTokens: result.mainSessionInputTokens,
     );
   }
 
@@ -106,7 +105,6 @@ extension TurnRunnerExecution on TurnRunner {
     cacheWriteTokens: result.cacheWriteTokens,
     tokenUsageComplete: complete,
     claudeUsageSnapshot: result.claudeUsageSnapshot,
-    mainSessionInputTokens: result.mainSessionInputTokens,
   );
 
   /// Whether [turnId] is still tracked as externally completed. Should be false
@@ -114,7 +112,7 @@ extension TurnRunnerExecution on TurnRunner {
   @visibleForTesting
   bool tracksExternalCompletion(String turnId) => _externallyCompletedTurns.contains(turnId);
 
-  Future<String> _buildSystemPrompt(String sessionId) async {
+  Future<String> _buildSystemPrompt(String sessionId, ConversationMemoryAudience audience) async {
     final turnContext = _activeTurns[sessionId];
     final override = turnContext?.systemPromptOverride;
     if (override != null && override.trim().isNotEmpty) {
@@ -126,12 +124,14 @@ extension TurnRunnerExecution on TurnRunner {
     final provenance = await effectiveBehavior.promptProvenance(
       scope: scope,
       includeAppendFile: _worker.promptStrategy == PromptStrategy.append,
+      includePrivateMemory: audience.canReadPrivateCorpus,
     );
     if (turnContext != null) _promptProvenance[turnContext.turnId] = provenance;
 
     if (_worker.promptStrategy == PromptStrategy.append) {
       return effectiveBehavior.composeStaticPrompt(
         scope: scope,
+        includePrivateMemory: audience.canReadPrivateCorpus,
         includeOnboarding: turnContext?.isHumanInput ?? false,
         origin: turnContext?.origin,
       );
@@ -139,6 +139,7 @@ extension TurnRunnerExecution on TurnRunner {
 
     final behaviorPrompt = await effectiveBehavior.composeSystemPrompt(
       scope: scope,
+      includePrivateMemory: audience.canReadPrivateCorpus,
       includeOnboarding: turnContext?.isHumanInput ?? false,
       origin: turnContext?.origin,
     );
@@ -153,9 +154,16 @@ extension TurnRunnerExecution on TurnRunner {
     required String turnId,
     required List<Map<String, dynamic>> messages,
     String? source,
+    LogicalAgentResponseCheck? checkResponse,
   }) async {
     return LogContext.runWith(
-      () => _runTurnInner(sessionId: sessionId, turnId: turnId, messages: messages, source: source),
+      () => _runTurnInner(
+        sessionId: sessionId,
+        turnId: turnId,
+        messages: messages,
+        source: source,
+        checkResponse: checkResponse,
+      ),
       sessionId: sessionId,
       turnId: turnId,
     );
@@ -166,11 +174,18 @@ extension TurnRunnerExecution on TurnRunner {
     required String turnId,
     required List<Map<String, dynamic>> messages,
     String? source,
+    LogicalAgentResponseCheck? checkResponse,
   }) async {
     Object? settlementError;
     StackTrace? settlementStackTrace;
     try {
-      await _runTurn(sessionId: sessionId, turnId: turnId, messages: messages, source: source);
+      await _runTurn(
+        sessionId: sessionId,
+        turnId: turnId,
+        messages: messages,
+        source: source,
+        checkResponse: checkResponse,
+      );
     } catch (error, stackTrace) {
       settlementError = error;
       settlementStackTrace = stackTrace;
@@ -269,24 +284,5 @@ extension TurnRunnerExecution on TurnRunner {
       _processUsageSeen.add(sessionId);
       _processUsageBaselines.remove(sessionId);
     }
-
-    final observeTelemetry = _contextTelemetryObserver;
-    if (observeTelemetry == null) return;
-    final contextWindow = _turnContextWindows[turnId];
-    final provenance = _promptProvenance[turnId];
-    await observeTelemetry(
-      SessionContextTelemetry(
-        sessionId: sessionId,
-        source: provider,
-        observedAt: DateTime.now().toUtc(),
-        availability: contextWindow == null
-            ? ContextMeasurementAvailability.unavailable
-            : ContextMeasurementAvailability.measured,
-        usedTokens: contextWindow == null ? null : (result.mainSessionInputTokens ?? result.inputTokens),
-        contextWindowTokens: contextWindow,
-        behaviorFiles: provenance?.files ?? const [],
-        memoryContributed: provenance?.memoryContributed ?? false,
-      ),
-    );
   }
 }

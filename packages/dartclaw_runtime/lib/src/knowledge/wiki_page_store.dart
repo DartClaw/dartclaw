@@ -54,8 +54,11 @@ class WikiPageMerge {
   /// whether it is empty, never its text.
   final List<String> removedContent;
 
+  /// Exact input to an inbox merge. A direct, authorized wiki edit has no merge turn.
+  final String? reviewedMarkdown;
+
   /// Creates a [WikiPageMerge] decision.
-  const new({required this.mode, this.removedContent = const []});
+  const new({required this.mode, this.removedContent = const [], this.reviewedMarkdown});
 }
 
 /// Outcome of a [WikiPageStore.writePage] call.
@@ -120,6 +123,7 @@ class WikiPageMergeRefused implements Exception {
 }
 
 class _StoredWikiPage {
+  final String markdown;
   final List<String> sources;
   final String content;
 
@@ -134,6 +138,7 @@ class _StoredWikiPage {
   final Map<String, Object?> preserved;
 
   const new({
+    required this.markdown,
     required this.sources,
     required this.content,
     this.hasFrontmatter = false,
@@ -257,7 +262,12 @@ class WikiPageStore {
     if (body.trim().isEmpty) throw ArgumentError('wiki page body must not be blank');
     final file = pageFile(slug);
     final safeConfidence = confidenceOrThrow(confidence);
+    // No yield between the comparison and atomic replacement. Another in-process
+    // writer could otherwise relabel the page after the audience check.
     final existing = _readPage(file);
+    if (merge?.reviewedMarkdown case final reviewed? when existing?.markdown != reviewed) {
+      throw StateError('wiki page $slug changed during merge');
+    }
     if (existing == null) {
       final frontmatter = _frontmatter(
         provenance: provenance,
@@ -267,7 +277,7 @@ class WikiPageStore {
         lastUpdated: now.toUtc().toIso8601String(),
         lastUpdatedBy: lastUpdatedBy,
       );
-      await core.secureWriteFile(file, '$frontmatter# $title\n\n$body\n', restrictPermissions: false);
+      core.secureWriteFileSync(file, '$frontmatter# $title\n\n$body\n', restrictPermissions: false);
       return WikiPageWrite(file: file, outcome: WikiPageOutcome.created);
     }
     if (merge == null) {
@@ -291,7 +301,7 @@ class WikiPageStore {
         lastUpdatedBy: existing.lastUpdatedBy,
         preserved: existing.preserved,
       );
-      await core.secureWriteFile(file, '$unchanged${existing.content}', restrictPermissions: false);
+      core.secureWriteFileSync(file, '$unchanged${existing.content}', restrictPermissions: false);
       return WikiPageWrite(file: file, outcome: WikiPageOutcome.unchanged);
     }
     final String content;
@@ -319,22 +329,22 @@ class WikiPageStore {
       lastUpdatedBy: lastUpdatedBy,
       preserved: existing.preserved,
     );
-    await core.secureWriteFile(file, '$frontmatter$content', restrictPermissions: false);
+    core.secureWriteFileSync(file, '$frontmatter$content', restrictPermissions: false);
     return WikiPageWrite(
       file: file,
       outcome: merge.mode == WikiMergeMode.integrated ? WikiPageOutcome.integrated : WikiPageOutcome.supplemented,
     );
   }
 
-  /// The body a merge turn is shown for [slug] – the stored page below its `# `
-  /// title heading – or `null` when no page is stored there.
+  /// The body shown to the merge turn and the exact Markdown that binds its
+  /// decision to this page and audience. Returns null for a new page.
   ///
   /// Throws [WikiPageUnreadable] when a page is stored but cannot be read, so a
   /// collision on a page nothing can account for is refused before a turn is
   /// spent on it.
-  String? storedBody(String slug) {
+  ({String body, String markdown})? mergeTarget(String slug) {
     final stored = _readPage(pageFile(slug));
-    return stored == null ? null : splitTitle(stored.content).body;
+    return stored == null ? null : (body: splitTitle(stored.content).body, markdown: stored.markdown);
   }
 
   /// Splits stored page [text] per [core.splitFrontmatter].
@@ -396,7 +406,7 @@ class WikiPageStore {
       throw WikiPageUnreadable(path: 'wiki/${p.basename(file.path)}', reason: error.osError?.message ?? error.message);
     }
     final split = splitFrontmatter(text);
-    if (split == null) return _StoredWikiPage(sources: const [], content: text);
+    if (split == null) return _StoredWikiPage(markdown: text, sources: const [], content: text);
     if (split.frontmatter == null) {
       throw WikiPageUnreadable(path: 'wiki/${p.basename(file.path)}', reason: 'unterminated YAML frontmatter');
     }
@@ -405,6 +415,7 @@ class WikiPageStore {
       throw WikiPageUnreadable(path: 'wiki/${p.basename(file.path)}', reason: 'unparseable YAML frontmatter');
     }
     return _StoredWikiPage(
+      markdown: text,
       sources: frontmatterSources(parsed['sources']),
       content: split.body,
       hasFrontmatter: true,

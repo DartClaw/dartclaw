@@ -14,6 +14,7 @@ import 'package:test/test.dart';
 
 import '../guard_audit_test_support.dart';
 import '../task/task_review_test_support.dart';
+import '../task/channel_notification_test_support.dart';
 import '../task/task_executor_test_support.dart' show initGitRepo;
 import 'mcp_test_support.dart';
 
@@ -26,6 +27,7 @@ Task _task({
   String title = 'Task',
   DateTime? createdAt,
   Map<String, dynamic>? worktreeJson,
+  RunOrigin? origin,
 }) => Task(
   id: id,
   title: title,
@@ -33,6 +35,7 @@ Task _task({
   status: status,
   createdAt: createdAt ?? DateTime.parse('2026-01-01T00:00:00Z'),
   worktreeJson: worktreeJson,
+  configJson: {if (origin != null) 'origin': origin.toJson()},
 );
 
 void main() {
@@ -69,8 +72,12 @@ void main() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 
-  TaskReviewService reviewService({MergeExecutor? mergeExecutor}) =>
-      TaskReviewService(tasks: tasks, mergeExecutor: mergeExecutor, dataDir: tempDir.path);
+  TaskReviewService reviewService({MergeExecutor? mergeExecutor}) => TaskReviewService(
+    tasks: tasks,
+    workAuthority: loadedNotificationOrigin,
+    mergeExecutor: mergeExecutor,
+    dataDir: tempDir.path,
+  );
 
   /// Registers the six real tools on the real dispatch seam.
   ///
@@ -97,12 +104,15 @@ void main() {
         tasks: tasks,
         bindings: bindingStore,
         channels: channels,
+        authority: loadedNotificationOrigin,
         isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
         auditLogger: gateAudit,
       ),
     )
     ..registerTool(
       TaskUnbindTool(
+        tasks: tasks,
+        authority: loadedNotificationOrigin,
         bindings: bindingStore,
         isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
         auditLogger: gateAudit,
@@ -554,6 +564,19 @@ void main() {
       await repo.insert(_task(id: 'done-1', status: TaskStatus.accepted));
     });
 
+    test('concurrent task_bind calls allow only one task to claim a free thread', () async {
+      final handler = passingHandler(bindingStore: bindings);
+      final replies = await Future.wait([
+        for (final id in ['live-1', 'live-2'])
+          callTool(handler, 'task_bind', arguments: {'task_id': id, 'channel_type': 'googlechat', 'thread_id': 'free'}),
+      ]);
+      final results = replies.map(toolResult).map(resultPayload);
+      expect(results.where((r) => r['reason'] == 'thread_conflict'), hasLength(1));
+      final winner = results.singleWhere((r) => r['created'] == true);
+      await bindings.load();
+      expect(bindings.lookupByThread('googlechat', 'free')?.targetId, winner['task_id']);
+    });
+
     test('a live task and a free thread bind by task ID', () async {
       final payload = resultPayload(
         toolResult(
@@ -806,7 +829,13 @@ void main() {
   group('a chat turn reaches the task tools only through the admin rule its chat twin applies', () {
     TurnProvenance chatTurn({String? sender, bool delegated = false}) => TurnProvenance.channel(
       channelType: ChannelType.googlechat,
-      sessionKey: 'agent:main:group:googlechat:spaces/AAA',
+      sessionKey: SessionKey.groupShared(
+        channelType: 'googlechat',
+        groupId: 'spaces/AAA',
+        threadId: 'spaces/AAA/threads/T1',
+      ),
+      threadId: 'spaces/AAA/threads/T1',
+      admittingRow: const AllowlistRowRef(ChannelType.googlechat, AllowlistKind.group, 'spaces/AAA'),
       recipientId: 'spaces/AAA',
       senderId: sender,
       delegated: delegated,
@@ -823,8 +852,9 @@ void main() {
 
     setUp(() async {
       adminSenders = ['users/admin'];
-      await repo.insert(_task(id: 'gate-1', status: TaskStatus.review));
-      await repo.insert(_task(id: 'bind-1', status: TaskStatus.running));
+      final origin = testWorkOrigin(ChannelType.googlechat, 'spaces/AAA', threadId: 'spaces/AAA/threads/T1');
+      await repo.insert(_task(id: 'gate-1', status: TaskStatus.review, origin: origin));
+      await repo.insert(_task(id: 'bind-1', status: TaskStatus.running, origin: origin));
     });
 
     for (final (action, feedback) in [('accept', null), ('reject', null), ('push_back', 'Add tests')]) {
@@ -963,6 +993,29 @@ void main() {
       expect(gateEntries('ReservedCommand'), isEmpty, reason: 'the reserved commands audit refusals only');
     });
 
+    test('task_unbind refuses the whole deletion if a sibling binding is committing', () async {
+      final handler = handlerFor(chatTurn(sender: 'users/admin'));
+      await callTool(handler, 'task_bind', arguments: bindArguments);
+      final now = DateTime.utc(2026);
+      final sibling = bindings.create(
+        ThreadBinding.task(
+          channelType: 'googlechat',
+          threadId: 'spaces/AAA/threads/T2',
+          taskId: 'bind-1',
+          createdAt: now,
+          lastActivity: now,
+        ),
+      );
+      final reply = await callTool(handler, 'task_unbind', arguments: {'task_id': 'bind-1'});
+      await sibling;
+      expect(resultPayload(toolResult(reply))['reason'], 'not_found');
+      await bindings.load();
+      expect(
+        bindings.lookupByTask('bind-1').map((binding) => binding.threadId),
+        unorderedEquals(['spaces/AAA/threads/T1', 'spaces/AAA/threads/T2']),
+      );
+    });
+
     test('a delegated turn never binds or unbinds a task', () async {
       final handler = handlerFor(chatTurn(sender: 'users/admin', delegated: true));
 
@@ -995,8 +1048,9 @@ void main() {
 
     TurnProvenance chatTurn(String sender) => TurnProvenance.channel(
       channelType: ChannelType.googlechat,
-      sessionKey: 'agent:main:group:googlechat:spaces/AAA',
+      sessionKey: SessionKey.groupShared(channelType: 'googlechat', groupId: 'spaces/AAA'),
       recipientId: 'spaces/AAA',
+      admittingRow: const AllowlistRowRef(ChannelType.googlechat, AllowlistKind.group, 'spaces/AAA'),
       senderId: sender,
     );
 
@@ -1012,7 +1066,9 @@ void main() {
       await tasks.dispose();
       tasks = recording = FeedbackRecordingTaskService(repo);
       adminSenders = ['users/123'];
-      await repo.insert(_task(id: 'review-1', status: TaskStatus.review));
+      await repo.insert(
+        _task(id: 'review-1', status: TaskStatus.review, origin: testWorkOrigin(ChannelType.googlechat, 'spaces/AAA')),
+      );
       await repo.insert(_task(id: 'review-2', status: TaskStatus.review));
     });
 
@@ -1025,7 +1081,7 @@ void main() {
         ),
       );
 
-      expect(result['isError'], isNull);
+      expect(result['isError'], isNull, reason: resultText(result));
       expect(fields(recording.handed.single!), (
         ReviewFeedbackResolution.pushBack,
         ReviewResolverKind.agent,

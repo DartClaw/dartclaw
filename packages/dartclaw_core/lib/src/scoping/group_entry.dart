@@ -29,11 +29,29 @@ class GroupEntry {
   /// Null allows all shared records. An empty set allows only public records.
   final DomainLabels? domains;
 
-  const new({required this.id, this.name, this.project, this.model, this.effort, this.agent, this.domains});
+  /// Whether this row grants access to the configured development environment.
+  final bool development;
+
+  const new({
+    required this.id,
+    this.name,
+    this.project,
+    this.model,
+    this.effort,
+    this.agent,
+    this.domains,
+    this.development = false,
+  });
 
   /// Whether the row carries any setting beyond its id.
   bool get hasSettings =>
-      name != null || project != null || model != null || effort != null || agent != null || domains != null;
+      name != null ||
+      project != null ||
+      model != null ||
+      effort != null ||
+      agent != null ||
+      domains != null ||
+      development;
 
   /// Parses a mixed YAML list of strings and maps into a [GroupEntry] list.
   ///
@@ -52,7 +70,7 @@ class GroupEntry {
     if (raw == null || raw.isEmpty) return const [];
 
     final seen = <String, GroupEntry>{};
-    const knownKeys = {'id', 'name', 'project', 'model', 'effort', 'agent', 'domains'};
+    const knownKeys = {'id', 'name', 'project', 'model', 'effort', 'agent', 'domains', 'development'};
 
     for (final item in raw) {
       final GroupEntry entry;
@@ -92,6 +110,13 @@ class GroupEntry {
         final domains = item.containsKey('domains')
             ? DomainLabels.parse(item['domains'], field: 'channels.$field: row "$id" domains')
             : null;
+        final Object? development = item.containsKey('development') ? item['development'] : false;
+        if (development is! bool) {
+          throw FormatException('channels.$field: row "$id" development must be a boolean.');
+        }
+        if (development && domains != null) {
+          throw FormatException('channels.$field: row "$id" cannot combine development: true with domains.');
+        }
         entry = GroupEntry(
           id: id,
           name: name,
@@ -100,6 +125,7 @@ class GroupEntry {
           effort: effort,
           agent: agent,
           domains: domains,
+          development: development,
         );
       } else {
         onWarning?.call('$field: invalid item type "${item.runtimeType}" — skipping: $item');
@@ -134,13 +160,14 @@ class GroupEntry {
           model == other.model &&
           effort == other.effort &&
           agent == other.agent &&
-          domains == other.domains;
+          domains == other.domains &&
+          development == other.development;
 
   @override
-  int get hashCode => Object.hash(id, name, project, model, effort, agent, domains);
+  int get hashCode => Object.hash(id, name, project, model, effort, agent, domains, development);
 
   @override
   String toString() =>
       'GroupEntry(id: $id, name: $name, project: $project, model: $model, effort: $effort, agent: $agent'
-      '${domains == null ? '' : ', domains: ${domains!.values}'})';
+      '${domains == null ? '' : ', domains: ${domains!.values}'}${development ? ', development: true' : ''})';
 }

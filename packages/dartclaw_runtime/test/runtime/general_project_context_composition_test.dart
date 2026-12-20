@@ -122,6 +122,7 @@ void main() {
     await conversation.drain();
 
     final settled = await conversation.snapshot(session.id);
+    final resetsBeforeMove = primary.resetContinuitySessions.length;
     final moved = await conversation.updateContext(
       sessionId: session.id,
       expectedRevision: settled.revision,
@@ -130,7 +131,7 @@ void main() {
       provider: 'claude',
     );
     expect(moved.nextContext?.projectId, 'checkout');
-    expect(primary.resetContinuitySessions, contains(session.id));
+    expect(primary.resetContinuitySessions.skip(resetsBeforeMove), [session.id]);
     final second = await conversation.submit(
       sessionId: session.id,
       submissionId: 'project',
@@ -148,6 +149,7 @@ void main() {
     await conversation.drain();
 
     final projectState = await conversation.snapshot(session.id);
+    final resetsBeforeReturn = primary.resetContinuitySessions.length;
     final returned = await conversation.updateContext(
       sessionId: session.id,
       expectedRevision: projectState.revision,
@@ -156,7 +158,7 @@ void main() {
       provider: 'claude',
     );
     expect(returned.nextContext?.projectId, isNull);
-    expect(primary.resetContinuitySessions, [session.id, session.id]);
+    expect(primary.resetContinuitySessions.skip(resetsBeforeReturn), [session.id]);
     await conversation.submit(
       sessionId: session.id,
       submissionId: 'general-again',

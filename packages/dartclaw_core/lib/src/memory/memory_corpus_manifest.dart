@@ -57,19 +57,14 @@ final class _PreparedManifest {
   final List<MemoryCorpusExternalChange> externalChanges;
 }
 
-final class _CorpusState {
-  const new({
-    required this.collectionId,
-    required this.revision,
-    required this.fingerprint,
-    required this.members,
-    required this.status,
-  });
-  final String collectionId;
-  final int revision;
-  final String fingerprint;
-  final Map<String, _CorpusMemberState> members;
-  final MemoryCorpusStatusSnapshot? status;
+final class const _CorpusState({
+  required final String collectionId,
+  required final int revision,
+  required final String fingerprint,
+  required final Map<String, _CorpusMemberState> members,
+  required final MemoryCorpusStatusSnapshot? status,
+  final Set<String> commitWitnesses = const {},
+}) {
   bool get hasCompleteManifest =>
       members.isNotEmpty &&
       members.values.every(
@@ -78,22 +73,16 @@ final class _CorpusState {
       );
 }
 
-final class _CorpusMemberState {
-  const new({
-    required this.fingerprint,
-    this.length,
-    this.modifiedMicros,
-    this.role,
-    this.recordIds = const [],
-    this.recordCount,
-    this.oldestMicros,
-    this.newestMicros,
-  });
-  final String fingerprint;
-  final int? length, modifiedMicros;
-  final String? role;
-  final List<String> recordIds;
-  final int? recordCount, oldestMicros, newestMicros;
+final class const _CorpusMemberState({
+  required final String fingerprint,
+  final int? length,
+  final int? modifiedMicros,
+  final String? role,
+  final List<String> recordIds = const [],
+  final int? recordCount,
+  final int? oldestMicros,
+  final int? newestMicros,
+}) {
   Map<String, Object?> toJson() => {
     'fingerprint': fingerprint,
     'length': length,
@@ -122,15 +111,15 @@ final class _TransactionEntry {
   Map<String, Object?> toJson() => {'path': path, 'stage': stagePath, 'backup': backupPath};
 }
 
-final class _TransactionJournal {
-  const new({
-    required this.collectionId,
-    required this.baseRevision,
-    required this.targetRevision,
-    required this.baseFingerprint,
-    required this.targetFingerprint,
-    required this.entries,
-  });
+final class const _TransactionJournal({
+  required final String collectionId,
+  required final int baseRevision,
+  required final int targetRevision,
+  required final String baseFingerprint,
+  required final String targetFingerprint,
+  required final List<_TransactionEntry> entries,
+  final String? commitWitness,
+}) {
   factory fromJson(Map<String, dynamic> json) {
     final baseRevision = json['baseRevision'];
     final targetRevision = json['targetRevision'];
@@ -138,6 +127,7 @@ final class _TransactionJournal {
     final baseFingerprint = json['baseFingerprint'];
     final targetFingerprint = json['targetFingerprint'];
     final entries = json['entries'];
+    final commitWitness = json['commitWitness'];
     if (baseRevision is! int ||
         baseRevision < 0 ||
         targetRevision is! int ||
@@ -145,7 +135,8 @@ final class _TransactionJournal {
         collectionId is! String ||
         baseFingerprint is! String ||
         targetFingerprint is! String ||
-        entries is! List<dynamic>) {
+        entries is! List<dynamic> ||
+        commitWitness is! String?) {
       throw const MemoryCorpusRecoveryRequired('transaction journal is malformed');
     }
     return _TransactionJournal(
@@ -154,19 +145,17 @@ final class _TransactionJournal {
       targetRevision: targetRevision,
       baseFingerprint: baseFingerprint,
       targetFingerprint: targetFingerprint,
+      commitWitness: commitWitness,
       entries: entries.map((entry) => _TransactionEntry.fromJson(entry as Map<String, dynamic>)).toList(),
     );
   }
-  final String collectionId;
-  final int baseRevision, targetRevision;
-  final String baseFingerprint, targetFingerprint;
-  final List<_TransactionEntry> entries;
   Map<String, Object?> toJson() => {
     'collectionId': collectionId,
     'baseRevision': baseRevision,
     'targetRevision': targetRevision,
     'baseFingerprint': baseFingerprint,
     'targetFingerprint': targetFingerprint,
+    'commitWitness': ?commitWitness,
     'entries': entries.map((entry) => entry.toJson()).toList(),
   };
 }

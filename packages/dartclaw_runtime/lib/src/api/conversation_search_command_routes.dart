@@ -4,7 +4,6 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import '../auth/request_auth_context.dart';
-import '../concurrency/session_mutation_coordinator.dart';
 import '../conversation/conversation_service.dart';
 import '../conversation/human_command_catalog.dart';
 import '../conversation/inbox_service.dart';
@@ -20,7 +19,6 @@ void registerConversationSearchCommandRoutes(
   required ConversationService conversation,
   required ConversationInboxService inbox,
   required TurnManager turns,
-  required SessionMutationCoordinator sessionMutations,
   required ProductConversationSearchService search,
   required HumanCommandCatalog catalog,
   required Map<String, EffectiveContextCapabilities> contextCapabilities,
@@ -50,6 +48,7 @@ void registerConversationSearchCommandRoutes(
       forkAvailable: visible.isNotEmpty && session.type != SessionType.archive,
       settleAvailable: session.type != SessionType.archive && session.settledAt == null,
       readOnly: session.type == SessionType.archive,
+      resetArchives: session.channelKey != null,
     );
   }
 
@@ -155,7 +154,6 @@ void registerConversationSearchCommandRoutes(
         conversation: conversation,
         inbox: inbox,
         turns: turns,
-        sessionMutations: sessionMutations,
         resetService: resetService,
       );
     } on ConversationMutationException catch (error) {
@@ -174,7 +172,6 @@ Future<Response> _dispatchCommand(
   required ConversationService conversation,
   required ConversationInboxService inbox,
   required TurnManager turns,
-  required SessionMutationCoordinator sessionMutations,
   required SessionResetService? resetService,
 }) async {
   if (entry.id.startsWith('skill:')) {
@@ -187,23 +184,8 @@ Future<Response> _dispatchCommand(
       return jsonResponse(201, {'action': 'navigate', 'href': '/sessions/${created.id}'});
     case 'built-in:reset':
       if (resetService == null) return errorResponse(501, 'RESET_UNAVAILABLE', 'Reset service is unavailable');
-      await sessionMutations.run(sessionId!, () async {
-        final current = await sessions.getConversationState(sessionId);
-        if (current.revision != context.revision) {
-          throw ConversationMutationException(
-            409,
-            'STALE_CONVERSATION_REVISION',
-            'Conversation changed since this action was shown',
-            current: current,
-          );
-        }
-        if (turns.isActive(sessionId)) {
-          throw const ConversationMutationException(409, 'SESSION_BUSY', 'Cannot reset a running conversation');
-        }
-        await turns.resetSessionContinuity(sessionId);
-        await resetService.resetSession(sessionId, resetContinuity: false);
-      });
-      return jsonResponse(200, {'action': 'navigate', 'href': '/'});
+      final retainedId = await resetService.resetSession(sessionId!, expectedRevision: context.revision);
+      return jsonResponse(200, {'action': 'navigate', 'href': retainedId == null ? '/' : '/sessions/$retainedId'});
     case 'built-in:stop':
       final status = turns.turnStatus(sessionId!);
       if (status.turnId == null || !status.canCancel) {

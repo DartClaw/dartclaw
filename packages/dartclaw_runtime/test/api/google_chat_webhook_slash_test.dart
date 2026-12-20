@@ -16,6 +16,7 @@ void main() {
   late EventBus eventBus;
   late TaskService tasks;
   late SessionService sessions;
+  late SessionResetService reset;
   late ChannelManager channelManager;
   late GoogleChatWebhookHandler handler;
   late FakeChannelManager inboundManager;
@@ -25,6 +26,10 @@ void main() {
     eventBus = EventBus();
     tasks = TaskService(InMemoryTaskRepository());
     sessions = SessionService(baseDir: tempDir.path, eventBus: eventBus);
+    final messages = MessageService(baseDir: tempDir.path);
+    reset = SessionResetService(sessions: sessions, messages: messages);
+    addTearDown(reset.dispose);
+    addTearDown(messages.dispose);
     channelManager = ChannelManager(queue: _NoopMessageQueue(), config: const ChannelConfig.defaults());
     inboundManager = FakeChannelManager();
     handler = _buildHandler(
@@ -33,6 +38,7 @@ void main() {
       eventBus: eventBus,
       channelManager: channelManager,
       inboundManager: inboundManager,
+      resetService: reset,
     );
   });
 
@@ -345,6 +351,7 @@ GoogleChatWebhookHandler _buildHandler({
   required FakeChannelManager inboundManager,
   DmAccessController? dmAccess,
   BudgetEnforcer? budgetEnforcer,
+  SessionResetService? resetService,
   bool includeSlashHandling = true,
 }) {
   final resolvedDmAccess = dmAccess ?? DmAccessController(mode: DmAccessMode.open, allowlist: const {});
@@ -365,6 +372,7 @@ GoogleChatWebhookHandler _buildHandler({
             sessionService: sessionService,
             channelManager: channelManager,
             budgetEnforcer: budgetEnforcer,
+            resetService: resetService,
             onEmergencyStop: (stoppedBy) async => const EmergencyStopResult(turnsCancelled: 1, tasksCancelled: 2),
           )
         : null,
@@ -400,6 +408,7 @@ class _NoopMessageQueue extends MessageQueue {
           recipientId,
           threadId,
           attachments = const [],
+          originals = const [],
         }) async => '',
       );
 

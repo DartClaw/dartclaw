@@ -13,6 +13,8 @@ import 'package:dartclaw_testing/dartclaw_testing.dart'
         openPreparedTaskBackend;
 import 'package:test/test.dart';
 
+import '../task/channel_notification_test_support.dart';
+
 void main() {
   group('buildAutoAcceptCallback', () {
     test('returns null unless completion action is accept', () {
@@ -177,6 +179,7 @@ void main() {
         storage: storage,
       );
       await wiring.wirePreServer();
+      wiring.setPushBackFeedbackDelivery(null, workAuthority: loadedNotificationOrigin);
     });
 
     tearDown(() async {
@@ -188,11 +191,22 @@ void main() {
 
     Future<void> rejectFrom(String taskId, String sender) async {
       final tasks = storage.taskService;
-      await tasks.create(id: taskId, title: 'Fix login', description: 'Fix login');
+      await tasks.create(
+        id: taskId,
+        title: 'Fix login',
+        description: 'Fix login',
+        origin: testWorkOrigin(ChannelType.googlechat, 'spaces/TEAM'),
+      );
       for (final status in [TaskStatus.queued, TaskStatus.running, TaskStatus.review]) {
         await tasks.transition(taskId, status);
       }
-      final result = await wiring.reviewHandler(taskId, 'reject', channelType: 'googlechat', senderId: sender);
+      final result = await wiring.reviewHandler(
+        taskId,
+        'reject',
+        channelType: 'googlechat',
+        senderId: sender,
+        route: const (channelType: 'googlechat', recipientId: 'spaces/TEAM', threadId: null),
+      );
       expect(result, isA<ChannelReviewSuccess>());
     }
 
@@ -211,7 +225,10 @@ void main() {
     });
 
     test('keeps the admin list when the push-back delivery rebuilds it', () async {
-      wiring.setPushBackFeedbackDelivery(({required taskId, required origin, required feedback}) async {});
+      wiring.setPushBackFeedbackDelivery(
+        ({required task, required feedback}) async {},
+        workAuthority: loadedNotificationOrigin,
+      );
 
       await rejectFrom('task-admin', 'users/admin');
       await rejectFrom('task-member', 'users/member');

@@ -55,7 +55,7 @@ The approval-gated run is `implement-prd` with `PLAN_REVIEW=true`, on the fixtur
 ### Expected
 
 - The click is refused, the run stays at the gate, and the card keeps its buttons
-- The refusal text is visible only to you, not to the second member, or the opposite is recorded
+- Only the clicker sees the refusal. Record a failure if the second member sees it and mark visibility unverified if no second member can check
 - The audit log holds a deny entry with the channel, the sender, the run and the step
 
 

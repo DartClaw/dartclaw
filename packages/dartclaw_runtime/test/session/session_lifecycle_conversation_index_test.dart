@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show PostgresFtsTable;
+import 'package:dartclaw_core/dartclaw_core.dart' show ConversationIndexProjection, PostgresFtsTable;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/src/maintenance/session_maintenance_service.dart';
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
@@ -40,6 +40,71 @@ void main() {
     if (dataDir.existsSync()) dataDir.deleteSync(recursive: true);
   });
 
+  test('keeps internal origin excluded after archive and rebuild', () async {
+    final priorChat = await storage.sessions.getOrCreateByKey(
+      SessionKey.groupShared(channelType: 'slack', groupId: 'legacy-group'),
+      type: SessionType.channel,
+    );
+    final unknown = await storage.sessions.createSession(type: SessionType.archive);
+    final legacyResumed = await storage.sessions.createSession(
+      channelKey: SessionKey.logicalAgentSession(agentId: 'research', conversationId: 'legacy-resumed'),
+    );
+    final legacyResumedFile = File(p.join(config.sessionsDir, legacyResumed.id, 'meta.json'));
+    final legacyResumedMetadata = jsonDecode(legacyResumedFile.readAsStringSync()) as Map<String, dynamic>;
+    legacyResumedMetadata.remove('originType');
+    legacyResumedFile.writeAsStringSync(jsonEncode(legacyResumedMetadata));
+    final internal = [
+      for (final type in [SessionType.logicalAgent, SessionType.cron, SessionType.task])
+        await storage.sessions.createSession(type: type),
+    ];
+    final originals = <String, Message>{};
+    for (final session in [priorChat, unknown, legacyResumed, ...internal]) {
+      originals[session.id] = await storage.messages.insertMessage(
+        sessionId: session.id,
+        role: 'assistant',
+        content: 'originneedle ${session.type.name}',
+      );
+    }
+    await storage.sessions.updateSessionType(priorChat.id, SessionType.archive);
+    for (final session in [priorChat, unknown, ...internal]) {
+      final legacyFile = File(p.join(config.sessionsDir, session.id, 'meta.json'));
+      final legacy = jsonDecode(legacyFile.readAsStringSync()) as Map<String, dynamic>;
+      legacy.remove('originType');
+      legacyFile.writeAsStringSync(jsonEncode(legacy));
+      _ageSession(config.sessionsDir, session.id);
+    }
+
+    final maintenance = SessionMaintenanceService(
+      sessions: storage.sessions,
+      config: const SessionMaintenanceConfig(
+        mode: MaintenanceMode.enforce,
+        pruneAfterDays: 30,
+        maxSessions: 0,
+        cronRetentionHours: 0,
+      ),
+      activeChannelKeys: const {},
+      activeJobIds: const {},
+      sessionsDir: config.sessionsDir,
+    );
+    final report = await maintenance.run();
+    expect(report.actions.map((action) => action.sessionId), unorderedEquals([internal[0].id, internal[1].id]));
+    expect((await storage.sessions.getSession(internal.last.id))!.type, SessionType.task);
+    await storage.sessions.updateSessionType(internal.last.id, SessionType.archive);
+
+    final expected = {originals[priorChat.id]!.id};
+    await _expectIds(storage, 'originneedle', expected);
+    await ConversationIndexProjection(
+      sessions: storage.sessions,
+      messages: storage.messages,
+    ).rebuild(storage.conversationIndex);
+    await _expectIds(storage, 'originneedle', expected);
+    for (final session in [unknown, legacyResumed, ...internal]) {
+      expect((await storage.messages.getMessages(session.id)).single.id, originals[session.id]!.id);
+    }
+    await storage.sessions.updateSessionType(internal.first.id, SessionType.user);
+    await _expectIds(storage, 'originneedle', expected);
+  });
+
   test('unkeyed reset removes rows while archived conversations remain searchable', () async {
     final channelKey = SessionKey.dmShared();
     final channel = await storage.sessions.getOrCreateByKey(channelKey, type: SessionType.channel);
@@ -66,7 +131,7 @@ void main() {
     final staleBytes = staleFile.readAsBytesSync();
     await _expectIds(storage, 'lifecycleneedle', {channelMessage.id, cleared.id, staleMessage.id});
 
-    await reset.resetSession(channel.id, resetContinuity: false);
+    await reset.resetSession(channel.id);
 
     await _expectIds(storage, 'lifecycleneedle', {channelMessage.id, cleared.id, staleMessage.id});
     expect(channelFile.readAsBytesSync(), channelBytes);
@@ -74,7 +139,7 @@ void main() {
     expect(replacement, isNotNull);
     expect(replacement!.id, isNot(channel.id));
 
-    await reset.resetSession(unkeyed.id, resetContinuity: false);
+    await reset.resetSession(unkeyed.id);
 
     await _expectIds(storage, 'lifecycleneedle', {channelMessage.id, staleMessage.id});
     expect(await storage.messages.getMessages(unkeyed.id), isEmpty);

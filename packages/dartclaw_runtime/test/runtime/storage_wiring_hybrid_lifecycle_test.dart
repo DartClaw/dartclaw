@@ -69,7 +69,15 @@ void main() {
           case 'malformed':
             File(wiring.indexHealth.path).writeAsStringSync('malformed');
           case 'new revision':
-            await wiring.memoryFile.appendDailyLog('A canonical update during inspection');
+            await wiring.memoryFile.appendDailyLog(
+              'A canonical update during inspection',
+              source: MemorySourceRef(
+                originKind: MemoryOriginKind.dailyLog,
+                sourceLocator: 'test/A canonical update during inspection',
+                sourceEvent: 'turn:fixture',
+                audiencePrincipal: 'owner',
+              ),
+            );
           case 'none':
             break;
         }
@@ -174,7 +182,15 @@ void main() {
       );
       await wiring.wire();
       holdEmbeddings = true;
-      final memoryWrite = wiring.memoryFile.appendDailyLog('pendingmemory');
+      final memoryWrite = wiring.memoryFile.appendDailyLog(
+        'pendingmemory',
+        source: MemorySourceRef(
+          originKind: MemoryOriginKind.dailyLog,
+          sourceLocator: 'test/pendingmemory',
+          sourceEvent: 'turn:fixture',
+          audiencePrincipal: 'owner',
+        ),
+      );
       final session = await wiring.sessions.createSession();
       final message = await wiring.messages.insertMessage(
         sessionId: session.id,
@@ -194,7 +210,10 @@ void main() {
       await closeExpectation;
       expect(providerDisposals, 1);
       await expectLater(() => backend.query('SELECT 1'), throwsStateError);
-      expect(retainedConversations!.single.documentId, message.id);
+      expect(
+        retainedConversations!.single.documentId,
+        ConversationIndexProjection.documentId(session.id, message.id, lifetime: 0),
+      );
       expect(retainedMemory, hasLength(2));
     });
   }

@@ -79,6 +79,7 @@ class SlackHarness {
         String? recipientId,
         String? threadId,
         List<ChannelAttachment> attachments = const [],
+        List<ChannelMessage> originals = const [],
       }) async => answer?.call(message) ?? 'ok',
     );
     final dmAccess = DmAccessController(mode: slackConfig.dmAccess, allowlist: slackConfig.dmIds.toSet());
@@ -174,7 +175,7 @@ typedef RecordedTurn = ({ChannelMessage message, String sessionKey});
 
 /// A [SlackChannel] over open DM access and a queue that answers `ok`, for tests that need no turn to be admitted.
 SlackChannel bareSlackChannel(
-  FakeSlackWebApi api, {
+  SlackWebApiClient api, {
   String mode = 'socket',
   String? signingSecret,
   Future<void> Function(Duration)? reconnectDelay,
@@ -195,6 +196,7 @@ SlackChannel bareSlackChannel(
         String? recipientId,
         String? threadId,
         List<ChannelAttachment> attachments = const [],
+        List<ChannelMessage> originals = const [],
       }) async => 'ok',
     ),
     config: const ChannelConfig.defaults(),

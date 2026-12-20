@@ -104,6 +104,9 @@ void main() {
       (method: 'POST', path: '/memory/prune'),
       (method: 'POST', path: '/memory/edit'),
       (method: 'POST', path: '/memory/remove'),
+      (method: 'POST', path: '/memory/reviews/decision'),
+      (method: 'GET', path: '/memory/reviews/reversal'),
+      (method: 'POST', path: '/memory/reviews/reversal'),
     ]);
   });
 

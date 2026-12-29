@@ -9,9 +9,10 @@ WorkflowLoop? workflowExhaustedLoop(WorkflowRun run, WorkflowDefinition definiti
   final cursor = run.executionCursor;
   if (cursor != null && cursor.nodeType != WorkflowExecutionCursorNodeType.loop) return null;
 
+  const failingPolicies = {WorkflowLoop.onMaxIterationsFail, WorkflowLoop.onMaxIterationsFailAndPush};
   final topLevelLoopIds = definition.nodes.whereType<LoopNode>().map((node) => node.loopId).toSet();
   for (final loop in definition.loops) {
-    if (!topLevelLoopIds.contains(loop.id) || loop.onMaxIterations != WorkflowLoop.onMaxIterationsFail) continue;
+    if (!topLevelLoopIds.contains(loop.id) || !failingPolicies.contains(loop.onMaxIterations)) continue;
     if (cursor != null) {
       if (cursor.nodeId == loop.id && cursor.iteration == loop.maxIterations + 1) return loop;
     } else if (run.errorMessage == workflowLoopExhaustionMessage(loop)) {

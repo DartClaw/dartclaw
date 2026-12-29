@@ -105,7 +105,8 @@ void main() {
         hasLength(9),
         reason: 'allowlist and Slack feed rows require id',
       );
-      expect(required, hasLength(11));
+      expect(_node(schema, 'github.triggers.[]')['required'], ['workflow']);
+      expect(required, hasLength(12));
     });
 
     test('every read-only field describes itself as file-only', () {

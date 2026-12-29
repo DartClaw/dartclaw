@@ -13,6 +13,7 @@ DartClaw is a security-conscious AI agent runtime. A Dart host coordinates state
 | `claude` CLI | Stable channel | Agent binary — default provider (see [Deployment § Maintaining Agent Binaries](deployment.md#maintaining-agent-binaries) for update guidance) |
 | `codex` CLI | Current release | Agent binary — optional, for OpenAI models (see [Deployment § Maintaining Agent Binaries](deployment.md#maintaining-agent-binaries) for update guidance) |
 | Goose or Vibe | Latest | Optional ACP agent binaries; install only when configured under `harness.acp.agents` |
+| `dartclaw` plugin | Same as DartClaw | Needed, with the [`andthen` plugin](andthen-skills.md), for the built-in workflow `implement-plan`. Install both in each provider CLI that runs workflows ([commands](andthen-skills.md#install)) |
 | PostgreSQL | 14+ | Required for the server; the Homebrew formula installs `postgresql@18` unless you pass `--without-postgresql@18`. Standalone workflows use local files |
 
 Install DartClaw first, then install and verify provider CLIs separately. This example uses Homebrew on macOS/Linux;
@@ -65,10 +66,13 @@ For a host that only runs workflows, install the separate workflow binary (co-in
 brew install DartClaw/dartclaw/dartclaw-workflow
 dartclaw-workflow --version
 dartclaw-workflow init
-dartclaw-workflow run code-review --json \
-  --var TARGET="Review pull request #42 for regressions and missing tests" \
-  --var PR_NUMBER=42 --var PROJECT=my-project-id
+dartclaw-workflow run implement-plan --json --var FEATURE=dev/specs/checkout
 ```
+
+`dev/specs/checkout` is a plan directory that `andthen:plan` wrote; see
+[`implement-plan`](workflows.md#implement-plan--run-a-plan-or-one-story). Install the `andthen` and
+[`dartclaw`](andthen-skills.md#the-dartclaw-plugin) plugins in your provider CLI first, or the run fails before its
+first step.
 
 On Windows x64 the same binary installs from the public Scoop bucket with `scoop install dartclaw/dartclaw-workflow` –
 see the [Windows guide](windows.md).
@@ -228,7 +232,7 @@ Existing installs can adopt the structure by running `dartclaw init --personaliz
 Reruns write `USER.md.draft` and `SOUL.md.draft` so curated behavior files are not overwritten. Review the drafts and apply
 them with `dartclaw init --apply-drafts`.
 
-**Important**: Standalone binaries produced by `bash dev/tools/build.sh` embed the web UI, static assets, skills, and workflows — no companion web assets and no first-run network request. Explicit local hybrid search may use native libraries and a separately acquired verified model; plain lexical operation does not. Clone-based `dart run`, `--dev`, and explicit source-directory runs still read from the source tree for live editing. See [Deployment § Running Outside the Source Tree](deployment.md#running-outside-the-source-tree).
+**Important**: Standalone binaries produced by `bash dev/tools/build.sh` embed the web UI, static assets and the built-in workflow — no companion web assets and no first-run network request. Explicit local hybrid search may use native libraries and a separately acquired verified model; plain lexical operation does not. Clone-based `dart run`, `--dev`, and explicit source-directory runs still read from the source tree for live editing. See [Deployment § Running Outside the Source Tree](deployment.md#running-outside-the-source-tree).
 
 ## Run from Source
 
@@ -236,7 +240,7 @@ Use source-based execution when you are developing DartClaw itself, want templat
 
 ```bash
 dart run dartclaw_cli:dartclaw serve --dev
-dart run dartclaw_cli:dartclaw workflow run code-review --standalone --json
+dart run dartclaw_cli:dartclaw workflow run implement-plan --standalone --json --var FEATURE=dev/specs/checkout
 ```
 
 That path is intentionally secondary in the user guide. For normal operation, prefer the standalone binary.

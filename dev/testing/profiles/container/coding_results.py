@@ -13,6 +13,9 @@ import urllib.request
 
 COMMAND_TOOLS = ('shell', 'Bash')
 
+# Every fixture commits its one-story plan at the same project-relative path.
+STORY_SPEC = 'docs/specs/total/s01-total-sums-all-integers.md'
+
 # Per fixture: its acceptance commands, the registry record a passing run uses,
 # and every route of that record a passing run must have been served on.
 FIXTURES = {
@@ -89,6 +92,22 @@ def git_commands(calls):
     return [{key: call.get(key) for key in ('name', 'success', 'taskId', 'context', 'arguments', 'result')}
             for call in calls if call.get('name') in COMMAND_TOOLS
             and 'git ' in ((call.get('context') or '') + (call.get('arguments') or ''))]
+
+
+def step_outcome(run, step_id):
+    # A step inside the story foreach records its outcome per item; a fixture's plan has one.
+    data = run['contextJson']['data']
+    return data.get(f'step.{step_id}.outcome', data.get(f'step.{step_id}[0].outcome'))
+
+
+def failure_task_id(run):
+    task_id = next((step.get('taskId') for step in run['steps'] if step['index'] == run['currentStepIndex']), None)
+    if task_id:
+        return task_id
+    # A failed story leaves the run on its foreach step, which has no task of its own.
+    data = run['contextJson']['data']
+    return next((step['taskId'] for step in run['steps']
+                 if step.get('taskId') and data.get(f"{step['id']}[0].status") == 'failed'), None)
 
 
 def baseline_error(row):
@@ -186,7 +205,7 @@ def main():
         if not isinstance(config_path, str) or pathlib.Path(config_path).resolve() != (data / 'dartclaw.yaml').resolve():
             raise RuntimeError('Server on port 3343 does not belong to this profile; refusing to launch a workflow.')
         with cli_log.open("w") as log:
-            outcome = subprocess.run(["dart", "run", "apps/dartclaw_cli/bin/dartclaw.dart", "--config", str(data / "dartclaw.yaml"), "workflow", "run", "implement-story", "-p", "coding-fixture", "-v", "FEATURE=" + (project / "story.md").read_text(), "--json"], stdout=log, stderr=subprocess.STDOUT, timeout=7200)
+            outcome = subprocess.run(["dart", "run", "apps/dartclaw_cli/bin/dartclaw.dart", "--config", str(data / "dartclaw.yaml"), "workflow", "run", "implement-plan", "-p", "coding-fixture", "-v", "FEATURE=" + STORY_SPEC, "--json"], stdout=log, stderr=subprocess.STDOUT, timeout=7200)
         row['cliExit'] = outcome.returncode
         requests = registry_requests(data)
         row['registryCounts'] = registry_counts(requests)
@@ -200,7 +219,7 @@ def main():
         row.update(runId=run['id'], status=run['status'])
         (output / f"{provider}-{fixture}-run.json").write_text(json.dumps(run, indent=2) + '\n')
         steps_by_task = {step['taskId']: step for step in run['steps'] if step.get('taskId')}
-        row['failureTaskId'] = next((step.get('taskId') for step in run['steps'] if step['index'] == run['currentStepIndex']), None)
+        row['failureTaskId'] = failure_task_id(run)
         task_ids = run['childTaskIds']
         if not task_ids:
             raise RuntimeError("Workflow created no tasks; container proof would be vacuous.")
@@ -211,8 +230,7 @@ def main():
             execution = task.get('agentExecution') or {}
             placement = execution.get('containerJson')
             step_id = steps_by_task.get(task_id, {}).get('id')
-            step_outcome = run['contextJson']['data'].get(f'step.{step_id}.outcome')
-            row['tasks'].append({'taskId': task_id, 'status': task['status'], 'stepOutcome': step_outcome, 'containerJson': placement, 'worktreeJson': task.get('worktreeJson')})
+            row['tasks'].append({'taskId': task_id, 'status': task['status'], 'stepOutcome': step_outcome(run, step_id), 'containerJson': placement, 'worktreeJson': task.get('worktreeJson')})
             if not isinstance(placement, dict) or placement.get('profile') != 'workspace':
                 raise RuntimeError(f"Task {task_id} has no persisted workspace container placement.")
             if provider == 'codex' and task['status'] in ('review', 'accepted'):

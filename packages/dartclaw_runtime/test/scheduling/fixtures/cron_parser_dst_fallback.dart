@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/scheduling/cron_parser.dart';
 
 void main() {
   final cron = CronExpression.parse('* * * * *');

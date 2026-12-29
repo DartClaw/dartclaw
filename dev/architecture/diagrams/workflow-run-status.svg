@@ -124,7 +124,7 @@
     <rect class="box" x="780" y="104" width="180" height="72" rx="9"/>
     <text class="name mono-name" x="792" y="127">completed</text>
     <text class="sub" x="792" y="145">terminal, success</text>
-    <g class="d"><text class="p1" x="36" y="622"><tspan class="b">completed</tspan> · all nodes done; the publish hook ran if gitStrategy.publish is enabled</text><text class="p2" x="36" y="642">The cursor is cleared, completedAt set and git cleanup invoked. A publish error fails the run instead.</text></g>
+    <g class="d"><text class="p1" x="36" y="622"><tspan class="b">completed</tspan> · all nodes done; if gitStrategy.publish is enabled, the run published or ended locally</text><text class="p2" x="36" y="642">The cursor is cleared, completedAt set and git cleanup invoked. A publish error fails the run instead.</text></g>
   </g></a>
   <a href="../workflow-architecture.md#54-pause-resume-retry-cancel"><g class="n tint k-sec" id="failed">
     <rect class="box" x="780" y="216" width="180" height="72" rx="9"/>

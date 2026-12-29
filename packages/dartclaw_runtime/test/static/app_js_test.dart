@@ -96,10 +96,9 @@ void main() {
       expect(source, isNot(contains('confirmPrune')));
     });
 
-    test('health controller refreshes the controller root marker', () {
-      final source = File('$baseDir/controllers/dc_health_controller.js').readAsStringSync();
-      expect(source, contains("this.element.matches('[data-health-refresh]')"));
-      expect(source, contains("window.htmx.trigger(panel, 'refresh')"));
+    test('health polling refreshes the marked root or its marked child and stops on disconnect', () async {
+      final controller = await controllerAsset('dc_health_controller.js');
+      await expectNodeHarness(_healthHarness, [controller.absolute.uri.toString()]);
     });
 
     test('controllers do not depend on the removed page hook shim', () {
@@ -864,6 +863,33 @@ String _jsFunction(String source, String signature) {
   }
   throw StateError('unterminated function: $signature');
 }
+
+const _healthHarness = r'''
+import assert from 'node:assert/strict';
+globalThis.Stimulus = {Controller: class {}};
+const {default: Health} = await import(process.argv[1]);
+let tick;
+const events = [];
+globalThis.window = {
+  setInterval(fn) { tick = fn; return 1; },
+  clearInterval(id) { assert.equal(id, 1); tick = null; },
+  htmx: {trigger(panel, event) { events.push([panel, event]); }},
+};
+const controller = new Health();
+const child = {id: 'child'};
+let marked = true;
+const root = controller.element = {
+  matches: selector => marked && selector === '[data-health-refresh]',
+  querySelector: selector => selector === '[data-health-refresh]' ? child : null,
+};
+controller.connect();
+tick();
+marked = false;
+tick();
+assert.deepEqual(events, [[root, 'refresh'], [child, 'refresh']]);
+controller.disconnect();
+assert.equal(tick, null);
+''';
 
 const _identiconHarness = r'''
 import { readFile } from 'node:fs/promises';

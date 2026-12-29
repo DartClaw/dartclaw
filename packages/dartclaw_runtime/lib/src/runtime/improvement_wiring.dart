@@ -85,6 +85,7 @@ final class ImprovementWiring {
             runId: runId,
             projectId: projectId,
             branch: branch,
+            pullRequestBase: null,
             projectService: project.projectService,
             taskService: _storage.taskService,
             remotePushService: task.remotePushService,

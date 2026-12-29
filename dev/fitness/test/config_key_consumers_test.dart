@@ -61,6 +61,16 @@ void main() {
     expect(gaps.missing, ['feature.missing_fixture']);
   });
 
+  test('only whole names and letter-led words ending in the capitalized accessor count', () {
+    final gaps = _consumerGaps(
+      const ['exact_key', 'prefixed', 'lowercase', 'digit', 'private', 'trailing', 'bare', 'map.<name>'],
+      'cfg.exactKey; a2_Prefixed; alowercase; 3Digit; _Private; trailing_2; Bare;',
+      (_) => false,
+    );
+
+    expect(gaps.missing, ['lowercase', 'digit', 'private', 'trailing', 'bare', 'map.<name>']);
+  });
+
   test('schema leaves have direct or reviewed indirect consumers', () {
     final schema =
         jsonDecode(File('$repoRoot/schemas/dartclaw.schema.json').readAsStringSync()) as Map<String, Object?>;
@@ -94,12 +104,22 @@ void main() {
   String source,
   bool Function(String path) isAllowlisted,
 ) {
+  // Keep digits and underscores in each word so 3Port and _Port cannot turn into a match for port.
+  final words = RegExp(r'[A-Za-z0-9_]+').allMatches(source).map((match) => match[0]!).toSet();
+  final letterLedWords = words.where(RegExp(r'^[A-Za-z]').hasMatch).toList();
+
+  bool hasAccessor(String identifier) {
+    if (identifier.isEmpty) return false;
+    if (words.contains(identifier)) return true;
+    final suffix = '${identifier[0].toUpperCase()}${identifier.substring(1)}';
+    return letterLedWords.any((word) => word.length > identifier.length && word.endsWith(suffix));
+  }
+
   final missing = <String>[];
   final stale = <String>[];
   for (final path in paths) {
     final identifier = _lowerCamel(path.split('.').last.replaceAll('<name>', ''));
-    final directlyConsumed = identifier.isNotEmpty && _hasAccessor(source, identifier);
-    if (directlyConsumed) {
+    if (hasAccessor(identifier)) {
       if (isAllowlisted(path)) stale.add(path);
     } else if (!isAllowlisted(path)) {
       missing.add(path);
@@ -141,10 +161,4 @@ String _lowerCamel(String snakeCase) {
   final parts = snakeCase.split('_');
   return parts.first +
       parts.skip(1).map((part) => part.isEmpty ? '' : '${part[0].toUpperCase()}${part.substring(1)}').join();
-}
-
-bool _hasAccessor(String source, String identifier) {
-  final capitalized = '${identifier[0].toUpperCase()}${identifier.substring(1)}';
-  return RegExp('(?:^|[^A-Za-z0-9_])(?:${RegExp.escape(identifier)}|[A-Za-z][A-Za-z0-9_]*$capitalized)(?![A-Za-z0-9_])')
-      .hasMatch(source);
 }

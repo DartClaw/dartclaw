@@ -165,7 +165,6 @@ void main() {
       resolvedConfigPath: configFile.path,
       messageRedactor: messageRedactor,
       resolvedAssets: _resolvedAssetsForConfig(config),
-      runWorkflowSkillsBootstrap: false,
       serverFactory: serverFactory,
       runtimeCwd: tempDir.path,
     );
@@ -321,7 +320,6 @@ void main() {
       stderrLine: (_) {},
       exitFn: _unexpectedExit,
       resolvedAssets: _resolvedAssetsForConfig(config),
-      runWorkflowSkillsBootstrap: false,
     );
     addTearDown(staged.dispose);
     final runtime = await staged.completeForExecution({});

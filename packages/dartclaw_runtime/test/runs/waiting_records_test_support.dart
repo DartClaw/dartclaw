@@ -10,7 +10,7 @@ import 'package:dartclaw_workflow/testing.dart' show InMemoryWorkflowRunReposito
 import 'package:path/path.dart' as p;
 
 /// Real task and workflow services over in-memory repositories, seeded with what waits on the operator and what
-/// does not: a standalone task and a workflow child task in review, an `implement-story` run awaiting approval, a
+/// does not: a standalone task and a workflow child task in review, an `approval-demo` run awaiting approval, a
 /// running task and a running run. Waiting on you counts 3 over them.
 final class WaitingRecords {
   new({EventBus? eventBus}) : eventBus = eventBus ?? EventBus() {
@@ -68,7 +68,7 @@ final class WaitingRecords {
   Future<void> run(String id, WorkflowRunStatus status) {
     final now = DateTime.now();
     return runs.insert(
-      WorkflowRun(id: id, definitionName: 'implement-story', status: status, startedAt: now, updatedAt: now),
+      WorkflowRun(id: id, definitionName: 'approval-demo', status: status, startedAt: now, updatedAt: now),
     );
   }
 

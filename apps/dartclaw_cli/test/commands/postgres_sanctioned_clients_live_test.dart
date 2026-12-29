@@ -161,7 +161,6 @@ Future<DartclawRuntime> _buildOwner(Directory dataDir, PostgresBackend backend, 
     messageRedactor: MessageRedactor(),
     resolvedAssets: const ResolvedAssets.embedded(),
     postgresInterlockFactory: () => PostgresInterlock(key: key),
-    runWorkflowSkillsBootstrap: false,
     providerAuthPreflight: FakeProviderAuthPreflight(),
   );
 }

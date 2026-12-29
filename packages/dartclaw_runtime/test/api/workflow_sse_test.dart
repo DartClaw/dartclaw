@@ -19,7 +19,7 @@ const _runId = 'run-001';
 
 WorkflowDefinition _makeDefinition() {
   return WorkflowDefinition(
-    name: 'implement-story',
+    name: 'feature-demo',
     description: 'test',
     variables: const {},
     steps: const [
@@ -300,7 +300,7 @@ void main() {
       eventBus.fire(
         WorkflowRunStatusChangedEvent(
           runId: _runId,
-          definitionName: 'implement-story',
+          definitionName: 'feature-demo',
           oldStatus: WorkflowRunStatus.running,
           newStatus: WorkflowRunStatus.awaitingApproval,
           timestamp: DateTime.now(),
@@ -339,7 +339,7 @@ void main() {
       eventBus.fire(
         WorkflowRunStatusChangedEvent(
           runId: _runId,
-          definitionName: 'implement-story',
+          definitionName: 'feature-demo',
           oldStatus: WorkflowRunStatus.running,
           newStatus: WorkflowRunStatus.paused,
           errorMessage: 'Step failed',
@@ -360,7 +360,7 @@ void main() {
       eventBus.fire(
         WorkflowRunStatusChangedEvent(
           runId: _runId,
-          definitionName: 'implement-story',
+          definitionName: 'feature-demo',
           oldStatus: WorkflowRunStatus.failed,
           newStatus: WorkflowRunStatus.running,
           timestamp: DateTime.now(),
@@ -378,7 +378,7 @@ void main() {
         eventBus.fire(
           WorkflowRunStatusChangedEvent(
             runId: eventRunId,
-            definitionName: 'implement-story',
+            definitionName: 'feature-demo',
             oldStatus: WorkflowRunStatus.running,
             newStatus: WorkflowRunStatus.paused,
             timestamp: DateTime.now(),

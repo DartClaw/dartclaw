@@ -830,6 +830,57 @@ void main() {
       expect(body['status'], 'draft');
     });
 
+    test('a JSON 404 of an API route reaches the client as JSON', () async {
+      final workflows = FakeWorkflowService(taskService: taskService, eventBus: eventBus, dataDir: tempDir.path);
+      addTearDown(workflows.dispose);
+      final withWorkflows = composeServer(
+        core: ServerCoreDeps(
+          sessions: sessions,
+          messages: messages,
+          worker: worker,
+          dataDir: tempDir.path,
+          staticDir: _staticDirPath,
+        ),
+        turn: ServerTurnDeps(
+          turns: composeServerTurns(
+            sessions: sessions,
+            messages: messages,
+            worker: worker,
+            behavior: BehaviorFileService(workspaceDir: '/tmp/nonexistent-dartclaw-test'),
+          ),
+        ),
+        tasks: ServerTaskDeps(
+          taskService: taskService,
+          worktreeManager: worktreeManager,
+          taskFileGuard: taskFileGuard,
+          runnerObserver: runnerObserver,
+          mergeExecutor: mergeExecutor,
+          eventBus: eventBus,
+        ),
+        observability: ServerObservabilityDeps(eventBus: eventBus),
+        web: ServerWebDeps(
+          workflowService: workflows,
+          workflowDefinitionSource: InMemoryDefinitionSource(const []),
+          workflowRunControl: testRunControl(workflows),
+        ),
+      );
+
+      for (final (path, code, message) in [
+        ('/api/workflows/definitions/nope', 'DEFINITION_NOT_FOUND', 'Workflow definition not found: nope'),
+        ('/api/workflows/runs/nope/events', 'WORKFLOW_RUN_NOT_FOUND', 'Workflow run not found: nope'),
+        ('/api/tasks/nope', 'TASK_NOT_FOUND', 'Task not found'),
+        ('/api/runners/99', 'RUNNER_NOT_FOUND', 'Runner not found: 99'),
+      ]) {
+        final response = await withWorkflows.handler(Request('GET', Uri.parse('http://localhost$path')));
+
+        expect(response.statusCode, 404, reason: path);
+        expect(response.headers['content-type'], startsWith('application/json'), reason: path);
+        expect(jsonDecode(await response.readAsString()), {
+          'error': {'code': code, 'message': message},
+        });
+      }
+    });
+
     test('container-mode local-path registration is judged against the _local directory', () async {
       final runtimeRoot = Directory(p.join(tempDir.path, 'runtime-repo'))..createSync();
       final outside = Directory(p.join(tempDir.path, 'elsewhere'))..createSync();

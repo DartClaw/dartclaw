@@ -4,13 +4,13 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkspaceSkillInventory, WorkspaceSkillLinker;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
 import '../task/channel_work_authority.dart';
 import 'project_wiring.dart';
 import 'storage_wiring.dart';
+import 'workflow_git_support.dart' show workflowRunKeepsWorktree;
 
 /// Builds the auto-accept callback used by [TaskExecutor]: it accepts through [reviewTask] as
 /// [systemReviewResolver].
@@ -126,8 +126,6 @@ class TaskWiring {
   late DiffGenerator _diffGenerator;
   late ArtifactCollector _artifactCollector;
   late RunnerObserver _runnerObserver;
-  // Only the worktree is mounted into a task container; links to the host skill cache would dangle.
-  late final WorkspaceSkillLinker _workspaceSkillLinker = WorkspaceSkillLinker(symlinksEnabled: false);
   late TaskExecutor _taskExecutor;
   late StreamSubscription<WorkflowRunStatusChangedEvent> _workflowStopEvidenceSubscription;
   late ChannelReviewHandler _reviewHandler;
@@ -175,7 +173,7 @@ class TaskWiring {
       worktreesDir: p.join(_localFallbackDir ?? config.workspaceDir, '.dartclaw', 'worktrees'),
       taskLookup: _storage.taskService.get,
       projectLookup: _project?.projectService.get,
-      skillMaterializer: _materializeWorkflowSkillsForWorktree,
+      keepsWorktree: _runKeepsWorktree,
     );
     await _worktreeManager.detectStaleWorktrees();
 
@@ -187,10 +185,14 @@ class TaskWiring {
     _reviewHandler = _taskReviewService.channelReviewHandler(adminSenders: config.governance.adminSenders);
   }
 
-  Future<void> _materializeWorkflowSkillsForWorktree(String worktreePath) async {
-    final inventory = WorkspaceSkillInventory.fromDataDir(_dataDir);
-    _workspaceSkillLinker.materialize(dataDir: _dataDir, workspaceDir: worktreePath, skillNames: inventory.skillNames);
-  }
+  Future<bool> _runKeepsWorktree(String worktreePath) async => workflowRunKeepsWorktree(
+    worktreePath,
+    tasks: await _storage.taskService.list(),
+    runById: _storage.workflowRunRepository.getById,
+    projectDirOf: (projectId) async => projectId == null || projectId == '_local'
+        ? _localRepositoryDir
+        : (await _project?.projectService.get(projectId))?.localPath,
+  );
 
   /// Wires task services that require a live [TurnManager].
   ///

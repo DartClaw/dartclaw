@@ -39,7 +39,7 @@ const _proposer = WorkflowDefinition(
     WorkflowStep(
       id: 'propose',
       name: 'Propose',
-      skill: 'dartclaw-propose-improvements',
+      skill: 'dartclaw:propose-improvements',
       allowedTools: ['file_read', 'improvement_signals'],
       outputs: {'proposals': OutputConfig(schema: 'improvement_proposals')},
     ),
@@ -177,10 +177,11 @@ void main() {
           reserveTurn: (_) async => 'turn-1',
           executeTurn: (sessionId, turnId, messages, {required source}) {},
           waitForOutcome: (sessionId, turnId) async => const WorkflowTurnOutcome(status: 'completed'),
-          resolveStartContext: (definition, variables, {projectId, allowDirtyLocalPath = false}) async {
-            await guard.check(definition, variables);
-            return WorkflowStartResolution(projectId: variables['PROJECT']);
-          },
+          resolveStartContext:
+              (definition, variables, {projectId, allowDirtyLocalPath = false, required mayPublish}) async {
+                await guard.check(definition, variables);
+                return WorkflowStartResolution(projectId: variables['PROJECT']);
+              },
         ),
       );
       handler = workflowRoutes(

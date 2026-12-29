@@ -1,0 +1,19 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "dartclaw",
+  "description": "DartClaw – the skills DartClaw's workflows run",
+  "owner": {
+    "name": "DartClaw"
+  },
+  "plugins": [
+    {
+      "name": "dartclaw",
+      "source": "./plugin",
+      "version": "0.32.0",
+      "description": "The skills DartClaw's workflows run, at the version of the DartClaw binary that runs them",
+      "license": "MIT",
+      "category": "development",
+      "homepage": "https://github.com/DartClaw/dartclaw"
+    }
+  ]
+}

@@ -134,7 +134,7 @@ Searched in order (first found wins):
 4. `~/.dartclaw/dartclaw.yaml` (default instance directory)
 
 Standalone workflow commands add one scoped discovery step before the default instance path: when no `--config`,
-`DARTCLAW_CONFIG`, or `DARTCLAW_HOME` is set, `dartclaw workflow ... --standalone` looks for the cwd-local
+`DARTCLAW_CONFIG`, or `DARTCLAW_HOME` is set, `dartclaw workflow ... --standalone` and `workflow validate` look for the cwd-local
 `.dartclaw/dartclaw.yaml` written by `dartclaw init --workflow`.
 
 > **Note on CWD discovery:** Prior to 0.16.2, `./dartclaw.yaml` in the current directory was also searched. That file is now ignored by default and only emits a deprecation warning. Use `--config ./dartclaw.yaml` for explicit project-level configs.
@@ -460,7 +460,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `gateway.token` | string |  | Bearer credential accepted by the API and web UI. Generated when omitted, and never editable through the API. (file-only, not settable via API or CLI) |
 | **github** |  |  |  |
 | `github.enabled` | boolean |  | Accept inbound webhook deliveries and map them onto workflow runs. (restart required) |
-| `github.triggers` | array |  | Rules mapping an inbound event onto the workflow that should launch. (restart required) |
+| `github.triggers` | array |  | Rules mapping an inbound event onto the workflow that should launch. At least one is required once the handler is on. (restart required) |
 | `github.webhook_path` | string |  | HTTP path the webhook endpoint is mounted at. (restart required) |
 | `github.webhook_secret` | null or string |  | HMAC-SHA256 key deliveries are signed with. Required once the handler is on; an unsigned delivery is refused. (restart required) |
 | **governance** |  |  |  |
@@ -642,17 +642,17 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `workflow.chat_notifications.recipient` | null or string |  | Conversation identifier on the notification channel, such as a Slack channel ID. Runs started outside chat open one thread here where the channel threads. Needs channel. (restart required) |
 | `workflow.cleanup.delete_remote_branch_on_failure` | boolean |  | Delete the pushed branch when a run fails. Off keeps it for post-mortem inspection. (restart required) |
 | `workflow.defaults.executor.effort` | null or string |  | Reasoning effort for executor-role steps. Null inherits the workflow-role setting. (restart required) |
-| `workflow.defaults.executor.model` | null or string |  | Model for executor-role steps. Accepts provider/model shorthand. (restart required) |
+| `workflow.defaults.executor.model` | null or string |  | Model for executor-role steps. Accepts provider/model shorthand. Null inherits the workflow-role model, else agent.model, where that is set for the provider the role runs on. (restart required) |
 | `workflow.defaults.executor.provider` | null or string |  | Harness driving executor-role steps. Null inherits the workflow-role setting. (restart required) |
 | `workflow.defaults.planner.effort` | null or string |  | Reasoning effort for planner-role steps. Null inherits the workflow-role setting. (restart required) |
-| `workflow.defaults.planner.model` | null or string |  | Model for planner-role steps. Accepts provider/model shorthand. (restart required) |
+| `workflow.defaults.planner.model` | null or string |  | Model for planner-role steps. Accepts provider/model shorthand. Null inherits the workflow-role model, else agent.model, where that is set for the provider the role runs on. (restart required) |
 | `workflow.defaults.planner.provider` | null or string |  | Harness driving planner-role steps. Null inherits the workflow-role setting. (restart required) |
 | `workflow.defaults.reviewer.effort` | null or string |  | Reasoning effort for reviewer-role steps. Null inherits the workflow-role setting. (restart required) |
-| `workflow.defaults.reviewer.model` | null or string |  | Model for reviewer-role steps. Accepts provider/model shorthand. (restart required) |
+| `workflow.defaults.reviewer.model` | null or string |  | Model for reviewer-role steps. Accepts provider/model shorthand. Null inherits the workflow-role model, else agent.model, where that is set for the provider the role runs on. (restart required) |
 | `workflow.defaults.reviewer.provider` | null or string |  | Harness driving reviewer-role steps. Null inherits the workflow-role setting. (restart required) |
-| `workflow.defaults.workflow.effort` | null or string |  | Reasoning effort for workflow-level steps when a step names none. Null leaves the harness default. (restart required) |
-| `workflow.defaults.workflow.model` | null or string |  | Model for workflow-level turns when a step names none. Accepts provider/model shorthand. (restart required) |
-| `workflow.defaults.workflow.provider` | null or string |  | Harness driving workflow-level turns when a step names none. Null inherits the primary lane setting. (restart required) |
+| `workflow.defaults.workflow.effort` | null or string |  | Reasoning effort for steps whose provider names the workflow role, and for roles without an effort of their own. Null inherits agent.effort. (restart required) |
+| `workflow.defaults.workflow.model` | null or string |  | Model for steps that name the workflow role, and for roles on its provider without a model of their own. Accepts provider/model shorthand. Null inherits agent.model on agent.provider, and leaves the choice to the harness on another provider. (restart required) |
+| `workflow.defaults.workflow.provider` | null or string |  | Harness driving steps that name the workflow role, and roles without a provider of their own. Null inherits agent.provider. (restart required) |
 | `workflow.runtime_artifacts_retention.mode` | string | one of "enforce", "warn" | Whether stale run artifacts are only reported (warn) or actually deleted (enforce) during maintenance. (restart required) |
 | `workflow.runtime_artifacts_retention.prune_after_days` | integer | minimum 0 | Age in days past which run artifacts are pruned. 0 keeps them indefinitely. (restart required) |
 | `workflow.workspace_dir` | null or string |  | Operator-owned checkout the workflow steps run in. Null lets DartClaw manage one under the instance directory and refresh its AGENTS.md on upgrade. (restart required) |
@@ -712,7 +712,7 @@ An invalid block (a missing or unknown channel, a missing recipient, an empty or
 
 Supported keywords: `type` (`object`, `array`, `string`, `number`, `integer`, `boolean`, `null`), `properties`, `required`, `items`, `enum`, and `additionalProperties`, plus `title`/`description`/`$schema` accepted as ignored annotations. Every object level is closed: `additionalProperties` is forced to `false` whether or not you declare it, so an unknown property fails. The root schema must be `type: object`; every schema map needs a single-string `type` (write `type: "null"` quoted for the null type — bare `type: null` is YAML's null, not a type name); `type: array` requires an `items` schema; `required` names must all appear in `properties`; `integer` accepts only whole numbers (`3.0` is a `number`, not an `integer`); and an `enum` must be non-empty with every member satisfying the declared type. Anything outside that set — `$ref`, `oneOf`/`anyOf`/`allOf`, `format`, `minimum`/`maxLength` and other bounds, `const`, `default`, `$id`, type arrays, tuple-form `items` — is **rejected when the config loads**, naming the keyword and its position in your schema. A constraint DartClaw cannot enforce is never silently ignored.
 
-**Note on `agent.model` scope:** The global `agent.model` applies to main chat and every scheduled job, including the heartbeat. Logical agents under `agent.agents` can override the model individually. Background tasks also use `agent.model` by default but support per-task overrides via `configJson.model` at creation time. See [Agents](agents.md) for the full model hierarchy.
+**Note on `agent.model` scope:** The global `agent.model` applies to main chat and every scheduled job, including the heartbeat. Logical agents under `agent.agents` can override the model individually. Background tasks also use `agent.model` by default but support per-task overrides via `configJson.model` at creation time. It applies on `agent.provider` only: a task, logical agent or workflow step on another provider without a model of its own runs on that harness's default. See [Agents](agents.md) for the full model hierarchy.
 
 **Note on `agent.provider`:** This is the fixed provider for the serialized primary lane used by main user/channel sessions, and the default provider for background routing. Interactive session creation does not accept a provider override. Logical agents may select a provider and provider-independent `security_profile` (`workspace` or `restricted`); tasks may select a provider at creation time. See [Agents § Providers](agents.md#providers) for setup details and routing behavior.
 
@@ -838,7 +838,7 @@ with guard and audit hooks.
 
 **Note on `github.webhook_secret`:** Accepts a literal string or a `${ENV_VAR}` reference resolved at startup. Required when `github.enabled: true` — startup logs a warning if the secret is missing. The webhook handler verifies `x-hub-signature-256: sha256=<digest>` against this secret and rejects unsigned or malformed requests with HTTP 403. See [Workflow Triggers](workflows.md#workflow-triggers) for the end-to-end setup.
 
-**Note on `github.triggers`:** Each trigger entry matches an inbound `(event, action, label)` tuple and dispatches the first match to `workflow`. Currently only `pull_request` events are processed; other event types are rejected at the webhook boundary. An empty `labels:` list means "no label filter"; a non-empty list requires the PR to carry at least one matching label.
+**Note on `github.triggers`:** Each trigger entry matches an inbound `(event, action, label)` tuple and dispatches the first match to `workflow`. `workflow` is required and has no default: with `github.enabled: true`, a trigger without it, or no trigger at all, stops startup with an error naming the key, and `PATCH /api/config` answers `400` to a change that would leave the section that way. To review pull requests, copy the `code-review` [starting point](workflows.md#starting-points) first. Currently only `pull_request` events are processed; other event types are ignored. An empty `labels:` list means "no label filter"; a non-empty list requires the PR to carry every listed label.
 
 ### Local-path Projects
 
@@ -858,12 +858,12 @@ projects:
 Rules and behavior:
 
 - `localPath` may be absolute, or relative to the config file's directory — a relative value (e.g. `..` from `.dartclaw/dartclaw.yaml`) resolves against that directory at load (mirroring `data_dir`) and is then validated as its resolved absolute path, so a committed `dartclaw.yaml` can register its surrounding repo with no machine-specific path. An **absolute** path containing `..` traversal segments is still rejected; a relative `..` is legitimate (it normalizes away) and the allowlist still guards any escape.
-- `branch` is optional for `localPath` projects. When omitted, DartClaw resolves the effective workflow branch from the checkout's current symbolic `HEAD`.
+- `branch` is optional for `localPath` projects. When omitted, a workflow starts from the checkout's current symbolic `HEAD`, and its pull request targets the default branch `origin` names ([Pull request handoff](workflows.md#pull-request-handoff)).
 - `projects.localPathAllowlist` lets you restrict which host paths are valid for `localPath` projects.
 - Non-existent paths and directories that are not yet git repositories are accepted with a warning so operators can pre-seed or mount them later.
 - Local-path projects are treated as local-only runtime projects (`remoteUrl == ''`). DartClaw does not `git clone` or `git fetch` them automatically.
 - Workflow start now performs a safety preflight for named local-path projects: if the working tree is dirty, the run aborts before creating workflow tasks. A branch mismatch only aborts when you explicitly configured `branch:` on the local-path project, which lets you use `branch:` as an intentional drift-detection guard instead of mandatory duplicate state. Re-run with `dartclaw workflow run --allow-dirty-localpath ...` only when you explicitly want to operate on a live dirty checkout.
-- When `gitStrategy.publish.enabled: true`, publish auto-resolves the push target from the checkout's existing `origin` remote. If `origin` is missing, workflow start fails before any coding work begins.
+- When `gitStrategy.publish.enabled: true`, publish auto-resolves the push target from the checkout's existing `origin` remote. If `origin` is missing, the start of a run that may publish fails before any coding work begins. A start with `--inline`, or whose values already choose a [local ending](workflows.md#publish-choice-and-local-ending), needs none.
 
 API-created local-path projects are opt-in:
 
@@ -913,7 +913,7 @@ projects:
 | `--log-level` | `INFO` | Log level (`FINE`, `INFO`, `WARNING`, `SEVERE`) |
 | `--dev` | -- | Enable dev mode (template hot-reload) |
 
-**Note on template resolution**: Standalone binaries embed templates, static assets, and built-in skills, so the
+**Note on template resolution**: Standalone binaries embed templates and static assets, so the
 `--templates-dir` and `--static-dir` overrides are only needed for clone-based or development runs. When running
 `dart run ...` or `dartclaw serve --dev`, templates are loaded from `packages/dartclaw_runtime/lib/src/templates`
 relative to cwd unless you override them explicitly. See [Deployment § Running Outside the Source Tree](deployment.md#running-outside-the-source-tree) for clone-based workarounds.

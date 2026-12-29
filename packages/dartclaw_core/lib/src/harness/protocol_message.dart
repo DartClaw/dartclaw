@@ -55,7 +55,10 @@ final class SessionMetadataUpdate extends ProtocolMessage {
   final String? title;
   final Map<String, dynamic> metadata;
 
-  const new({this.title, this.metadata = const <String, dynamic>{}});
+  /// A background run whose notification reached the current turn.
+  final String? deliveredTaskRunId;
+
+  const new({this.title, this.metadata = const <String, dynamic>{}, this.deliveredTaskRunId});
 
   @override
   String toString() => 'SessionMetadataUpdate(title: $title, metadata: $metadata)';
@@ -110,6 +113,10 @@ final class TurnComplete extends ProtocolMessage {
   final int? cacheWriteTokens;
   final ClaudeUsageSnapshot? claudeUsageSnapshot;
 
+  /// Claude identifies a task notification by run, a peer handback by task.
+  final String? notificationRunId;
+  final String? handbackTaskId;
+
   const new({
     this.stopReason,
     this.subtype,
@@ -122,6 +129,8 @@ final class TurnComplete extends ProtocolMessage {
     this.cacheReadTokens,
     this.cacheWriteTokens,
     this.claudeUsageSnapshot,
+    this.notificationRunId,
+    this.handbackTaskId,
   });
 
   @override
@@ -141,7 +150,13 @@ typedef BackgroundTaskRef = ({String id, String? type});
 final class BackgroundTasksChanged extends ProtocolMessage {
   final List<BackgroundTaskRef> tasks;
 
-  const new({required this.tasks});
+  /// Tasks the provider waits for inline, with no separate notification turn.
+  final Set<String> inlineTaskIds;
+
+  /// Provider run IDs keyed by task ID. Resuming a task starts a new run.
+  final Map<String, String> runIds;
+
+  const new({required this.tasks, this.inlineTaskIds = const {}, this.runIds = const {}});
 
   @override
   String toString() => 'BackgroundTasksChanged(tasks: $tasks)';

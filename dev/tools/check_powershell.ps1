@@ -26,11 +26,13 @@ if ($scripts.Count -eq 0) {
 }
 
 $parseFailures = @()
+$paths = @()
 foreach ($scriptPath in $scripts) {
   $absolutePath = Join-Path $script:RootDir $scriptPath
   if (-not (Test-Path -LiteralPath $absolutePath -PathType Leaf)) {
     throw "Tracked PowerShell script is missing: $scriptPath"
   }
+  $paths += $absolutePath
 
   $parseErrors = $null
   [void][System.Management.Automation.Language.Parser]::ParseFile(
@@ -70,11 +72,8 @@ if ($loadedAnalyzer.Version -ne $script:RequiredAnalyzerVersion) {
   throw "Loaded PSScriptAnalyzer $($loadedAnalyzer.Version), expected $script:RequiredAnalyzerVersion."
 }
 
-$findings = @()
-foreach ($scriptPath in $scripts) {
-  $absolutePath = Join-Path $script:RootDir $scriptPath
-  $findings += @(Invoke-ScriptAnalyzer -Path $absolutePath -Severity Error)
-}
+# One pipeline initializes the analyzer rules once for all tracked files.
+$findings = @($paths | Invoke-ScriptAnalyzer -Severity Error)
 
 if ($findings.Count -gt 0) {
   $findings | Format-Table -AutoSize | Out-String | Write-Host

@@ -30,6 +30,8 @@
     .lock::before { content: ''; position: absolute; left: 0.5px; bottom: 5.5px; width: 5px; height: 4px; border: 1.5px solid #555; border-bottom: 0; border-radius: 3px 3px 0 0; }
     @media (max-width: 768px) {
       .well { margin-left: 10px; padding: 8px; }
+      .well .well { margin-left: 0; }
+      .well .well .kv { grid-template-columns: 1fr; }
       .chip-list .chip { min-height: 0; }
       .step-head .src { margin-left: 0; }
     }
@@ -54,7 +56,7 @@
       <header class="topbar">
         <button class="icon-btn menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false">&#9776;</button>
         <a class="back" href="#">&larr; Back to Workflows</a>
-        <h1><span data-show="default unresolved">implement-story</span><span data-show="not-found">implement-storey</span></h1>
+        <h1><span data-show="default unresolved">implement-plan</span><span data-show="not-found">implement-plann</span></h1>
         <span class="spacer"></span>
         <a class="btn ghost" href="#" data-show="default unresolved">View source YAML</a>
       </header>
@@ -65,18 +67,18 @@
           <div class="empty">
             <div class="placeholder" aria-hidden="true">icon</div>
             <strong>Workflow not found</strong>
-            <p style="margin:0">No definition named <code>implement-storey</code> is loaded.</p>
+            <p style="margin:0">No definition named <code>implement-plann</code> is loaded.</p>
             <a class="btn ghost" href="#">Back to Workflows</a>
           </div>
         </div>
 
         <!-- Head -->
         <section class="box head" data-show="default unresolved" aria-label="Definition summary">
-          <p>Full feature pipeline – write a specification, implement it with exec-plan, and run integrated review in authored order.</p>
+          <p>Implement an existing AndThen plan, or one story of it – run each open story and the project's fast check in dependency order, then review, remediate and fully check the result before it ships.</p>
           <dl class="kv">
-            <dt>Source</dt><dd><code>workflows/implement-story.yaml</code> <span class="badge">bundled</span></dd>
-            <dt>Steps</dt><dd>9 (2 inside a loop)</dd>
-            <dt>Inputs</dt><dd><span class="chip-list"><span class="chip static mono">FEATURE <span class="muted">required</span></span><span class="chip static mono">PROJECT</span><span class="chip static mono">BRANCH</span></span></dd>
+            <dt>Source</dt><dd><span class="badge">built-in</span></dd>
+            <dt>Steps</dt><dd>20 (3 inside a foreach, 8 inside loops)</dd>
+            <dt>Inputs</dt><dd><span class="chip-list"><span class="chip static mono">FEATURE <span class="muted">required</span></span><span class="chip static mono">PROJECT</span><span class="chip static mono">BRANCH</span><span class="chip static mono">MAX_PARALLEL</span></span></dd>
           </dl>
           <p class="small muted" style="margin:0">Read-only. Each value below is what the dispatcher resolves for the step from this definition and the current config.</p>
           <div class="row legend small" aria-label="Legend">
@@ -92,16 +94,16 @@
           <!-- 1 -->
           <li><article class="box" aria-labelledby="s1">
             <div class="step-head">
-              <span class="step-no">1</span><code>detect-spec-input</code>
-              <h2 id="s1">Detect Spec Input</h2><span class="badge">Agent step</span>
-              <a class="src" href="#"><code>implement-story.yaml:51</code></a>
+              <span class="step-no">1</span><code>discover-plan-state</code>
+              <h2 id="s1">Discover Plan State</h2><span class="badge">Agent step</span>
+              <a class="src" href="#"><code>implement-plan.yaml:54</code></a>
             </div>
             <div class="grid-2">
               <div><h3 class="kv-head">Runs as</h3><dl class="kv">
                 <dt>Role alias</dt><dd><code>@workflow</code></dd>
                 <dt>Provider · model</dt><dd><code>claude</code> · <code>sonnet</code> <span class="badge dashed">set at run time</span></dd>
                 <dt>Effort</dt><dd>medium</dd>
-                <dt>Skill</dt><dd><code>dartclaw-discover-andthen-spec</code></dd>
+                <dt>Skill</dt><dd><code>dartclaw:discover-andthen-plan</code></dd>
               </dl></div>
               <div><h3 class="kv-head">Can reach</h3><dl class="kv">
                 <dt>Allowed tools</dt><dd><span class="chip-list"><span class="chip static mono">shell</span><span class="chip static mono">file_read</span></span></dd>
@@ -115,61 +117,158 @@
           <!-- 2 -->
           <li><article class="box" aria-labelledby="s2">
             <div class="step-head">
-              <span class="step-no">2</span><code>spec</code>
-              <h2 id="s2">Generate Specification</h2><span class="badge">Agent step</span>
-              <a class="src" href="#"><code>implement-story.yaml:73</code></a>
+              <span class="step-no">2</span><code>check-gate-probe</code>
+              <h2 id="s2">Probe Project Check Scripts</h2><span class="badge">Bash step</span><span class="small muted">host, no agent</span>
+              <a class="src" href="#"><code>implement-plan.yaml:93</code></a>
             </div>
             <div class="grid-2">
               <div><h3 class="kv-head">Runs as</h3><dl class="kv">
-                <dt>Role alias</dt><dd><code>@planner</code></dd>
-                <dt>Provider · model</dt><dd><code>claude</code> · <code>opus</code> <span class="badge dashed">set at run time</span></dd>
-                <dt>Effort</dt><dd>high</dd>
-                <dt>Skill</dt><dd><code>andthen:plan</code></dd>
+                <dt>Role alias</dt><dd class="absent">–</dd>
+                <dt>Provider · model</dt><dd class="absent">–</dd>
+                <dt>Effort</dt><dd class="absent">–</dd>
+                <dt>Skill</dt><dd class="absent">–</dd>
               </dl></div>
               <div><h3 class="kv-head">Can reach</h3><dl class="kv">
-                <dt>Allowed tools</dt><dd>all tools the profile allows <span class="small muted ref">no allow-list in the definition</span></dd>
-                <dt>MCP servers</dt><dd><span class="chip-list"><span class="chip static mono">dartclaw</span><span class="chip static mono">context7</span></span></dd>
+                <dt>Allowed tools</dt><dd class="absent">–</dd>
+                <dt>MCP servers</dt><dd class="absent">–</dd>
                 <dt>Secrets</dt><dd>none</dd>
-                <dt>Container</dt><dd><code>workspace</code></dd>
+                <dt>Container</dt><dd>host</dd>
               </dl></div>
             </div>
           </article></li>
 
-          <!-- 3 -->
+          <!-- 3: foreach -->
           <li><article class="box" aria-labelledby="s3">
             <div class="step-head">
-              <span class="step-no">3</span><code>implement</code>
-              <h2 id="s3">Implement</h2><span class="badge">Agent step</span>
-              <a class="src" href="#"><code>implement-story.yaml:93</code></a>
+              <span class="step-no">3</span><code>story-pipeline</code>
+              <h2 id="s3">Per-Story Pipeline</h2><span class="badge">Foreach</span><span class="small muted">once per story</span>
+              <a class="src" href="#"><code>implement-plan.yaml:104</code></a>
             </div>
-            <div class="grid-2">
-              <div><h3 class="kv-head">Runs as</h3><dl class="kv">
-                <dt>Role alias</dt><dd><code>@executor</code></dd>
-                <dt>Provider · model</dt><dd>
-                  <span data-show="default"><code>codex</code> · <code>gpt-5</code> <span class="badge dashed">set at run time</span></span>
-                  <div class="banner card-banner" data-show="unresolved" role="status">
-                    <strong>role <code>@executor</code> is not configured</strong>
-                    <p class="small muted">The step would fail at dispatch. Set the role in Settings.</p>
+            <div class="well">
+              <ol aria-label="Steps inside story-pipeline">
+
+                <!-- 3.1 -->
+                <li><article class="box" aria-labelledby="s31">
+                  <div class="step-head">
+                    <span class="step-no">3.1</span><code>implement</code>
+                    <h2 id="s31">Implement Story</h2><span class="badge">Agent step</span>
+                    <a class="src" href="#"><code>implement-plan.yaml:123</code></a>
                   </div>
-                </dd>
-                <dt>Effort</dt><dd>medium</dd>
-                <dt>Skill</dt><dd><code>andthen:exec-plan</code></dd>
-              </dl></div>
-              <div><h3 class="kv-head">Can reach</h3><dl class="kv">
-                <dt>Allowed tools</dt><dd><span class="chip-list"><span class="chip static mono">shell</span><span class="chip static mono">file_read</span><span class="chip static mono">file_write</span><span class="chip static mono">file_edit</span><span class="chip static mono">web_fetch</span><span class="chip static mono">mcp_call</span><span class="chip static mono">claude:Agent</span></span></dd>
-                <dt>MCP servers</dt><dd><span class="chip-list"><span class="chip static mono">dartclaw</span><span class="chip static mono">context7</span></span></dd>
-                <dt>Secrets</dt><dd><span class="chip-list"><span class="chip static mono"><span class="lock" aria-hidden="true"></span>NPM_TOKEN</span></span><span class="small muted ref">ref <code>project:website/npm-token</code></span></dd>
-                <dt>Container</dt><dd><code>workspace</code></dd>
-              </dl></div>
+                  <div class="grid-2">
+                    <div><h3 class="kv-head">Runs as</h3><dl class="kv">
+                      <dt>Role alias</dt><dd><code>@executor</code></dd>
+                      <dt>Provider · model</dt><dd>
+                        <span data-show="default"><code>codex</code> · <code>gpt-5</code> <span class="badge dashed">set at run time</span></span>
+                        <div class="banner card-banner" data-show="unresolved" role="status">
+                          <strong>role <code>@executor</code> is not configured</strong>
+                          <p class="small muted">The step would fail at dispatch. Set the role in Settings.</p>
+                        </div>
+                      </dd>
+                      <dt>Effort</dt><dd>medium</dd>
+                      <dt>Skill</dt><dd><code>andthen:exec-plan</code></dd>
+                    </dl></div>
+                    <div><h3 class="kv-head">Can reach</h3><dl class="kv">
+                      <dt>Allowed tools</dt><dd><span class="chip-list"><span class="chip static mono">shell</span><span class="chip static mono">file_read</span><span class="chip static mono">file_write</span><span class="chip static mono">file_edit</span><span class="chip static mono">web_fetch</span><span class="chip static mono">mcp_call</span><span class="chip static mono">claude:Agent</span></span></dd>
+                      <dt>MCP servers</dt><dd><span class="chip-list"><span class="chip static mono">dartclaw</span><span class="chip static mono">context7</span></span></dd>
+                      <dt>Secrets</dt><dd><span class="chip-list"><span class="chip static mono"><span class="lock" aria-hidden="true"></span>NPM_TOKEN</span></span><span class="small muted ref">ref <code>project:website/npm-token</code></span></dd>
+                      <dt>Container</dt><dd><code>workspace</code></dd>
+                    </dl></div>
+                  </div>
+                </article></li>
+
+                <!-- 3.2 -->
+                <li><article class="box" aria-labelledby="s32">
+                  <div class="step-head">
+                    <span class="step-no">3.2</span><code>fast-check</code>
+                    <h2 id="s32">Run Fast Project Check</h2><span class="badge">Bash step</span><span class="small muted">host, no agent</span>
+                    <a class="src" href="#"><code>implement-plan.yaml:137</code></a>
+                  </div>
+                  <div class="grid-2">
+                    <div><h3 class="kv-head">Runs as</h3><dl class="kv">
+                      <dt>Role alias</dt><dd class="absent">–</dd>
+                      <dt>Provider · model</dt><dd class="absent">–</dd>
+                      <dt>Effort</dt><dd class="absent">–</dd>
+                      <dt>Skill</dt><dd class="absent">–</dd>
+                    </dl></div>
+                    <div><h3 class="kv-head">Can reach</h3><dl class="kv">
+                      <dt>Allowed tools</dt><dd class="absent">–</dd>
+                      <dt>MCP servers</dt><dd class="absent">–</dd>
+                      <dt>Secrets</dt><dd>none</dd>
+                      <dt>Container</dt><dd>host</dd>
+                    </dl></div>
+                  </div>
+                </article></li>
+
+                <!-- 3.3: loop -->
+                <li><article class="box" aria-labelledby="s33">
+                  <div class="step-head">
+                    <span class="step-no">3.3</span><code>fast-check-fix-loop</code>
+                    <h2 id="s33">Fix Fast Project Check</h2><span class="badge">Loop</span><span class="small muted">up to 3 iterations</span>
+                    <a class="src" href="#"><code>implement-plan.yaml:156</code></a>
+                  </div>
+                  <div class="well">
+                    <ol aria-label="Steps inside fast-check-fix-loop">
+
+                      <!-- 3.3.1 -->
+                      <li><article class="box" aria-labelledby="s331">
+                        <div class="step-head">
+                          <span class="step-no">3.3.1</span><code>fast-check-triage</code>
+                          <h2 id="s331">Triage Fast Project Check</h2><span class="badge">Agent step</span>
+                          <a class="src" href="#"><code>implement-plan.yaml:166</code></a>
+                        </div>
+                        <div class="grid-2">
+                          <div><h3 class="kv-head">Runs as</h3><dl class="kv">
+                            <dt>Role alias</dt><dd><code>@workflow</code></dd>
+                            <dt>Provider · model</dt><dd><code>claude</code> · <code>sonnet</code> <span class="badge dashed">set at run time</span></dd>
+                            <dt>Effort</dt><dd>medium</dd>
+                            <dt>Skill</dt><dd><code>andthen:triage</code></dd>
+                          </dl></div>
+                          <div><h3 class="kv-head">Can reach</h3><dl class="kv">
+                            <dt>Allowed tools</dt><dd><span class="chip-list"><span class="chip static mono">shell</span><span class="chip static mono">file_read</span><span class="chip static mono">file_write</span><span class="chip static mono">file_edit</span><span class="chip static mono">web_fetch</span><span class="chip static mono">mcp_call</span></span></dd>
+                            <dt>MCP servers</dt><dd><span class="chip-list"><span class="chip static mono">dartclaw</span></span></dd>
+                            <dt>Secrets</dt><dd>none</dd>
+                            <dt>Container</dt><dd><code>workspace</code></dd>
+                          </dl></div>
+                        </div>
+                      </article></li>
+
+                      <!-- 3.3.2 -->
+                      <li><article class="box" aria-labelledby="s332">
+                        <div class="step-head">
+                          <span class="step-no">3.3.2</span><code>fast-check-recheck</code>
+                          <h2 id="s332">Re-run Fast Project Check</h2><span class="badge">Bash step</span><span class="small muted">host, no agent</span>
+                          <a class="src" href="#"><code>implement-plan.yaml:176</code></a>
+                        </div>
+                        <div class="grid-2">
+                          <div><h3 class="kv-head">Runs as</h3><dl class="kv">
+                            <dt>Role alias</dt><dd class="absent">–</dd>
+                            <dt>Provider · model</dt><dd class="absent">–</dd>
+                            <dt>Effort</dt><dd class="absent">–</dd>
+                            <dt>Skill</dt><dd class="absent">–</dd>
+                          </dl></div>
+                          <div><h3 class="kv-head">Can reach</h3><dl class="kv">
+                            <dt>Allowed tools</dt><dd class="absent">–</dd>
+                            <dt>MCP servers</dt><dd class="absent">–</dd>
+                            <dt>Secrets</dt><dd>none</dd>
+                            <dt>Container</dt><dd>host</dd>
+                          </dl></div>
+                        </div>
+                      </article></li>
+
+                    </ol>
+                  </div>
+                </article></li>
+
+              </ol>
             </div>
           </article></li>
 
           <!-- 4 -->
           <li><article class="box" aria-labelledby="s4">
             <div class="step-head">
-              <span class="step-no">4</span><code>integrated-review</code>
-              <h2 id="s4">Integrated Review</h2><span class="badge">Agent step</span>
-              <a class="src" href="#"><code>implement-story.yaml:103</code></a>
+              <span class="step-no">4</span><code>plan-review</code>
+              <h2 id="s4">Review Full Implementation</h2><span class="badge">Agent step</span>
+              <a class="src" href="#"><code>implement-plan.yaml:191</code></a>
             </div>
             <div class="grid-2">
               <div><h3 class="kv-head">Runs as</h3><dl class="kv">
@@ -190,22 +289,22 @@
           <!-- 5 -->
           <li><article class="box" aria-labelledby="s5">
             <div class="step-head">
-              <span class="step-no">5</span><code>review-aggregate</code>
-              <h2 id="s5">Aggregate Review Findings</h2><span class="badge">Aggregate step</span><span class="small muted">host, no agent</span>
-              <a class="src" href="#"><code>implement-story.yaml:124</code></a>
+              <span class="step-no">5</span><code>architecture-review</code>
+              <h2 id="s5">Architecture Review</h2><span class="badge">Agent step</span>
+              <a class="src" href="#"><code>implement-plan.yaml:215</code></a>
             </div>
             <div class="grid-2">
               <div><h3 class="kv-head">Runs as</h3><dl class="kv">
-                <dt>Role alias</dt><dd class="absent">–</dd>
-                <dt>Provider · model</dt><dd class="absent">–</dd>
-                <dt>Effort</dt><dd class="absent">–</dd>
-                <dt>Skill</dt><dd class="absent">–</dd>
+                <dt>Role alias</dt><dd><code>@reviewer</code></dd>
+                <dt>Provider · model</dt><dd><code>claude</code> · <code>opus</code> <span class="badge dashed">set at run time</span></dd>
+                <dt>Effort</dt><dd>high</dd>
+                <dt>Skill</dt><dd><code>andthen:architecture</code></dd>
               </dl></div>
               <div><h3 class="kv-head">Can reach</h3><dl class="kv">
-                <dt>Allowed tools</dt><dd class="absent">–</dd>
-                <dt>MCP servers</dt><dd class="absent">–</dd>
+                <dt>Allowed tools</dt><dd><span class="chip-list"><span class="chip static mono">shell</span><span class="chip static mono">file_read</span><span class="chip static mono">file_write</span><span class="chip static mono">web_fetch</span><span class="chip static mono">mcp_call</span><span class="chip static mono">claude:Agent</span></span></dd>
+                <dt>MCP servers</dt><dd><span class="chip-list"><span class="chip static mono">dartclaw</span></span></dd>
                 <dt>Secrets</dt><dd>none</dd>
-                <dt>Container</dt><dd>host</dd>
+                <dt>Container</dt><dd><code>workspace</code></dd>
               </dl></div>
             </div>
           </article></li>
@@ -215,17 +314,17 @@
             <div class="step-head">
               <span class="step-no">6</span><code>remediation-loop</code>
               <h2 id="s6">Remediation Loop</h2><span class="badge">Loop</span><span class="small muted">up to 3 iterations</span>
-              <a class="src" href="#"><code>implement-story.yaml:133</code></a>
+              <a class="src" href="#"><code>implement-plan.yaml:233</code></a>
             </div>
             <div class="well">
-              <ol aria-label="Steps inside the loop">
+              <ol aria-label="Steps inside remediation-loop">
 
                 <!-- 6.1 -->
                 <li><article class="box" aria-labelledby="s61">
                   <div class="step-head">
                     <span class="step-no">6.1</span><code>remediate</code>
                     <h2 id="s61">Remediate Findings</h2><span class="badge">Agent step</span>
-                    <a class="src" href="#"><code>implement-story.yaml:140</code></a>
+                    <a class="src" href="#"><code>implement-plan.yaml:240</code></a>
                   </div>
                   <div class="grid-2">
                     <div><h3 class="kv-head">Runs as</h3><dl class="kv">
@@ -252,9 +351,38 @@
                 <!-- 6.2 -->
                 <li><article class="box" aria-labelledby="s62">
                   <div class="step-head">
-                    <span class="step-no">6.2</span><code>re-review</code>
-                    <h2 id="s62">Re-review Gaps</h2><span class="badge">Agent step</span>
-                    <a class="src" href="#"><code>implement-story.yaml:152</code></a>
+                    <span class="step-no">6.2</span><code>remediate-architecture</code>
+                    <h2 id="s62">Remediate Architecture Findings</h2><span class="badge">Agent step</span>
+                    <a class="src" href="#"><code>implement-plan.yaml:252</code></a>
+                  </div>
+                  <div class="grid-2">
+                    <div><h3 class="kv-head">Runs as</h3><dl class="kv">
+                      <dt>Role alias</dt><dd><code>@executor</code></dd>
+                      <dt>Provider · model</dt><dd>
+                        <span data-show="default"><code>codex</code> · <code>gpt-5</code> <span class="badge dashed">set at run time</span></span>
+                        <div class="banner card-banner" data-show="unresolved" role="status">
+                          <strong>role <code>@executor</code> is not configured</strong>
+                          <p class="small muted">The step would fail at dispatch. Set the role in Settings.</p>
+                        </div>
+                      </dd>
+                      <dt>Effort</dt><dd>medium</dd>
+                      <dt>Skill</dt><dd><code>andthen:implement-fix</code></dd>
+                    </dl></div>
+                    <div><h3 class="kv-head">Can reach</h3><dl class="kv">
+                      <dt>Allowed tools</dt><dd><span class="chip-list"><span class="chip static mono">shell</span><span class="chip static mono">file_read</span><span class="chip static mono">file_write</span><span class="chip static mono">file_edit</span><span class="chip static mono">web_fetch</span><span class="chip static mono">mcp_call</span></span></dd>
+                      <dt>MCP servers</dt><dd><span class="chip-list"><span class="chip static mono">dartclaw</span></span></dd>
+                      <dt>Secrets</dt><dd><span class="chip-list"><span class="chip static mono"><span class="lock" aria-hidden="true"></span>NPM_TOKEN</span></span><span class="small muted ref">ref <code>project:website/npm-token</code></span></dd>
+                      <dt>Container</dt><dd><code>workspace</code></dd>
+                    </dl></div>
+                  </div>
+                </article></li>
+
+                <!-- 6.3 -->
+                <li><article class="box" aria-labelledby="s63">
+                  <div class="step-head">
+                    <span class="step-no">6.3</span><code>re-review</code>
+                    <h2 id="s63">Re-review After Remediation</h2><span class="badge">Agent step</span>
+                    <a class="src" href="#"><code>implement-plan.yaml:268</code></a>
                   </div>
                   <div class="grid-2">
                     <div><h3 class="kv-head">Runs as</h3><dl class="kv">
@@ -272,6 +400,29 @@
                   </div>
                 </article></li>
 
+                <!-- 6.4 -->
+                <li><article class="box" aria-labelledby="s64">
+                  <div class="step-head">
+                    <span class="step-no">6.4</span><code>re-architecture-review</code>
+                    <h2 id="s64">Architecture Re-review After Remediation</h2><span class="badge">Agent step</span>
+                    <a class="src" href="#"><code>implement-plan.yaml:283</code></a>
+                  </div>
+                  <div class="grid-2">
+                    <div><h3 class="kv-head">Runs as</h3><dl class="kv">
+                      <dt>Role alias</dt><dd><code>@reviewer</code></dd>
+                      <dt>Provider · model</dt><dd><code>claude</code> · <code>opus</code> <span class="badge dashed">set at run time</span></dd>
+                      <dt>Effort</dt><dd>high</dd>
+                      <dt>Skill</dt><dd><code>andthen:architecture</code></dd>
+                    </dl></div>
+                    <div><h3 class="kv-head">Can reach</h3><dl class="kv">
+                      <dt>Allowed tools</dt><dd><span class="chip-list"><span class="chip static mono">shell</span><span class="chip static mono">file_read</span><span class="chip static mono">file_write</span><span class="chip static mono">web_fetch</span><span class="chip static mono">mcp_call</span><span class="chip static mono">claude:Agent</span></span></dd>
+                      <dt>MCP servers</dt><dd><span class="chip-list"><span class="chip static mono">dartclaw</span></span></dd>
+                      <dt>Secrets</dt><dd>none</dd>
+                      <dt>Container</dt><dd><code>workspace</code></dd>
+                    </dl></div>
+                  </div>
+                </article></li>
+
               </ol>
             </div>
           </article></li>
@@ -279,9 +430,92 @@
           <!-- 7 -->
           <li><article class="box" aria-labelledby="s7">
             <div class="step-head">
-              <span class="step-no">7</span><code>ship</code>
-              <h2 id="s7">Ship</h2><span class="badge">Agent step</span>
-              <a class="src" href="#"><code>implement-story.yaml:171</code></a>
+              <span class="step-no">7</span><code>full-check</code>
+              <h2 id="s7">Run Full Project Check</h2><span class="badge">Bash step</span><span class="small muted">host, no agent</span>
+              <a class="src" href="#"><code>implement-plan.yaml:298</code></a>
+            </div>
+            <div class="grid-2">
+              <div><h3 class="kv-head">Runs as</h3><dl class="kv">
+                <dt>Role alias</dt><dd class="absent">–</dd>
+                <dt>Provider · model</dt><dd class="absent">–</dd>
+                <dt>Effort</dt><dd class="absent">–</dd>
+                <dt>Skill</dt><dd class="absent">–</dd>
+              </dl></div>
+              <div><h3 class="kv-head">Can reach</h3><dl class="kv">
+                <dt>Allowed tools</dt><dd class="absent">–</dd>
+                <dt>MCP servers</dt><dd class="absent">–</dd>
+                <dt>Secrets</dt><dd>none</dd>
+                <dt>Container</dt><dd>host</dd>
+              </dl></div>
+            </div>
+          </article></li>
+
+          <!-- 8: loop -->
+          <li><article class="box" aria-labelledby="s8">
+            <div class="step-head">
+              <span class="step-no">8</span><code>full-check-fix-loop</code>
+              <h2 id="s8">Fix Full Project Check</h2><span class="badge">Loop</span><span class="small muted">up to 3 iterations</span>
+              <a class="src" href="#"><code>implement-plan.yaml:321</code></a>
+            </div>
+            <div class="well">
+              <ol aria-label="Steps inside full-check-fix-loop">
+
+                <!-- 8.1 -->
+                <li><article class="box" aria-labelledby="s81">
+                  <div class="step-head">
+                    <span class="step-no">8.1</span><code>full-check-triage</code>
+                    <h2 id="s81">Triage Full Project Check</h2><span class="badge">Agent step</span>
+                    <a class="src" href="#"><code>implement-plan.yaml:330</code></a>
+                  </div>
+                  <div class="grid-2">
+                    <div><h3 class="kv-head">Runs as</h3><dl class="kv">
+                      <dt>Role alias</dt><dd><code>@workflow</code></dd>
+                      <dt>Provider · model</dt><dd><code>claude</code> · <code>sonnet</code> <span class="badge dashed">set at run time</span></dd>
+                      <dt>Effort</dt><dd>medium</dd>
+                      <dt>Skill</dt><dd><code>andthen:triage</code></dd>
+                    </dl></div>
+                    <div><h3 class="kv-head">Can reach</h3><dl class="kv">
+                      <dt>Allowed tools</dt><dd><span class="chip-list"><span class="chip static mono">shell</span><span class="chip static mono">file_read</span><span class="chip static mono">file_write</span><span class="chip static mono">file_edit</span><span class="chip static mono">web_fetch</span><span class="chip static mono">mcp_call</span></span></dd>
+                      <dt>MCP servers</dt><dd><span class="chip-list"><span class="chip static mono">dartclaw</span></span></dd>
+                      <dt>Secrets</dt><dd>none</dd>
+                      <dt>Container</dt><dd><code>workspace</code></dd>
+                    </dl></div>
+                  </div>
+                </article></li>
+
+                <!-- 8.2 -->
+                <li><article class="box" aria-labelledby="s82">
+                  <div class="step-head">
+                    <span class="step-no">8.2</span><code>full-check-recheck</code>
+                    <h2 id="s82">Re-run Full Project Check</h2><span class="badge">Bash step</span><span class="small muted">host, no agent</span>
+                    <a class="src" href="#"><code>implement-plan.yaml:340</code></a>
+                  </div>
+                  <div class="grid-2">
+                    <div><h3 class="kv-head">Runs as</h3><dl class="kv">
+                      <dt>Role alias</dt><dd class="absent">–</dd>
+                      <dt>Provider · model</dt><dd class="absent">–</dd>
+                      <dt>Effort</dt><dd class="absent">–</dd>
+                      <dt>Skill</dt><dd class="absent">–</dd>
+                    </dl></div>
+                    <div><h3 class="kv-head">Can reach</h3><dl class="kv">
+                      <dt>Allowed tools</dt><dd class="absent">–</dd>
+                      <dt>MCP servers</dt><dd class="absent">–</dd>
+                      <dt>Secrets</dt><dd>none</dd>
+                      <dt>Container</dt><dd>host</dd>
+                    </dl></div>
+                  </div>
+                </article></li>
+
+              </ol>
+            </div>
+          </article></li>
+
+          <!-- 9 -->
+          <li><article class="box" aria-labelledby="s9">
+            <div class="step-head">
+              <span class="step-no">9</span><code>ship</code>
+              <h2 id="s9">Ship</h2><span class="badge">Agent step</span>
+              <a class="src" href="#"><code>implement-plan.yaml:356</code></a>
             </div>
             <div class="grid-2">
               <div><h3 class="kv-head">Runs as</h3><dl class="kv">
@@ -305,7 +539,7 @@
         <section class="box" data-show="default unresolved" aria-labelledby="pub">
           <div class="step-head">
             <h2 id="pub">After the steps: publish</h2><span class="badge">host</span>
-            <a class="src" href="#"><code>implement-story.yaml:23</code></a>
+            <a class="src" href="#"><code>implement-plan.yaml:27</code></a>
           </div>
           <p style="margin:0">Opens the pull request with the project's <span class="chip static mono"><span class="lock" aria-hidden="true"></span>github-token</span> (ref <code>project:website/github-token</code>). No agent step can reach this secret.</p>
         </section>
@@ -313,11 +547,11 @@
         <div class="anno">
           <b>Design notes (not product UI)</b>
           <ul>
-            <li><b>Design system mapping:</b> default 900px column unless planning opts into wide; the page has a parent, so <code>pageTopbar</code> renders "Back to Workflows" before the title; head and steps are <code>.card</code>s with <code>.card-header--sm</code>; the loop's children sit in a <code>.well</code> inside the loop card; tools, MCP servers and secret names are neutral <code>.chip</code>s (<code>rounded.sm</code>, no semantic tint); ids, paths, models and secret names use the mono face; "set at run time" is a <code>.status-badge-muted</code>; the unresolved value is a <code>.banner-warning</code> inside the card; "–" is <code>.value-absent</code>.</li>
+            <li><b>Design system mapping:</b> default 900px column unless planning opts into wide; the page has a parent, so <code>pageTopbar</code> renders "Back to Workflows" before the title; head and steps are <code>.card</code>s with <code>.card-header--sm</code>; the children of a loop or foreach sit in a <code>.well</code> inside its card; tools, MCP servers and secret names are neutral <code>.chip</code>s (<code>rounded.sm</code>, no semantic tint); ids, paths, models and secret names use the mono face; "set at run time" is a <code>.status-badge-muted</code>; the unresolved value is a <code>.banner-warning</code> inside the card; "–" is <code>.value-absent</code>.</li>
             <li><b>Cards, not a table:</b> eleven fields per step do not fit a table beside a 280px rail at 1280px, and "Runs as" / "Can reach" answers the page's question (which secret and tools reach which step) per step.</li>
-            <li><b>One resolution:</b> every value comes from the one per-step resolution function dispatch also calls (FR8), so the view cannot disagree with a run. In the unresolved state every step on the unconfigured role shows the banner (here <code>implement</code> and <code>remediate</code>, both <code>@executor</code>), because the dispatcher would fail on each.</li>
+            <li><b>One resolution:</b> every value comes from the one per-step resolution function dispatch also calls (FR8), so the view cannot disagree with a run. In the unresolved state every step on the unconfigured role shows the banner (here <code>implement</code>, <code>remediate</code> and <code>remediate-architecture</code>, all <code>@executor</code>), because the dispatcher would fail on each.</li>
             <li><b>Read-only:</b> no Run button here; launching stays on the Workflows page.</li>
-            <li><b>Mobile (&lt;768px):</b> the two kv groups stack and chips wrap.</li>
+            <li><b>Mobile (&lt;768px):</b> the two kv groups stack and chips wrap; two levels deep, each label also sits above its value.</li>
           </ul>
         </div>
 

@@ -1,6 +1,6 @@
 # Projects and Git
 
-> Current through: **0.31.0**
+> Current through: **0.32.0**
 
 DartClaw manages git repositories as **projects** -- first-class entities that tasks can target. Tasks that explicitly set
 `configJson.needsWorktree: true` branch from a project, work in isolation, and push results back on acceptance. A single
@@ -241,7 +241,10 @@ Cancelling or cleaning up a task leaves unmerged commits on its task branch and 
 On startup, `WorktreeManager.detectStaleWorktrees()` scans the worktrees directory for entries older than
 `tasks.worktree.stale_timeout_hours` (default 24). A stale worktree whose task is missing or terminal (`accepted`,
 `rejected`, `cancelled`, `failed`) is removed, including any uncommitted changes. Its `dartclaw/task-*` branch stays. A
-worktree whose task is still active stays in place with a warning.
+worktree whose task is still active stays in place with a warning. A worktree of a workflow run that has not ended, such
+as one waiting for approval, or that a [failed run keeps](#workflow-owned-promotion-and-publish), is never reaped.
+Neither is one with uncommitted changes that no task in this data directory owns, because a run started with another data
+directory may have left it. Remove such a worktree with `git worktree remove --force <path>`.
 
 ## What Happens on Task Accept
 
@@ -251,7 +254,7 @@ The accept flow depends on whether the task targets an external project or `_loc
 
 1. **Branch push** -- `RemotePushService` pushes the task branch to the remote. Runs in an isolate. GitHub token credentials force non-interactive auth (`GIT_TERMINAL_PROMPT=0`) and normalize GitHub SSH remotes onto canonical HTTPS transport for the git subprocess.
 
-2. **PR creation** (if `pr.strategy: github-pr`) -- `PrCreator` calls the GitHub REST API with the same project credential reference used for git transport. Draft and label settings are preserved, and the PR URL is stored as a task artifact.
+2. **PR creation** (if `pr.strategy: github-pr`) -- `PrCreator` calls the GitHub REST API with the same project credential reference used for git transport. Draft and label settings are preserved, and the PR URL is stored as a task artifact. For the pull request of a workflow run, see [Workflow-Owned Promotion and Publish](#workflow-owned-promotion-and-publish).
 
 3. **Deterministic failures** -- Missing, mismatched, or unauthorized GitHub credentials fail fast with structured auth errors instead of waiting on interactive git prompts. If the branch push succeeds but PR creation fails, the branch remains on the remote and the error is recorded as an artifact.
 
@@ -294,17 +297,55 @@ For project-backed workflows:
 - Mapped story branches can be promoted into that integration branch through runtime-controlled merge operations.
 - Dependency-aware map execution blocks dependent stories until prerequisite promotion succeeds.
 - Publish pushes the workflow branch and optionally creates a PR (`pr.strategy: github-pr`), writing machine-readable workflow outputs:
-  - `publish.status` (`success`, `manual`, `held`, `failed`)
-  - `publish.branch`
+  - `publish.status` (`success`, `manual`, `held`, `failed`, or `local` for a run that ended locally)
+  - `publish.branch` – the branch pushed, or the branch that holds the work of a run that ended locally
   - `publish.remote`
   - `publish.pr_url`
+  - `publish.error` – why a landing, a publish or a push failed
   - `publish.warnings` – what a successful delivery left undone, such as a pull request attachment it could not
     upload, one line each with its reason
 
 - Promotion and publish stop at `awaitingApproval` when the changes touch an execution surface, until a person
   approves them; see [Workflows § Workflow-owned Git lifecycle](workflows.md#workflow-owned-git-lifecycle).
 
-Publish failures leave inspectable git state and surface structured failure details in workflow context.
+A workflow run on a project with a `localPath` can open a pull request too. It opens on the GitHub repository that the
+push URL of the checkout's `origin` names, with the project's `github-token` credential. The push itself uses your own
+Git credentials.
+
+```yaml
+projects:
+  my-checkout:
+    localPath: /Users/alice/repos/my-app   # origin is github.com/org/my-app
+    branch: main
+    credentials: github-main
+    pr:
+      strategy: github-pr
+```
+
+When `origin` is not a `github.com` repository, a publish that hands off a pull request fails. A run with no configured
+project (`_local`) has no `pr` settings, so it only pushes.
+
+A run of a workflow that sets `gitStrategy.publish.when` can end locally instead: the work lands on `BRANCH` in the
+checkout and nothing is pushed. Three more outputs say how the run ended:
+
+- `publish.choice` (`publish`, `local`) – what the run chose, written once
+- `publish.local_ending` (`available`, `unavailable`) – whether the project allows a local ending, written at start. It
+  is `unavailable` for a project with a `remote`, because DartClaw works in its own clone there and the work would end
+  up where nobody looks. Such a project only publishes, under `serve` and standalone alike. A project with a
+  `localPath`, and a standalone run in the current directory, are `available`. A start that already
+  chooses a local ending needs no `origin`
+- `publish.local_reason` – why the work stayed on the integration branch, or why an inline run could not publish
+
+See [Workflows § Publish choice and local ending](workflows.md#publish-choice-and-local-ending).
+
+A loop with `onMaxIterations: fail-and-push` that reaches its limit pushes the branch of a run that chose publishing and
+opens no pull request. The run is `failed`, and `publish.status` is `success`, `held` or `failed`. See
+[Workflows § Inline Loops](workflows.md#inline-loops).
+
+A run that fails while landing or publishing records `publish.status` `failed` with `publish.error`. A failed run keeps
+its unmerged branches and each worktree that holds uncommitted changes, whose path the run's error names. Commit or copy
+what you need, then remove the worktree with `git worktree remove --force <path>`. Other worktrees go when the run ends,
+unless the workflow sets `gitStrategy.cleanup.enabled: false`.
 
 ## Credential Handling
 
@@ -419,7 +460,7 @@ Worktrees are cleaned up on:
 - Task cancelled
 - Project deleted through the API (for its active tasks)
 - Startup, once older than `stale_timeout_hours` (default 24h) when the task is missing or terminal, which includes
-  `failed` (see [Stale Worktree Reaping](#stale-worktree-reaping))
+  `failed` (exceptions: [Stale Worktree Reaping](#stale-worktree-reaping))
 
 ## Configuration Reference
 

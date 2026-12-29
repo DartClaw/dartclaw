@@ -4,6 +4,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import '../task/runner_observer.dart';
+import 'api_helpers.dart';
 
 /// Creates a [Router] with execution-runner REST API endpoints.
 ///
@@ -32,10 +33,7 @@ Router runnerRoutes(RunnerObserver observer) {
     }
     final metrics = observer.metricsFor(runnerId);
     if (metrics == null) {
-      return Response.notFound(
-        jsonEncode({'error': 'Runner not found: $runnerId'}),
-        headers: {'Content-Type': 'application/json'},
-      );
+      return errorResponse(404, 'RUNNER_NOT_FOUND', 'Runner not found: $runnerId');
     }
     return Response.ok(jsonEncode(metrics.toJson()), headers: {'Content-Type': 'application/json'});
   });

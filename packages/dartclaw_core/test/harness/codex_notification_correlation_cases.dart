@@ -1,6 +1,371 @@
 part of 'codex_harness_test.dart';
 
 void registerCodexNotificationCorrelationTests() {
+  Future<TurnResult> start(CodexHarness harness) => harness.turn(
+    sessionId: 's',
+    messages: const [
+      {'role': 'user', 'content': 'go'},
+    ],
+    systemPrompt: '',
+  );
+
+  test('a rejected turn/start RPC fails immediately without turn/started', () async {
+    final (:harness, :fake) = await _startedHarness();
+    final turn = start(harness);
+    await respondToLatestThreadStart(fake);
+    fake.emitLine({
+      'id': latestRequestId(fake, 'turn/start'),
+      'error': {'code': -32600, 'message': 'Invalid sandboxPolicy'},
+    });
+    await pumpEventLoop();
+    // Let a broken harness settle without running the ten-minute turn timer.
+    fake.emitTurnCompleted(inputTokens: 0, outputTokens: 0);
+    final result = await turn;
+    expect(result.isError, isTrue);
+    expect(result.error, contains('Invalid sandboxPolicy'));
+  });
+
+  test('binds the acknowledged turn and drops a stale completion even before the acknowledgement', () async {
+    final (:harness, :fake) = await _startedHarness();
+    final turn = start(harness);
+    await respondToLatestThreadStart(fake);
+    void finish(String id) => fake.emitLine({
+      'method': 'turn/completed',
+      'params': {
+        'threadId': 'thread-123',
+        'turn': {
+          'id': id,
+          'status': 'completed',
+          'items': [
+            {'type': 'agentMessage', 'phase': 'final_answer', 'text': id},
+          ],
+        },
+      },
+    });
+    finish('stale');
+    fake.emitLine({
+      'id': latestRequestId(fake, 'turn/start'),
+      'result': {
+        'turn': {'id': 'current'},
+      },
+    });
+    finish('other');
+    finish('current');
+    expect((await turn).finalText, 'current');
+  });
+
+  test('an interrupted turn discards its unfinished answer', () async {
+    final (:harness, :fake) = await _startedHarness();
+    final turn = start(harness);
+    await respondToLatestThreadStart(fake);
+    fake.emitLine({
+      'method': 'turn/completed',
+      'params': {
+        'turn': {
+          'status': 'interrupted',
+          'error': null,
+          'items': [
+            {'type': 'agentMessage', 'phase': 'final_answer', 'text': 'unfinished'},
+          ],
+        },
+      },
+    });
+    final result = await turn;
+    expect(result.isCancelled, isTrue);
+    expect(result.finalText, isNull);
+  });
+
+  test('a background thread from an earlier root cannot interrupt a later approval or borrow its guard', () async {
+    final guard = RecordingGuard();
+    final (:harness, :fake) = await _startedHarness(guardChain: GuardChain(guards: [guard]));
+    final first = start(harness);
+    await respondToLatestThreadStart(fake);
+    fake.emitLine({
+      'method': 'turn/started',
+      'params': {
+        'threadId': 'thread-123',
+        'turn': {'id': 'root'},
+      },
+    });
+    fake.emitLine({
+      'method': 'thread/started',
+      'params': {
+        'thread': {'id': 'child', 'parentThreadId': 'thread-123'},
+      },
+    });
+    fake.emitLine({
+      'method': 'turn/started',
+      'params': {
+        'threadId': 'child',
+        'turn': {'id': 'late-child'},
+      },
+    });
+    fake.emitTurnFailed();
+    expect((await first).isError, isTrue);
+    final second = start(harness);
+    await pumpEventLoop();
+    fake.emitLine({
+      'method': 'turn/started',
+      'params': {
+        'threadId': 'thread-123',
+        'turn': {'id': 'next'},
+      },
+    });
+    void ask(String id, String thread, String turn) => fake.emitLine({
+      'id': id,
+      'method': 'item/commandExecution/requestApproval',
+      'params': {'threadId': thread, 'turnId': turn, 'itemId': id, 'command': 'pwd'},
+    });
+    ask('orphan', 'child', 'late-child');
+    ask('stale', 'thread-123', 'root');
+    ask('valid', 'thread-123', 'next');
+    await pumpEventLoop();
+    expect(guard.contexts, hasLength(1));
+    for (final id in ['orphan', 'stale', 'valid']) {
+      expect(fake.sentMessages.singleWhere((message) => message['id'] == id)['result'], {
+        'decision': id == 'valid' ? 'accept' : 'decline',
+      });
+    }
+    fake.emitTurnCompleted(inputTokens: 3, outputTokens: 1);
+    await second;
+  });
+
+  group('child status reconciliation', () {
+    late FakeCodexProcess fake;
+    late Future<TurnResult> turn;
+    TurnResult? settled;
+
+    void childTurn(String method, String id) => fake.emitLine({
+      'method': method,
+      'params': {
+        'threadId': 'child',
+        'turn': {'id': id, 'status': method == 'turn/started' ? 'inProgress' : 'completed'},
+      },
+    });
+    void status(String type, {String thread = 'child'}) => fake.emitLine({
+      'method': 'thread/status/changed',
+      'params': {
+        'threadId': thread,
+        'status': {'type': type},
+      },
+    });
+    void reply(int id, String type, {String thread = 'child'}) => fake.emitLine({
+      'id': id,
+      'result': {
+        'thread': {
+          'id': thread,
+          'status': {'type': type},
+        },
+      },
+    });
+    void register() =>
+        fake.emitItemCompleted('subAgentActivity', 'spawn', {'kind': 'started', 'agentThreadId': 'child'});
+    Iterable<Map<String, dynamic>> probes() => fake.sentMessages.where((m) => m['method'] == 'thread/read');
+    setUp(() async {
+      final started = await _startedHarness();
+      fake = started.fake;
+      settled = null;
+      turn = start(started.harness);
+      unawaited(turn.then((result) => settled = result));
+      await respondToLatestThreadStart(fake);
+      register();
+    });
+
+    test('startup idle and notLoaded cannot finish a child, normal idle precedes its final usage receipt', () async {
+      fake.emitTurnCompleted(inputTokens: 10, outputTokens: 1);
+      await pumpEventLoop();
+      expect(probes().single['params'], {'threadId': 'child', 'includeTurns': false});
+      reply(probes().single['id'] as int, 'notLoaded');
+      status('idle');
+      status('active');
+      childTurn('turn/started', 'work');
+      status('idle', thread: 'orphan');
+      status('idle', thread: 'thread-123');
+      status('idle');
+      status('idle');
+      await pumpEventLoop();
+      expect(settled, isNull);
+      expect(probes(), hasLength(2));
+      childTurn('turn/completed', 'work');
+      reply(probes().last['id'] as int, 'idle');
+      expect((await turn).isError, isFalse);
+    });
+
+    test('a confirmed idle after activity with a missing terminal fails the held answer', () async {
+      childTurn('turn/started', 'work');
+      fake.emitLine({
+        'method': 'thread/tokenUsage/updated',
+        'params': {
+          'threadId': 'child',
+          'turnId': 'work',
+          'tokenUsage': {
+            'total': {'inputTokens': 40, 'outputTokens': 3},
+          },
+        },
+      });
+      fake.emitTurnCompleted(inputTokens: 10, outputTokens: 1);
+      await pumpEventLoop();
+      reply(probes().single['id'] as int, 'active');
+      await pumpEventLoop();
+      expect(settled, isNull);
+      status('idle');
+      await pumpEventLoop();
+      expect(probes(), hasLength(2));
+      reply(probes().last['id'] as int, 'idle');
+      await pumpEventLoop();
+      childTurn('turn/completed', 'work');
+      final result = await turn;
+      expect(result.error, contains('child'));
+      expect(result.error, contains('idle'));
+      expect(result.isError, isTrue);
+      expect(result.finalText, isNull);
+      expect((result.inputTokens, result.outputTokens), (40, 3));
+      expect(result.tokenUsageComplete, isFalse);
+    });
+
+    test('a missing terminal cannot abandon a sibling still spending tokens', () async {
+      childTurn('turn/started', 'work');
+      fake.emitItemCompleted('subAgentActivity', 'spawn-two', {'kind': 'started', 'agentThreadId': 'other'});
+      fake.emitLine({
+        'method': 'turn/started',
+        'params': {
+          'threadId': 'other',
+          'turn': {'id': 'second'},
+        },
+      });
+      fake.emitTurnCompleted(inputTokens: 10, outputTokens: 1);
+      await pumpEventLoop();
+      reply(probes().first['id'] as int, 'idle');
+      await pumpEventLoop();
+      expect(settled, isNull);
+      fake.emitLine({
+        'method': 'thread/tokenUsage/updated',
+        'params': {
+          'threadId': 'other',
+          'turnId': 'second',
+          'tokenUsage': {
+            'total': {'inputTokens': 35, 'outputTokens': 7},
+          },
+        },
+      });
+      fake.emitItemCompleted('subAgentActivity', 'finish', {'kind': 'completed', 'agentThreadId': 'other'});
+      final result = await turn;
+      expect(result.isError, isTrue);
+      expect(result.tokenUsageComplete, isFalse);
+      expect((result.inputTokens, result.outputTokens), (35, 7));
+    });
+
+    test('a resumed thread cannot inherit an old probe or trust a mismatched reply', () async {
+      childTurn('turn/started', 'first');
+      fake.emitTurnCompleted(inputTokens: 10, outputTokens: 1);
+      await pumpEventLoop();
+      final old = probes().single['id'] as int;
+      fake.emitItemCompleted('subAgentActivity', 'spawn-two', {'kind': 'started', 'agentThreadId': 'other'});
+      childTurn('turn/completed', 'first');
+      register();
+      childTurn('turn/started', 'second');
+      reply(old, 'idle');
+      status('idle');
+      await pumpEventLoop();
+      reply(probes().last['id'] as int, 'idle', thread: 'wrong');
+      await pumpEventLoop();
+      expect(settled, isNull);
+      childTurn('turn/completed', 'second');
+      fake.emitItemCompleted('subAgentActivity', 'finish', {'kind': 'completed', 'agentThreadId': 'other'});
+      expect((await turn).isError, isFalse);
+    });
+  });
+
+  test('a child still working at root completion cannot bill or run tools in the next turn', () async {
+    final (:harness, :fake) = await _startedHarness();
+    final events = _collectEvents(harness);
+    final first = start(harness);
+    await respondToLatestThreadStart(fake);
+    void begin(String thread, String id) => fake.emitLine({
+      'method': 'turn/started',
+      'params': {
+        'threadId': thread,
+        'turn': {'id': id},
+      },
+    });
+    void usage(String thread, String id, int input) => fake.emitLine({
+      'method': 'thread/tokenUsage/updated',
+      'params': {
+        'threadId': thread,
+        'turnId': id,
+        'tokenUsage': {
+          'total': {'inputTokens': input, 'outputTokens': 1},
+        },
+      },
+    });
+    begin('thread-123', 'first');
+    fake.emitLine({
+      'method': 'item/completed',
+      'params': {
+        'threadId': 'thread-123',
+        'turnId': 'first',
+        'item': {'type': 'subAgentActivity', 'kind': 'started', 'agentThreadId': 'child', 'id': 'spawn'},
+      },
+    });
+    begin('child', 'child-turn');
+    usage('thread-123', 'first', 50);
+    usage('child', 'child-turn', 40);
+    fake.emitLine({
+      'method': 'turn/completed',
+      'params': {
+        'threadId': 'child',
+        'turn': {'id': 'child-turn', 'status': 'completed'},
+      },
+    });
+    fake.emitLine({
+      'method': 'item/completed',
+      'params': {
+        'threadId': 'thread-123',
+        'turnId': 'first',
+        'item': {'type': 'subAgentActivity', 'kind': 'interacted', 'agentThreadId': 'child', 'id': 'resume'},
+      },
+    });
+    begin('child', 'resumed');
+    fake.emitLine({
+      'method': 'turn/completed',
+      'params': {
+        'threadId': 'thread-123',
+        'turn': {'id': 'first', 'status': 'completed'},
+      },
+    });
+    await pumpEventLoop();
+    usage('child', 'resumed', 80);
+    fake.emitLine({
+      'method': 'turn/completed',
+      'params': {
+        'threadId': 'child',
+        'turn': {'id': 'resumed', 'status': 'completed'},
+      },
+    });
+    final launched = await first;
+    expect(launched.inputTokens, 130);
+    expect(launched.tokenUsageComplete, isTrue);
+    expect(events.whereType<BackgroundTasksOutstandingEvent>().map((e) => e.count), [1, 0]);
+    final second = start(harness);
+    await pumpEventLoop();
+    begin('thread-123', 'second');
+    usage('child', 'child-turn', 100);
+    usage('thread-123', 'second', 65);
+    fake.emitLine({
+      'method': 'item/started',
+      'params': {
+        'threadId': 'child',
+        'turnId': 'child-turn',
+        'item': {'type': 'commandExecution', 'id': 'late', 'command': 'pwd'},
+      },
+    });
+    fake.emitTurnCompleted(inputTokens: 65, outputTokens: 2);
+    final next = await second;
+    expect(next.inputTokens, 15);
+    expect(next.tokenUsageComplete, isTrue);
+    expect(events.whereType<ToolUseEvent>().map((e) => e.toolId), isNot(contains('late')));
+  });
+
   test('usage a spawned child thread reports during the turn is credited to it, its completion is not', () async {
     final (:harness, :fake) = await _startedHarness();
 
@@ -52,6 +417,19 @@ void registerCodexNotificationCorrelationTests() {
       },
     });
     fake.emitLine(usage('thread-parent', 'turn-parent', input: 1000, cached: 600, output: 10));
+    fake.emitLine({
+      'method': 'thread/started',
+      'params': {
+        'thread': {'id': 'thread-child', 'parentThreadId': 'thread-parent'},
+      },
+    });
+    fake.emitLine({
+      'method': 'turn/started',
+      'params': {
+        'threadId': 'thread-child',
+        'turn': {'id': 'turn-child'},
+      },
+    });
     fake.emitLine(usage('thread-child', 'turn-child', input: 500, cached: 200, output: 40));
     fake.emitLine(completed('thread-child', 'turn-child'));
     await pumpEventLoop();

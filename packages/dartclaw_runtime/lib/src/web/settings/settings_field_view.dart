@@ -59,8 +59,12 @@ class SettingsValueResolver {
     return _lookup(_yaml, meta.yamlPath);
   }
 
+  /// The value an unset [yamlPath] takes, or null when the harness chooses. A
+  /// model is taken only from a source set for the same provider.
   String? inheritedValueFor(String yamlPath) {
+    final isModel = yamlPath.endsWith('.model');
     for (final source in _inheritedFieldSources[yamlPath] ?? const <String>[]) {
+      if (isModel && _providerOf(source) != _providerOf(yamlPath)) continue;
       final meta = ConfigMeta.fields[source];
       if (meta == null) continue;
       final resolved = resolve(meta);
@@ -68,6 +72,12 @@ class SettingsValueResolver {
       if (value is String && value.trim().isNotEmpty) return value;
     }
     return null;
+  }
+
+  String _providerOf(String modelPath) {
+    final providerPath = modelPath.replaceFirst(RegExp(r'model$'), 'provider');
+    final own = resolve(ConfigMeta.fields[providerPath]!).value;
+    return ProviderIdentity.normalize(own is String && own.trim().isNotEmpty ? own : inheritedValueFor(providerPath));
   }
 
   static bool inherits(String yamlPath) => _inheritedFieldSources.containsKey(yamlPath);

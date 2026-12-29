@@ -1,5 +1,13 @@
 import 'dart:convert';
 
+/// The skill the engine runs to resolve a promotion conflict.
+const mergeResolveSkill = 'dartclaw:merge-resolve';
+
+/// The step id of one merge-resolve attempt for an iteration of the foreach
+/// step [foreachStepId], which `stepDefaults` patterns match.
+String mergeResolveStepId(String foreachStepId, {required int iteration, required int attempt}) =>
+    '_merge_resolve_${foreachStepId}_${iteration}_$attempt';
+
 /// Declared output key carrying the merge-resolve skill's terminal outcome.
 const mergeResolveOutcomeKey = 'merge_resolve.outcome';
 

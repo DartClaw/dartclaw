@@ -9,7 +9,13 @@ import 'package:dartclaw_runtime/src/mcp/workflow_tools.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeGuard, InMemoryTaskRepository;
 import 'package:dartclaw_workflow/testing.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowDefinition, WorkflowDefinitionSource, WorkflowRun, WorkflowStep, WorkflowVariable;
+    show
+        WorkflowDefinition,
+        WorkflowDefinitionLoadException,
+        WorkflowDefinitionSource,
+        WorkflowRun,
+        WorkflowStep,
+        WorkflowVariable;
 import 'package:test/test.dart';
 
 import 'package:dartclaw_runtime/src/task/workflow_start_precondition_exception.dart';
@@ -319,6 +325,27 @@ void main() {
     });
   });
 
+  test('a start refused for a variable value is reported as invalid_variables with the message', () async {
+    const refusal = 'workflow BASE_BRANCH contains unsupported characters: release 1.0';
+    workflows.startError = ArgumentError(refusal);
+
+    final result = toolResult(
+      await callTool(
+        passingHandler(),
+        'workflow_run',
+        arguments: {
+          'definition': 'nightly-review',
+          'variables': {'SCOPE': 'inbox', 'BASE_BRANCH': 'release 1.0'},
+        },
+      ),
+    );
+
+    expect(result['isError'], isTrue);
+    expect(resultPayload(result)['reason'], 'invalid_variables');
+    expect(resultPayload(result)['message'], refusal);
+    expect(workflows.activeRuns, isEmpty);
+  });
+
   group('S03 workflow_list carries the variable contract', () {
     test('both variables are listed with their required flag, and only the optional one carries a default', () async {
       final payload = resultPayload(toolResult(await callTool(passingHandler(), 'workflow_list')));
@@ -342,6 +369,95 @@ void main() {
 
       expect(result['isError'], isNull);
       expect(resultPayload(result)['workflows'], isEmpty);
+    });
+  });
+
+  group("a project's own definition", () {
+    final alphaReview = WorkflowDefinition(
+      name: 'nightly-review',
+      description: "Alpha's review",
+      steps: const [
+        WorkflowStep(id: 'review', name: 'Review', prompts: ['Review it']),
+      ],
+    );
+    McpProtocolHandler scopedHandler() => passingHandler(
+      definitions: InMemoryDefinitionSource(
+        [_nightlyReview],
+        projectDefinitions: {
+          'alpha': [alphaReview],
+        },
+      ),
+    );
+
+    test('workflow_list names its project, and a shared definition carries none', () async {
+      final payload = resultPayload(toolResult(await callTool(scopedHandler(), 'workflow_list')));
+      final listed = (payload['workflows'] as List).cast<Map<String, dynamic>>();
+
+      expect([for (final entry in listed) entry['project']], [null, 'alpha']);
+      expect(listed.first.containsKey('project'), isFalse);
+      expect(listed.last['description'], "Alpha's review");
+    });
+
+    test('workflow_run starts it for that project and the shared one for any other', () async {
+      toolResult(
+        await callTool(
+          scopedHandler(),
+          'workflow_run',
+          arguments: {'definition': 'nightly-review', 'project': 'alpha'},
+        ),
+      );
+      expect(workflows.lastDefinition, same(alphaReview));
+
+      toolResult(
+        await callTool(
+          scopedHandler(),
+          'workflow_run',
+          arguments: {
+            'definition': 'nightly-review',
+            'project': 'beta',
+            'variables': {'SCOPE': 'everything'},
+          },
+        ),
+      );
+      expect(workflows.lastDefinition, same(_nightlyReview));
+    });
+
+    test('workflow_run reports a project definition that fails to load', () async {
+      const failure = WorkflowDefinitionLoadException(
+        name: 'nightly-review',
+        projectId: 'alpha',
+        path: '/repos/alpha/workflows/nightly-review.yaml',
+        errors: ['invalid YAML: unexpected end of flow', 'no steps declared'],
+      );
+      final handler = passingHandler(
+        definitions: InMemoryDefinitionSource([_nightlyReview], loadFailures: const [failure]),
+      );
+      Future<Map<String, dynamic>> run(String project) async => toolResult(
+        await callTool(
+          handler,
+          'workflow_run',
+          arguments: {
+            'definition': 'nightly-review',
+            'project': project,
+            'variables': {'SCOPE': 'inbox'},
+          },
+        ),
+      );
+
+      final refused = await run('alpha');
+      expect(refused['isError'], isTrue);
+      expect(resultPayload(refused), {
+        'reason': 'definition_load_failed',
+        'message': failure.message,
+        'definition': 'nightly-review',
+        'path': failure.path,
+        'errors': failure.errors,
+      });
+      expect(workflows.startCalls, 0);
+      expect(workflows.activeRuns, isEmpty);
+
+      expect((await run('beta'))['isError'], isNull);
+      expect(workflows.lastDefinition, same(_nightlyReview));
     });
   });
 

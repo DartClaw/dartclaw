@@ -119,17 +119,17 @@ Map<String, dynamic> buildStepConfig(
   WorkflowRun run,
   WorkflowDefinition definition,
   WorkflowStep step,
-  ResolvedStepConfig resolved,
+  EffectiveStepConfig effective,
   WorkflowContext context, {
   required String resolvedWorktreeMode,
   required String effectivePromotion,
   required String workflowWorkspaceDir,
-  String? taskProvider,
   WorkflowSkillPreflightConfig providerConfig = const WorkflowSkillPreflightConfig(),
   Map<String, OutputConfig>? effectiveOutputs,
 }) {
   final config = <String, dynamic>{};
-  final provider = taskProvider ?? resolved.provider ?? providerConfig.defaultProvider;
+  final resolved = effective.settings;
+  final provider = effective.provider.value;
   if (provider != null) {
     final executable = providerConfig.executableFor(provider) ?? provider;
     final options = providerConfig.optionsFor(provider);
@@ -166,14 +166,7 @@ Map<String, dynamic> buildStepConfig(
     resolvedWorktreeMode: resolvedWorktreeMode,
     effectiveOutputs: effectiveOutputs,
   );
-  final branch = context.variables['BRANCH']?.trim();
-  if (branch != null && branch.isNotEmpty) {
-    config['_baseRef'] = branch;
-  }
-  final integrationBranch = (context['_workflow.git.integration_branch'] as String?)?.trim();
-  if (integrationBranch != null && integrationBranch.isNotEmpty && definition.gitStrategy?.integrationBranch == true) {
-    config['_baseRef'] = integrationBranch;
-  }
+  if (workflowBaseRef(definition, context) case final baseRef?) config['_baseRef'] = baseRef;
   final strategy = definition.gitStrategy;
   if (strategy != null) {
     config['_workflowGit'] = {
@@ -186,6 +179,14 @@ Map<String, dynamic> buildStepConfig(
   config['_workflowWorkspaceDir'] = workflowWorkspaceDir;
   config['reviewMode'] = 'auto-accept';
   return config;
+}
+
+/// The ref a run's worktrees start from: its integration branch, else its `BRANCH`, else null.
+String? workflowBaseRef(WorkflowDefinition definition, WorkflowContext context) {
+  final integrationBranch = (context['_workflow.git.integration_branch'] as String?)?.trim() ?? '';
+  if (integrationBranch.isNotEmpty && definition.gitStrategy?.integrationBranch == true) return integrationBranch;
+  final branch = context.variables['BRANCH']?.trim() ?? '';
+  return branch.isEmpty ? null : branch;
 }
 
 /// Builds follow-up prompts for workflow one-shot multi-turn execution.

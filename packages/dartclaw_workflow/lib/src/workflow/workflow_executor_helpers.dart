@@ -134,9 +134,8 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     WorkflowRun run,
     WorkflowDefinition definition,
     WorkflowStep step,
-    ResolvedStepConfig resolved,
+    EffectiveStepConfig effective,
     WorkflowContext context, {
-    required String? taskProvider,
     required String resolvedWorktreeMode,
     required String effectivePromotion,
     Map<String, OutputConfig>? effectiveOutputs,
@@ -144,9 +143,8 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     run,
     definition,
     step,
-    resolved,
+    effective,
     context,
-    taskProvider: taskProvider,
     resolvedWorktreeMode: resolvedWorktreeMode,
     effectivePromotion: effectivePromotion,
     workflowWorkspaceDir: _resolveWorkflowWorkspaceDir(),
@@ -201,7 +199,7 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
   }
 
   String _continueSessionRootStepId(WorkflowDefinition definition, WorkflowStep step) =>
-      _resolveContinueSessionRootStep(definition, step)?.id ?? step.id;
+      continuedSessionRootStep(definition, step)?.id ?? step.id;
 
   /// Validates `story_specs` outputs emitted by the plan step.
   ///
@@ -252,6 +250,8 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
   /// workspace: the definition names no `project:` (agent steps then run outside
   /// any project too), or its project resolves to no checkout.
   ///
+  /// A worktree whose directory is gone is created again through the host.
+  ///
   /// Throws [StateError] when the step's scope uses a worktree that no earlier
   /// agent step has created yet: the runtime creates worktrees for agent tasks,
   /// and the engine cannot create one itself.
@@ -283,14 +283,59 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     };
     if (key == null) return checkout;
     final bindings = await _repository.getWorktreeBindings(run.id);
-    final path = bindings.where((binding) => binding.key == key).lastOrNull?.path.trim();
-    if (path == null || path.isEmpty) {
+    final binding = bindings.where((binding) => binding.key == key).lastOrNull;
+    final path = binding?.path.trim();
+    if (binding == null || path == null || path.isEmpty) {
       throw StateError(
         "bash step '${step.id}' runs in $scope, which no earlier agent step has created; "
         'place an agent step before it in the same scope',
       );
     }
+    final restore = _turnAdapter?.restoreWorktree;
+    // The end of a failed run removes a worktree with nothing uncommitted in it, and a retry needs it again. The host is
+    // asked even when the directory exists, because it may still be filling it for another step.
+    if (restore != null) {
+      return restore(
+        projectId: _workflowProjectId(run, context) ?? '',
+        binding: binding,
+        baseRef: workflow_task_factory.workflowBaseRef(definition, context),
+      );
+    }
     return path;
+  }
+
+  /// The branch that holds [run]'s work: its integration branch, else the branch its shared worktree got for itself
+  /// when `BRANCH` could not be checked out there, else the branch an inline run's checkout stands on, else `BRANCH`.
+  /// Empty when there is none.
+  Future<String> _workBranch(WorkflowRun run, WorkflowContext context) async {
+    final integrationBranch = (context['_workflow.git.integration_branch'] as String?)?.trim() ?? '';
+    if (integrationBranch.isNotEmpty) return integrationBranch;
+    final branch = context.variables['BRANCH']?.trim() ?? '';
+    if (isInlineWorkflowRun(run)) {
+      // A definition that declares an inline worktree publishes `BRANCH`, so that is where its delivery is.
+      if (WorkflowPublishChoice.of(context) == WorkflowPublishChoice.publish) return branch;
+      final checkout = await _projectCheckoutRoot(_workflowProjectId(run, context));
+      final git = _workflowGitPort;
+      if (git == null || checkout == null) return branch;
+      try {
+        final current = await git.currentBranch(checkout, projectDir: checkout);
+        return current == 'HEAD' ? '' : current;
+      } catch (error, stackTrace) {
+        // The run is ending: Git's trouble must not replace its own outcome.
+        WorkflowExecutor._log.warning(
+          "Workflow '${run.id}': could not read the branch of its checkout",
+          error,
+          stackTrace,
+        );
+        return '';
+      }
+    }
+    final shared = (await _repository.getWorktreeBindings(run.id))
+        .where((binding) => binding.key == WorkflowWorktreeBinding.keyFor(run.id))
+        .lastOrNull
+        ?.branch
+        .trim();
+    return shared != null && isWorkflowOwnedBranch(shared) ? shared : branch;
   }
 
   /// The project checkout of the run, or the default workspace root when the
@@ -299,7 +344,10 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     // _resolveWorkflowProjectTemplate yields null for an unset optional project
     // variable (standalone/inline), so an empty/absent project id falls through
     // to the default workspace root rather than failing the run.
-    final projectId = _resolveWorkflowProjectTemplate(definition.project, context);
+    return _projectCheckoutRoot(_resolveWorkflowProjectTemplate(definition.project, context));
+  }
+
+  Future<String?> _projectCheckoutRoot(String? projectId) async {
     if (projectId == null || projectId.isEmpty) return _normalizedDefaultWorkspaceRoot();
 
     final localPath = (await _projectService?.get(projectId))?.localPath.trim();
@@ -307,6 +355,58 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
 
     final dataDirProjectPath = p.join(_dataDir, 'projects', projectId);
     return Directory(dataDirProjectPath).existsSync() ? dataDirProjectPath : _normalizedDefaultWorkspaceRoot();
+  }
+
+  /// The value of each [outputs] key declared with [OutputConfig.sourceWorktreeHead]: the commit [task]'s checkout
+  /// points at, or empty, with a warning, when that commit is not what the step worked on or cannot be read.
+  ///
+  /// Call it before the step's promotion, which commits the pending changes this reports. Returns nothing for an inline
+  /// run, whose steps judge the working tree rather than a commit.
+  Future<Map<String, String>> _readWorktreeHeadOutputs(
+    WorkflowRun run,
+    WorkflowStep step,
+    Task task,
+    Map<String, OutputConfig>? outputs,
+  ) async {
+    final keys = [
+      for (final MapEntry(:key, value: config) in (outputs ?? const <String, OutputConfig>{}).entries)
+        if (config.source == OutputConfig.sourceWorktreeHead) key,
+    ];
+    if (keys.isEmpty || isInlineWorkflowRun(run)) return const {};
+
+    final (:head, :problem) = await _committedCheckoutHead(task);
+    if (problem != null) {
+      WorkflowExecutor._log.warning(
+        "Workflow '${run.id}': step '${step.id}' records no commit for ${keys.join(', ')}: $problem",
+      );
+    }
+    return {for (final key in keys) key: head};
+  }
+
+  /// The full SHA [task]'s checkout points at, or an empty head and the problem that keeps it from being vouched for.
+  Future<({String head, String? problem})> _committedCheckoutHead(Task task) async {
+    final git = _workflowGitPort;
+    if (git == null) return (head: '', problem: 'no Git access is configured');
+    final worktreePath = (task.worktreeJson?['path'] as String?)?.trim() ?? '';
+    final projectId = task.projectId?.trim() ?? '';
+    try {
+      // A task with neither runs in the agent workspace, so the default workspace root is not what it worked on.
+      final projectDir = worktreePath.isEmpty && projectId.isEmpty ? null : await _projectCheckoutRoot(projectId);
+      if (projectDir == null) return (head: '', problem: 'the step has no checkout to read');
+      final checkout = worktreePath.isEmpty ? projectDir : worktreePath;
+
+      // Status before HEAD: the other way round, a commit of pending changes between the two reads would report the
+      // old revision as clean although the step worked on more than it.
+      final status = await git.status(checkout, projectDir: projectDir);
+      if (!status.indexClean || status.modified.isNotEmpty || status.untracked.isNotEmpty) {
+        return (head: '', problem: 'its checkout held uncommitted changes');
+      }
+      return (head: await git.revParse(checkout, 'HEAD', projectDir: projectDir), problem: null);
+    } catch (error) {
+      // Broad on purpose: a host refuses a tampered worktree with its own exception type, and an unreadable revision
+      // never fails the step.
+      return (head: '', problem: '$error');
+    }
   }
 
   String? _normalizedDefaultWorkspaceRoot() {

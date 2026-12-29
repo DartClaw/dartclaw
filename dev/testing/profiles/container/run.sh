@@ -4,15 +4,16 @@
 # served to it over the MCP bridge. SIGKILL and restart prove orphan reclamation;
 # CI-mode decoys also prove foreign-labelled and unlabelled containers survive.
 #
-# Usage: bash dev/testing/profiles/container/run.sh [--ci]
+# Usage: bash dev/testing/profiles/container/run.sh [--ci [--built]]
 #
 # Default (local) mode skips (exit 0) when no container runtime answers; never
 # fails for that reason. Requires a container runtime, curl, dart, python3, and
 # either a stored Claude subscription credential (`dartclaw auth claude`, with
 # DARTCLAW_CONTAINER_DATA_DIR pointing at that data dir) or ANTHROPIC_API_KEY.
 #
-# `--ci` is the mode the local `linux` release gate runs in Lima. Both modes boot
-# a config declaring `container.enabled: true`, since isolation is opt-in. Under
+# The Linux gate supplies `--ci --built` after building the candidate in a fresh
+# checkout. Standalone `--ci` runs from source to avoid using stale binaries.
+# Both modes boot a config declaring `container.enabled: true`, since isolation is opt-in. Under
 # `true` nothing downgrades to the host lane: a missing runtime, an unusable
 # engine or an undeliverable bridge exits the server non-zero, which the boot
 # loop reports as a failure. `--ci` differs in two ways, each deliberate:
@@ -24,12 +25,14 @@
 
 set -euo pipefail
 
-CI_MODE=""
-case "${1:-}" in
-  --ci) CI_MODE=1 ;;
-  "") ;;
-  *) echo "usage: $0 [--ci]" >&2; exit 2 ;;
-esac
+if [[ $# == 0 ]]; then
+  CI_MODE=""
+elif [[ "$1" == --ci && ( $# == 1 || ( $# == 2 && "$2" == --built ) ) ]]; then
+  CI_MODE=1
+else
+  echo "usage: $0 [--ci [--built]]" >&2
+  exit 2
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "${SCRIPT_DIR}/../postgres.sh"
@@ -150,19 +153,19 @@ cd "$REPO_ROOT"
 
 "$RUNTIME" build -t dartclaw-agent:latest docker/
 
-# Generated asset libraries are gitignored; emit them before running from source.
-dart run "${REPO_ROOT}/dev/tools/embed_assets.dart" >/dev/null
-
-# The in-container bridge is a build artifact too. Without it container wiring
-# refuses startup, so build it rather than letting the gate report a missing
-# artifact as a boundary failure.
-if [ ! -x "${REPO_ROOT}/build/bridge/dartclaw-bridge-linux-x64" ]; then
-  bash "${REPO_ROOT}/dev/tools/build_bridge.sh" >/dev/null
+if [ "${2:-}" = --built ]; then
+  # Both crash-recovery boots exercise the same release executable and embedded bridge.
+  CLI=("$REPO_ROOT/build/bin/dartclaw")
+else
+  dart run "${REPO_ROOT}/dev/tools/embed_assets.dart" >/dev/null
+  if [ ! -x "${REPO_ROOT}/build/bridge/dartclaw-bridge-linux-x64" ]; then
+    bash "${REPO_ROOT}/dev/tools/build_bridge.sh" >/dev/null
+  fi
+  CLI=(dart run apps/dartclaw_cli/bin/dartclaw.dart)
 fi
 
 boot_server() {
-  # `dart run` resolves the workspace entry point and its generated assets.
-  (cd "${REPO_ROOT}" && exec dart run apps/dartclaw_cli/bin/dartclaw.dart \
+  (cd "${REPO_ROOT}" && exec "${CLI[@]}" \
     --config "$CONFIG" serve --data-dir "$DATA_DIR" --source-dir "$REPO_ROOT") >"$LOG_PATH" 2>&1 &
   SERVER_PID=$!
 

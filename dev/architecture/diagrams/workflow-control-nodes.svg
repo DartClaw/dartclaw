@@ -123,8 +123,8 @@
     <text class="name mono-name" x="518" y="121">ParallelGroupNode</text>
     <g class="badge"><rect x="877" y="109" width="89" height="16" rx="8"/><text x="922" y="121">Future.wait</text></g>
     <text class="sub" x="518" y="139">adjacent parallel: true steps; results merge in step order</text>
-    <text class="sub" x="518" y="155">a blocking failure persists _parallel.failed.stepIds</text>
-    <g class="d"><text class="p1" x="36" y="696"><tspan class="b">ParallelGroupNode</tspan> · members start after all prior steps settled; a skipped member is filtered out of the group</text><text class="p2" x="36" y="716">A blocking failure fails or pauses the run; resume re-runs only the failed members. parallel is ignored, with a warning, inside a loop.</text></g>
+    <text class="sub" x="518" y="155">each member saves its result and token usage as it settles</text>
+    <g class="d"><text class="p1" x="36" y="696"><tspan class="b">ParallelGroupNode</tspan> · resume restores saved results and checks the budget before dispatching unfinished members.</text><text class="p2" x="36" y="716">After the group joins, _parallel.failed.stepIds names the members to retry. Inside a loop the engine ignores parallel with a warning.</text></g>
   </g></a>
   <a href="../workflow-architecture.md#63-foreach-sub-pipelines"><g class="n tint k-host" id="fe1">
     <rect class="box" x="32" y="236" width="448" height="66" rx="9"/>
@@ -202,9 +202,9 @@
   <a href="../workflow-architecture.md#64-loops"><g class="n tint k-sec" id="lp5">
     <rect class="box" x="752" y="518" width="216" height="66" rx="9"/>
     <text class="name mono-name" x="764" y="541">onMaxIterations</text>
-    <text class="sub" x="764" y="559">fail · continue (top level only)</text>
+    <text class="sub" x="764" y="559">fail · top: continue, fail-and-push</text>
     <text class="sub" x="764" y="575">escalate (foreach-nested only)</text>
-    <g class="d"><text class="p1" x="36" y="696"><tspan class="b">onMaxIterations</tspan> · fail requires a fresh run at top level or fails the foreach item. continue falls through.</text><text class="p2" x="36" y="716">escalate settles the item as needsInput: the foreach holds the run in awaitingApproval; resume re-runs the item in a fresh worktree.</text></g>
+    <g class="d"><text class="p1" x="36" y="696"><tspan class="b">onMaxIterations</tspan> · fail requires a fresh run at top level or fails the foreach item. fail-and-push also pushes a publishing run. continue falls through.</text><text class="p2" x="36" y="716">escalate settles the item as needsInput: the foreach holds the run in awaitingApproval; resume re-runs the item in a fresh worktree.</text></g>
   </g></a>
   <g transform="translate(24,622)">
     <g class="solid k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">focal</text>

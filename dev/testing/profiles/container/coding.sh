@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live implement-story proof with workspace-container steps and public-registry fixtures.
+# Live implement-plan proof with workspace-container steps and public-registry fixtures.
 # Usage: coding.sh [--provider claude|codex] [--fixture dart|node|python|rust|go] [--baseline]
 # Requires Docker/Podman, Dart, git, curl, python3 and a host-held credential per
 # selected provider: DARTCLAW_CONTAINER_DATA_DIR names its DartClaw store, or use

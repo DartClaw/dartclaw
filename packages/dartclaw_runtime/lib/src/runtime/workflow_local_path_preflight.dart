@@ -4,9 +4,9 @@ import 'package:logging/logging.dart';
 
 final _log = Logger('WorkflowLocalPathPreflight');
 
+/// Refuses a run on a local-path [project] whose checkout is not safe to work in.
 Future<void> ensureWorkflowProjectReady({
   required Project project,
-  required bool publishEnabled,
   required bool allowDirty,
   bool hasExplicitBranch = false,
 }) async {
@@ -18,7 +18,6 @@ Future<void> ensureWorkflowProjectReady({
     projectId: project.id,
     localPath: project.localPath,
     configuredBranch: project.defaultBranch,
-    publishEnabled: publishEnabled,
     allowDirty: allowDirty,
     hasExplicitBranch: hasExplicitBranch,
   );
@@ -28,7 +27,6 @@ Future<void> ensureWorkflowLocalPathProjectReady({
   required String projectId,
   required String localPath,
   required String configuredBranch,
-  required bool publishEnabled,
   required bool allowDirty,
   bool hasExplicitBranch = false,
 }) async {
@@ -55,19 +53,17 @@ Future<void> ensureWorkflowLocalPathProjectReady({
     }
     _log.warning('$message Proceeding because --allow-dirty-localpath was set.');
   }
+}
 
-  if (!publishEnabled) {
-    return;
-  }
-
-  final origin = await runGit(const ['remote', 'get-url', 'origin'], workingDirectory: localPath);
-  if (origin.exitCode != 0) {
-    final stderr = (origin.stderr as String).trim();
-    throw WorkflowStartPreconditionException(
-      'Publish requires an origin remote in local-path project "$projectId" '
-      'working tree ($localPath).${stderr.isEmpty ? "" : " $stderr"}',
-    );
-  }
+/// Refuses a run that may publish through [checkout]'s own `origin` when there is none.
+Future<void> ensureWorkflowOrigin(String checkout) async {
+  final origin = await runGit(const ['remote', 'get-url', 'origin'], workingDirectory: checkout);
+  if (origin.exitCode == 0) return;
+  final stderr = (origin.stderr as String).trim();
+  throw WorkflowStartPreconditionException(
+    'Publish requires an origin remote in $checkout.${stderr.isEmpty ? "" : " $stderr"} '
+    'Add one, or start with --inline to end the run locally.',
+  );
 }
 
 ({String observedBranch, int dirtyPathCount}) _parseStatus(String stdout) {

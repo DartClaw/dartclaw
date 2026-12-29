@@ -10,6 +10,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         MapIterationCompletedEvent,
         MapStepCompletedEvent,
         ParallelGroupCompletedEvent,
+        ProjectService,
         RunOrigin,
         Task,
         TaskStatusChangedEvent,
@@ -22,7 +23,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         WorkflowDefinition,
-        WorkflowDefinitionResolver,
+        WorkflowDefinitionLoadException,
         WorkflowDefinitionSource,
         WorkflowRun,
         WorkflowService,
@@ -37,6 +38,8 @@ import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
+import '../runtime/workflow_definition_lookup.dart';
+import '../runtime/workflow_preview.dart';
 import '../task/task_service.dart';
 import '../task/workflow_run_control.dart';
 import '../task/workflow_start_precondition_exception.dart';
@@ -53,26 +56,28 @@ const _maxWorkflowFormBodyBytes = 256 * 1024;
 /// All endpoints require authentication (handled by the server pipeline).
 /// Business logic delegated to [WorkflowService] — routes are thin
 /// request/response translators. Resume and cancel go through [runControl],
-/// which audits them as web resolutions.
+/// which audits them as web resolutions. A definition preview resolves its steps
+/// against [config].
 Router workflowRoutes(
   WorkflowService workflows,
   TaskService tasks,
   WorkflowDefinitionSource definitions, {
   required WorkflowRunControl runControl,
+  ProjectService? projects,
   EventBus? eventBus,
+  DartclawConfig config = const DartclawConfig.defaults(),
 }) {
   final router = Router();
-  final resolver = WorkflowDefinitionResolver();
 
   // POST /api/workflows/run
   router.post('/api/workflows/run', (Request request) async {
-    final parsed = await _parseWorkflowRunJsonRequest(request, definitions);
+    final parsed = await _parseWorkflowRunJsonRequest(request, definitions, projects);
     return _startWorkflowResponse(parsed, workflows);
   });
 
   // POST /api/workflows/run-form
   router.post('/api/workflows/run-form', (Request request) async {
-    final parsed = await _parseWorkflowRunFormRequest(request, definitions);
+    final parsed = await _parseWorkflowRunFormRequest(request, definitions, projects);
     return _startWorkflowResponse(parsed, workflows, htmlResponse: true);
   });
 
@@ -203,35 +208,45 @@ Router workflowRoutes(
     }
   });
 
-  // GET /api/workflows/definitions/<name>
+  // GET /api/workflows/definitions/<name>: what a start with the same project and variables runs.
   // Query params:
-  //   resolve=true         → returns YAML with stepDefaults applied
+  //   project=<id>         → previews a start for that project
+  //   var=KEY=VALUE        → (repeatable) a variable the start would pass
+  //   resolve=true         → applies stepDefaults, variables and each agent step's configured provider, model, effort
   //   step=<id>            → (with resolve=true) slices to a single resolved step
+  //   format=json          → the preview document, naming the definition's source, instead of its YAML
   router.get('/api/workflows/definitions/<name>', (Request request, String name) async {
     try {
-      final def = definitions.getByName(name);
-      if (def == null) {
+      final params = request.url.queryParameters;
+      final variables = <String, String>{};
+      for (final assignment in request.url.queryParametersAll['var'] ?? const <String>[]) {
+        final separator = assignment.indexOf('=');
+        if (separator < 1) {
+          return errorResponse(400, 'INVALID_INPUT', 'Invalid variable "$assignment" (expected KEY=VALUE)');
+        }
+        variables[assignment.substring(0, separator)] = assignment.substring(separator + 1);
+      }
+      final preview = await previewWorkflow(
+        definitions,
+        projects,
+        config,
+        name,
+        projectId: params['project'],
+        variables: variables,
+        resolved: params['resolve'] == 'true',
+        stepId: params['step'],
+      );
+      if (preview == null) {
         return errorResponse(404, 'DEFINITION_NOT_FOUND', 'Workflow definition not found: $name');
       }
-
-      final params = request.url.queryParameters;
-      final shouldResolve = params['resolve'] == 'true';
-      if (!shouldResolve) {
-        final authored = definitions.authoredYaml(name) ?? resolver.emitYaml(def);
-        return Response.ok(authored, headers: {'content-type': 'application/yaml; charset=utf-8'});
-      }
-
-      final resolved = resolver.resolve(def);
-      final stepId = params['step'];
-      if (stepId != null && stepId.isNotEmpty) {
-        final slice = resolver.sliceStep(resolved, stepId);
-        if (slice == null) {
-          return errorResponse(404, 'STEP_NOT_FOUND', 'Step "$stepId" not found in workflow "$name"');
-        }
-        return Response.ok(resolver.emitYaml(slice), headers: {'content-type': 'application/yaml; charset=utf-8'});
-      }
-
-      return Response.ok(resolver.emitYaml(resolved), headers: {'content-type': 'application/yaml; charset=utf-8'});
+      if (params['format'] == 'json') return jsonResponse(200, preview.toJson());
+      return Response.ok(preview.yaml, headers: {'content-type': 'application/yaml; charset=utf-8'});
+    } on WorkflowDefinitionLoadException catch (e) {
+      return _definitionLoadFailed(e);
+    } on LaunchProjectNotFoundError catch (e) {
+      return errorResponse(400, 'INVALID_INPUT', '${e.message}');
+    } on WorkflowStepNotFoundException catch (e) {
+      return errorResponse(404, 'STEP_NOT_FOUND', e.message);
     } catch (e, st) {
       _log.severe('Failed to get workflow definition $name', e, st);
       return errorResponse(500, 'INTERNAL_ERROR', 'Failed to get workflow definition');
@@ -279,13 +294,28 @@ _ParsedWorkflowRunRequest _workflowRunRequestError(Response error) => (
 /// Resolves a launch request's definition name, for both encodings.
 ///
 /// [htmlResponse] picks only the rendering: the form route answers a swappable
-/// HTTP 200 fragment where the JSON route answers `404 DEFINITION_NOT_FOUND`.
-({WorkflowDefinition? definition, Response? error}) _resolveWorkflowDefinition(
+/// HTTP 200 fragment where the JSON route answers `404 DEFINITION_NOT_FOUND` or
+/// `422 DEFINITION_LOAD_FAILED`.
+Future<({WorkflowDefinition? definition, Response? error})> _resolveWorkflowDefinition(
   WorkflowDefinitionSource definitions,
+  ProjectService? projects,
   String definitionName, {
+  required String? projectId,
+  required Map<String, String> variables,
   required bool htmlResponse,
-}) {
-  final definition = definitions.getByName(definitionName.trim());
+}) async {
+  final WorkflowDefinition? definition;
+  try {
+    definition = await resolveLaunchDefinition(
+      definitions,
+      projects,
+      definitionName.trim(),
+      projectId: projectId,
+      variables: variables,
+    );
+  } on WorkflowDefinitionLoadException catch (e) {
+    return (definition: null, error: _definitionLoadFailed(e, htmlResponse: htmlResponse));
+  }
   if (definition != null) return (definition: definition, error: null);
   final message = 'Workflow definition not found: $definitionName';
   return (
@@ -293,6 +323,10 @@ _ParsedWorkflowRunRequest _workflowRunRequestError(Response error) => (
     error: htmlResponse ? _workflowFormError(message) : errorResponse(404, 'DEFINITION_NOT_FOUND', message),
   );
 }
+
+Response _definitionLoadFailed(WorkflowDefinitionLoadException e, {bool htmlResponse = false}) => htmlResponse
+    ? _workflowFormError(e.message)
+    : errorResponse(422, 'DEFINITION_LOAD_FAILED', e.message, {'path': e.path, 'errors': e.errors});
 
 /// Injects `PROJECT` and validates required variables once, whichever encoding
 /// assembled [variables].
@@ -324,6 +358,7 @@ _ParsedWorkflowRunRequest _shapeWorkflowRunRequest(
 Future<_ParsedWorkflowRunRequest> _parseWorkflowRunJsonRequest(
   Request request,
   WorkflowDefinitionSource definitions,
+  ProjectService? projects,
 ) async {
   final body = await readJsonObject(request, maxBytes: _maxWorkflowJsonBodyBytes);
   if (body.error != null) return _workflowRunRequestError(body.error!);
@@ -339,17 +374,28 @@ Future<_ParsedWorkflowRunRequest> _parseWorkflowRunJsonRequest(
     );
   }
 
-  final resolved = _resolveWorkflowDefinition(definitions, definitionField, htmlResponse: false);
-  if (resolved.error != null) return _workflowRunRequestError(resolved.error!);
-
   final variablesField = fields['variables'];
   if (variablesField != null && variablesField is! Map) {
     return _workflowRunRequestError(
       errorResponse(400, 'INVALID_INPUT', 'Field "variables" must be an object', {'field': 'variables'}),
     );
   }
-  final rawVariables = variablesField as Map? ?? const {};
+  final variables = {
+    for (final entry in (variablesField as Map? ?? const {}).entries) entry.key.toString(): entry.value.toString(),
+  };
   final projectField = fields['project'];
+  final projectId = projectField is String && projectField.trim().isNotEmpty ? projectField.trim() : null;
+
+  final resolved = await _resolveWorkflowDefinition(
+    definitions,
+    projects,
+    definitionField,
+    projectId: projectId,
+    variables: variables,
+    htmlResponse: false,
+  );
+  if (resolved.error != null) return _workflowRunRequestError(resolved.error!);
+
   final approvalsResult = _parseApprovalPolicy(fields['approvals']);
   if (approvalsResult.error != null) return _workflowRunRequestError(approvalsResult.error!);
   final marker = parseSurfaceMarker(fields['surface']);
@@ -357,8 +403,8 @@ Future<_ParsedWorkflowRunRequest> _parseWorkflowRunJsonRequest(
 
   return _shapeWorkflowRunRequest(
     resolved.definition!,
-    variables: {for (final entry in rawVariables.entries) entry.key.toString(): entry.value.toString()},
-    projectId: projectField is String && projectField.trim().isNotEmpty ? projectField.trim() : null,
+    variables: variables,
+    projectId: projectId,
     approvals: approvalsResult.policy,
     allowDirtyLocalPath: fields['allowDirtyLocalPath'] == true,
     inline: fields['inline'] == true,
@@ -370,6 +416,7 @@ Future<_ParsedWorkflowRunRequest> _parseWorkflowRunJsonRequest(
 Future<_ParsedWorkflowRunRequest> _parseWorkflowRunFormRequest(
   Request request,
   WorkflowDefinitionSource definitions,
+  ProjectService? projects,
 ) async {
   final bodyResult = await readRequestBody(request, maxBytes: _maxWorkflowFormBodyBytes);
   if (bodyResult.error != null) return _workflowRunRequestError(bodyResult.error!);
@@ -380,17 +427,27 @@ Future<_ParsedWorkflowRunRequest> _parseWorkflowRunFormRequest(
     return _workflowRunRequestError(_workflowFormError('Workflow definition is required.'));
   }
 
-  final resolved = _resolveWorkflowDefinition(definitions, definitionName, htmlResponse: true);
+  final variables = {
+    for (final entry in fields.entries)
+      if (entry.key.startsWith('var_') && entry.value.trim().isNotEmpty) entry.key.substring(4): entry.value.trim(),
+  };
+  final projectField = fields['project']?.trim();
+  final projectId = projectField != null && projectField.isNotEmpty ? projectField : null;
+
+  final resolved = await _resolveWorkflowDefinition(
+    definitions,
+    projects,
+    definitionName,
+    projectId: projectId,
+    variables: variables,
+    htmlResponse: true,
+  );
   if (resolved.error != null) return _workflowRunRequestError(resolved.error!);
 
-  final projectField = fields['project']?.trim();
   return _shapeWorkflowRunRequest(
     resolved.definition!,
-    variables: {
-      for (final entry in fields.entries)
-        if (entry.key.startsWith('var_') && entry.value.trim().isNotEmpty) entry.key.substring(4): entry.value.trim(),
-    },
-    projectId: projectField != null && projectField.isNotEmpty ? projectField : null,
+    variables: variables,
+    projectId: projectId,
     approvals: null,
     allowDirtyLocalPath: switch (fields['allowDirtyLocalPath']?.trim().toLowerCase()) {
       '1' || 'true' || 'on' => true,
@@ -524,6 +581,10 @@ Future<Map<String, dynamic>> _enrichRunDetail(WorkflowRun run, TaskService tasks
       'type': step.taskType.toJson(),
       'status': stepStatusFromTask(run, i, task, stepId: step.id),
       'taskId': task?.id,
+      // Only what the task recorded: the config may have changed since, so nothing is resolved here.
+      'provider': task?.provider,
+      'model': task?.model,
+      'effort': task?.configJson['effort'],
       'tokenCount': workflowContextValue(run, '${step.id}.tokenCount'),
       'reason':
           workflowContextValue(run, 'step.${step.id}.outcome.reason') ?? workflowContextValue(run, '${step.id}.error'),
@@ -550,6 +611,7 @@ Future<Map<String, dynamic>> _enrichRunDetail(WorkflowRun run, TaskService tasks
 
 Map<String, dynamic> _summaryToJson(WorkflowSummary s) => {
   'name': s.name,
+  'project': ?s.projectId,
   'description': s.description,
   'stepCount': s.stepCount,
   'variables': {
@@ -573,7 +635,7 @@ Future<Response> _workflowRunSseHandler(
 ) async {
   final run = await workflows.get(runId);
   if (run == null) {
-    return Response.notFound(jsonEncode({'error': 'Workflow run not found: $runId'}));
+    return errorResponse(404, 'WORKFLOW_RUN_NOT_FOUND', 'Workflow run not found: $runId');
   }
 
   final controller = StreamController<List<int>>();

@@ -6,66 +6,79 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
 import 'workflow_definition_source.dart';
-import 'workflow_definition_resolver.dart';
 import 'workflow_definition_parser.dart';
 import 'workflow_definition_validator.dart' show ValidationReport, WorkflowDefinitionValidator;
-
-/// Source type for a registered workflow definition.
-enum WorkflowSource {
-  /// Materialized into the workspace from bundled assets or the source tree.
-  materialized,
-
-  /// User-authored — discovered from a filesystem directory.
-  custom,
-}
 
 /// Record of a workflow YAML file that the registry could not load.
 ///
 /// Captured for diagnostics so callers (CLI, API) can distinguish
 /// "no such workflow" from "workflow exists but was rejected at load time".
 class WorkflowExclusion {
-  /// Filesystem path of the workflow YAML that was excluded.
+  /// Filesystem path of the workflow YAML that was excluded, or a label naming
+  /// the embedded asset.
   final String sourcePath;
 
-  /// Workflow name parsed from the YAML, if parsing succeeded; null otherwise.
+  /// The name the file declares, or was loaded under before; null when neither is known.
   final String? workflowName;
+
+  /// The project whose own definition this file holds; null for a shared one.
+  final String? projectId;
 
   /// Reason(s) the workflow was excluded — validation errors or parse failures.
   final List<String> errors;
 
-  const new({required this.sourcePath, this.workflowName, required this.errors});
+  const new({required this.sourcePath, this.workflowName, this.projectId, required this.errors});
+
+  /// Whether this file is the one a lookup of [name] is about: by the name it
+  /// declares, or by its file name when it failed before its name was read.
+  bool matches(String name) => (workflowName ?? p.basenameWithoutExtension(sourcePath)) == name;
 }
 
 class _RegisteredWorkflow {
   final WorkflowDefinition definition;
   final WorkflowSource source;
-  final String? sourcePath;
-  final String? sourceFingerprint;
 
-  const new({required this.definition, required this.source, this.sourcePath, this.sourceFingerprint});
+  /// The YAML [definition] was parsed from.
+  final String authoredYaml;
+
+  /// The file [authoredYaml] was read from; null for a definition read from
+  /// the binary, which has no file to re-read.
+  final String? sourcePath;
+
+  const new({required this.definition, required this.source, required this.authoredYaml, this.sourcePath});
 }
 
-/// Production registry of workflow definitions - materialized and custom.
+/// Production registry of workflow definitions - built-in and custom.
 ///
 /// Implements [WorkflowDefinitionSource] as the single source of workflow
 /// definitions for the API routes, CLI, and UI.
 ///
-/// Materialized workflows are loaded from the workspace copy of the bundled
-/// YAML definitions. Custom workflows are discovered from filesystem
-/// directories at startup.
+/// Built-in workflows are loaded from the binary's embedded assets or, in a
+/// source checkout, from the definitions directory in place. Custom workflows
+/// are discovered from filesystem directories at startup. A definition loaded
+/// from a file is re-read when that file changes.
 ///
-/// Name collision policy: materialized names take precedence. Custom
-/// workflows with the same name as a materialized workflow are logged and
-/// skipped.
+/// Definitions live in two kinds of scope. The shared scope holds the
+/// built-ins and the instance's custom workflows, and any run can resolve it.
+/// Each project has its own scope, loaded from that project's `workflows/`
+/// directory and resolved only for that project.
+///
+/// Name collision policy: the more specific definition wins. A project's
+/// definition is used in place of a shared one of the same name for that
+/// project, and a custom definition replaces a built-in one in the shared
+/// scope. Two customs of the same name in one scope keep the last loaded.
+///
+/// A project's own definition that fails to load, at startup or after an edit,
+/// refuses that project's lookups of its name with a
+/// [WorkflowDefinitionLoadException] until the file is fixed or removed.
 class WorkflowRegistry implements WorkflowDefinitionSource {
-  static const _resolver = WorkflowDefinitionResolver();
-
   final WorkflowDefinitionParser _parser;
   final WorkflowDefinitionValidator _validator;
   final Set<String>? _continuityProviders;
   final Logger _log;
 
-  final Map<String, _RegisteredWorkflow> _definitions = {};
+  final Map<String, _RegisteredWorkflow> _shared = {};
+  final Map<String, Map<String, _RegisteredWorkflow>> _projectScopes = {};
   final List<WorkflowExclusion> _exclusions = [];
 
   new({
@@ -80,24 +93,25 @@ class WorkflowRegistry implements WorkflowDefinitionSource {
 
   /// Workflow YAML files the registry could not load.
   ///
-  /// Populated by [loadFromDirectory] when a YAML fails to parse, fails
+  /// Populated by the load methods when a YAML fails to parse, fails
   /// validation, or cannot be read. Each entry is scoped to its [sourcePath];
   /// re-running [loadFromDirectory] on the same directory drops prior entries
   /// for files in that directory before recording the new outcome, so a
   /// fixed-and-reloaded YAML disappears from this list. Entries from other
-  /// directories are preserved across calls. Diagnostics surface; not used
-  /// for resolution. Exposed read-only.
+  /// directories are preserved across calls. A project's entries also refuse
+  /// that project's lookups of the name. Exposed read-only.
   List<WorkflowExclusion> get exclusions => List.unmodifiable(_exclusions);
 
   /// Discovers and loads custom workflow YAML files from [directory].
   ///
   /// Scans for `.yaml` files (non-recursive), parses and validates each.
-  /// Valid definitions are registered with the provided [source].
+  /// Valid definitions are registered in the shared scope as [source] or, with
+  /// a [projectId], in that project's scope as [WorkflowSource.project].
   /// Invalid files are logged and skipped — the server continues without them.
   ///
   /// If [directory] does not exist, this is a no-op (not an error).
-  Future<void> loadFromDirectory(String directory, {WorkflowSource source = WorkflowSource.custom}) async {
-    await _loadFromDirectory(directory, source: source);
+  Future<void> loadFromDirectory(String directory, {WorkflowSource source = .instance, String? projectId}) async {
+    await _loadFromDirectory(directory, source: projectId == null ? source : .project, projectId: projectId);
   }
 
   /// Loads the deprecated legacy custom-workflow drop folder.
@@ -118,7 +132,16 @@ class WorkflowRegistry implements WorkflowDefinitionSource {
     );
   }
 
-  Future<int> _loadFromDirectory(String directory, {WorkflowSource source = WorkflowSource.custom}) async {
+  /// Registers every `workflows/*.yaml` entry of [assets] as a built-in in the
+  /// shared scope. Other entries are ignored.
+  void loadBuiltInAssets(Map<String, String> assets) {
+    for (final MapEntry(key: path, value: content) in assets.entries) {
+      if (p.posix.dirname(path) != 'workflows' || !path.endsWith('.yaml')) continue;
+      _register(content, origin: 'embedded:$path', source: WorkflowSource.builtIn);
+    }
+  }
+
+  Future<int> _loadFromDirectory(String directory, {WorkflowSource source = .instance, String? projectId}) async {
     final dir = Directory(directory);
     if (!await dir.exists()) {
       _log.fine('Workflow directory does not exist, skipping: $directory');
@@ -138,161 +161,237 @@ class WorkflowRegistry implements WorkflowDefinitionSource {
     await for (final entity in dir.list()) {
       if (entity is! File) continue;
       if (!entity.path.endsWith('.yaml')) continue;
-      final sourceLabel = source == WorkflowSource.materialized ? 'Materialized' : 'Custom';
-
-      try {
-        final content = await entity.readAsString();
-        final definition = _parser.parse(content, sourcePath: entity.path);
-        final ValidationReport report = _validator.validate(definition, continuityProviders: _continuityProviders);
-        if (report.hasErrors) {
-          final errorMessages = report.errors.map((e) => e.toString()).toList(growable: false);
-          _log.warning(
-            '$sourceLabel workflow excluded: ${entity.path} — '
-            'validation errors: ${errorMessages.join('; ')}',
-          );
-          _exclusions.add(
-            WorkflowExclusion(sourcePath: entity.path, workflowName: definition.name, errors: errorMessages),
-          );
-          continue;
-        }
-        if (report.hasWarnings) {
-          _log.warning(
-            '$sourceLabel workflow "${definition.name}" from ${entity.path} '
-            'loaded with warnings: ${report.warnings.join('; ')}',
-          );
-        }
-
-        // Name collision check — materialized names always win.
-        if (_definitions.containsKey(definition.name)) {
-          final existing = _definitions[definition.name]!;
-          if (existing.source == WorkflowSource.materialized && source == WorkflowSource.custom) {
-            _log.warning(
-              'Custom workflow "${definition.name}" from ${entity.path} skipped '
-              '— name conflicts with materialized workflow. Choose a different name.',
-            );
-            continue;
-          }
-          if (existing.source == WorkflowSource.custom && source == WorkflowSource.materialized) {
-            _log.warning(
-              'Materialized workflow "${definition.name}" from ${entity.path} '
-              'replaces previous custom definition.',
-            );
-          } else if (existing.source == WorkflowSource.custom && source == WorkflowSource.custom) {
-            // Custom-to-custom collision: last loaded wins with warning.
-            _log.warning(
-              'Custom workflow "${definition.name}" from ${entity.path} '
-              'replaces previous custom definition.',
-            );
-          }
-        }
-
-        _definitions[definition.name] = _RegisteredWorkflow(
-          definition: definition,
-          source: source,
-          sourcePath: entity.path,
-          sourceFingerprint: _fingerprintString(content),
-        );
-        registeredCount++;
-        if (source == WorkflowSource.materialized) {
-          _log.info('Loaded materialized workflow: ${definition.name}');
-        } else {
-          _log.info('Loaded custom workflow: ${definition.name} from ${entity.path}');
-        }
-      } on FormatException catch (e) {
-        _log.warning('$sourceLabel workflow excluded: ${entity.path} — invalid YAML: $e');
-        _exclusions.add(WorkflowExclusion(sourcePath: entity.path, errors: ['invalid YAML: $e']));
-      } on ArgumentError catch (e) {
-        _log.warning('$sourceLabel workflow excluded: ${entity.path} — invalid workflow definition: $e');
-        _exclusions.add(WorkflowExclusion(sourcePath: entity.path, errors: ['invalid workflow definition: $e']));
-      } on TypeError catch (e, st) {
-        // TypeError out of the parser indicates a hard cast failure inside
-        // WorkflowDefinitionParser (a parser bug), not malformed user input.
-        // Log at severe so it stays visible alongside other internal errors;
-        // the workflow is still excluded so the registry remains usable.
-        _log.severe('$sourceLabel workflow excluded: ${entity.path} — internal parser error: $e', e, st);
-        _exclusions.add(WorkflowExclusion(sourcePath: entity.path, errors: ['internal parser error: $e']));
-      } on FileSystemException catch (e) {
-        _log.warning('$sourceLabel workflow excluded: ${entity.path} — file read error: $e');
-        _exclusions.add(WorkflowExclusion(sourcePath: entity.path, errors: ['file read error: $e']));
-      }
+      if (_registerFile(entity, source: source, projectId: projectId)) registeredCount++;
     }
     return registeredCount;
   }
 
-  @override
-  WorkflowDefinition? getByName(String name) {
-    _refreshIfSourceChanged(name);
-    return _definitions[name]?.definition;
+  /// Reads and registers [file]. [knownName] is the name it was loaded under
+  /// before, which an exclusion keeps when the file no longer says one.
+  bool _registerFile(File file, {required WorkflowSource source, String? projectId, String? knownName}) {
+    final String content;
+    try {
+      content = file.readAsStringSync();
+    } on FileSystemException catch (e) {
+      _exclude(file.path, source, ['file read error: $e'], workflowName: knownName, projectId: projectId);
+      return false;
+    }
+    return _register(
+      content,
+      origin: file.path,
+      source: source,
+      sourcePath: file.path,
+      projectId: projectId,
+      knownName: knownName,
+    );
   }
 
-  @override
-  String? authoredYaml(String name) {
-    _refreshIfSourceChanged(name);
-    final registered = _definitions[name];
-    if (registered == null) return null;
-    final sourcePath = registered.sourcePath;
-    if (sourcePath != null) {
-      final file = File(sourcePath);
-      if (file.existsSync()) return file.readAsStringSync();
-    }
-    return _resolver.emitYaml(registered.definition);
+  void _exclude(String origin, WorkflowSource source, List<String> errors, {String? workflowName, String? projectId}) {
+    _log.warning('${_label(source)} workflow excluded: $origin — ${errors.join('; ')}');
+    _exclusions.add(
+      WorkflowExclusion(sourcePath: origin, workflowName: workflowName, projectId: projectId, errors: errors),
+    );
   }
+
+  /// Parses, validates and registers one definition, recording an exclusion
+  /// when it cannot load. [origin] names where [content] came from.
+  bool _register(
+    String content, {
+    required String origin,
+    required WorkflowSource source,
+    String? sourcePath,
+    String? projectId,
+    String? knownName,
+  }) {
+    final scope = projectId == null ? _shared : _projectScopes.putIfAbsent(projectId, () => {});
+    final sourceLabel = _label(source);
+    void exclude(String error) => _exclude(
+      origin,
+      source,
+      [error],
+      workflowName: _parser.declaredName(content) ?? knownName,
+      projectId: projectId,
+    );
+
+    try {
+      final definition = _parser.parse(content, sourcePath: origin);
+      final ValidationReport report = _validator.validate(definition, continuityProviders: _continuityProviders);
+      if (report.hasErrors) {
+        final errors = report.errors.map((e) => e.toString()).toList(growable: false);
+        _exclude(origin, source, errors, workflowName: definition.name, projectId: projectId);
+        return false;
+      }
+      if (report.hasWarnings) {
+        _log.warning(
+          '$sourceLabel workflow "${definition.name}" from $origin '
+          'loaded with warnings: ${report.warnings.join('; ')}',
+        );
+      }
+
+      final existing = scope[definition.name];
+      if (existing != null) {
+        if (existing.source != .builtIn && source == .builtIn) {
+          _log.info(
+            'Built-in workflow "${definition.name}" from $origin not loaded '
+            '— the custom definition at ${existing.sourcePath} takes its place.',
+          );
+          return false;
+        }
+        if (existing.source != .builtIn) {
+          _log.warning('Custom workflow "${definition.name}" from $origin replaces previous custom definition.');
+        } else if (source != .builtIn) {
+          _log.info('Custom workflow "${definition.name}" from $origin replaces the built-in definition.');
+        }
+      }
+
+      scope[definition.name] = _RegisteredWorkflow(
+        definition: definition,
+        source: source,
+        authoredYaml: content,
+        sourcePath: sourcePath,
+      );
+      if (source == WorkflowSource.builtIn) {
+        _log.info('Loaded built-in workflow: ${definition.name}');
+      } else if (projectId == null) {
+        _log.info('Loaded custom workflow: ${definition.name} from $origin');
+      } else {
+        _log.info('Loaded workflow for project "$projectId": ${definition.name} from $origin');
+      }
+      return true;
+    } on FormatException catch (e) {
+      exclude('invalid YAML: $e');
+    } on ArgumentError catch (e) {
+      exclude('invalid workflow definition: $e');
+    } on TypeError catch (e, st) {
+      // TypeError out of the parser indicates a hard cast failure inside
+      // WorkflowDefinitionParser (a parser bug), not malformed user input.
+      // Log at severe so it stays visible alongside other internal errors;
+      // the workflow is still excluded so the registry remains usable.
+      _log.severe('$sourceLabel workflow hit an internal parser error: $origin', e, st);
+      exclude('internal parser error: $e');
+    }
+    return false;
+  }
+
+  static String _label(WorkflowSource source) => switch (source) {
+    WorkflowSource.builtIn => 'Built-in',
+    WorkflowSource.instance || WorkflowSource.project => 'Custom',
+  };
+
+  @override
+  WorkflowDefinition? getByName(String name, {String? projectId}) => _resolve(name, projectId)?.definition;
+
+  @override
+  String? authoredYaml(String name, {String? projectId}) => _resolve(name, projectId)?.authoredYaml;
+
+  @override
+  WorkflowDefinitionOrigin? originOf(String name, {String? projectId}) => switch (_resolve(name, projectId)) {
+    final registered? => (
+      source: registered.source,
+      projectId: registered.source == .project ? projectId : null,
+      path: registered.sourcePath,
+    ),
+    null => null,
+  };
 
   @override
   List<WorkflowSummary> listSummaries() {
     _refreshAllSources();
-    return _definitions.values.map((registered) => _toSummary(registered.definition)).toList(growable: false);
+    return [
+      for (final registered in _shared.values) _toSummary(registered.definition),
+      for (final MapEntry(key: projectId, value: scope) in _projectScopes.entries)
+        for (final registered in scope.values) _toSummary(registered.definition, projectId: projectId),
+    ];
   }
 
-  List<WorkflowDefinition> listAll() {
+  /// The definitions a run can resolve: the shared scope, with [projectId]'s
+  /// own definitions added and used in place of shared ones of the same name.
+  List<WorkflowDefinition> listAll({String? projectId}) {
     _refreshAllSources();
-    return _definitions.values.map((r) => r.definition).toList(growable: false);
+    return {..._shared, ...?_projectScopes[projectId]}.values.map((r) => r.definition).toList(growable: false);
   }
 
-  /// Returns only materialized workflow definitions.
-  List<WorkflowDefinition> listMaterialized() {
+  /// Returns only built-in workflow definitions.
+  List<WorkflowDefinition> listBuiltIns() => _sharedFrom(WorkflowSource.builtIn);
+
+  /// Returns only the shared scope's custom workflow definitions.
+  List<WorkflowDefinition> listCustom() => _sharedFrom(WorkflowSource.instance);
+
+  List<WorkflowDefinition> _sharedFrom(WorkflowSource source) {
     _refreshAllSources();
-    return _definitions.values
-        .where((r) => r.source == WorkflowSource.materialized)
-        .map((r) => r.definition)
-        .toList(growable: false);
+    return _shared.values.where((r) => r.source == source).map((r) => r.definition).toList(growable: false);
   }
 
-  /// Returns only custom workflow definitions.
-  List<WorkflowDefinition> listCustom() {
-    _refreshAllSources();
-    return _definitions.values
-        .where((r) => r.source == WorkflowSource.custom)
-        .map((r) => r.definition)
-        .toList(growable: false);
+  /// Number of definitions in the shared scope.
+  int get length => _shared.length;
+
+  _RegisteredWorkflow? _resolve(String name, String? projectId) {
+    if (projectId != null) {
+      final own = _resolveOwn(name, projectId);
+      if (own != null) return own;
+    }
+    _refreshIfSourceChanged(_shared, name);
+    return _shared[name];
   }
 
-  int get length => _definitions.length;
+  /// [projectId]'s own definition of [name], or null when it has none. Throws
+  /// when it has one that does not load. A file that failed before is read
+  /// again, so fixing it is enough.
+  _RegisteredWorkflow? _resolveOwn(String name, String projectId) {
+    bool isOwnFailure(WorkflowExclusion excl) => excl.projectId == projectId && excl.matches(name);
+    if (_projectScopes[projectId] case final scope? when scope.containsKey(name)) {
+      _refreshIfSourceChanged(scope, name, projectId: projectId);
+    } else {
+      for (final failed in _exclusions.where(isOwnFailure).toList()) {
+        _exclusions.remove(failed);
+        final file = File(failed.sourcePath);
+        if (file.existsSync()) _registerFile(file, source: .project, projectId: projectId, knownName: name);
+      }
+    }
+    if (_projectScopes[projectId]?[name] case final own?) return own;
 
-  WorkflowSource? sourceOf(String name) {
-    _refreshIfSourceChanged(name);
-    return _definitions[name]?.source;
+    final failure = _exclusions.where(isOwnFailure).firstOrNull;
+    if (failure == null) return null;
+    throw WorkflowDefinitionLoadException(
+      name: name,
+      projectId: projectId,
+      path: failure.sourcePath,
+      errors: failure.errors,
+    );
   }
 
   void _refreshAllSources() {
-    for (final name in _definitions.keys.toList(growable: false)) {
-      _refreshIfSourceChanged(name);
+    for (final MapEntry(key: projectId, value: scope) in {null: _shared, ..._projectScopes}.entries) {
+      for (final name in scope.keys.toList(growable: false)) {
+        _refreshIfSourceChanged(scope, name, projectId: projectId);
+      }
     }
   }
 
-  void _refreshIfSourceChanged(String name) {
-    final registered = _definitions[name];
+  /// Reloads [name] when its file changed. A shared definition that no longer
+  /// loads keeps its previous version; a project's own is excluded instead, so
+  /// no run starts from text the file no longer holds.
+  void _refreshIfSourceChanged(Map<String, _RegisteredWorkflow> scope, String name, {String? projectId}) {
+    final registered = scope[name];
     if (registered == null) return;
     final sourcePath = registered.sourcePath;
     if (sourcePath == null) return;
     final file = File(sourcePath);
     if (!file.existsSync()) return;
 
-    final content = file.readAsStringSync();
-    final fingerprint = _fingerprintString(content);
-    if (fingerprint == registered.sourceFingerprint) return;
+    void reject(String error) {
+      if (projectId == null) {
+        _log.warning('Workflow source changed but reload was rejected for $sourcePath — $error');
+        return;
+      }
+      scope.remove(name);
+      _exclude(sourcePath, registered.source, [error], workflowName: name, projectId: projectId);
+    }
 
     try {
+      final content = file.readAsStringSync();
+      if (content == registered.authoredYaml) return;
+
       final definition = _parser.parse(content, sourcePath: sourcePath);
       if (definition.name != name) {
         _log.warning(
@@ -302,49 +401,38 @@ class WorkflowRegistry implements WorkflowDefinitionSource {
       }
       final report = _validator.validate(definition, continuityProviders: _continuityProviders);
       if (report.hasErrors) {
-        _log.warning(
-          'Workflow source changed but reload was rejected for $sourcePath — '
-          'validation errors: ${report.errors.join('; ')}',
-        );
+        reject('validation errors: ${report.errors.join('; ')}');
         return;
       }
       if (report.hasWarnings) {
         _log.warning('Workflow source changed and reloaded for "$name" with warnings: ${report.warnings.join('; ')}');
       }
-      _definitions[name] = _RegisteredWorkflow(
+      scope[name] = _RegisteredWorkflow(
         definition: definition,
         source: registered.source,
+        authoredYaml: content,
         sourcePath: sourcePath,
-        sourceFingerprint: fingerprint,
       );
       _log.info('Reloaded workflow definition "$name" from changed source: $sourcePath');
     } on FormatException catch (e) {
-      _log.warning('Workflow source changed but reload was rejected for $sourcePath — invalid YAML: $e');
+      reject('invalid YAML: $e');
     } on ArgumentError catch (e) {
-      _log.warning('Workflow source changed but reload was rejected for $sourcePath — invalid workflow definition: $e');
+      reject('invalid workflow definition: $e');
     } on TypeError catch (e, st) {
-      _log.severe('Workflow source changed but reload hit an internal parser error for $sourcePath: $e', e, st);
+      _log.severe('Workflow source changed but reload hit an internal parser error for $sourcePath', e, st);
+      reject('internal parser error: $e');
     } on FileSystemException catch (e) {
-      _log.warning('Workflow source changed but reload could not read $sourcePath: $e');
+      reject('file read error: $e');
     }
   }
 
-  static WorkflowSummary _toSummary(WorkflowDefinition definition) => (
+  static WorkflowSummary _toSummary(WorkflowDefinition definition, {String? projectId}) => (
     name: definition.name,
+    projectId: projectId,
     description: definition.description,
     stepCount: definition.steps.length,
     hasLoops: definition.loops.isNotEmpty,
     maxTokens: definition.maxTokens,
     variables: definition.variables,
   );
-
-  static String _fingerprintString(String value) {
-    var hash = 0xcbf29ce484222325;
-    const prime = 0x100000001b3;
-    for (final unit in value.codeUnits) {
-      hash ^= unit;
-      hash = (hash * prime) & 0xffffffffffffffff;
-    }
-    return hash.toRadixString(16).padLeft(16, '0');
-  }
 }

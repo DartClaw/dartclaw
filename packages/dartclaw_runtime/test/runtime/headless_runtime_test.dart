@@ -9,16 +9,18 @@ import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
     show
         DartclawRuntime,
+        AssetSource,
         DartclawRuntimeExecutionStack,
-        TaskService,
+        ResolvedAssets,
         WorkflowStartPreconditionException,
-        bootstrapWorkflowSkills,
-        restoreCheckoutBeforeWorkflowBranchDeletion;
+        WorkspaceService,
+        dartclawVersion;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         OutputConfig,
         OutputFormat,
+        PluginState,
         WorkflowDefinition,
         WorkflowGitStrategy,
         WorkflowGitWorktreeMode,
@@ -52,6 +54,32 @@ void expectNoPersonalMemoryArtifacts(DartclawConfig config) {
   }
 }
 
+/// An agent that finishes every turn at once, first handing [onTurn] the directory the turn runs in.
+final class _DirectoryReportingHarness extends FakeAgentHarness {
+  new(this.onTurn);
+
+  final void Function(String directory) onTurn;
+
+  @override
+  Future<TurnResult> turn({
+    required String sessionId,
+    required List<Map<String, dynamic>> messages,
+    required String systemPrompt,
+    String? agentId,
+    Map<String, dynamic>? mcpServers,
+    String? providerSessionId,
+    bool requestProviderSessionResume = false,
+    String? directory,
+    String? model,
+    String? effort,
+    int? maxTurns,
+    Map<String, dynamic>? outputSchema,
+  }) async {
+    onTurn(directory!);
+    return const TurnResult(finalText: 'Done.');
+  }
+}
+
 void main() {
   late Directory tempDir;
   late HeadlessRuntimeFixture fixture;
@@ -73,81 +101,6 @@ void main() {
     final before = File(statePath).readAsBytesSync();
     await fixture.runtime(fixture.config());
     expect(File(statePath).readAsBytesSync(), before);
-  });
-
-  test('loads built-in skills from source tree without materializing project copies', () async {
-    final cfg = fixture.config(
-      projects: const ProjectConfig(
-        definitions: {
-          'alpha': ProjectDefinition(id: 'alpha', remote: 'file:///tmp/alpha.git'),
-          'beta': ProjectDefinition(id: 'beta', remote: 'file:///tmp/beta.git'),
-        },
-      ),
-    );
-
-    for (final projectId in ['alpha', 'beta']) {
-      Directory(p.join(tempDir.path, 'projects', projectId)).createSync(recursive: true);
-    }
-
-    await fixture.runtime(
-      cfg,
-      skillIntrospector: FakeSkillIntrospector({
-        'claude': {'andthen:review'},
-      }),
-    );
-
-    for (final projectId in ['alpha', 'beta']) {
-      final projectSkillDir = p.join(
-        tempDir.path,
-        'projects',
-        projectId,
-        '.claude',
-        'skills',
-        'dartclaw-discover-andthen-spec',
-      );
-      expect(Directory(projectSkillDir).existsSync(), isFalse);
-    }
-  });
-
-  test('task worktree native skills remain readable without the host cache', () async {
-    final repository = fixture.seedGitRepo('portable-skills');
-    const name = 'dartclaw-discover-andthen-spec';
-    for (final root in ['.claude', '.agents']) {
-      File(p.join(tempDir.path, root, 'skills', name, 'SKILL.md'))
-        ..createSync(recursive: true)
-        ..writeAsStringSync('# Native skill\n');
-    }
-    await fixture.withWiredRuntime(
-      fixture.config(),
-      runtimeCwd: repository.path,
-      body: (runtime) async {
-        final worktree = await runtime.worktreeManager.create('portable-skills', baseRef: 'main');
-        for (final root in ['.claude', '.agents']) {
-          Directory(p.join(tempDir.path, root)).renameSync(p.join(tempDir.path, '$root-hidden'));
-          expect(File(p.join(worktree.path, root, 'skills', name, 'SKILL.md')).readAsStringSync(), '# Native skill\n');
-        }
-      },
-    );
-  });
-
-  test('skill bootstrap does not create remote project clone directories before initialization', () async {
-    final builtInSkillsSource = seedDcNativeSkillsSource(p.join(tempDir.path, 'built-in-skills'));
-    final cfg = fixture.config(
-      projects: ProjectConfig(
-        definitions: {'alpha': ProjectDefinition(id: 'alpha', remote: 'file:///tmp/alpha.git')},
-      ),
-    );
-
-    await bootstrapWorkflowSkills(
-      config: cfg,
-      dataDir: tempDir.path,
-      builtInSkillsSourceDir: builtInSkillsSource.path,
-      processRunner: FakeProvisionerProcessRunner().run,
-      environment: {'HOME': p.join(tempDir.path, 'fake-home')},
-    );
-
-    final cloneDir = Directory(p.join(tempDir.path, 'projects', 'alpha'));
-    expect(cloneDir.existsSync(), isFalse);
   });
 
   test('TI01 base-service phase completes registry without starting any harness', () async {
@@ -370,7 +323,54 @@ steps:
     expect(warnings, hasLength(1));
   });
 
-  test('project workflow definition wins over canonical custom definition', () async {
+  test('built-ins come from supplied assets, else the checkout, which prefer-source puts first', () async {
+    String definitions(String root, String description) {
+      final dir = p.join(fixture.reposDir.path, root, 'packages/dartclaw_workflow/lib/src/workflow/definitions');
+      File(p.join(dir, 'implement-plan.yaml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          'name: implement-plan\ndescription: $description\nsteps:\n  - id: a\n    name: A\n    prompt: Do it.\n',
+        );
+      return dir;
+    }
+
+    final supplied = definitions('supplied', 'From supplied assets');
+    definitions('checkout', 'From the checkout');
+    final repository = fixture.seedGitRepo('repository');
+
+    Future<String> description({String? suppliedDir, bool preferSourceTree = false}) => IOOverrides.runZoned(() async {
+      final staging = await fixture.stage(
+        fixture.config(),
+        runtimeCwd: repository.path,
+        resolvedAssets: ResolvedAssets(
+          templatesDir: null,
+          staticDir: null,
+          workflowsDir: suppliedDir,
+          source: AssetSource.embedded,
+        ),
+        preferSourceTreeAssets: preferSourceTree,
+      );
+      return staging.workflowRegistry.getByName('implement-plan')!.description;
+    }, getCurrentDirectory: () => Directory(p.join(fixture.reposDir.path, 'checkout')));
+
+    expect(await description(suppliedDir: supplied), 'From supplied assets');
+    expect(await description(), 'From the checkout');
+    expect(await description(suppliedDir: supplied, preferSourceTree: true), 'From the checkout');
+  });
+
+  test('a retired built-in directory is reported on stderr once', () async {
+    final retiredDir = Directory(p.join(tempDir.path, 'workflows', 'built-in'))..createSync(recursive: true);
+    final errors = <String>[];
+
+    await fixture.stage(fixture.config(), stderrLine: errors.add);
+    expect(errors, [allOf(contains(retiredDir.path), contains('no longer read'))]);
+
+    errors.clear();
+    await fixture.stage(fixture.config(), stderrLine: errors.add);
+    expect(errors, isEmpty);
+  });
+
+  test("a project's workflow definition wins over the canonical custom one for that project only", () async {
     final customDir = Directory(p.join(tempDir.path, 'workflows', 'custom'))..createSync(recursive: true);
     File(p.join(customDir.path, 'dup.yaml')).writeAsStringSync('''
 name: dup
@@ -398,8 +398,9 @@ steps:
     );
     final staging = await fixture.stage(cfg);
 
-    final definition = staging.workflowRegistry.getByName('dup');
-    expect(definition?.description, 'Project workflow');
+    final registry = staging.workflowRegistry;
+    expect(registry.getByName('dup', projectId: 'alpha')?.description, 'Project workflow');
+    expect(registry.getByName('dup')?.description, 'Custom workflow');
   });
 
   test('loads per-project workflows from configured localPath directories', () async {
@@ -429,7 +430,8 @@ steps:
       }),
     );
 
-    expect(wired.workflowRegistry.getByName('local-only'), isNotNull);
+    expect(wired.workflowRegistry.getByName('local-only', projectId: 'alpha'), isNotNull);
+    expect(wired.workflowRegistry.getByName('local-only'), isNull);
   });
 
   test('workflow start rejects local-path branch mismatch even when BRANCH matches the observed branch', () async {
@@ -479,7 +481,7 @@ steps:
         'PROJECT': 'alpha',
         'BRANCH': '--upload-pack=/tmp/pwn',
       }, origin: const RunOrigin(surface: 'cli')),
-      throwsFormatException,
+      throwsArgumentError,
     );
   });
 
@@ -644,167 +646,136 @@ steps:
     );
   });
 
-  test('standalone wiring provisions DC-native skills before registering shipped workflows', () async {
-    final fakeHome = p.join(tempDir.path, 'provision-home');
-    seedProviderAndThenSkills(fakeHome);
-    final runner = FakeProvisionerProcessRunner();
+  test(
+    'staging, a project run and a story worktree write no skill into the data directory, the project or the worktree',
+    () async {
+      const definition = WorkflowDefinition(
+        name: 'story-worktrees',
+        description: 'Runs one story in a worktree of its own',
+        project: 'app',
+        gitStrategy: WorkflowGitStrategy(
+          worktree: WorkflowGitWorktreeStrategy(mode: WorkflowGitWorktreeMode.auto),
+          promotion: 'none',
+        ),
+        steps: [
+          WorkflowStep(
+            id: 'stories',
+            name: 'Stories',
+            taskType: WorkflowTaskType.bash,
+            prompts: ['printf \'["first"]\''],
+            outputs: {'stories': OutputConfig(format: OutputFormat.json)},
+          ),
+          WorkflowStep(
+            id: 'pipeline',
+            name: 'Pipeline',
+            mapOver: 'stories',
+            maxParallel: 2,
+            foreachSteps: ['implement'],
+          ),
+          WorkflowStep(
+            id: 'implement',
+            name: 'Implement',
+            taskType: WorkflowTaskType.agent,
+            prompts: ['Implement {{map.item}}'],
+          ),
+        ],
+      );
 
-    final wired = await fixture.runtime(
-      fixture.config(),
-      runtimeCwd: tempDir.path,
-      runWorkflowSkillsBootstrap: true,
-      skillProvisionerProcessRunner: runner.run,
-      environment: {'HOME': fakeHome},
-    );
-
-    expect(
-      File(p.join(tempDir.path, '.agents', 'skills', 'dartclaw-discover-andthen-spec', 'SKILL.md')).existsSync(),
-      isTrue,
-    );
-    expect(unexpectedDataDirSkillEntries(tempDir.path), isEmpty);
-    final registeredNames = wired.workflowRegistry.listAll().map((workflow) => workflow.name).toSet();
-    expect(registeredNames, containsAll(['implement-prd', 'implement-story', 'code-review']));
-    expect(runner.calls, isEmpty);
-  });
-
-  test('dispose cleans up workflow task worktrees in headless mode', () async {
-    final repoDir = fixture.seedGitRepo('repo', readme: '# test\n');
-    final workspaceDir = Directory(p.join(tempDir.path, 'workspace'))..createSync(recursive: true);
-
-    final worktreePath = p.join(workspaceDir.path, '.dartclaw', 'worktrees', 'task-1');
-    runGitSync(repoDir.path, ['worktree', 'add', worktreePath, '-b', 'dartclaw/task-task-1', 'main']);
-
-    final config = fixture.config(
-      providers: ProvidersConfig(
-        entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 1)},
-      ),
-    );
-
-    final tasks = InMemoryTaskRepository();
-    await fixture.withWiredRuntime(
-      config,
-      runtimeCwd: repoDir.path,
-      taskRepository: tasks,
-      body: (runtime) async {
-        expect(runtime.worktreeManager, isNotNull);
-
-        final task = await TaskService(tasks).create(
-          id: 'task-1',
-          title: 'Cleanup',
-          description: 'Cleanup worktree',
-          configJson: const {'needsWorktree': true},
-          workflowRunId: 'run-123',
+      for (final posture in ['standalone', 'serve']) {
+        final dataDir = Directory(p.join(tempDir.path, posture))..createSync();
+        final postureFixture = HeadlessRuntimeFixture(dataDir);
+        final project = postureFixture.seedGitRepo('app');
+        final exclude = File(p.join(project.path, '.git', 'info', 'exclude'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('# mine\n\noperator-owned');
+        final excludeBefore = exclude.readAsBytesSync();
+        final agentWorkspace = AgentWorkspace.managed(
+          agentId: 'scribe',
+          dataDir: dataDir.path,
+          ownerWorkspaceDir: p.join(dataDir.path, 'workspace'),
         );
-        await runtime.taskService.updateFields(
-          task.id,
-          worktreeJson: {
-            'path': worktreePath,
-            'branch': 'dartclaw/task-task-1',
-            'createdAt': DateTime.parse('2026-01-01T00:00:00Z').toIso8601String(),
+        await WorkspaceService(dataDir: dataDir.path).prepareManagedAgents([agentWorkspace]);
+        final config = postureFixture
+            .config(
+              agent: AgentConfig(
+                provider: 'claude',
+                definitions: [
+                  AgentDefinition(id: 'scribe', description: 'Writes', prompt: '', workspace: agentWorkspace),
+                ],
+              ),
+              credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'fixture-key')}),
+              providers: ProvidersConfig(
+                entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 1)},
+              ),
+              projects: ProjectConfig(
+                definitions: {'app': ProjectDefinition(id: 'app', localPath: project.path, branch: 'main')},
+              ),
+            )
+            .copyWith(gateway: const GatewayConfig(authMode: 'none'));
+        final worktrees = <String, List<String>>{};
+        final harnessFactory = harnessFactoryFor(
+          // Read during the turn: the run removes the worktree when it ends.
+          () => _DirectoryReportingHarness((directory) => worktrees[directory] = skillDirectoriesIn(directory)),
+        );
+
+        final DartclawRuntime runtime;
+        if (posture == 'standalone') {
+          runtime = await postureFixture.runtime(config, harnessFactory: harnessFactory, runtimeCwd: project.path);
+        } else {
+          runtime = await DartclawRuntime.build(
+            config,
+            dataDir: dataDir.path,
+            harnessFactory: harnessFactory,
+            taskBackendFactory: (_) => openPreparedTaskBackend(),
+            taskBackendIsPrepared: true,
+            searchIndexFactory: (_, _, {required withinTransaction}) => InMemoryFullTextIndex(),
+            taskRepositoryFactory: (_) => InMemoryTaskRepository(),
+            workflowRunRepositoryFactory: (_) => InMemoryWorkflowRunRepository(),
+            agentExecutionRepositoryFactory: (_) => InMemoryAgentExecutionRepository(),
+            workflowStepExecutionRepositoryFactory: (_) => InMemoryWorkflowStepExecutionRepository(),
+            executionRepositoryTransactorFactory: (_) => const InMemoryExecutionRepositoryTransactor(),
+            stderrLine: (_) {},
+            exitFn: unexpectedExit,
+            port: 0,
+            resolvedConfigPath: p.join(dataDir.path, 'dartclaw.yaml'),
+            messageRedactor: MessageRedactor(),
+            resolvedAssets: const ResolvedAssets.embedded(),
+            runtimeCwd: project.path,
+            environment: {'HOME': p.join(dataDir.path, 'fake-home')},
+            providerAuthPreflight: FakeProviderAuthPreflight(),
+          );
+          addTearDown(runtime.shutdown);
+        }
+        final started = await runtime.workflowService.start(
+          definition,
+          const {},
+          projectId: 'app',
+          origin: const RunOrigin(surface: 'cli'),
+        );
+        WorkflowRun? run;
+        await waitFor(() {
+          unawaited(runtime.workflowService.get(started.id).then((current) => run = current));
+          return run?.status.terminal ?? false;
+        }, timeout: const Duration(seconds: 30));
+
+        expect(run!.status, WorkflowRunStatus.completed, reason: '$posture: ${run!.errorMessage}');
+        expect(worktrees, hasLength(1), reason: '$posture: the story runs in one worktree');
+        expect(p.split(worktrees.keys.single), containsAllInOrder(['.dartclaw', 'worktrees']), reason: posture);
+        expect(
+          {
+            'data directory': skillDirectoriesIn(dataDir.path),
+            'project': skillDirectoriesIn(project.path),
+            'worktree': worktrees.values.single,
+            'agent workspace': skillDirectoriesIn(agentWorkspace.directory),
           },
+          {'data directory': isEmpty, 'project': isEmpty, 'worktree': isEmpty, 'agent workspace': isEmpty},
+          reason: posture,
         );
-      },
-    );
-
-    expect(Directory(worktreePath).existsSync(), isFalse);
-    final branchResult = Process.runSync('git', [
-      'branch',
-      '--list',
-      'dartclaw/task-task-1',
-    ], workingDirectory: repoDir.path);
-    expect(branchResult.exitCode, 0);
-    expect((branchResult.stdout as String).trim(), isEmpty);
-  });
-
-  test('workflow cleanup restores checkout before deleting current workflow branch', () async {
-    final repoDir = fixture.seedGitRepo('repo', readme: '# test\n');
-    runGitSync(repoDir.path, ['checkout', '-b', 'feat/0.16.5']);
-    runGitSync(repoDir.path, ['checkout', '-b', 'dartclaw/workflow/run123/integration']);
-
-    final restoreError = await restoreCheckoutBeforeWorkflowBranchDeletion(
-      projectDir: repoDir.path,
-      workflowBranches: const {'dartclaw/workflow/run123/integration'},
-      restoreRef: 'feat/0.16.5',
-    );
-
-    expect(restoreError, isNull);
-    final currentBranch = Process.runSync('git', ['branch', '--show-current'], workingDirectory: repoDir.path);
-    expect(currentBranch.exitCode, 0);
-    expect((currentBranch.stdout as String).trim(), 'feat/0.16.5');
-    runGitSync(repoDir.path, ['branch', '--delete', '--force', 'dartclaw/workflow/run123/integration']);
-  });
-
-  test('workflow cleanup can restore from remote-tracking branch ref', () async {
-    final repoDir = fixture.seedGitRepo('repo', readme: '# test\n');
-    runGitSync(repoDir.path, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
-    runGitSync(repoDir.path, ['checkout', '-b', 'dartclaw/workflow/run123/integration']);
-
-    final restoreError = await restoreCheckoutBeforeWorkflowBranchDeletion(
-      projectDir: repoDir.path,
-      workflowBranches: const {'dartclaw/workflow/run123/integration'},
-      restoreRef: 'origin/main',
-    );
-
-    expect(restoreError, isNull);
-    final currentBranch = Process.runSync('git', ['branch', '--show-current'], workingDirectory: repoDir.path);
-    expect(currentBranch.exitCode, 0);
-    expect((currentBranch.stdout as String).trim(), isEmpty);
-    final head = Process.runSync('git', ['rev-parse', 'HEAD'], workingDirectory: repoDir.path);
-    final remoteHead = Process.runSync('git', ['rev-parse', 'origin/main'], workingDirectory: repoDir.path);
-    expect(head.exitCode, 0);
-    expect(remoteHead.exitCode, 0);
-    expect((head.stdout as String).trim(), (remoteHead.stdout as String).trim());
-    runGitSync(repoDir.path, ['branch', '--delete', '--force', 'dartclaw/workflow/run123/integration']);
-  });
-
-  test('workflow cleanup restores remote-tracking ref exactly when local branch is stale', () async {
-    final repoDir = fixture.seedGitRepo('repo', readme: '# local main\n');
-    final localMain = Process.runSync('git', ['rev-parse', 'HEAD'], workingDirectory: repoDir.path);
-    runGitSync(repoDir.path, ['checkout', '--orphan', 'remote-state']);
-    File(p.join(repoDir.path, 'README.md')).writeAsStringSync('# remote main\n');
-    runGitSync(repoDir.path, ['add', 'README.md']);
-    runGitSync(repoDir.path, ['commit', '-m', 'remote-main']);
-    runGitSync(repoDir.path, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
-    final remoteMain = Process.runSync('git', ['rev-parse', 'HEAD'], workingDirectory: repoDir.path);
-    runGitSync(repoDir.path, ['checkout', 'main']);
-    runGitSync(repoDir.path, ['checkout', '-b', 'dartclaw/workflow/run123/integration']);
-
-    final restoreError = await restoreCheckoutBeforeWorkflowBranchDeletion(
-      projectDir: repoDir.path,
-      workflowBranches: const {'dartclaw/workflow/run123/integration'},
-      restoreRef: 'origin/main',
-    );
-
-    expect(restoreError, isNull);
-    final currentBranch = Process.runSync('git', ['branch', '--show-current'], workingDirectory: repoDir.path);
-    final head = Process.runSync('git', ['rev-parse', 'HEAD'], workingDirectory: repoDir.path);
-    expect(currentBranch.exitCode, 0);
-    expect((currentBranch.stdout as String).trim(), isEmpty);
-    expect(head.exitCode, 0);
-    expect((head.stdout as String).trim(), (remoteMain.stdout as String).trim());
-    expect((head.stdout as String).trim(), isNot((localMain.stdout as String).trim()));
-    runGitSync(repoDir.path, ['branch', '--delete', '--force', 'dartclaw/workflow/run123/integration']);
-    runGitSync(repoDir.path, ['branch', '--delete', '--force', 'remote-state']);
-  });
-
-  test('workflow cleanup does not switch away from dirty workflow branch', () async {
-    final repoDir = fixture.seedGitRepo('repo', readme: '# test\n');
-    runGitSync(repoDir.path, ['checkout', '-b', 'feat/0.16.5']);
-    runGitSync(repoDir.path, ['checkout', '-b', 'dartclaw/workflow/run123/integration']);
-    File(p.join(repoDir.path, 'README.md')).writeAsStringSync('# dirty workflow edit\n');
-
-    final restoreError = await restoreCheckoutBeforeWorkflowBranchDeletion(
-      projectDir: repoDir.path,
-      workflowBranches: const {'dartclaw/workflow/run123/integration'},
-      restoreRef: 'feat/0.16.5',
-    );
-
-    expect(restoreError, contains('uncommitted changes'));
-    final currentBranch = Process.runSync('git', ['branch', '--show-current'], workingDirectory: repoDir.path);
-    expect(currentBranch.exitCode, 0);
-    expect((currentBranch.stdout as String).trim(), 'dartclaw/workflow/run123/integration');
-    expect(File(p.join(repoDir.path, 'README.md')).readAsStringSync(), '# dirty workflow edit\n');
-  });
+        expect(File(p.join(dataDir.path, '.dartclaw-native-skills')).existsSync(), isFalse, reason: posture);
+        expect(exclude.readAsBytesSync(), excludeBefore, reason: posture);
+      }
+    },
+  );
 
   test('local project fallback resolves against runtime cwd instead of launch cwd', () async {
     final runtimeCwd = fixture.seedGitRepo('runtime-repo', readme: 'runtime\n');
@@ -1013,9 +984,12 @@ steps:
       final wired = disposable = await fixture.runtime(
         config,
         runtimeCwd: runtimeCwd.path,
-        skillIntrospector: FakeSkillIntrospector({
-          'claude': {'dartclaw-discover-andthen-plan'},
-        }),
+        skillIntrospector: FakeSkillIntrospector(
+          {
+            'claude': {'dartclaw:discover-andthen-plan'},
+          },
+          pluginsByProvider: const {'claude': PluginState.installed(version: dartclawVersion, enabled: true)},
+        ),
         autoDispose: false,
       );
 
@@ -1026,7 +1000,7 @@ steps:
           WorkflowStep(
             id: 'discover-plan-state',
             name: 'Discover Plan State',
-            skill: 'dartclaw-discover-andthen-plan',
+            skill: 'dartclaw:discover-andthen-plan',
             prompts: ['discover'],
             outputs: {
               'prd': OutputConfig(),
@@ -1089,134 +1063,6 @@ steps:
     } finally {
       await disposable?.shutdown();
     }
-  });
-
-  test('tracked workflow git cleanup for named projects runs in the project checkout', () async {
-    final runtimeCwd = Directory(p.join(fixture.reposDir.path, 'runtime-cwd'))..createSync(recursive: true);
-    final projectDir = fixture.seedGitRepo('project-alpha', readme: '# project\n');
-    final workspaceDir = Directory(p.join(tempDir.path, 'workspace'))..createSync(recursive: true);
-
-    final worktreePath = p.join(workspaceDir.path, '.dartclaw', 'worktrees', 'task-1');
-    runGitSync(projectDir.path, ['worktree', 'add', worktreePath, '-b', 'dartclaw/task-task-1', 'main']);
-
-    final config = fixture.config(
-      projects: ProjectConfig(
-        definitions: {'alpha': ProjectDefinition(id: 'alpha', localPath: projectDir.path)},
-      ),
-    );
-
-    final tasks = InMemoryTaskRepository();
-    await fixture.withWiredRuntime(
-      config,
-      runtimeCwd: runtimeCwd.path,
-      taskRepository: tasks,
-      body: (runtime) async {
-        final task = await TaskService(tasks).create(
-          id: 'task-1',
-          title: 'Cleanup',
-          description: 'Cleanup worktree',
-          configJson: const {'needsWorktree': true},
-          projectId: 'alpha',
-          workflowRunId: 'run-123',
-        );
-        await runtime.taskService.updateFields(
-          task.id,
-          worktreeJson: {
-            'path': worktreePath,
-            'branch': 'dartclaw/task-task-1',
-            'createdAt': DateTime.parse('2026-01-01T00:00:00Z').toIso8601String(),
-          },
-        );
-      },
-    );
-
-    expect(Directory(worktreePath).existsSync(), isFalse);
-    final projectBranchResult = Process.runSync('git', [
-      'branch',
-      '--list',
-      'dartclaw/task-task-1',
-    ], workingDirectory: projectDir.path);
-    expect(projectBranchResult.exitCode, 0);
-    expect((projectBranchResult.stdout as String).trim(), isEmpty);
-  });
-
-  test('tracked workflow git cleanup preserves non-terminal runs for resume', () async {
-    final runtimeCwd = Directory(p.join(fixture.reposDir.path, 'runtime-cwd'))..createSync(recursive: true);
-    final projectDir = fixture.seedGitRepo('project-alpha', readme: '# project\n');
-    final workspaceDir = Directory(p.join(tempDir.path, 'workspace'))..createSync(recursive: true);
-
-    final config = fixture.config(
-      projects: ProjectConfig(
-        definitions: {'alpha': ProjectDefinition(id: 'alpha', localPath: projectDir.path)},
-      ),
-    );
-
-    String? worktreePath;
-    String? workflowBranch;
-    await fixture.withWiredRuntime(
-      config,
-      runtimeCwd: runtimeCwd.path,
-      body: (runtime) async {
-        final definition = WorkflowDefinition(
-          name: 'approval-hold',
-          description: 'Stops in a non-terminal approval state',
-          variables: const {
-            'PROJECT': WorkflowVariable(required: true, description: 'Target project'),
-            'BRANCH': WorkflowVariable(required: true, description: 'Requested branch'),
-          },
-          steps: const [
-            WorkflowStep(id: 'gate', name: 'Gate', taskType: WorkflowTaskType.approval, prompts: ['Approve?']),
-          ],
-        );
-
-        final run = await runtime.workflowService.start(definition, const {
-          'PROJECT': 'alpha',
-          'BRANCH': 'main',
-        }, origin: const RunOrigin(surface: 'cli'));
-        final deadline = DateTime.now().add(const Duration(seconds: 5));
-        while (DateTime.now().isBefore(deadline)) {
-          final updated = await runtime.workflowService.get(run.id);
-          if (updated?.status == WorkflowRunStatus.awaitingApproval) {
-            break;
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-        }
-        expect((await runtime.workflowService.get(run.id))?.status, WorkflowRunStatus.awaitingApproval);
-
-        final activeWorkflowBranch = workflowBranch = 'dartclaw/workflow/${run.id.replaceAll('-', '')}/integration';
-        const taskBranch = 'dartclaw/task-wf-active';
-        final activeWorktreePath = worktreePath = p.join(workspaceDir.path, '.dartclaw', 'worktrees', 'wf-active');
-        runGitSync(projectDir.path, ['branch', activeWorkflowBranch, 'main']);
-        runGitSync(projectDir.path, ['worktree', 'add', activeWorktreePath, '-b', taskBranch, activeWorkflowBranch]);
-
-        final task = await runtime.taskService.create(
-          id: 'active-task',
-          origin: const RunOrigin(surface: 'cli'),
-          title: 'Active workflow task',
-          description: 'Tracks a resumable workflow worktree',
-          configJson: const {'needsWorktree': true},
-          projectId: 'alpha',
-          workflowRunId: run.id,
-        );
-        await runtime.taskService.updateFields(
-          task.id,
-          worktreeJson: {
-            'path': activeWorktreePath,
-            'branch': taskBranch,
-            'createdAt': DateTime.parse('2026-01-01T00:00:00Z').toIso8601String(),
-          },
-        );
-      },
-    );
-
-    expect(Directory(worktreePath!).existsSync(), isTrue);
-    final workflowBranchResult = Process.runSync('git', [
-      'branch',
-      '--list',
-      workflowBranch!,
-    ], workingDirectory: projectDir.path);
-    expect(workflowBranchResult.exitCode, 0);
-    expect((workflowBranchResult.stdout as String).trim(), workflowBranch);
   });
 
   test('standalone worker-leased one-shot teardown records in-flight sibling task as cancelled', () async {

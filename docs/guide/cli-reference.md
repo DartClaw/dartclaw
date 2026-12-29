@@ -513,7 +513,7 @@ or relative `30m`, `2h`, `7d`). `--limit` defaults to the server's 50 and caps a
 dartclaw metrics
 dartclaw metrics --since 7d
 dartclaw metrics --since 2026-11-01T00:00:00Z --until 2026-11-15T00:00:00Z --project acme --kind workflow
-dartclaw metrics --since 14d --workflow implement-story
+dartclaw metrics --since 14d --workflow implement-plan
 dartclaw metrics --json
 ```
 
@@ -646,36 +646,80 @@ dartclaw workflow list --json
 
 The human table includes a `VARIABLES` column naming each workflow's required variables (name only), so you can compose a `run` command without inspecting `--json`. The `--json` output is unchanged and carries the full variable objects (required flag, description, default) under `variables`.
 
+The `SOURCE` column, and `source` under `--json`, reads `builtIn` for a definition shipped with DartClaw and `instance` for one from the data directory. A definition from a project's own `workflows/` directory is listed as its own row: the `SOURCE` column reads `project:<id>`, and the `--json` entry has `source: "project"` with the id in `project`. See [Where definitions come from](workflows.md#where-definitions-come-from).
+
 ### `workflow show`
 
-Print a workflow definition, either raw or fully resolved.
+Print the definition `workflow run` starts with the same project and variables, either as authored or fully resolved.
 
 ```bash
 dartclaw workflow show <name>
-dartclaw workflow show <name> --resolved            # merge stepDefaults + substitute workflow variables
+dartclaw workflow show <name> --resolved            # apply stepDefaults and variables, fill in each agent step's provider, model and effort
 dartclaw workflow show <name> --resolved --step <id>  # emit a single resolved step
-dartclaw workflow show <name> --json                # {"yaml": "..."} envelope for scripting
-dartclaw workflow show <name> --standalone          # load from the local registry, bypass the server
+dartclaw workflow show <name> --json                # the YAML and where the definition comes from
+dartclaw workflow show <name> --standalone          # load from the local registry, bypass the server; without a project, no project's own definition
+dartclaw workflow show <name> --project <id>        # the definition that project's runs use
+dartclaw workflow show <name> --resolved --var KEY=VALUE  # repeatable; PROJECT selects the project as in run
 ```
+
+| `--json` field | Meaning |
+|---|---|
+| `yaml` | The authored or resolved YAML |
+| `definition` | `name`, `source` (`project`, `instance` or `builtIn`), `project` for a project's own, and `path` (`null` for a built-in read from the binary) |
+| `stepValues` | `"configured"`, with `--resolved` only: the values below are configuration, not what a harness reported |
+| `steps` | With `--resolved` only: each agent step's `id` and `name`, and its `provider`, `model` and `effort` as `{value, source}` with optional `role` and `fromStep` |
+
+[Inspecting Resolved Workflows](workflows.md#inspecting-resolved-workflows) explains each `source` and when a server's
+values lag the config file. A project's own definition that fails to load makes `show` and `run` fail with its path and
+errors, and so does a project that does not exist.
 
 ### `workflow run`
 
 ```bash
-dartclaw workflow run implement-story --var FEATURE="Add search"
-dartclaw workflow run implement-story --json
-dartclaw workflow run implement-story --standalone --force --var FEATURE="Local run"
-dartclaw workflow run implement-story --standalone --json --var FEATURE="CI run"
-dartclaw workflow run code-review --approvals=auto-on-stall --var TARGET=HEAD
+dartclaw workflow run implement-plan --var FEATURE=dev/specs/checkout                 # a plan directory
+dartclaw workflow run implement-plan --var FEATURE=dev/specs/checkout/s02-payment.md  # one story's spec
+dartclaw workflow run implement-plan --standalone --force --var FEATURE=dev/specs/checkout
+dartclaw workflow run implement-plan --standalone --json --var FEATURE=dev/specs/checkout
+dartclaw workflow run implement-plan --approvals=auto-on-stall --var FEATURE=dev/specs/checkout
 ```
 
+`andthen:plan` writes the plan directory `implement-plan` takes. See
+[`implement-plan`](workflows.md#implement-plan--run-a-plan-or-one-story).
+
 `--approvals` overrides `workflow.approvals` for one run. Values: `manual` (pause on `needsInput` and `approval`), `auto-on-stall` (auto-resolve `needsInput`, still pause at explicit approvals), `auto` (auto-resolve both).
+
+A start that is refused, for example for a missing variable, a malformed `BRANCH` or a dirty checkout, creates no run
+and prints the reason to standard error. Standalone it exits 1, connected 5.
+
+`--no-skill-bootstrap` was removed in 0.32 and is now a usage error. No run copies skills any more, so drop it from your
+scripts.
 
 ### `workflow runs`
 
 ```bash
 dartclaw workflow runs
-dartclaw workflow runs --status running --definition code-review --json
+dartclaw workflow runs --standalone
+dartclaw workflow runs --status running --definition implement-plan --json
+dartclaw-workflow runs
 ```
+
+`--standalone` lists the runs in `<data_dir>/standalone/execution.json`, newest first, without a server. It reads that
+store directly and takes no execution lease, so it answers while another process executes a run. The lean
+`dartclaw-workflow runs` lists the same store; `--standalone` is accepted there and always on. The connected and
+standalone listings read separate stores, so neither shows the other's runs.
+
+Both lanes take `--status`, `--definition` and `--json`, and print the same table (ID, DEFINITION, STATUS, STARTED). The
+standalone listing refuses an unknown `--status` with exit 64, naming the accepted values: `pending`, `running`,
+`paused`, `awaitingApproval`, `completed`, `failed`, `cancelled`. The connected listing sends the value to the server.
+
+Standalone `--json` prints an array of full run records, each with `id`, `definitionName`, `status`, `startedAt`,
+`updatedAt` and `variablesJson`. `variablesJson` holds the plan or story the run was started on, under the variable its
+definition declares (for example `FEATURE` or `TARGET`). `origin.surface` gives where the run was started (for example
+`cli`), and `project` is the run's `PROJECT` value, or `null` when it names none. The connected `--json` prints the
+server's list unchanged, without `project`.
+
+With no store yet, the standalone listing prints `No workflow runs found.` (or `[]` with `--json`), exits 0 and creates
+nothing. An unreadable store prints its format error and exits 1.
 
 ### `workflow pause`
 
@@ -732,9 +776,11 @@ dartclaw workflow cancel <run-id> --feedback "Reject current review" --json
 dartclaw workflow cancel <run-id> --standalone --feedback "Reject current review"
 ```
 
-`resume`, `cancel`, `pause`, and `retry` accept `--standalone` (with `--force`), using `<data_dir>/standalone/execution.json`. No database or `dartclaw serve` process is required. The engine's state-transition guards still apply: resuming a `running` run or retrying a non-`failed` one prints a reason and exits non-zero. Like `workflow run --standalone`, these abort if a server is reachable on the resolved loopback port unless `--force` is added.
+`resume`, `cancel`, `pause`, and `retry` accept `--standalone` (with `--force`), using `<data_dir>/standalone/execution.json`. No database or `dartclaw serve` process is required. The engine's state-transition guards still apply: retrying a non-`failed` run, or resuming a finished one, prints a reason and exits non-zero. Like `workflow run --standalone`, these abort if a server is reachable on the resolved loopback port unless `--force` is added.
 
-Standalone commands execute only the requested run; starting another command does not recover other runs. After an abruptly killed process leaves a stale `running` run, confirm the original process has stopped, then use `pause <run-id> --standalone` followed by `resume <run-id> --standalone`.
+Standalone commands execute only the requested run; starting another command does not recover other runs. After an abruptly killed process leaves a `running` run, `resume <run-id> --standalone` continues it at the interrupted step. While another process still owns the data directory, `run`, `resume` and `retry` exit `1` with one line naming that process and its run.
+
+The first command to take ownership after a killed process (`run`, `resume` or `retry`) also ends the agent processes that process left running, before it starts any of its own. On Windows, stop them yourself.
 
 ### `workflow status`
 
@@ -742,7 +788,27 @@ Standalone commands execute only the requested run; starting another command doe
 dartclaw workflow status <run-id>
 dartclaw workflow status <run-id> --json
 dartclaw workflow status <run-id> --standalone
+dartclaw workflow status <run-id> --standalone --json
 ```
+
+The table names the branch that holds the run's work (`Branch:`) and why the work stayed local (`Kept local:`) once the
+run recorded them; see [Publish choice and local ending](workflows.md#publish-choice-and-local-ending).
+
+Connected `--json` gives each entry in `steps` the `provider`, `model` and `effort` recorded on its task; see
+[Workflow API](web-ui-and-api.md#workflow-api).
+
+`--standalone --json` adds an `owner` object that says which process owns standalone execution in the data directory. It answers without waiting for that process.
+
+| Field | Meaning |
+|---|---|
+| `owner.active` | `true` while a process holds the data directory, `false` otherwise |
+| `owner.pid` | The owning process. Present only while active |
+| `owner.runId` | The run it executes, which can differ from the run you asked about. Present only while active, and `null` until a new run exists |
+
+`pid` and `runId` are both `null` in the rare case that the owner is active but cannot be identified.
+
+- A `running` run whose `owner` is inactive, or is executing another run, was orphaned. Continue it with `resume --standalone` once no owner is active.
+- After `pause` or `cancel` from another process, `status` changes at once. The owner has finished writing when `owner.active` is `false`.
 
 ### `workflow validate`
 
@@ -751,16 +817,51 @@ dartclaw workflow validate path/to/workflow.yaml
 dartclaw workflow validate path/to/workflow.yaml --skills   # also probe each step's provider for its skill ref
 ```
 
+The verdict is the one a start reaches. The config's role defaults and default provider can change it, so `validate` reads the same config as `workflow run --standalone`: `--config`, then `DARTCLAW_CONFIG`, then `DARTCLAW_HOME`, then `.dartclaw/dartclaw.yaml` in the current directory, then `~/.dartclaw/dartclaw.yaml`. Run it from the checkout the workflow runs in.
+
 `--skills` is opt-in and additive: after the structural validation it probes each agent step's referenced skill against that step's resolved provider and emits a **warning** (naming the step id, skill ref, and provider) for any ref the provider cannot resolve — catching a whole class of green-but-broken YAMLs before any tokens are spent. It never changes exit codes: unresolvable refs stay warnings, and if the provider CLI is missing or the probe otherwise fails the command still returns the structural verdict plus a note that skill resolution could not be checked. Default `validate` (without `--skills`) is unchanged and runs no probe.
+
+For a `dartclaw:<skill>` ref, `--skills` runs the same [plugin check](andthen-skills.md#the-plugin-check) a run does: the `dartclaw` plugin must be installed, enabled and at DartClaw's version in the step's provider. A failed check is a warning per step with the reason and the commands to run, and the exit code stays the structural verdict's:
+
+```text
+[step=discover-plan-state] skill "dartclaw:discover-andthen-plan" is not resolvable for provider "claude": Plugin dartclaw@dartclaw is not installed for provider "claude"; 0.32.0 is required. Run `…`.
+```
+
+When the plugin has no skill of that name, the warning lists the skills it has. A failed plugin check is reported instead, but a plugin state that cannot be read does not hold the warning back:
+
+```text
+[step=discover-plan-state] skill "dartclaw:discover-plan" is not resolvable for provider "claude": Plugin dartclaw@dartclaw 0.32.0 has no such skill. It has: discover-andthen-plan, merge-resolve, propose-improvements, workflow.
+```
+
+### `workflow schema`
+
+```bash
+dartclaw workflow schema
+dartclaw workflow schema > workflow.schema.json
+dartclaw-workflow schema
+```
+
+Prints the workflow JSON Schema for the running binary's version to stdout, without loading configuration or connecting
+to a server. It takes no options. See [Schema-Aware Editing](workflows.md#schema-aware-editing) for using it in an editor.
 
 ### `workflow cleanup-skills`
 
-Remove DartClaw-managed workflow skill links from project workspaces.
+Remove the `dartclaw-*` skills that DartClaw 0.31 and earlier wrote. Later versions write none, because DartClaw's skills
+come from the [`dartclaw` plugin](andthen-skills.md#the-dartclaw-plugin), so one run after the upgrade is enough.
 
 ```bash
 dartclaw workflow cleanup-skills
 dartclaw workflow cleanup-skills --include-cwd      # also clean the current working directory
+dartclaw workflow cleanup-skills --workspace <path> # also clean this checkout or worktree; may be repeated
 ```
+
+| Location | What is removed |
+|---|---|
+| Data directory | Every `dartclaw-*` directory in `.claude/skills/` and `.agents/skills/`, and the `.dartclaw-native-skills` marker |
+| Configured projects (the current directory if none is configured) and named agents' workspaces | In `.claude/skills/` and `.agents/skills/`, `dartclaw-*` links and `dartclaw-*` copies that hold a `.dartclaw-managed` marker. The same for the agent definitions the oldest releases wrote, `.claude/agents/dartclaw-*.md` and `.codex/agents/dartclaw-*.toml`. Also the lines for these names in Git's `info/exclude` |
+
+Everything else stays, including your own skills. The command prints which locations it cleaned, which had nothing to
+remove and which it skipped because they are missing.
 
 ## Deployment and Services
 

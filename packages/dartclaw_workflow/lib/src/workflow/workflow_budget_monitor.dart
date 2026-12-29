@@ -122,8 +122,9 @@ Future<WorkflowTokenUsage> readStepTokenCount(
   final input = breakdown?['inputTokensNew'];
   final cacheRead = breakdown?['cacheReadTokens'];
   final output = breakdown?['outputTokens'];
+  // Match the session ledger even when only the step receipt is available.
   final knownTokens = input is int && input >= 0 && cacheRead is int && cacheRead >= 0 && output is int && output >= 0
-      ? input + cacheRead + output
+      ? input + output
       : 0;
   final expectedTurnId = breakdown?['turnId'];
   if (task.sessionId == null ||

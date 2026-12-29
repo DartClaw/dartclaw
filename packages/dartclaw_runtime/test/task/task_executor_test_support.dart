@@ -23,6 +23,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show WorkflowRun, WorkflowRunRepository, WorkflowStepExecutionRepository;
 import 'package:dartclaw_workflow/testing.dart' show InMemoryWorkflowRunRepository;
 import 'package:path/path.dart' as p;
+import 'package:test/test.dart' show addTearDown;
 
 /// Blocks a step prompt carrying the `BLOCK_WORKFLOW_PROMPT` sentinel.
 ///
@@ -628,6 +629,7 @@ class MaterializingWorktreeManager extends WorktreeManager {
     String? baseRef,
     Project? project,
     bool createBranch = true,
+    bool ownBranchWhenHeld = true,
     Map<String, dynamic>? existingWorktreeJson,
   }) async {
     final path = p.join(root, 'worktrees', taskId);
@@ -645,6 +647,13 @@ class MaterializingWorktreeManager extends WorktreeManager {
 class CapturingWorktreeManager extends WorktreeManager {
   new() : super(dataDir: '/tmp', projectDir: '/tmp', processRunner: RecordingGitRunner().run);
 
+  /// Holds the worktree directories: a shared worktree is reused only while its directory exists.
+  late final Directory root = () {
+    final dir = Directory.systemTemp.createTempSync('capturing_worktrees_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    return dir;
+  }();
+
   String? lastBaseRef;
   Project? lastProject;
   bool? lastCreateBranch;
@@ -656,6 +665,7 @@ class CapturingWorktreeManager extends WorktreeManager {
     String? baseRef,
     Project? project,
     bool createBranch = true,
+    bool ownBranchWhenHeld = true,
     Map<String, dynamic>? existingWorktreeJson,
   }) async {
     createCallCount++;
@@ -663,7 +673,7 @@ class CapturingWorktreeManager extends WorktreeManager {
     lastProject = project;
     lastCreateBranch = createBranch;
     return WorktreeInfo(
-      path: '/tmp/worktrees/$taskId',
+      path: (Directory(p.join(root.path, taskId))..createSync()).path,
       branch: createBranch ? 'dartclaw/task-$taskId' : (baseRef ?? 'main'),
       createdAt: DateTime.now(),
     );
@@ -687,6 +697,7 @@ class BlockingWorktreeManager extends WorktreeManager {
     String? baseRef,
     Project? project,
     bool createBranch = true,
+    bool ownBranchWhenHeld = true,
     Map<String, dynamic>? existingWorktreeJson,
   }) async {
     createCallCount++;
@@ -715,6 +726,7 @@ class StaticPathWorktreeManager extends WorktreeManager {
     String? baseRef,
     Project? project,
     bool createBranch = true,
+    bool ownBranchWhenHeld = true,
     Map<String, dynamic>? existingWorktreeJson,
   }) async {
     return WorktreeInfo(

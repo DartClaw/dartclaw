@@ -88,7 +88,7 @@ void main() {
         expect(
           [for (final cited in b.citations) (cited.citation.kind, cited.run)],
           [
-            (CitedRunKind.workflow, (title: 'implement-story', href: '/workflows/run-1')),
+            (CitedRunKind.workflow, (title: 'implement-plan', href: '/workflows/run-1')),
             (CitedRunKind.task, (title: 'Add retry to webhook sender', href: '/tasks/task-1')),
             (CitedRunKind.task, null),
             (CitedRunKind.workflow, (title: 'review', href: '/workflows/run-2')),

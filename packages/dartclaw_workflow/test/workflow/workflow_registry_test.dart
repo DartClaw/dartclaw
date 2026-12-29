@@ -1,7 +1,15 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowDefinition, WorkflowDefinitionParser, WorkflowDefinitionValidator, WorkflowRegistry, WorkflowSource;
+    show
+        WorkflowDefinition,
+        WorkflowDefinitionLoadException,
+        WorkflowDefinitionParser,
+        WorkflowDefinitionValidator,
+        WorkflowRegistry,
+        WorkflowSource,
+        embeddedWorkflowAssets;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -94,53 +102,39 @@ void main() {
   });
 
   // ------------------------------------------------------------------
-  // Materialized loading
+  // Built-in loading
   // ------------------------------------------------------------------
-  group('materialized loading', () {
-    test('populates registry with 4 materialized workflows', () async {
+  group('built-in loading', () {
+    test('listCustom() is empty after built-in loading only', () async {
       final registry = _makeRegistry();
-      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
-      expect(registry.length, equals(4));
-    });
-
-    test('listMaterialized() returns only materialized definitions', () async {
-      final registry = _makeRegistry();
-      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
-      expect(registry.listMaterialized(), hasLength(4));
-    });
-
-    test('listCustom() is empty after materialized loading only', () async {
-      final registry = _makeRegistry();
-      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
+      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.builtIn);
       expect(registry.listCustom(), isEmpty);
     });
 
-    test('getByName("implement-story") returns the definition', () async {
+    test('getByName("implement-plan") returns the definition', () async {
       final registry = _makeRegistry();
-      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
-      final def = registry.getByName('implement-story');
+      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.builtIn);
+      final def = registry.getByName('implement-plan');
       expect(def, isNotNull);
-      expect(def!.name, equals('implement-story'));
+      expect(def!.name, equals('implement-plan'));
     });
 
-    test('bootstrap built-ins leave BRANCH empty so project resolution can infer the base ref', () async {
+    test('implement-plan leaves BRANCH empty so project resolution can infer the base ref', () async {
       final parser = WorkflowDefinitionParser();
-      for (final name in ['implement-story.yaml', 'implement-prd.yaml']) {
-        final definition = await parser.parseFile(p.join(workflowDefinitionsDir(), name));
-        expect(
-          definition.variables['BRANCH']?.defaultValue,
-          anyOf(isNull, isEmpty),
-          reason: '$name should not hardcode main for workflow integration-branch creation',
-        );
-      }
+      final implementPlan = await parser.parseFile(shippedWorkflowPath('implement-plan.yaml'));
+      expect(
+        implementPlan.variables['BRANCH']?.defaultValue,
+        anyOf(isNull, isEmpty),
+        reason: 'implement-plan should not hardcode main for workflow integration-branch creation',
+      );
 
-      final codeReview = await parser.parseFile(p.join(workflowDefinitionsDir(), 'code-review.yaml'));
+      final codeReview = await parser.parseFile(shippedWorkflowPath('code-review.yaml'));
       expect(codeReview.variables['BASE_BRANCH']?.defaultValue, 'main');
     });
 
     test('getByName("nonexistent") returns null', () async {
       final registry = _makeRegistry();
-      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
+      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.builtIn);
       expect(registry.getByName('nonexistent'), isNull);
     });
 
@@ -149,7 +143,7 @@ void main() {
       final file = File(p.join(tempDir.path, 'hot.yaml'));
       file.writeAsStringSync(_validCustomYaml('hot-wf'));
 
-      await registry.loadFromDirectory(tempDir.path, source: WorkflowSource.materialized);
+      await registry.loadFromDirectory(tempDir.path, source: WorkflowSource.builtIn);
       expect(registry.getByName('hot-wf')?.description, 'Custom workflow for testing.');
 
       file.writeAsStringSync('''
@@ -165,35 +159,55 @@ steps:
       expect(registry.authoredYaml('hot-wf'), contains('Reloaded workflow for testing.'));
     });
 
-    test('sourceOf("implement-story") returns WorkflowSource.materialized', () async {
-      final registry = _makeRegistry();
-      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
-      expect(registry.sourceOf('implement-story'), equals(WorkflowSource.materialized));
+    test('the built-in tier holds exactly implement-plan', () {
+      final registry = _makeRegistry()..loadBuiltInAssets(embeddedWorkflowAssets);
+
+      expect(registry.exclusions, isEmpty);
+      expect(registry.listBuiltIns().map((d) => d.name).toSet(), {'implement-plan'});
+      expect(registry.length, 1);
     });
 
-    test('listAll() returns all materialized definitions', () async {
+    test('registers built-ins from an asset map with their authored text and no source path', () async {
+      final shipped = {
+        for (final entry in embeddedWorkflowAssets.entries)
+          if (entry.key.startsWith('workflows/')) p.basenameWithoutExtension(entry.key): entry.value,
+      };
+      expect(shipped, isNotEmpty);
+      File(p.join(tempDir.path, 'workflows', 'implement-plan.yaml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(_validCustomYaml('implement-plan'));
+
+      final registry = _makeRegistry()
+        ..loadBuiltInAssets({...embeddedWorkflowAssets, 'other/not-a-workflow.yaml': 'ignored'});
+
+      expect(registry.exclusions, isEmpty);
+      expect(registry.listBuiltIns().map((d) => d.name).toSet(), shipped.keys.toSet());
+      // Resolves relative paths against tempDir as if it were the current directory, which is process-wide.
+      IOOverrides.runZoned(() {
+        expect(File(p.join('workflows', 'implement-plan.yaml')).existsSync(), isTrue);
+        for (final MapEntry(key: name, value: yaml) in shipped.entries) {
+          expect(registry.getByName(name)!.description, isNot('Custom workflow for testing.'));
+          expect(registry.originOf(name)?.source, WorkflowSource.builtIn);
+          expect(registry.authoredYaml(name), yaml, reason: name);
+        }
+      }, createFile: (path) => Zone.root.run(() => File(p.join(tempDir.path, path))));
+    });
+
+    test('originOf("implement-plan") returns WorkflowSource.builtIn', () async {
       final registry = _makeRegistry();
-      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
-      expect(registry.listAll(), hasLength(4));
+      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.builtIn);
+      expect(registry.originOf('implement-plan')?.source, equals(WorkflowSource.builtIn));
     });
 
     test('listSummaries() returns summary records without full step payloads', () async {
       final registry = _makeRegistry();
-      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
+      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.builtIn);
 
       final summaries = registry.listSummaries();
-      expect(summaries, hasLength(4));
-      final summary = summaries.firstWhere((entry) => entry.name == 'code-review');
+      final summary = summaries.single;
       expect(summary.description, isNotEmpty);
       expect(summary.stepCount, greaterThan(0));
-      expect(summary.variables.containsKey('TARGET'), isTrue);
-    });
-
-    test('loads all expected materialized workflow names', () async {
-      final registry = _makeRegistry();
-      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
-      final names = registry.listAll().map((d) => d.name).toSet();
-      expect(names, containsAll(['implement-story', 'implement-prd', 'code-review', 'propose-improvements']));
+      expect(summary.variables.containsKey('FEATURE'), isTrue);
     });
 
     test('logs one Codex allowedTools warning through the registry load path', () async {
@@ -224,25 +238,21 @@ steps:
       expect(registry.getByName('codex-policy'), isNotNull);
     });
 
-    test('materialized workflow YAMLs do not embed runtime budget policy', () async {
+    test('shipped workflow YAMLs do not embed runtime budget policy', () async {
       final parser = WorkflowDefinitionParser();
-      final definitionsDir = workflowDefinitionsDir();
       final defs = await Future.wait([
-        parser.parseFile(p.join(definitionsDir, 'implement-story.yaml')),
-        parser.parseFile(p.join(definitionsDir, 'implement-prd.yaml')),
-        parser.parseFile(p.join(definitionsDir, 'code-review.yaml')),
+        parser.parseFile(shippedWorkflowPath('implement-plan.yaml')),
+        parser.parseFile(shippedWorkflowPath('code-review.yaml')),
       ]);
       for (final def in defs) {
         expect(def.maxTokens, isNull, reason: '${def.name} must not embed a maxTokens budget policy');
       }
     });
 
-    test('built-ins adopt the shared project/branch contract and direct specialist review routing', () async {
+    test('shipped workflows adopt the shared project/branch contract and direct specialist review routing', () async {
       final parser = WorkflowDefinitionParser();
-      final definitionsDir = workflowDefinitionsDir();
-      final implementStory = await parser.parseFile(p.join(definitionsDir, 'implement-story.yaml'));
-      final implementPrd = await parser.parseFile(p.join(definitionsDir, 'implement-prd.yaml'));
-      final codeReview = await parser.parseFile(p.join(definitionsDir, 'code-review.yaml'));
+      final implementPlan = await parser.parseFile(shippedWorkflowPath('implement-plan.yaml'));
+      final codeReview = await parser.parseFile(shippedWorkflowPath('code-review.yaml'));
 
       void assertSkills(WorkflowDefinition def, List<String> required, List<String> forbidden) {
         final allSkills = def.steps.map((s) => s.skill).whereType<String>().toSet();
@@ -254,39 +264,14 @@ steps:
         }
       }
 
-      // implement-story: BRANCH variable, gitStrategy, and no retired review step.
-      expect(implementStory.variables.containsKey('BRANCH'), isTrue);
-      expect(implementStory.variables.containsKey('BASE_BRANCH'), isFalse);
-      expect(implementStory.gitStrategy, isNotNull);
-      expect(implementStory.steps.any((s) => s.id == 'revise-spec'), isFalse);
-      expect(implementStory.steps.any((s) => s.id == 'approve-spec'), isFalse);
-      expect(implementStory.steps.any((s) => s.id == 'review-spec'), isFalse);
-      // spec_path is referenced somewhere in the definition steps.
-      expect(implementStory.steps.any((s) => s.prompts?.any((p) => p.contains('spec_path')) ?? false), isTrue);
-      assertSkills(implementStory, ['andthen:review'], ['andthen-review', 'dartclaw-review-gap']);
-
-      // implement-prd: BRANCH variable, gitStrategy, required PRD discovery, no PRD synthesis/revision.
-      expect(implementPrd.variables.containsKey('BRANCH'), isTrue);
-      expect(implementPrd.gitStrategy, isNotNull);
-      expect(implementPrd.steps.any((s) => s.id == 'discover-plan-state'), isTrue);
-      expect(implementPrd.steps.any((s) => s.id == 'prd'), isFalse);
-      expect(implementPrd.steps.any((s) => s.id == 'revise-prd'), isFalse);
-      expect(implementPrd.steps.any((s) => s.id == 'revise-story-spec'), isFalse);
-      expect(implementPrd.steps.any((s) => s.id == 'review-prd'), isFalse);
-      expect(implementPrd.steps.any((s) => s.id == 'update-state'), isFalse);
+      // implement-plan takes an existing plan: no step authors or approves one.
+      expect(implementPlan.variables.containsKey('BRANCH'), isTrue);
+      expect(implementPlan.variables.containsKey('BASE_BRANCH'), isTrue);
+      expect(implementPlan.gitStrategy, isNotNull);
       assertSkills(
-        implementPrd,
-        ['andthen:review', 'andthen:plan', 'dartclaw-discover-andthen-plan'],
-        // The per-story review and nested loop are the active review path.
-        [
-          'andthen:obsolete-review',
-          'andthen-obsolete-review',
-          'andthen-review',
-          'andthen-plan',
-          'andthen:spec',
-          'andthen-prd',
-          'dartclaw-spec-plan',
-        ],
+        implementPlan,
+        ['andthen:review', 'andthen:exec-plan', 'dartclaw:discover-andthen-plan'],
+        ['andthen:plan', 'andthen:spec', 'andthen-review', 'andthen-plan'],
       );
 
       // code-review: PROJECT variable (not REPO), gitStrategy, canonical review skill.
@@ -298,7 +283,7 @@ steps:
 
     test('code-review uses canonical andthen:review and forbids provider alias in YAML', () async {
       final parser = WorkflowDefinitionParser();
-      final codeReview = await parser.parseFile(p.join(workflowDefinitionsDir(), 'code-review.yaml'));
+      final codeReview = await parser.parseFile(shippedWorkflowPath('code-review.yaml'));
 
       // Exactly two steps use andthen:review (initial review + re-review).
       final reviewSteps = codeReview.steps.where((s) => s.skill == 'andthen:review').toList();
@@ -318,33 +303,19 @@ steps:
       }
     });
 
-    test('implementation built-ins gate remediation loops on active review findings', () async {
+    test('shipped workflows gate remediation loops on active review findings', () async {
       final parser = WorkflowDefinitionParser();
-      final definitionsDir = workflowDefinitionsDir();
-      final implementStory = await parser.parseFile(p.join(definitionsDir, 'implement-story.yaml'));
-      final implementPrd = await parser.parseFile(p.join(definitionsDir, 'implement-prd.yaml'));
-      final codeReview = await parser.parseFile(p.join(definitionsDir, 'code-review.yaml'));
+      final implementPlan = await parser.parseFile(shippedWorkflowPath('implement-plan.yaml'));
+      final codeReview = await parser.parseFile(shippedWorkflowPath('code-review.yaml'));
 
-      // No legacy verify-refine step in any built-in.
-      for (final def in [implementStory, implementPrd, codeReview]) {
+      // No legacy verify-refine step in any shipped definition.
+      for (final def in [implementPlan, codeReview]) {
         expect(def.steps.any((s) => s.id == 'verify-refine'), isFalse);
       }
 
-      // implement-story / implement-prd run a code review and an architecture
-      // review, each under its own keys; the loop runs while either gates.
-      final specRemLoop = implementStory.loops.singleWhere((loop) => loop.id == 'remediation-loop');
-      expect(
-        specRemLoop.entryGate,
-        'integrated-review.gating_findings_count > 0 || architecture-review.gating_findings_count > 0',
-      );
-      expect(
-        specRemLoop.exitGate,
-        'integrated-review.gating_findings_count == 0 && architecture-review.gating_findings_count == 0',
-      );
-
-      // implement-prd has two review remediation loops: the whole-plan loop and the
-      // per-story (foreach-nested) story-remediation loop.
-      final planRemLoop = implementPrd.loops.firstWhere((l) => l.id == 'remediation-loop');
+      // implement-plan runs a code review and an architecture review, each
+      // under its own keys; the loop runs while either gates.
+      final planRemLoop = implementPlan.loops.singleWhere((l) => l.id == 'remediation-loop');
       expect(
         planRemLoop.entryGate,
         'plan-review.gating_findings_count > 0 || architecture-review.gating_findings_count > 0',
@@ -353,9 +324,6 @@ steps:
         planRemLoop.exitGate,
         'plan-review.gating_findings_count == 0 && architecture-review.gating_findings_count == 0',
       );
-      final storyRemLoop = implementPrd.loops.firstWhere((l) => l.id == 'story-remediation');
-      expect(storyRemLoop.entryGate, 'gating_findings_count > 0');
-      expect(storyRemLoop.exitGate, 'gating_findings_count == 0');
 
       // code-review remediation loop: entryGate on review-code.
       final codeRemLoop = codeReview.loops.firstWhere((l) => l.entryGate?.contains('review-code') ?? false);
@@ -368,6 +336,15 @@ steps:
   // Custom discovery
   // ------------------------------------------------------------------
   group('loadFromDirectory()', () {
+    test('starting points load and validate through the registry', () async {
+      final registry = _makeRegistry();
+
+      await registry.loadFromDirectory(startingPointsDir());
+
+      expect(registry.exclusions, isEmpty);
+      expect(registry.listCustom().map((workflow) => workflow.name).toSet(), {'code-review', 'propose-improvements'});
+    });
+
     test('committed maintainer workflows parse and validate', () async {
       final registry = _makeRegistry();
       final directory = p.join(workflowRepositoryRoot(), '.dartclaw', 'workflows', 'custom');
@@ -376,10 +353,8 @@ steps:
 
       expect(registry.exclusions, isEmpty);
       expect(registry.listCustom().map((workflow) => workflow.name).toSet(), {
-        'multi-agent-review-inline',
-        'implement-prd-inline',
-        'review-and-remediate-inline',
-        'implement-story-inline',
+        'implement-plan-multi-agent',
+        'multi-agent-review',
       });
     });
 
@@ -402,13 +377,13 @@ steps:
       expect(registry.listCustom().first.name, equals('custom'));
     });
 
-    test('sourceOf(customName) returns WorkflowSource.custom', () async {
+    test('originOf(customName) returns WorkflowSource.instance', () async {
       File(p.join(tempDir.path, 'my-custom.yaml')).writeAsStringSync(_validCustomYaml('my-custom'));
 
       final registry = _makeRegistry();
       await registry.loadFromDirectory(tempDir.path);
 
-      expect(registry.sourceOf('my-custom'), equals(WorkflowSource.custom));
+      expect(registry.originOf('my-custom')?.source, equals(WorkflowSource.instance));
     });
 
     test('directory with no .yaml files results in no custom workflows', () async {
@@ -636,30 +611,29 @@ steps:
   // Name collision
   // ------------------------------------------------------------------
   group('name collision', () {
-    test('custom with materialized name: materialized kept, custom skipped', () async {
-      File(p.join(tempDir.path, 'implement-story.yaml')).writeAsStringSync(_validCustomYaml('implement-story'));
+    test('custom with a built-in name replaces the built-in', () async {
+      File(p.join(tempDir.path, 'implement-plan.yaml')).writeAsStringSync(_validCustomYaml('implement-plan'));
 
-      final previousHierarchicalLoggingEnabled = hierarchicalLoggingEnabled;
-      hierarchicalLoggingEnabled = true;
-      addTearDown(() => hierarchicalLoggingEnabled = previousHierarchicalLoggingEnabled);
-
-      final logger = Logger('workflow-registry-test-conflict')..level = Level.ALL;
-      final records = <LogRecord>[];
-      final sub = logger.onRecord.listen(records.add);
-      addTearDown(sub.cancel);
-
-      final registry = _makeRegistry(log: logger);
-      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
+      final registry = _makeRegistry();
+      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.builtIn);
       await registry.loadFromDirectory(tempDir.path);
 
-      expect(registry.sourceOf('implement-story'), equals(WorkflowSource.materialized));
-      expect(registry.length, equals(4));
-      expect(
-        records.any(
-          (record) => record.level == Level.WARNING && record.message.toLowerCase().contains('materialized workflow'),
-        ),
-        isTrue,
-      );
+      expect(registry.originOf('implement-plan')?.source, equals(WorkflowSource.instance));
+      expect(registry.getByName('implement-plan')!.description, 'Custom workflow for testing.');
+      expect(registry.length, equals(1));
+      expect(registry.listBuiltIns(), isEmpty);
+    });
+
+    test('a built-in loaded after a custom of the same name does not replace it', () async {
+      File(p.join(tempDir.path, 'implement-plan.yaml')).writeAsStringSync(_validCustomYaml('implement-plan'));
+
+      final registry = _makeRegistry();
+      await registry.loadFromDirectory(tempDir.path);
+      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.builtIn);
+
+      expect(registry.originOf('implement-plan')?.source, equals(WorkflowSource.instance));
+      expect(registry.getByName('implement-plan')!.description, 'Custom workflow for testing.');
+      expect(registry.length, equals(1));
     });
 
     test('two custom workflows with same name: last loaded wins', () async {
@@ -677,37 +651,206 @@ steps:
       expect(registry.length, equals(1));
     });
 
-    test('custom with unique name alongside materialized workflows: both available', () async {
+    test('custom with unique name alongside built-in workflows: both available', () async {
       File(p.join(tempDir.path, 'unique-wf.yaml')).writeAsStringSync(_validCustomYaml('unique-wf'));
 
       final registry = _makeRegistry();
-      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
+      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.builtIn);
       await registry.loadFromDirectory(tempDir.path);
 
       expect(registry.getByName('unique-wf'), isNotNull);
-      expect(registry.getByName('implement-story'), isNotNull);
-      expect(registry.length, equals(5));
+      expect(registry.getByName('implement-plan'), isNotNull);
+      expect(registry.length, equals(2));
     });
   });
 
   // ------------------------------------------------------------------
-  // Integration: materialized + custom combined
+  // Project scope
   // ------------------------------------------------------------------
-  group('integration: materialized + custom', () {
-    test('listAll() includes both materialized and custom definitions', () async {
+  group('project scope', () {
+    late Directory alphaDir;
+    late Directory betaDir;
+
+    setUp(() {
+      alphaDir = Directory(p.join(tempDir.path, 'alpha'))..createSync();
+      betaDir = Directory(p.join(tempDir.path, 'beta'))..createSync();
+    });
+
+    Future<WorkflowRegistry> loadWithProjects() async {
+      final registry = _makeRegistry();
+      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.builtIn);
+      await registry.loadFromDirectory(alphaDir.path, projectId: 'alpha');
+      await registry.loadFromDirectory(betaDir.path, projectId: 'beta');
+      return registry;
+    }
+
+    test("a project's definition replaces the built-in for that project's runs only", () async {
+      File(p.join(alphaDir.path, 'implement-plan.yaml')).writeAsStringSync(_validCustomYaml('implement-plan'));
+      final registry = await loadWithProjects();
+
+      final builtIn = registry.getByName('implement-plan')!;
+      expect(builtIn.description, isNot('Custom workflow for testing.'));
+      expect(registry.getByName('implement-plan', projectId: 'alpha')!.description, 'Custom workflow for testing.');
+      expect(registry.getByName('implement-plan', projectId: 'beta'), same(builtIn));
+      expect(registry.originOf('implement-plan')?.source, WorkflowSource.builtIn);
+      expect(registry.originOf('implement-plan', projectId: 'alpha')?.source, WorkflowSource.project);
+    });
+
+    test("a project's own workflow is not resolvable for another project or for none", () async {
+      File(p.join(alphaDir.path, 'deploy.yaml')).writeAsStringSync(_validCustomYaml('deploy'));
+      final registry = await loadWithProjects();
+
+      expect(registry.getByName('deploy', projectId: 'alpha'), isNotNull);
+      expect(registry.getByName('deploy', projectId: 'beta'), isNull);
+      expect(registry.getByName('deploy'), isNull);
+      expect(registry.length, equals(1));
+    });
+
+    test('two projects keep their own definition of the same name', () async {
+      File(p.join(alphaDir.path, 'deploy.yaml')).writeAsStringSync(_validCustomYaml('deploy'));
+      File(p.join(betaDir.path, 'deploy.yaml'))
+          .writeAsStringSync(_validCustomYaml('deploy').replaceFirst('Custom workflow for testing.', 'Beta deploy.'));
+      final registry = await loadWithProjects();
+
+      expect(registry.getByName('deploy', projectId: 'alpha')!.description, 'Custom workflow for testing.');
+      expect(registry.getByName('deploy', projectId: 'beta')!.description, 'Beta deploy.');
+    });
+
+    test('an unknown project resolves the shared definitions', () async {
+      final registry = await loadWithProjects();
+
+      expect(registry.getByName('implement-plan', projectId: 'gamma'), same(registry.getByName('implement-plan')));
+    });
+
+    test('listAll(projectId:) is what a run for that project can resolve', () async {
+      File(p.join(alphaDir.path, 'implement-plan.yaml')).writeAsStringSync(_validCustomYaml('implement-plan'));
+      File(p.join(alphaDir.path, 'deploy.yaml')).writeAsStringSync(_validCustomYaml('deploy'));
+      final registry = await loadWithProjects();
+
+      expect(registry.listAll(), hasLength(1));
+      final alpha = registry.listAll(projectId: 'alpha');
+      expect(alpha.map((d) => d.name), unorderedEquals([...registry.listAll().map((d) => d.name), 'deploy']));
+      expect(alpha.singleWhere((d) => d.name == 'implement-plan').description, 'Custom workflow for testing.');
+    });
+
+    test('listSummaries() names the project of each project definition', () async {
+      File(p.join(alphaDir.path, 'implement-plan.yaml')).writeAsStringSync(_validCustomYaml('implement-plan'));
+      final registry = await loadWithProjects();
+
+      final summaries = registry.listSummaries().where((s) => s.name == 'implement-plan').toList();
+      expect(summaries.map((s) => s.projectId), [null, 'alpha']);
+      expect(summaries.last.description, 'Custom workflow for testing.');
+    });
+
+    test('authoredYaml and source reload follow the project definition', () async {
+      final file = File(p.join(alphaDir.path, 'deploy.yaml'))..writeAsStringSync(_validCustomYaml('deploy'));
+      final registry = await loadWithProjects();
+
+      expect(registry.authoredYaml('deploy', projectId: 'alpha'), file.readAsStringSync());
+      expect(registry.authoredYaml('deploy'), isNull);
+
+      file.writeAsStringSync(_validCustomYaml('deploy').replaceFirst('Custom workflow for testing.', 'Edited.'));
+      expect(registry.getByName('deploy', projectId: 'alpha')!.description, 'Edited.');
+    });
+
+    group("a project's definition that fails to load refuses that project's lookup", () {
+      // Refused on every lookup, for that project only.
+      void expectRefused(WorkflowRegistry registry, File file, String error) {
+        for (final lookup in [registry.getByName, registry.authoredYaml, registry.originOf]) {
+          expect(
+            () => lookup('implement-plan', projectId: 'alpha'),
+            throwsA(
+              isA<WorkflowDefinitionLoadException>()
+                  .having((e) => e.projectId, 'projectId', 'alpha')
+                  .having((e) => e.path, 'path', file.path)
+                  .having((e) => e.errors.join('\n'), 'errors', contains(error))
+                  .having((e) => e.message, 'message', allOf(contains(file.path), contains(error))),
+            ),
+          );
+        }
+        expect(registry.originOf('implement-plan', projectId: 'beta')?.source, WorkflowSource.builtIn);
+        expect(registry.originOf('implement-plan')?.source, WorkflowSource.builtIn);
+        expect(registry.getByName('nope', projectId: 'alpha'), isNull);
+        expect(registry.listSummaries().where((s) => s.projectId == 'alpha'), isEmpty);
+      }
+
+      final broken = {
+        'invalid YAML': (_invalidYaml, 'invalid YAML'),
+        'a validation error': (
+          _approvalParallelErrorYaml.replaceFirst('approval-parallel-error', 'implement-plan'),
+          'parallel',
+        ),
+      };
+      for (final MapEntry(key: label, value: (yaml, error)) in broken.entries) {
+        test('$label at load, until the file is fixed', () async {
+          final file = File(p.join(alphaDir.path, 'implement-plan.yaml'))..writeAsStringSync(yaml);
+          final registry = await loadWithProjects();
+          expectRefused(registry, file, error);
+
+          file.writeAsStringSync(_validCustomYaml('implement-plan'));
+          expect(registry.originOf('implement-plan', projectId: 'alpha')?.path, file.path);
+          expect(registry.exclusions, isEmpty);
+        });
+
+        test('$label after an edit, until the file is removed', () async {
+          // The file name says nothing about the workflow, so only the name it
+          // loaded under can match the failure.
+          final file = File(p.join(alphaDir.path, 'ours.yaml'))..writeAsStringSync(_validCustomYaml('implement-plan'));
+          final registry = await loadWithProjects();
+          expect(registry.originOf('implement-plan', projectId: 'alpha')?.source, WorkflowSource.project);
+
+          file.writeAsStringSync(yaml);
+          expectRefused(registry, file, error);
+
+          file.deleteSync();
+          expect(registry.originOf('implement-plan', projectId: 'alpha')?.source, WorkflowSource.builtIn);
+        });
+      }
+
+      test('a field error at load, by the name the file declares', () async {
+        final file = File(p.join(alphaDir.path, 'ours.yaml'))
+          ..writeAsStringSync('${_validCustomYaml('implement-plan')}\nstep_defaults: []\n');
+        final registry = await loadWithProjects();
+
+        expectRefused(registry, file, 'step_defaults');
+      });
+
+      test('an unreadable file that is the only one of its project', () async {
+        final file = File(p.join(alphaDir.path, 'implement-plan.yaml'))..writeAsBytesSync([0xff, 0xfe, 0xfd]);
+        final registry = await loadWithProjects();
+
+        expectRefused(registry, file, 'file read error');
+      });
+
+      test('an instance definition that fails to load keeps the built-in', () async {
+        final instanceDir = Directory(p.join(tempDir.path, 'instance'))..createSync();
+        File(p.join(instanceDir.path, 'implement-plan.yaml')).writeAsStringSync(_invalidYaml);
+        final registry = await loadWithProjects();
+        await registry.loadFromDirectory(instanceDir.path);
+
+        expect(registry.originOf('implement-plan', projectId: 'alpha')?.source, WorkflowSource.builtIn);
+      });
+    });
+  });
+
+  // ------------------------------------------------------------------
+  // Integration: built-in + custom combined
+  // ------------------------------------------------------------------
+  group('integration: built-in + custom', () {
+    test('listAll() includes both built-in and custom definitions', () async {
       File(p.join(tempDir.path, 'custom-a.yaml')).writeAsStringSync(_validCustomYaml('custom-a'));
       File(p.join(tempDir.path, 'custom-b.yaml')).writeAsStringSync(_validCustomYaml('custom-b'));
       File(p.join(tempDir.path, 'broken.yaml')).writeAsStringSync(_invalidYaml);
 
       final registry = _makeRegistry();
-      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.materialized);
+      await registry.loadFromDirectory(workflowDefinitionsDir(), source: WorkflowSource.builtIn);
       await registry.loadFromDirectory(tempDir.path);
 
-      // 4 materialized + 2 valid custom (broken excluded)
-      expect(registry.length, equals(6));
-      expect(registry.listMaterialized(), hasLength(4));
+      // 1 built-in + 2 valid custom (broken excluded)
+      expect(registry.length, equals(3));
+      expect(registry.listBuiltIns(), hasLength(1));
       expect(registry.listCustom(), hasLength(2));
-      expect(registry.listAll(), hasLength(6));
+      expect(registry.listAll(), hasLength(3));
     });
   });
 

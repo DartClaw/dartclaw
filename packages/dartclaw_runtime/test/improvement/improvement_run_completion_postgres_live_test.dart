@@ -437,6 +437,7 @@ void main() {
       await git(projectDir, ['add', '.']);
       await git(projectDir, ['commit', '-m', 'initial']);
       baseRevision = await git(projectDir, ['rev-parse', 'HEAD']);
+      await git(projectDir, ['push', bareDir, 'main']);
       File(p.join(projectDir, 'notes.txt')).writeAsStringSync('operator scratch\n');
       taskService = TaskService(InMemoryTaskRepository(), eventBus: EventBus());
     });
@@ -484,6 +485,7 @@ void main() {
               runId: runId,
               projectId: projectId,
               branch: branch,
+              pullRequestBase: null,
               projectService: projects,
               taskService: taskService,
               remotePushService: push,
@@ -670,6 +672,13 @@ final class _BareRemotePushService extends RemotePushService {
 
   @override
   Future<String> workflowPushDestination(Project project) async => _bareDir;
+
+  @override
+  Future<ProcessResult> fetchTrackingRef({required Project project, required String branch}) => Process.run('git', [
+    'fetch',
+    _bareDir,
+    '+refs/heads/$branch:refs/remotes/origin/$branch',
+  ], workingDirectory: project.localPath);
 
   @override
   Future<PushResult> push({

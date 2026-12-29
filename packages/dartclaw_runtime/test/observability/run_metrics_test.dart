@@ -38,7 +38,7 @@ WorkflowRun _run(
   DateTime? startedAt,
   DateTime? completedAt,
   String? project,
-  String definition = 'implement-story',
+  String definition = 'approval-demo',
 }) {
   final start = startedAt ?? _at(11);
   return WorkflowRun(
@@ -213,7 +213,7 @@ void main() {
       (run.kind, run.title, run.projectId, run.status, run.interventions, run.duration, run.tokens, run.usd?.state),
       (
         RunMetricsKind.workflow,
-        'implement-story',
+        'approval-demo',
         'acme',
         'completed',
         1,
@@ -532,7 +532,7 @@ void main() {
         _feedback(.admin, .reject, taskId: 'plan-child', runId: 'plan'),
         _feedback(.admin, .pushBack, taskId: 'task'),
       ],
-      workflow: 'implement-story',
+      workflow: 'approval-demo',
     );
 
     expect(report.rows.map((row) => (row.kind, row.id)), [(RunMetricsKind.workflow, 'story')]);
@@ -550,13 +550,13 @@ void main() {
   });
 
   test('the workflow name takes part in filter equality and toString', () {
-    expect(const RunMetricsFilter(workflow: 'implement-story'), const RunMetricsFilter(workflow: 'implement-story'));
+    expect(const RunMetricsFilter(workflow: 'approval-demo'), const RunMetricsFilter(workflow: 'approval-demo'));
     expect(
-      const RunMetricsFilter(workflow: 'implement-story').hashCode,
-      const RunMetricsFilter(workflow: 'implement-story').hashCode,
+      const RunMetricsFilter(workflow: 'approval-demo').hashCode,
+      const RunMetricsFilter(workflow: 'approval-demo').hashCode,
     );
-    expect(const RunMetricsFilter(workflow: 'implement-story'), isNot(const RunMetricsFilter()));
-    expect(const RunMetricsFilter(workflow: 'implement-story').toString(), contains('workflow: implement-story'));
+    expect(const RunMetricsFilter(workflow: 'approval-demo'), isNot(const RunMetricsFilter()));
+    expect(const RunMetricsFilter(workflow: 'approval-demo').toString(), contains('workflow: approval-demo'));
   });
 
   test('toJson fixes the report keys, uses null for n/a and writes times in UTC', () {

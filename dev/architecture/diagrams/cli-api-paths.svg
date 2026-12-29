@@ -92,7 +92,7 @@
   <text class="title" x="24" y="58">CLI paths: connected and standalone</text>
   <text class="lede" x="24" y="80">Connected is the default: the CLI is an HTTP client of a running server. Standalone runs the engine in-process, behind a /health probe.</text>
 
-  <g class="k-host"><rect class="band" x="250" y="96" width="734" height="206" rx="14"/><text class="kick" x="266" y="118">CONNECTED · DEFAULT FOR SERVER-BACKED AND MIXED COMMANDS</text></g>
+  <g class="k-host"><rect class="band" x="250" y="96" width="734" height="206" rx="14"/><text class="kick" x="266" y="113">CONNECTED · DEFAULT FOR SERVER-BACKED AND MIXED COMMANDS</text></g>
   <g class="k-sec"><rect class="band" x="250" y="318" width="734" height="226" rx="14"/><text class="kick" x="266" y="340">STANDALONE · --standalone, ALWAYS IN dartclaw-workflow</text></g>
 
   <g class="edges">
@@ -114,7 +114,7 @@
     <text class="name mono-name" x="36" y="153">dartclaw</text>
     <text class="sub" x="36" y="171">full CLI</text>
     <text class="sub" x="36" y="187">--config --server --token</text>
-    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">dartclaw</tspan> · buildDartclawRunner: the full command tree</text><text class="p2" x="36" y="672">Server-backed commands are connected only; workflow run, status, pause, resume, cancel, retry and show are mixed and take --standalone.</text></g>
+    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">dartclaw</tspan> · buildDartclawRunner: the full command tree</text><text class="p2" x="36" y="672">Server-backed commands are connected only; workflow run, runs, status, pause, resume, cancel, retry and show are mixed and take --standalone.</text></g>
   </g></a>
   <a href="../cli-api-architecture.md#2-cli-structure"><g class="n ghost k-neu" id="local">
     <rect class="box" x="24" y="236" width="200" height="82" rx="9"/>
@@ -173,13 +173,13 @@
     <text class="name mono-name" x="602" y="375">DartclawRuntime.stageHeadless</text>
     <text class="sub" x="602" y="393">then completeForExecution: engine, task and session</text>
     <text class="sub" x="602" y="409">services; no HTTP, web, MCP, channels, memory</text>
-    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">DartclawRuntime.stageHeadless</tspan> · the serve composition root with headless: true; credential and provider-auth preflight run first</text><text class="p2" x="36" y="672">A lock file execution.owner.lock refuses a second standalone execution on one data directory; cancel and pause skip skill provisioning.</text></g>
+    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">DartclawRuntime.stageHeadless</tspan> · the serve composition root with headless: true; credential and provider-auth preflight run first</text><text class="p2" x="36" y="672">A lock file execution.owner.lock refuses a second standalone execution on one data directory; cancel and pause start no provider process.</text></g>
   </g></a>
   <a href="../cli-api-architecture.md#standalone-mode"><g class="n tint k-store" id="store">
     <rect class="box" x="590" y="470" width="386" height="62" rx="9"/>
     <text class="name mono-name" x="602" y="493">&lt;data_dir&gt;/standalone/</text>
     <text class="sub" x="602" y="511">execution.json, sessions/, turn_state.json, kv.json</text>
-    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">&lt;data_dir&gt;/standalone/</tspan> · FileExecutionStore: one atomic checkpoint shared by the task and workflow repositories</text><text class="p2" x="36" y="672">Existing PostgreSQL run histories are not imported; status --standalone reads this checkpoint.</text></g>
+    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">&lt;data_dir&gt;/standalone/</tspan> · FileExecutionStore: one atomic checkpoint shared by the task and workflow repositories</text><text class="p2" x="36" y="672">Existing PostgreSQL run histories are not imported; status and runs --standalone read this checkpoint.</text></g>
   </g></a>
   <g transform="translate(24,578)">
     <g class="solid k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">DartClaw process</text>

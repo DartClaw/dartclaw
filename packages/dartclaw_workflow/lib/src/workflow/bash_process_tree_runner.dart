@@ -243,7 +243,7 @@ _resolvePosixCleanupDependencies({
   PosixChildPidLookup? childPidLookup,
   PosixProcessSignaler? signaler,
 }) => (
-  identityLookup: identityLookup ?? _posixProcessIdentity,
+  identityLookup: identityLookup ?? posixProcessIdentity,
   snapshotLookup: snapshotLookup ?? _posixProcessSnapshot,
   childPidLookup: childPidLookup ?? _childPids,
   signaler: signaler ?? ((pid, signal) => Process.killPid(pid, signal)),
@@ -488,8 +488,29 @@ Future<bool> _processIdentityMatches(
   PosixProcessSnapshotLookup snapshotLookup,
 ) async => (await snapshotLookup(process.pid))?.identity == process.identity;
 
-Future<String?> _posixProcessIdentity(int pid) async {
+/// The start identity that tells [pid]'s process from a later one reusing the PID.
+///
+/// Null when no such process runs, or on a platform other than Linux and macOS.
+Future<String?> posixProcessIdentity(int pid) async {
   return (await _posixProcessSnapshot(pid))?.identity;
+}
+
+/// Ends each process in [identities] that still runs under its recorded start identity.
+///
+/// Asks with SIGTERM, then after [gracePeriod] with SIGKILL, and returns the
+/// processes still running a further [gracePeriod] later. A PID whose identity
+/// differs is never signalled.
+Future<Map<int, String>> terminateProcessIdentities(
+  Map<int, String> identities, {
+  Duration gracePeriod = const Duration(seconds: 5),
+}) async {
+  var survivors = identities;
+  for (final signal in [ProcessSignal.sigterm, ProcessSignal.sigkill]) {
+    await _signalIdentities(survivors, signal, posixProcessIdentity, Process.killPid);
+    survivors = await _waitForIdentityExit(survivors, gracePeriod, posixProcessIdentity);
+    if (survivors.isEmpty) break;
+  }
+  return survivors;
 }
 
 Future<void> _captureOwnedRootIdentity(
@@ -499,7 +520,7 @@ Future<void> _captureOwnedRootIdentity(
 ) async {
   if (!capabilities.posixSignalsAvailable) return;
   try {
-    owner.setRootIdentity(process, await _posixProcessIdentity(process.pid));
+    owner.setRootIdentity(process, await posixProcessIdentity(process.pid));
   } on PosixProcessInspectionException {
     owner.markUnidentifiedDescendantCleanup(process);
   }
@@ -535,14 +556,12 @@ Future<PosixProcessSnapshot?> _linuxProcessSnapshot(int pid) async {
 
 Future<PosixProcessSnapshot?> _macProcessSnapshot(int pid) async {
   try {
-    final result = await Process.run('ps', [
-      '-p',
-      '$pid',
-      '-o',
-      'ppid=',
-      '-o',
-      'lstart=',
-    ]).timeout(const Duration(seconds: 1));
+    // Another process may compare this start time, so its own locale and time zone must not change the text.
+    final result = await Process.run(
+      'ps',
+      ['-p', '$pid', '-o', 'ppid=', '-o', 'lstart='],
+      environment: const {'LC_ALL': 'C', 'TZ': 'UTC'},
+    ).timeout(const Duration(seconds: 1));
     final fields = '${result.stdout}'.trim().split(RegExp(r'\s+'));
     if (result.exitCode == 1) return null;
     if (result.exitCode != 0) {

@@ -4,8 +4,9 @@ Workflow control plane for the DartClaw agent runtime — YAML parsing, validati
 
 `dartclaw_workflow` owns the full lifecycle of declarative multi-step workflows: loading built-in and custom
 YAML definitions, validating their structure, executing steps (sequential, parallel, loop, foreach), managing
-execution context, and provisioning skills to agent harnesses. The three built-in workflows
-(`implement-story`, `implement-prd`, `code-review`) ship inside this package.
+execution context, and checking a run's skills and plugins with the provider CLI. The one built-in workflow,
+`implement-plan`, ships inside this package. `code-review` and `propose-improvements` are starting points in the repository's
+`plugin/workflows/`, which a project copies into its own `workflows/` directory.
 
 > **Status: Pre-1.0**. APIs may be refined before 1.0.
 
@@ -42,7 +43,6 @@ final found = registry.getByName('my-workflow');
 - `WorkflowDefinitionValidator` — validates parsed definitions against structural and constraint rules.
 - `WorkflowRegistry` — manages available workflow definitions (built-in + custom); lookup by name.
 - `SkillIntrospector` — probes the configured provider CLI for runtime-visible skill references before execution.
-- `SkillProvisioner` — copies DC-native skills into data-dir provider skill roots.
 - `WorkflowDefinition` — typed model for a workflow: name, description, variables, and ordered steps.
 - `WorkflowStep` — atomic unit of work within a workflow (types: `agent`, `bash`, `approval`, `foreach`, `loop`).
 - `WorkflowRun` — single execution instance of a workflow definition with its own lifecycle and context.
@@ -51,7 +51,7 @@ final found = registry.getByName('my-workflow');
 
 - Compose and execute workflows outside the full DartClaw server.
 - Embed workflow execution in a custom host or tooling layer.
-- Customize or extend built-in step types or skill provisioning.
+- Customize or extend built-in step types or skill introspection.
 - Parse and validate workflow YAML files programmatically.
 
 ## Related Packages

@@ -26,7 +26,7 @@ extension _HarnessWiringModelCatalogue on HarnessWiring {
         cwd: _runtimeCwd,
         executable: target.executable,
         providerOptions: target.options,
-        harnessConfig: HarnessLaunchOptions(model: config.agent.model, effort: config.agent.effort),
+        harnessConfig: HarnessLaunchOptions(model: config.agent.modelFor(providerId), effort: config.agent.effort),
         environment: buildProviderSpawnEnvironment(
           target: target,
           registry: _credentialRegistry(),

@@ -53,6 +53,7 @@ List<String> _buildClaudeArgs({
   'stream-json',
   '--verbose',
   '--include-partial-messages',
+  '--replay-user-messages',
   if (!persistSession) '--no-session-persistence',
   if (providerSessionId != null) ...['--resume', providerSessionId],
   if (permissionMode != null) ...['--permission-mode', permissionMode],
@@ -83,6 +84,54 @@ List<String> _buildClaudeArgs({
 const _bashEnvCredentialNames = ['ANTHROPIC_API_KEY', claudeOauthTokenEnvVar];
 
 const _zeroUsage = (input: 0, output: 0, cacheRead: 0, cacheWrite: 0);
+
+/// A run remains outstanding until it has both left the inventory and
+/// delivered its report. Either event can arrive first.
+final class _ClaudeTasks {
+  Map<String, String?> _listed = {};
+  final Map<String, String?> _pending = {};
+  int _starts = 0;
+  int _legacyResults = 0;
+
+  Set<String> get outstanding => {..._listed.keys, ..._pending.keys};
+
+  // Idle can precede a buffered result. A listed task can still report.
+  bool missingReport(int received) => received > 0 && received >= _starts && _listed.isEmpty && _pending.isNotEmpty;
+
+  void update(proto.BackgroundTasksChanged inventory) {
+    final listed = <String, String?>{};
+    for (final task in inventory.tasks) {
+      if (task.type == 'local_bash') continue;
+      final id = task.id;
+      final run = listed[id] = inventory.runIds[id];
+      if (inventory.inlineTaskIds.contains(id)) {
+        _pending.remove(id);
+      } else if (!_listed.containsKey(id) || _listed[id] != run) {
+        _pending[id] = run;
+      }
+    }
+    _listed = listed;
+  }
+
+  bool deliver({String? run, String? task}) {
+    final id = task ?? _pending.keys.where((id) => _pending[id] == run).firstOrNull;
+    if (id == null || !_pending.containsKey(id)) return false;
+    _pending.remove(id);
+    return true;
+  }
+
+  // Older CLIs omit run IDs. Only those tasks depend on init ordering.
+  void start() {
+    _starts++;
+    final id = _pending.keys.where((id) => _pending[id] == null && !_listed.containsKey(id)).firstOrNull;
+    if (id != null) {
+      _pending.remove(id);
+      _legacyResults = _starts;
+    }
+  }
+
+  bool awaitingLegacyResult(int received) => received < _legacyResults;
+}
 
 /// Concrete [AgentHarness] that spawns the `claude` binary directly and speaks
 /// its JSONL control protocol — no Deno/TypeScript layer required.
@@ -152,9 +201,8 @@ class ClaudeCodeHarness extends BaseHarness
   /// Wire form, because that is exactly what a reused process keeps.
   String? _processOutputSchemaJson;
 
-  /// A task can leave the process inventory before its notification turn starts.
-  List<proto.BackgroundTaskRef> _backgroundTasks = const [];
-  final Set<String> _owedBackgroundNotifications = {};
+  _ClaudeTasks _tasks = _ClaudeTasks();
+  proto.TurnComplete? _heldAnswer;
   int _reportedOutstandingBackgroundTasks = 0;
 
   /// Usage of the `result` lines the current turn held open, folded into the
@@ -452,6 +500,9 @@ class ClaudeCodeHarness extends BaseHarness
     _turnCompleter = Completer<TurnResult>();
     _heldUsage = _zeroUsage;
     _heldResultCount = 0;
+    _tasks = _ClaudeTasks();
+    _heldAnswer = null;
+    _reportOutstandingBackgroundTasks();
 
     try {
       if (activeTurnContext?.verifyBeforeDispatch case final verify?) await verify();
@@ -522,8 +573,7 @@ class ClaudeCodeHarness extends BaseHarness
   Future<void> _startInternal() async {
     _turnsSinceStart = 0;
     _conversationSessionId = null;
-    _backgroundTasks = const [];
-    _owedBackgroundNotifications.clear();
+    _tasks = _ClaudeTasks();
     _reportOutstandingBackgroundTasks();
     final cm = containerManager;
     if (cm == null) {
@@ -569,12 +619,6 @@ class ClaudeCodeHarness extends BaseHarness
           remediation: 'Rebuild the DartClaw agent image so it ships a runnable claude binary.',
         );
       }
-    }
-
-    final env = Map<String, String>.from(_environment);
-    if (cm == null) env.addAll(claudeHardeningEnvVars);
-    for (final key in claudeNestingEnvVars) {
-      env.remove(key);
     }
 
     // Containerized Claude reaches host MCP only through this authority's
@@ -700,10 +744,12 @@ class ClaudeCodeHarness extends BaseHarness
         'subprocess env scrub=1, PreToolUse guards=${guardChain == null ? 'unconfigured' : 'active'}',
       );
     }
+    const stateEnv = {'CLAUDE_CODE_SDK_READS_SESSION_STATE': '1'};
     if (cm != null) {
       final containerEnv = <String, String>{
         ..._containerEnvironment,
         ...claudeContainerHardeningEnvVars,
+        ...stateEnv,
         'ANTHROPIC_API_KEY': containerClaudePlaceholderApiKey,
         'CLAUDE_CONFIG_DIR': containerGeneratedStatePath,
         if (cm.profileId == 'restricted') 'CLAUDE_CODE_SIMPLE': '1',
@@ -714,6 +760,10 @@ class ClaudeCodeHarness extends BaseHarness
         env: containerEnv,
       );
     } else {
+      final env = {..._environment, ...claudeHardeningEnvVars, ...stateEnv};
+      for (final key in claudeNestingEnvVars) {
+        env.remove(key);
+      }
       if (skipsPermissionPrompts) {
         env['CLAUDE_CODE_SUBPROCESS_ENV_SCRUB'] = '0';
       }
@@ -801,26 +851,8 @@ class ClaudeCodeHarness extends BaseHarness
 
   int? _resolveMaxTurns(int? override) => override ?? harnessConfig.maxTurns;
 
-  /// Background tasks the turn boundary waits for: every listed task except a
-  /// backgrounded shell command.
-  ///
-  /// Mirrors the CLI's own `--print` exit policy, which holds the process for
-  /// subagents and workflows – their results feed a notification turn – but
-  /// kills a background shell a few seconds after the final result. So a step
-  /// that leaves a dev server running still ends, while one that fanned out
-  /// subagents keeps them alive across the finalizer restart.
-  Iterable<proto.BackgroundTaskRef> get _awaitedBackgroundTasks =>
-      _backgroundTasks.where((task) => task.type != 'local_bash');
-
-  /// Awaited tasks still listed, plus those that left the list before their
-  /// notification turn started.
-  Set<String> get _outstandingBackgroundTaskIds => {
-    ..._awaitedBackgroundTasks.map((task) => task.id),
-    ..._owedBackgroundNotifications,
-  };
-
   void _reportOutstandingBackgroundTasks() {
-    final count = _outstandingBackgroundTaskIds.length;
+    final count = _tasks.outstanding.length;
     if (count == _reportedOutstandingBackgroundTasks) return;
     _reportedOutstandingBackgroundTasks = count;
     emitEvent(BackgroundTasksOutstandingEvent(count: count));
@@ -1059,20 +1091,37 @@ class ClaudeCodeHarness extends BaseHarness
         emitEvent(ToolResultEvent(toolId: toolId, output: output, isError: isError));
 
       case proto.ProgressMessage():
-      case proto.SessionMetadataUpdate():
       case proto.ProtocolDiagnostic():
         break;
 
-      case proto.BackgroundTasksChanged(:final tasks):
-        final listedIds = tasks.map((task) => task.id).toSet();
-        for (final task in _awaitedBackgroundTasks) {
-          if (!listedIds.contains(task.id)) _owedBackgroundNotifications.add(task.id);
+      case proto.SessionMetadataUpdate(:final deliveredTaskRunId, :final metadata):
+        if (deliveredTaskRunId != null) {
+          _tasks.deliver(run: deliveredTaskRunId);
+          _reportOutstandingBackgroundTasks();
+        } else if (metadata['idleSessionId'] == _sessionId &&
+            _sessionId != null &&
+            _turnCompleter?.isCompleted == false &&
+            _tasks.missingReport(_heldResultCount)) {
+          final ids = _tasks.outstanding.join(', ');
+          _tasks = _ClaudeTasks();
+          _reportOutstandingBackgroundTasks();
+          _turnCompleter!.complete(
+            TurnResult(
+              stopReason: 'error',
+              error: 'Claude session went idle with missing background reports: $ids',
+              providerSessionId: _processProviderSession.persists ? _sessionId : null,
+              providerInput: _providerInput,
+              inputTokens: _heldUsage.input,
+              outputTokens: _heldUsage.output,
+              cacheReadTokens: _heldUsage.cacheRead,
+              cacheWriteTokens: _heldUsage.cacheWrite,
+            ),
+          );
         }
-        _backgroundTasks = tasks;
-        _log.info(
-          'Background tasks: ${tasks.length} listed, ${_awaitedBackgroundTasks.length} active and '
-          '${_owedBackgroundNotifications.length} notification(s) owed at the turn boundary',
-        );
+
+      case proto.BackgroundTasksChanged(:final tasks):
+        _tasks.update(msg);
+        _log.info('Background tasks: ${tasks.length} listed, ${_tasks.outstanding.length} outstanding');
         _reportOutstandingBackgroundTasks();
 
       case proto.ControlRequest(:final requestId, :final subtype, :final data):
@@ -1091,14 +1140,16 @@ class ClaudeCodeHarness extends BaseHarness
       ):
         if (_turnCompleter != null && !_turnCompleter!.isCompleted) {
           final isError = stopReason == 'error';
-          final outstandingIds = _outstandingBackgroundTaskIds;
-          if (!isError && outstandingIds.isNotEmpty) {
-            // The CLI ends the model's turn while its background subagents are
-            // still running and, once they report, runs a notification turn
-            // of its own that ends in a second `result`. Completing here would
-            // let the caller's next turn restart the process and kill them, so
-            // a task can leave the list before its notification turn begins,
-            // so the turn stays open until that notification's result arrives.
+          final notification = msg.notificationRunId != null || msg.handbackTaskId != null;
+          if (notification) {
+            // A peer handback can be followed by an empty task notification
+            // after the next caller has already submitted its request.
+            if (!_tasks.deliver(run: msg.notificationRunId, task: msg.handbackTaskId)) return;
+            _reportOutstandingBackgroundTasks();
+          }
+          final outstandingIds = _tasks.outstanding;
+          if (!isError && (outstandingIds.isNotEmpty || _tasks.awaitingLegacyResult(_heldResultCount + 1))) {
+            if (finalText != null || structuredOutput != null) _heldAnswer = msg;
             _heldUsage = (
               input: _heldUsage.input + (inputTokens ?? 0),
               output: _heldUsage.output + (outputTokens ?? 0),
@@ -1106,6 +1157,10 @@ class ClaudeCodeHarness extends BaseHarness
               cacheWrite: _heldUsage.cacheWrite + (cacheWriteTokens ?? 0),
             );
             _heldResultCount++;
+            if (outstandingIds.isEmpty) {
+              _log.info('Turn boundary held: waiting for the notification turn result');
+              return;
+            }
             final ids = outstandingIds.join(', ');
             _log.info(
               'Turn boundary held: ${outstandingIds.length} background task(s) outstanding ($ids); '
@@ -1138,16 +1193,17 @@ class ClaudeCodeHarness extends BaseHarness
             'Terminal result: stopReason=$stopReason subtype=$subtype'
             '${_heldResultCount == 0 ? '' : ' after $_heldResultCount held result(s)'}',
           );
+          final answer = notification && !isError && finalText == null && structuredOutput == null ? _heldAnswer : msg;
           _turnCompleter!.complete(
             TurnResult(
               stopReason: stopReason,
               error: error,
-              finalText: finalText,
+              finalText: answer?.finalText,
               costUsd: null,
               providerSessionId: _processProviderSession.persists ? _sessionId : null,
               providerInput: _providerInput,
               claudeUsageSnapshot: claudeUsageSnapshot,
-              structuredOutput: structuredOutput,
+              structuredOutput: answer?.structuredOutput,
               inputTokens: _heldUsage.input + (inputTokens ?? 0),
               outputTokens: _heldUsage.output + (outputTokens ?? 0),
               cacheReadTokens: _heldUsage.cacheRead + (cacheReadTokens ?? 0),
@@ -1157,7 +1213,7 @@ class ClaudeCodeHarness extends BaseHarness
         }
 
       case proto.SystemInit(:final sessionId, :final toolCount, :final contextWindow):
-        _owedBackgroundNotifications.clear();
+        _tasks.start();
         _reportOutstandingBackgroundTasks();
         _sessionId = sessionId;
         _log.info('Session init: id=$sessionId, tools=$toolCount, contextWindow=$contextWindow');

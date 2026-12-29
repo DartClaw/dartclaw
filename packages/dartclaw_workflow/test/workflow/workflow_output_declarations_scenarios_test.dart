@@ -2,20 +2,14 @@
 // Contract Hygiene" story (S01–S05). Complements the invariant assertions in
 // built_in_workflow_contracts_test.dart with behavior-level proofs that the
 // generic-preset conversions and re-review target fix preserve resolution,
-// envelope, prompt-framing, and glob behavior.
+// envelope, and prompt-framing behavior.
 library;
-
-import 'dart:io';
 
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:dartclaw_workflow/src/workflow/execution_envelope_schema.dart' show buildExecutionEnvelopeSchema;
-import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-import '_support/workflow_test_paths.dart';
-
-WorkflowDefinition _load(String fileName) =>
-    WorkflowDefinitionParser().parse(File(p.join(workflowDefinitionsDir(), fileName)).readAsStringSync());
+import '_support/built_in_workflow_definitions.dart';
 
 /// The declared-output subobject of an execution envelope schema.
 Map<String, dynamic> _envelopeOutputs(Map<String, dynamic> envelope) =>
@@ -69,61 +63,35 @@ steps:
     });
   });
 
-  group('S03 – prd/plan resolve byte-identical globs after relocation', () {
-    final def = _load('implement-prd.yaml');
-    final discover = def.steps.singleWhere((s) => s.id == 'discover-plan-state');
-
-    test('prd resolves **/*prd.md', () {
-      final resolver = outputResolverFor('prd', discover.outputs!['prd']) as FileSystemOutput;
-      expect(resolver.pathPattern, '**/*prd.md');
-    });
-
-    test('plan resolves **/*plan.{json,md}', () {
-      final resolver = outputResolverFor('plan', discover.outputs!['plan']) as FileSystemOutput;
-      expect(resolver.pathPattern, '**/*plan.{json,md}');
-    });
-
-    test('the deleted presets are gone from the registry', () {
-      expect(schemaPresets.containsKey('prd_path'), isFalse);
-      expect(schemaPresets.containsKey('plan_path'), isFalse);
-    });
+  test('S03 – the prd and plan presets are gone from the registry', () {
+    expect(schemaPresets.containsKey('prd_path'), isFalse);
+    expect(schemaPresets.containsKey('plan_path'), isFalse);
   });
 
-  group('S04 – per-story prompts carry only their own story context', () {
-    final def = _load('implement-prd.yaml');
-
-    test('implement declares no story_specs input, so no <story_specs> is auto-framed', () {
-      final implement = def.steps.singleWhere((s) => s.id == 'implement');
-      expect(implement.inputs, isNot(contains('story_specs')));
-      final framed = SkillPromptBuilder.appendAutoFramedContext(
-        '--auto {{map.item.spec_path}}',
-        inputs: implement.inputs,
-        resolvedValues: const {'story_specs': 'STORY LIST'},
-        templatePrompt: '--auto {{map.item.spec_path}}',
-      );
-      expect(framed, isNot(contains('<story_specs>')));
-    });
-
-    test('review-story still frames <story_result>', () {
-      final review = def.steps.singleWhere((s) => s.id == 'review-story');
-      expect(review.inputs, contains('story_result'));
-      final framed = SkillPromptBuilder.appendAutoFramedContext(
-        _reviewStoryPrompt,
-        inputs: review.inputs,
-        resolvedValues: const {'story_result': 'RESULT'},
-        templatePrompt: _reviewStoryPrompt,
-      );
-      expect(framed, contains('<story_result>'));
-    });
+  test('S04 – implement declares no story_specs input, so no <story_specs> is auto-framed', () {
+    final implement = loadBuiltInWorkflow('implement-plan.yaml').steps.singleWhere((s) => s.id == 'implement');
+    expect(implement.inputs, isNot(contains('story_specs')));
+    final framed = SkillPromptBuilder.appendAutoFramedContext(
+      '--auto {{map.item.spec_path}}',
+      inputs: implement.inputs,
+      resolvedValues: const {'story_specs': 'STORY LIST'},
+      templatePrompt: '--auto {{map.item.spec_path}}',
+    );
+    expect(framed, isNot(contains('<story_specs>')));
   });
 
   group('S05 – code-review re-review reconstructs the original review scope', () {
-    final def = _load('code-review.yaml');
+    final def = loadBuiltInWorkflow('code-review.yaml');
     final reReview = def.steps.singleWhere((s) => s.id == 're-review');
     final prompt = reReview.prompts!.join('\n');
 
-    test('interpolates the same target framing as review-code', () {
-      for (final ref in const ['{{TARGET}}', '{{BRANCH}}', '{{PR_NUMBER}}', '{{BASE_BRANCH}}']) {
+    test('interpolates the same target framing as review-code, on the branch that holds the fixes', () {
+      for (final ref in const [
+        '{{TARGET}}',
+        'branch={{context.remediate.branch}}',
+        '{{PR_NUMBER}}',
+        '{{BASE_BRANCH}}',
+      ]) {
         expect(prompt, contains(ref), reason: ref);
       }
     });
@@ -151,6 +119,3 @@ steps:
     });
   });
 }
-
-const _reviewStoryPrompt =
-    "--mode gap,code,security --auto --output-dir \"x/reviews\" Review a/spec.md on this story's branch.";

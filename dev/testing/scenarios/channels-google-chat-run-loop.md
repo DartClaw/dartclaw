@@ -10,9 +10,9 @@ Proves on a real Google Chat space that a workflow run started from a thread pos
 
 Mark each step as the file convention says. A conversational step allows one retry and records it. `$DATA` is `DARTCLAW_CHANNELS_DATA_DIR`; the Runner reads `$DATA/audit-<UTC date>.ndjson` for audit entries.
 
-Preparation (Owner, once): pair the bot with a test space as the private channel manual describes; keep the profile's `channels.google_chat` block enabled; list your own `users/<id>` under `governance.admin_senders`; keep `features.thread_binding.enabled: true`; register the workflow fixture project. None of these values is written into the repository.
+Preparation (Owner, once): pair the bot with a test space as the private channel manual describes; keep the profile's `channels.google_chat` block enabled; list your own `users/<id>` under `governance.admin_senders`; keep `features.thread_binding.enabled: true`. None of these values is written into the repository.
 
-The approval-gated run is `implement-prd` with `PLAN_REVIEW=true`, on the fixture project and the smallest scope `workflow-implement-prd-publish` S2 uses.
+The approval-gated run is `approval-demo`, which the profile's `run.sh` installs from `dev/testing/profiles/shared-workflows/approval-demo.yaml` as an instance custom workflow. It writes a short plan about its optional `FEATURE`, pauses for the plan's approval and, once approved, only records it. It needs no project and publishes nothing.
 
 ## S1: A Run Started From A Thread Posts Its Lifecycle There
 

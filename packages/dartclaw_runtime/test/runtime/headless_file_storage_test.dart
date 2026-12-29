@@ -6,7 +6,8 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
     show DartclawRuntime, HeadlessRuntimeStaging, StandaloneExecutionLeaseException;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowDefinition, WorkflowStep, WorkflowTaskType;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart'
+    show WorkflowDefinition, WorkflowRun, WorkflowStep, WorkflowTaskType;
 import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -31,7 +32,6 @@ void main() {
       harnessFactory: harnessFactory,
       stderrLine: (_) {},
       exitFn: (code) => throw StateError('Unexpected exit($code)'),
-      runWorkflowSkillsBootstrap: false,
       runtimeCwd: dataDir.path,
       environment: {'HOME': p.join(dataDir.path, 'home')},
       providerAuthPreflight: FakeProviderAuthPreflight(),
@@ -77,7 +77,6 @@ void main() {
       harnessFactory: HarnessFactory(),
       stderrLine: (_) {},
       exitFn: (code) => throw StateError('Unexpected exit($code)'),
-      runWorkflowSkillsBootstrap: false,
       runtimeCwd: dataDir.path,
       environment: {'HOME': p.join(dataDir.path, 'home')},
     );
@@ -111,7 +110,6 @@ void main() {
       harnessFactory: harnessFactory,
       stderrLine: (_) {},
       exitFn: (code) => throw StateError('Unexpected exit($code)'),
-      runWorkflowSkillsBootstrap: false,
       runtimeCwd: runtimeDir.path,
       environment: {'HOME': p.join(dataDir.path, 'home')},
       providerAuthPreflight: FakeProviderAuthPreflight(),
@@ -189,7 +187,6 @@ void main() {
       harnessFactory: factory ?? harnessFactory,
       stderrLine: (_) {},
       exitFn: (code) => throw StateError('Unexpected exit($code)'),
-      runWorkflowSkillsBootstrap: false,
       runtimeCwd: dataDir.path,
       environment: {'HOME': p.join(dataDir.path, 'home')},
       providerAuthPreflight: FakeProviderAuthPreflight(),
@@ -263,6 +260,102 @@ void main() {
     await later.shutdown().timeout(const Duration(seconds: 5));
   });
 
+  test('a new standalone owner dispatches only the run it resumes, not the tasks a killed owner left queued', () async {
+    final root = Directory.systemTemp.createTempSync('dartclaw_headless_file_orphans_');
+    addTearDown(() {
+      if (root.existsSync()) root.deleteSync(recursive: true);
+    });
+    DartclawConfig configFor(String name) {
+      final dataDir = Directory(p.join(root.path, name))..createSync();
+      return DartclawConfig(
+        agent: const AgentConfig(provider: 'claude'),
+        providers: const ProvidersConfig(entries: {'claude': ProviderEntry(executable: 'claude', poolSize: 1)}),
+        database: const DatabaseConfig(url: 'postgresql://127.0.0.1:1/unavailable'),
+        security: const SecurityConfig(contentGuardEnabled: false),
+        server: ServerConfig(dataDir: dataDir.path),
+        workflow: WorkflowConfig(workspaceDir: dataDir.path),
+      );
+    }
+
+    Future<DartclawRuntime> own(DartclawConfig config, FakeAgentHarness worker) async {
+      final dataDir = config.server.dataDir;
+      final staging = await DartclawRuntime.stageHeadless(
+        config,
+        dataDir: dataDir,
+        harnessFactory: HarnessFactory()..register('claude', (_) => worker),
+        stderrLine: (_) {},
+        exitFn: (code) => throw StateError('Unexpected exit($code)'),
+        runtimeCwd: dataDir,
+        environment: {'HOME': p.join(dataDir, 'home')},
+        providerAuthPreflight: FakeProviderAuthPreflight(),
+      );
+      final runtime = await staging.completeForExecution({'claude'});
+      addTearDown(runtime.shutdown);
+      return runtime;
+    }
+
+    final killedConfig = configFor('killed');
+    final killed = await own(killedConfig, FakeAgentHarness());
+    killed.taskExecutor!.stopPolling();
+    final bothQueued = killed.eventBus
+        .on<TaskStatusChangedEvent>()
+        .where((event) => event.newStatus == TaskStatus.queued)
+        .take(2)
+        .drain<void>();
+    Future<WorkflowRun> startRun(String prompt) => killed.workflowService.start(
+      WorkflowDefinition(
+        name: 'orphaned-workflow',
+        description: 'Loses its owner while its task is queued',
+        steps: [
+          WorkflowStep(id: 'run', name: 'Run', taskType: WorkflowTaskType.agent, prompts: [prompt]),
+        ],
+      ),
+      const {},
+      origin: const RunOrigin(surface: 'cli'),
+    );
+    final unrelated = await startRun('Unrelated prompt.');
+    final resumed = await startRun('Resumed prompt.');
+    await bothQueued.timeout(const Duration(seconds: 5));
+
+    // A copy of the live checkpoint is what a killed owner leaves: an orderly
+    // shutdown could settle the run and its queued task first.
+    final config = configFor('next');
+    Directory(config.standaloneDir).createSync(recursive: true);
+    File(killedConfig.standaloneExecutionPath).copySync(config.standaloneExecutionPath);
+
+    final worker = FakeAgentHarness();
+    final owner = await own(config, worker);
+    Future<List<TaskStatus>> statuses(WorkflowRun run) async => [
+      for (final task in await owner.taskService.list())
+        if (task.workflowRunId == run.id) task.status,
+    ];
+
+    await owner.taskExecutor!.pollOnce();
+    expect(await statuses(unrelated), [TaskStatus.queued]);
+    expect(await statuses(resumed), [TaskStatus.queued]);
+
+    final requeued = owner.eventBus
+        .on<TaskStatusChangedEvent>()
+        .firstWhere((event) => event.newStatus == TaskStatus.queued)
+        .timeout(const Duration(seconds: 5));
+    final completed = owner.eventBus
+        .on<WorkflowRunStatusChangedEvent>()
+        .firstWhere((event) => event.runId == resumed.id && event.newStatus == WorkflowRunStatus.completed)
+        .timeout(const Duration(seconds: 5));
+    await owner.workflowService.resume(resumed.id, takeOver: true);
+    await requeued;
+    await owner.taskExecutor!.pollOnce();
+    await worker.turnInvoked.timeout(const Duration(seconds: 5));
+    expect(worker.lastMessages.toString(), contains('Resumed prompt.'));
+    worker.completeSuccess(const TurnResult(finalText: 'Done.'));
+    await completed;
+    await owner.taskExecutor!.pollOnce();
+
+    expect(await statuses(resumed), unorderedEquals([TaskStatus.cancelled, TaskStatus.accepted]));
+    expect(await statuses(unrelated), [TaskStatus.queued]);
+    expect(worker.turnCallCount, 1);
+  });
+
   test('the standalone composition keeps no feedback store, so a gate resolves without a resolver', () async {
     final dataDir = Directory.systemTemp.createTempSync('dartclaw_headless_file_gate_');
     addTearDown(() {
@@ -282,7 +375,6 @@ void main() {
       harnessFactory: HarnessFactory()..register('claude', (_) => FakeAgentHarness()),
       stderrLine: (_) {},
       exitFn: (code) => throw StateError('Unexpected exit($code)'),
-      runWorkflowSkillsBootstrap: false,
       runtimeCwd: dataDir.path,
       environment: {'HOME': p.join(dataDir.path, 'home')},
       providerAuthPreflight: FakeProviderAuthPreflight(),

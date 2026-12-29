@@ -9,7 +9,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/conversation/turn_completion.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show SkillIntrospector;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show PluginState, SkillIntrospector;
 import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -197,7 +197,6 @@ void main() {
       resolvedConfigPath: configFile.path,
       messageRedactor: MessageRedactor(),
       resolvedAssets: const ResolvedAssets.embedded(),
-      runWorkflowSkillsBootstrap: false,
       skillIntrospector: introspector,
       providerAuthPreflight: FakeProviderAuthPreflight(),
     );
@@ -513,7 +512,7 @@ _seedProductionState(DartclawConfig config, Directory root) async {
   await messages.insertMessage(sessionId: resetAction.id, role: 'assistant', content: 'reset action fixture');
   await messages.dispose();
 
-  final skill = File(p.join(root.path, '.claude', 'skills', 'dartclaw-review', 'SKILL.md'));
+  final skill = File(p.join(root.path, 'search-owner', '.claude', 'skills', 'dartclaw-review', 'SKILL.md'));
   skill.parent.createSync(recursive: true);
   skill.writeAsStringSync('---\ndescription: Review the current change\n---\n');
   return (
@@ -563,6 +562,14 @@ final class _MutableSkillIntrospector implements SkillIntrospector {
     calls++;
     return {...available};
   }
+
+  @override
+  Future<PluginState> pluginState({
+    required String provider,
+    required String pluginId,
+    String? executable,
+    Map<String, dynamic> providerOptions = const <String, dynamic>{},
+  }) async => const PluginState.notInstalled();
 }
 
 final class _NativeFakeHarness extends FakeAgentHarness

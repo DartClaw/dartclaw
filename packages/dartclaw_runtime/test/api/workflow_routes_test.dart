@@ -24,7 +24,7 @@ import 'workflow_test_support.dart';
 // ──────────────────────────────────────────────────────────────────────────────
 
 WorkflowDefinition _makeDefinition({
-  String name = 'implement-story',
+  String name = 'feature-demo',
   Map<String, WorkflowVariable>? variables,
   List<WorkflowStep>? steps,
 }) {
@@ -49,7 +49,7 @@ WorkflowDefinition _makeDefinition({
 
 WorkflowRun _makeRun({
   String id = 'run-001',
-  String definitionName = 'implement-story',
+  String definitionName = 'feature-demo',
   WorkflowRunStatus status = WorkflowRunStatus.running,
   int currentStepIndex = 0,
   Map<String, dynamic>? definitionJson,
@@ -137,7 +137,7 @@ void main() {
         'POST',
         '/api/workflows/run',
         json: {
-          'definition': 'implement-story',
+          'definition': 'feature-demo',
           'variables': {'FEATURE': 'User pagination'},
         },
         status: 201,
@@ -145,7 +145,7 @@ void main() {
 
       expect(body['id'], 'run-001');
       expect(body['status'], 'running');
-      expect(workflows.calls, contains('start:implement-story'));
+      expect(workflows.calls, contains('start:feature-demo'));
     });
 
     test('returns 400 for missing definition field', () async {
@@ -176,7 +176,7 @@ void main() {
       final body = await api.expectJsonObject(
         'POST',
         '/api/workflows/run',
-        json: {'definition': 'implement-story', 'variables': {}},
+        json: {'definition': 'feature-demo', 'variables': {}},
         status: 400,
       );
 
@@ -201,7 +201,7 @@ void main() {
       final body = await api.expectJsonObject(
         'POST',
         '/api/workflows/run',
-        json: {'definition': 'implement-story', 'variables': 'not-a-map'},
+        json: {'definition': 'feature-demo', 'variables': 'not-a-map'},
         status: 400,
       );
 
@@ -215,7 +215,7 @@ void main() {
         'POST',
         '/api/workflows/run',
         json: {
-          'definition': 'implement-story',
+          'definition': 'feature-demo',
           'variables': {'FEATURE': 'Pagination'},
           'project': 'my-project',
         },
@@ -230,7 +230,7 @@ void main() {
         'POST',
         '/api/workflows/run',
         json: {
-          'definition': 'implement-story',
+          'definition': 'feature-demo',
           'variables': {'FEATURE': 'Pagination'},
           'allowDirtyLocalPath': true,
         },
@@ -245,7 +245,7 @@ void main() {
         'POST',
         '/api/workflows/run',
         json: {
-          'definition': 'implement-story',
+          'definition': 'feature-demo',
           'variables': {'FEATURE': 'Pagination'},
           'inline': true,
         },
@@ -260,7 +260,7 @@ void main() {
         'POST',
         '/api/workflows/run',
         json: {
-          'definition': 'implement-story',
+          'definition': 'feature-demo',
           'variables': {'FEATURE': 'Pagination'},
         },
         status: 201,
@@ -274,7 +274,7 @@ void main() {
         'POST',
         '/api/workflows/run',
         json: {
-          'definition': 'implement-story',
+          'definition': 'feature-demo',
           'variables': {'FEATURE': 'Pagination'},
           'approvals': 'auto',
         },
@@ -289,7 +289,7 @@ void main() {
         'POST',
         '/api/workflows/run',
         json: {
-          'definition': 'implement-story',
+          'definition': 'feature-demo',
           'variables': {'FEATURE': 'Pagination'},
           'approvals': 'bogus',
         },
@@ -303,6 +303,27 @@ void main() {
       expect(workflows.startCalls, 0);
     });
 
+    test('an inline start the service refuses answers a client error with its message', () async {
+      const refusal =
+          'Project "alpha" can only publish: DartClaw works in its own clone of the project, where a local ending '
+          'would leave the work out of sight. Start the run without --inline and without choosing a local ending.';
+      workflows.startError = ArgumentError(refusal);
+
+      final body = await api.expectJsonObject(
+        'POST',
+        '/api/workflows/run',
+        json: {
+          'definition': 'feature-demo',
+          'variables': {'FEATURE': 'Pagination', 'PROJECT': 'alpha'},
+          'inline': true,
+        },
+        status: 400,
+      );
+
+      expect(workflows.lastInline, isTrue);
+      expect((body['error'] as Map<String, dynamic>)['message'], refusal);
+    });
+
     test('typed workflow start precondition errors return workflow precondition failed', () async {
       workflows.startError = const WorkflowStartPreconditionException('Workflow cannot start until alpha is clean.');
 
@@ -310,7 +331,7 @@ void main() {
         'POST',
         '/api/workflows/run',
         json: {
-          'definition': 'implement-story',
+          'definition': 'feature-demo',
           'variables': {'FEATURE': 'Pagination'},
         },
         status: 409,
@@ -326,7 +347,7 @@ void main() {
         'POST',
         '/api/workflows/run',
         json: {
-          'definition': 'implement-story',
+          'definition': 'feature-demo',
           'variables': {'FEATURE': 'Pagination'},
         },
         status: 500,
@@ -341,7 +362,7 @@ void main() {
         'POST',
         '/api/workflows/run',
         json: {
-          'definition': 'implement-story',
+          'definition': 'feature-demo',
           'variables': {'FEATURE': 'Pagination'},
         },
         status: 201,
@@ -405,11 +426,11 @@ void main() {
       workflows.listResult = [];
 
       final response = await handler(
-        Request('GET', Uri.parse('http://localhost/api/workflows/runs?definition=implement-story')),
+        Request('GET', Uri.parse('http://localhost/api/workflows/runs?definition=feature-demo')),
       );
 
       expect(response.statusCode, 200);
-      expect(workflows.calls, contains('list:null:implement-story'));
+      expect(workflows.calls, contains('list:null:feature-demo'));
     });
 
     test('returns empty array when no runs', () async {
@@ -525,6 +546,29 @@ void main() {
       expect((decodeObject(await response.readAsString())['contextJson'] as Map)['_improvement'], report);
     });
 
+    test('run detail carries the review evidence keys', () async {
+      const evidence = {
+        'review.reviewed_revision': '0123456789abcdef0123456789abcdef01234567',
+        'git.final_revision': 'fedcba9876543210fedcba9876543210fedcba98',
+        'plan-review.review_report_path': '/artifacts/plan-review/review_report.md',
+        'architecture-review.review_report_path': '/artifacts/architecture-review/review_report.md',
+        'plan-review.findings_count': 4,
+        'plan-review.gating_findings_count': 2,
+        'architecture-review.findings_count': 7,
+        'architecture-review.gating_findings_count': 1,
+      };
+      workflows.getResult = _makeRun(
+        status: WorkflowRunStatus.failed,
+        definitionName: 'implement-plan',
+        contextJson: const {'data': evidence},
+      );
+
+      final response = await handler(Request('GET', Uri.parse('http://localhost/api/workflows/runs/run-001')));
+
+      expect(response.statusCode, 200);
+      expect((decodeObject(await response.readAsString())['contextJson'] as Map)['data'], evidence);
+    });
+
     test('returns 404 for non-existent run', () async {
       workflows.getResult = null;
 
@@ -553,6 +597,46 @@ void main() {
       expect(steps[1]['taskId'], 't-1');
       expect(steps[2]['status'], 'pending'); // no task yet
       expect(steps[2]['taskId'], isNull);
+    });
+
+    test('run detail reports provider, model and effort each executed step recorded', () async {
+      workflows.getResult = _makeRun(
+        currentStepIndex: 1,
+        definitionJson: _makeDefinition(
+          steps: const [
+            WorkflowStep(id: 'implement', name: 'Implement', prompts: ['Go'], provider: 'claude', model: '@executor'),
+            WorkflowStep(
+              id: 'review',
+              name: 'Review',
+              prompts: ['Check'],
+              provider: 'claude',
+              model: 'claude-opus-5',
+              effort: 'low',
+            ),
+          ],
+        ).toJson(),
+      );
+      await taskRepo.insert(
+        Task(
+          id: 't-0',
+          title: 'Implement',
+          description: 'desc',
+          status: TaskStatus.accepted,
+          createdAt: DateTime.utc(2026),
+          workflowRunId: 'run-001',
+          stepIndex: 0,
+          agentExecution: const AgentExecution(id: 'ae-0', provider: 'codex', model: 'gpt-5.5'),
+          configJson: const {'effort': 'high'},
+        ),
+      );
+
+      final body = await api.expectJsonObject('GET', '/api/workflows/runs/run-001');
+
+      final [executed as Map<String, dynamic>, waiting as Map<String, dynamic>] = body['steps'] as List;
+      expect((executed['provider'], executed['model'], executed['effort']), ('codex', 'gpt-5.5', 'high'));
+      for (final field in ['provider', 'model', 'effort']) {
+        expect(waiting, containsPair(field, null));
+      }
     });
 
     test('pending steps have no taskId', () async {
@@ -814,7 +898,7 @@ void main() {
       final body = decodeList(await response.readAsString());
       expect(body, hasLength(1));
       final def = body.first as Map<String, dynamic>;
-      expect(def['name'], 'implement-story');
+      expect(def['name'], 'feature-demo');
       expect(def['description'], isNotEmpty);
       expect(def['stepCount'], 3);
       expect(def['hasLoops'], false);
@@ -874,20 +958,20 @@ void main() {
   group('GET /api/workflows/definitions/<name>', () {
     test('returns authored YAML for known name', () async {
       final response = await handler(
-        Request('GET', Uri.parse('http://localhost/api/workflows/definitions/implement-story')),
+        Request('GET', Uri.parse('http://localhost/api/workflows/definitions/feature-demo')),
       );
 
       expect(response.statusCode, 200);
       expect(response.headers['content-type'], contains('application/yaml'));
       final body = await response.readAsString();
-      expect(body, startsWith('name: implement-story'));
+      expect(body, startsWith('name: feature-demo'));
       expect(body, contains('description:'));
       expect(body, contains('steps:'));
     });
 
     test('authored YAML includes variables and step prompts', () async {
       final response = await handler(
-        Request('GET', Uri.parse('http://localhost/api/workflows/definitions/implement-story')),
+        Request('GET', Uri.parse('http://localhost/api/workflows/definitions/feature-demo')),
       );
 
       expect(response.statusCode, 200);
@@ -909,7 +993,7 @@ void main() {
     test('summary listing stays JSON while detail returns YAML', () async {
       final summaryResponse = await handler(Request('GET', Uri.parse('http://localhost/api/workflows/definitions')));
       final detailResponse = await handler(
-        Request('GET', Uri.parse('http://localhost/api/workflows/definitions/implement-story')),
+        Request('GET', Uri.parse('http://localhost/api/workflows/definitions/feature-demo')),
       );
 
       expect(summaryResponse.statusCode, 200);
@@ -920,7 +1004,7 @@ void main() {
       expect(summaryEntry.containsKey('steps'), isFalse);
 
       final detail = await detailResponse.readAsString();
-      expect(detail, startsWith('name: implement-story'));
+      expect(detail, startsWith('name: feature-demo'));
     });
   });
 

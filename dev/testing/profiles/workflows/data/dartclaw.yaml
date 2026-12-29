@@ -48,9 +48,8 @@ workflow:
   # scenario run and the e2e suite exercise the same models. `gpt-5-codex` sat
   # here until 2026-08-31 and the workflow role drifted to `gpt-5.4` until
   # 2026-09-20; a ChatGPT subscription cannot serve either one at all.
-  # The planner is luna, not the sol the product docs recommend: on sol the plan
-  # step fans story specs out to Codex sub-agents and the parent turn ended at
-  # the first child's answer (2026-09-01, twice); luna writes them inline.
+  # Only `propose-improvements` uses the planner role. It is luna, not the sol the
+  # product docs recommend, so every role here runs one model.
   defaults:
     workflow:
       model: codex/gpt-5.6-luna
@@ -82,7 +81,7 @@ logging:
 
 governance:
   budget:
-    daily_tokens: 5000000   # 5M — enough for multi-step implement-prd
+    daily_tokens: 5000000   # 5M — enough for multi-step implement-plan
   loop_detection:
     enabled: true
 

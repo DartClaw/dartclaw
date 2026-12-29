@@ -4,10 +4,23 @@ import 'dart:io';
 import 'package:dartclaw_cli/src/commands/workflow/api_workflow_connection.dart';
 
 import 'package:args/command_runner.dart';
+import 'package:dartclaw_cli/src/commands/workflow/workflow_run_command.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_status_command.dart';
 import 'package:dartclaw_client/dartclaw_client.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show FileExecutionStore, FileTaskRepository, Task, TaskStatus;
-import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DartclawConfig, ServerConfig, WorkflowRunStatus;
+import 'package:dartclaw_core/dartclaw_core.dart'
+    show FileExecutionStore, FileTaskRepository, HarnessFactory, Task, TaskStatus, TurnResult;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart'
+    show
+        DartclawConfig,
+        ProviderEntry,
+        ProvidersConfig,
+        SecurityConfig,
+        ServerConfig,
+        WorkflowConfig,
+        WorkflowRoleDefaultsConfig,
+        WorkflowRoleModelConfig,
+        WorkflowRunStatus;
+import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         FileWorkflowRunRepository,
@@ -17,10 +30,13 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowRun,
         WorkflowStep,
         workflowExecutionSurfaceHoldKey;
+import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight, FakeSkillIntrospector;
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../../helpers/fake_api_transport.dart';
 import '../../helpers/fake_exit.dart';
+import '../../helpers/standalone_lease_holder.dart';
 
 void main() {
   group('WorkflowStatusCommand', () {
@@ -61,6 +77,8 @@ void main() {
         ),
       );
       await store.close();
+      Set<String> standaloneFiles() => {for (final entry in Directory(config.standaloneDir).listSync()) entry.path};
+      final before = standaloneFiles();
 
       final output = <String>[];
       final command = WorkflowStatusCommand(config: config, writeLine: output.add, exitFn: fakeExit);
@@ -73,7 +91,232 @@ void main() {
       expect(result['id'], 'local-1');
       expect(result['status'], 'completed');
       expect(result['steps'], isEmpty);
+      expect(result['owner'], {'active': false});
       expect(config.database.url, isNull);
+      expect(standaloneFiles(), before, reason: 'status must not create a lease file');
+    });
+
+    test('status names the branch that holds the work and why it stayed local, standalone and connected', () async {
+      final directory = Directory.systemTemp.createTempSync('workflow_status_local_ending_');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final config = DartclawConfig(server: ServerConfig(dataDir: directory.path));
+      final now = DateTime.utc(2026, 6, 1);
+
+      for (final (id, data, expected) in [
+        (
+          'inline',
+          {'publish.branch': 'main', 'publish.local_reason': 'an inline run has no branch to publish from'},
+          ['  Branch:      main', '  Kept local:  an inline run has no branch to publish from'],
+        ),
+        ('published', {'publish.branch': 'dartclaw/work'}, ['  Branch:      dartclaw/work']),
+        ('unpublished', const <String, dynamic>{}, const <String>[]),
+      ]) {
+        final run = WorkflowRun(
+          id: id,
+          definitionName: 'implement-plan',
+          status: WorkflowRunStatus.completed,
+          startedAt: now,
+          updatedAt: now,
+          contextJson: {'data': data},
+        );
+        final store = await FileExecutionStore.open(config.standaloneExecutionPath);
+        await FileWorkflowRunRepository(store).insert(run);
+        await store.close();
+        final transport = FakeApiTransport(
+          sendResponses: [
+            jsonResponse(200, {...run.toJson(), 'steps': <Object>[]}),
+          ],
+        );
+        final connection = ApiWorkflowConnection(
+          apiClient: DartclawApiClient(baseUri: Uri.parse('http://localhost:3333'), transport: transport),
+        );
+
+        for (final flags in [
+          ['--standalone'],
+          <String>[],
+        ]) {
+          final output = <String>[];
+          final command = WorkflowStatusCommand(
+            config: config,
+            connection: connection,
+            writeLine: output.add,
+            exitFn: fakeExit,
+          );
+          await (CommandRunner<void>('dartclaw', 'test')..addCommand(command)).run(['status', ...flags, id]);
+
+          expect(
+            output.where((line) => line.contains('Branch:') || line.contains('Kept local:')),
+            expected,
+            reason: '$id $flags',
+          );
+        }
+      }
+    });
+
+    test('standalone status --json carries the review evidence keys', () async {
+      const evidence = {
+        'review.reviewed_revision': '0123456789abcdef0123456789abcdef01234567',
+        'git.final_revision': 'fedcba9876543210fedcba9876543210fedcba98',
+        'plan-review.review_report_path': '/artifacts/plan-review/review_report.md',
+        'architecture-review.review_report_path': '/artifacts/architecture-review/review_report.md',
+        'plan-review.findings_count': 4,
+        'plan-review.gating_findings_count': 2,
+        'architecture-review.findings_count': 7,
+        'architecture-review.gating_findings_count': 1,
+      };
+      final directory = Directory.systemTemp.createTempSync('workflow_status_review_evidence_');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final config = DartclawConfig(server: ServerConfig(dataDir: directory.path));
+      final now = DateTime.utc(2026, 6, 1);
+      final store = await FileExecutionStore.open(config.standaloneExecutionPath);
+      try {
+        await FileWorkflowRunRepository(store).insert(
+          WorkflowRun(
+            id: 'local-1',
+            definitionName: 'implement-plan',
+            status: WorkflowRunStatus.failed,
+            startedAt: now,
+            updatedAt: now,
+            contextJson: const {'data': evidence},
+          ),
+        );
+      } finally {
+        await store.close();
+      }
+
+      final output = <String>[];
+      final command = WorkflowStatusCommand(config: config, writeLine: output.add, exitFn: fakeExit);
+      await (CommandRunner<void>(
+        'dartclaw',
+        'test',
+      )..addCommand(command)).run(['status', '--standalone', '--json', 'local-1']);
+
+      final result = jsonDecode(output.single) as Map<String, dynamic>;
+      expect((result['contextJson'] as Map<String, dynamic>)['data'], evidence);
+    });
+
+    test(
+      'standalone status reports the owning process and run from another process',
+      () async {
+        final directory = Directory.systemTemp.createTempSync('workflow_status_owner_');
+        addTearDown(() => directory.deleteSync(recursive: true));
+        final config = DartclawConfig(server: ServerConfig(dataDir: directory.path));
+        const runId = 'local-1';
+        final now = DateTime.utc(2026, 6, 1);
+        final store = await FileExecutionStore.open(config.standaloneExecutionPath);
+        await FileWorkflowRunRepository(store).insert(
+          WorkflowRun(
+            id: runId,
+            definitionName: 'local-review',
+            status: WorkflowRunStatus.running,
+            startedAt: now,
+            updatedAt: now,
+          ),
+        );
+        await FileTaskRepository(store).insert(
+          Task(
+            id: 'review',
+            title: 'Review',
+            description: 'Review the change',
+            status: TaskStatus.running,
+            createdAt: now,
+            workflowRunId: runId,
+            stepIndex: 0,
+          ),
+        );
+        await store.close();
+        final holder = await StandaloneLeaseHolder.start(config.standaloneDir, runId: runId);
+
+        final output = <String>[];
+        final command = WorkflowStatusCommand(config: config, writeLine: output.add, exitFn: fakeExit);
+        await (CommandRunner<void>(
+          'dartclaw',
+          'test',
+        )..addCommand(command)).run(['status', runId, '--standalone', '--json']);
+
+        final result = jsonDecode(output.single) as Map<String, dynamic>;
+        expect(result['owner'], {'active': true, 'pid': holder.pid, 'runId': runId});
+        expect(result['id'], runId);
+        expect(result['status'], 'running');
+        expect((result['steps'] as List).single, containsPair('id', 'review'));
+        await holder.release();
+      },
+      tags: 'slow',
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+
+    test('standalone status keeps the model a step recorded after a role default changed', () async {
+      final directory = Directory.systemTemp.createTempSync('workflow_status_model_');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final dataDir = p.join(directory.path, 'data');
+      DartclawConfig configured(String executorModel) => DartclawConfig(
+        providers: const ProvidersConfig(entries: {'codex': ProviderEntry(executable: 'codex', poolSize: 1)}),
+        security: const SecurityConfig(contentGuardEnabled: false),
+        server: ServerConfig(port: 0, dataDir: dataDir),
+        workflow: WorkflowConfig(
+          defaults: WorkflowRoleDefaultsConfig(
+            executor: WorkflowRoleModelConfig(provider: 'codex', model: executorModel, effort: 'high'),
+          ),
+        ),
+      );
+      File(p.join(dataDir, 'workflows', 'custom', 'build.yaml'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('''
+name: build
+description: One executor step
+steps:
+  - id: implement
+    name: Implement
+    type: agent
+    provider: "@executor"
+    model: "@executor"
+    prompt: Build it.
+''');
+      final environment = {'HOME': p.join(directory.path, 'home')};
+      final output = <String>[];
+      final errors = <String>[];
+      final run = WorkflowRunCommand(
+        config: configured('gpt-5.5'),
+        reachabilityProbe: (_) async => false,
+        environment: environment,
+        harnessFactory: HarnessFactory()
+          ..register('codex', (_) {
+            final worker = FakeAgentHarness();
+            worker.turnInvoked.then((_) => worker.completeSuccess(const TurnResult(finalText: 'Done.')));
+            return worker;
+          }),
+        stdoutLine: output.add,
+        stderrLine: errors.add,
+        exitFn: fakeExit,
+        providerAuthPreflight: FakeProviderAuthPreflight(),
+        skillIntrospector: FakeSkillIntrospector({}),
+      );
+      await expectLater(
+        (CommandRunner<void>('dartclaw', 'test')..addCommand(run)).run(['run', 'build', '--standalone', '--json']),
+        throwsA(isA<FakeExit>().having((exit) => exit.code, 'code', 0)),
+        reason: 'the step must have run',
+      );
+      expect(errors, isEmpty);
+      final started = jsonDecode(output.first) as Map<String, dynamic>;
+      final runId = (started['run'] as Map<String, dynamic>)['id'] as String;
+
+      output.clear();
+      final status = WorkflowStatusCommand(
+        config: configured('gpt-5.6'),
+        environment: environment,
+        writeLine: output.add,
+        exitFn: fakeExit,
+      );
+      await (CommandRunner<void>(
+        'dartclaw',
+        'test',
+      )..addCommand(status)).run(['status', '--standalone', '--json', runId]);
+
+      final result = jsonDecode(output.single) as Map<String, dynamic>;
+      final step = (result['steps'] as List).single as Map<String, dynamic>;
+      expect(step['workflowStepExecution'], containsPair('stepId', 'implement'));
+      expect(step['agentExecution'], allOf(containsPair('provider', 'codex'), containsPair('model', 'gpt-5.5')));
+      expect(step['configJson'], containsPair('effort', 'high'));
     });
 
     test('standalone status reports absent local state without opening PostgreSQL', () async {
@@ -396,6 +639,7 @@ void main() {
 
         final printed = jsonDecode(output.join('\n')) as Map<String, dynamic>;
         expect((printed['contextJson'] as Map)['_improvement'], report);
+        expect(printed, isNot(contains('owner')));
       });
 
       test('awaitingApproval run explains the pause with pending step and resume guidance', () async {

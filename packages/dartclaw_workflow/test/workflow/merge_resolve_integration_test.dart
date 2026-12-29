@@ -102,9 +102,24 @@ WorkflowDefinition _mergeResolveIntegrationDefinition() {
       WorkflowStep(
         id: 'seed-stories',
         name: 'Seed stories',
-        taskType: WorkflowTaskType.bash,
-        prompts: ['printf \'%s\\n\' \'[{"id":"S01"},{"id":"S02"}]\''],
-        outputs: {'stories': OutputConfig(format: OutputFormat.json)},
+        // Not a bash step: a run with an integration branch has no worktree before its first agent step.
+        provider: 'codex',
+        prompts: ['Change no file. Set the output `stories` to exactly [{"id":"S01"},{"id":"S02"}].'],
+        outputs: {
+          'stories': OutputConfig(
+            format: OutputFormat.json,
+            schema: {
+              'type': 'array',
+              'items': {
+                'type': 'object',
+                'required': ['id'],
+                'properties': {
+                  'id': {'type': 'string'},
+                },
+              },
+            },
+          ),
+        },
       ),
       WorkflowStep(
         id: 'story-foreach',
@@ -244,7 +259,7 @@ Future<_RunEvidence> _runAndAssertOnce({required int attempt}) async {
       definition,
       const {'PROJECT': _projectId, 'BRANCH': 'main'},
       projectId: _projectId,
-      origin: RunOrigin.unknown,
+      origin: const RunOrigin(surface: 'cli'),
     );
     runId = run.id;
     final completionFuture = _awaitWorkflowCompletion(runtime.eventBus, run.id);
@@ -382,7 +397,6 @@ void _assertDefinitionContract(WorkflowDefinition definition) {
   expect(definition.gitStrategy?.mergeResolve.enabled, isTrue);
   final seed = definition.steps.firstWhere((step) => step.id == 'seed-stories');
   final foreach = definition.steps.firstWhere((step) => step.id == 'story-foreach');
-  expect(seed.taskType, equals(WorkflowTaskType.bash));
   expect(seed.outputKeys, contains('stories'));
   expect(foreach.taskType, equals(WorkflowTaskType.foreach));
   expect(foreach.mapOver, equals('stories'));

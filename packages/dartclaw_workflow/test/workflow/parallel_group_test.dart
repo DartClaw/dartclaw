@@ -7,6 +7,7 @@ import 'dart:convert';
 
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
+        OutputConfig,
         ParallelGroupCompletedEvent,
         TaskStatus,
         TaskStatusChangedEvent,
@@ -280,6 +281,76 @@ void main() {
     );
     expect(finalRun?.contextJson, isNot(contains('_parallel.failed.stepIds')));
   });
+
+  for (final (limit, expectedStatus) in [(200, WorkflowRunStatus.completed), (100, WorkflowRunStatus.failed)]) {
+    test('resume mid-group with a $limit token budget after one member spent 100', () async {
+      final definition = h.makeDefinition(
+        maxTokens: limit,
+        steps: const [
+          WorkflowStep(id: 'pending', name: 'Pending', prompts: ['Do pending'], parallel: true),
+          WorkflowStep(
+            id: 'ready',
+            name: 'Ready',
+            prompts: ['Do ready'],
+            parallel: true,
+            outputs: {'ready.result': OutputConfig()},
+          ),
+        ],
+      );
+      final run = h.makeRun(definition);
+      await h.repository.insert(run);
+      final queued = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued);
+      final firstTasks = queued.take(2).toList();
+      final execution = h.executor.execute(run, definition, WorkflowContext());
+      final ids = <String, String>{};
+      for (final event in await firstTasks) {
+        final title = (await h.taskService.get(event.taskId))!.title;
+        ids[definition.steps.singleWhere((step) => title.contains(step.name)).id] = event.taskId;
+      }
+      await h.completeTaskWithOutcome(
+        ids['ready']!,
+        outcome: 'succeeded',
+        outputs: {'ready.result': 'original'},
+        tokenCount: 100,
+      );
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while ((await h.repository.getById(run.id))!.totalTokens == 0 && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await transitionRun(run, WorkflowRunStatus.paused, 'operator pause');
+      await execution;
+      final paused = (await h.repository.getById(run.id))!;
+      expect(paused.status, WorkflowRunStatus.paused);
+      expect(paused.totalTokens, 100, reason: 'the finished member must be charged before its sibling settles');
+
+      final restored = WorkflowRun.fromJson(jsonDecode(jsonEncode(paused.toJson())) as Map<String, dynamic>);
+      final resumed = restored.copyWith(status: WorkflowRunStatus.running, updatedAt: DateTime.now());
+      await h.repository.update(resumed);
+      final context = WorkflowContext.fromJson(resumed.contextJson);
+      final dispatched = <String>[];
+      final sub = queued.listen((event) async {
+        final title = (await h.taskService.get(event.taskId))!.title;
+        dispatched.add(definition.steps.singleWhere((step) => title.contains(step.name)).id);
+        await h.completeTaskWithOutcome(event.taskId, outcome: 'succeeded', tokenCount: 25);
+      });
+      addTearDown(sub.cancel);
+      await h.makeExecutor().execute(resumed, definition, context, startFromStepIndex: resumed.currentStepIndex);
+      final finished = (await h.repository.getById(run.id))!;
+      expect(finished.status, expectedStatus);
+      expect(finished.tokenUsageComplete, isTrue);
+      if (limit == 100) {
+        expect(finished.errorMessage, contains('budget exceeded'));
+        expect(dispatched, isEmpty);
+        expect(finished.totalTokens, 100);
+      } else {
+        expect(dispatched, ['pending']);
+        expect(context['ready.result'], 'original');
+        expect(context['ready.tokenCount'], 100);
+        expect(finished.totalTokens, 125);
+        expect(finished.contextJson, isNot(contains('_parallel.settled')));
+      }
+    });
+  }
 
   test('pause during parallel group preserves paused status', () async {
     final definition = WorkflowDefinition(

@@ -11,6 +11,7 @@ import 'workflow_retry_command.dart';
 import 'workflow_run_command.dart';
 import 'workflow_runs_command.dart';
 import 'workflow_resume_command.dart';
+import 'workflow_schema_command.dart';
 import 'workflow_show_command.dart';
 import 'workflow_status_command.dart';
 import 'workflow_validate_command.dart';
@@ -38,11 +39,12 @@ List<Command<void>> workflowSubcommands({required bool standaloneOnly, WorkflowC
   WorkflowCleanupSkillsCommand(),
   WorkflowShowCommand(standaloneOnly: standaloneOnly, connection: connection),
   WorkflowRunCommand(standaloneOnly: standaloneOnly, connection: connection),
-  if (!standaloneOnly) WorkflowRunsCommand(),
+  WorkflowRunsCommand(standaloneOnly: standaloneOnly, connection: connection),
   WorkflowPauseCommand(standaloneOnly: standaloneOnly, connection: connection),
   WorkflowResumeCommand(standaloneOnly: standaloneOnly, connection: connection),
   WorkflowRetryCommand(standaloneOnly: standaloneOnly, connection: connection),
   WorkflowCancelCommand(standaloneOnly: standaloneOnly, connection: connection),
   WorkflowStatusCommand(standaloneOnly: standaloneOnly, connection: connection),
+  WorkflowSchemaCommand(),
   WorkflowValidateCommand(),
 ];

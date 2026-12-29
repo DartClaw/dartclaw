@@ -33,6 +33,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowDefinition,
         WorkflowExecutor,
         WorkflowGitIntegrationBranchResult,
+        WorkflowGitLandingResult,
         WorkflowGitPort,
         WorkflowGitPromotionResult,
         WorkflowGitPromotionSuccess,
@@ -331,12 +332,16 @@ final class WorkflowExecutorHarness {
   }
 
   /// Seeds the step outcome a step's finalizer envelope would carry.
-  Future<void> seedStepOutcome(String taskId, {required String outcome, String reason = ''}) =>
-      seedExecutionEnvelope(taskId, {
-        executionEnvelopeOutputsKey: const <String, dynamic>{},
-        executionEnvelopeStepOutcomeKey: {'outcome': outcome, 'reason': reason},
-        executionEnvelopeMarkerKey: executionEnvelopeVersion,
-      });
+  Future<void> seedStepOutcome(
+    String taskId, {
+    required String outcome,
+    String reason = '',
+    Map<String, dynamic> outputs = const {},
+  }) => seedExecutionEnvelope(taskId, {
+    executionEnvelopeOutputsKey: outputs,
+    executionEnvelopeStepOutcomeKey: {'outcome': outcome, 'reason': reason},
+    executionEnvelopeMarkerKey: executionEnvelopeVersion,
+  });
 
   /// Seeds the declared-output envelope a step's finalizer turn would persist,
   /// so [outputs] reach workflow context through the normal extraction path.
@@ -441,7 +446,7 @@ final class WorkflowExecutorHarness {
 /// [promoteWorkflowBranch], or [cleanupWorkflowGit] to override a specific
 /// seam (e.g. a conflict/error promotion or a cleanup-call recorder).
 ///
-/// The remaining seams ([resolveStartContext], [publishWorkflowBranch],
+/// The remaining seams ([resolveStartContext], [publishWorkflowBranch], [landWorkflowBranch],
 /// [cleanupWorktreeForRetry], [captureWorkflowBranchSha],
 /// [captureAndCleanWorktreeForRetry], [runResolverAttemptUnderLock]) are plain
 /// pass-throughs: left null unless overridden, so merge-resolve / publish /
@@ -456,6 +461,7 @@ WorkflowTurnAdapter standardTurnAdapter({
     Map<String, String> variables, {
     String? projectId,
     bool allowDirtyLocalPath,
+    required bool Function({required bool localEndingAvailable}) mayPublish,
   })?
   resolveStartContext,
   Future<WorkflowGitIntegrationBranchResult> Function({
@@ -478,9 +484,20 @@ WorkflowTurnAdapter standardTurnAdapter({
     required String runId,
     required String projectId,
     required String branch,
+    required String? pullRequestBase,
+    required bool pushOnly,
     WorkflowPullRequest? pullRequest,
   })?
   publishWorkflowBranch,
+  Future<WorkflowGitLandingResult> Function({
+    required String runId,
+    required String projectId,
+    required String branch,
+    required String baseRef,
+    required bool moveBase,
+  })?
+  landWorkflowBranch,
+  Future<List<String>> Function({required String runId, required String projectId})? uncommittedWorktrees,
   Future<void> Function({
     required String runId,
     required String projectId,
@@ -520,6 +537,8 @@ WorkflowTurnAdapter standardTurnAdapter({
           String? storyId,
         }) async => const WorkflowGitPromotionSuccess(commitSha: 'abc123'),
     publishWorkflowBranch: publishWorkflowBranch,
+    landWorkflowBranch: landWorkflowBranch,
+    uncommittedWorktrees: uncommittedWorktrees,
     cleanupWorkflowGit: cleanupWorkflowGit,
     cleanupWorktreeForRetry: cleanupWorktreeForRetry,
     captureWorkflowBranchSha: captureWorkflowBranchSha,

@@ -8,6 +8,8 @@ library;
 
 import 'dart:convert';
 
+import 'workflow_publish_choice.dart' show reservedPublishOutputKeys;
+
 /// Top-level key carrying declared domain outputs in the structured execution
 /// envelope. Reserved as a declared-output key name (see the output-schema
 /// validation rules) so a step cannot collide with the envelope shape.
@@ -22,12 +24,22 @@ const String executionEnvelopeStepOutcomeKey = 'step_outcome';
 const workflowExecutionSurfaceHoldKey = '_workflow.git.execution_surface_hold';
 const workflowApprovedCandidateKey = '_workflow.git.approved_candidate';
 
-/// Output names reserved for the envelope or host-owned approval state.
+/// Run-context key of the commit the branch that holds the run's work pointed at when the run completed or failed.
+const workflowFinalRevisionKey = 'git.final_revision';
+
+/// Run-context key of the branch [workflowFinalRevisionKey] was read from, when the run records no `publish.branch` and
+/// the branch holds commits the run's `BRANCH` lacks.
+const workflowFinalBranchKey = 'git.final_branch';
+
+/// Output names reserved for the envelope and for what the host records: approval state, publish choice, final revision.
 const Set<String> reservedEnvelopeOutputKeys = {
   executionEnvelopeOutputsKey,
   executionEnvelopeStepOutcomeKey,
   workflowExecutionSurfaceHoldKey,
   workflowApprovedCandidateKey,
+  workflowFinalRevisionKey,
+  workflowFinalBranchKey,
+  ...reservedPublishOutputKeys,
 };
 
 class ReservedWorkflowOutput implements Exception {

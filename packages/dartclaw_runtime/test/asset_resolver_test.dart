@@ -49,7 +49,6 @@ void main() {
     final resolved = AssetResolver().resolveAssets(request(explicit: false, dev: false));
 
     expect(resolved.source, AssetSource.sourceTreeDefault);
-    expect(resolved.skillsDir, endsWith(p.join('packages', 'dartclaw_workflow', 'skills')));
     expect(
       resolved.workflowsDir,
       endsWith(p.join('packages', 'dartclaw_workflow', 'lib', 'src', 'workflow', 'definitions')),
@@ -69,7 +68,6 @@ void main() {
     expect(resolved.source, AssetSource.embedded);
     expect(resolved.templatesDir, isNull);
     expect(resolved.staticDir, isNull);
-    expect(resolved.skillsDir, isNull);
     expect(resolved.workflowsDir, isNull);
     expect(resolved.describe(), 'embedded');
   });

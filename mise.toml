@@ -23,7 +23,7 @@ run = "dart format --line-length=120 ."
 [tasks.lint]
 description = "Format check, analyzer and architecture check (the CI Check job)"
 run = [
-  "dart format --line-length=120 --output=none --set-exit-if-changed .",
+  "dart dev/tools/check_format.dart",
   "dart analyze --fatal-infos",
   "dart run dev/tools/arch_check.dart",
 ]
@@ -35,7 +35,7 @@ run = "dart test --reporter=failures-only packages/dartclaw_runtime/test/server_
 # Workflow gates also run in fresh worktrees, where dependency metadata and embedded assets are absent.
 [tasks.check]
 description = "Fast tier: setup, lint, fast tests"
-run = [{ task = "setup" }, { task = "lint" }, { task = "test" }]
+run = [{ task = "setup" }, { tasks = ["lint", "test"] }]
 
 [tasks.check-full]
 description = "Full tier: setup, lint, developer-tool checks and workspace tests"

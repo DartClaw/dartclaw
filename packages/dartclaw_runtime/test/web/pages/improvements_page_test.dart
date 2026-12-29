@@ -110,7 +110,7 @@ void main() {
       final a = cardOf(html, 'proposal-a');
       expect(a, contains('<h2 class="t-heading">Implementation starts before the project\'s skills are read</h2>'));
       expect(a, contains('>Fix</span><span>Fix for proposal-a.</span>'));
-      expect(a, contains('<span>Project file</span> <code>workflows/implement-story.yaml</code>'));
+      expect(a, contains('<span>Project file</span> <code>workflows/implement-plan.yaml</code>'));
       expect(a, contains('<dd>Website</dd>'));
       expect(a, contains('href="/workflows/run-proposer">improvement-proposals run</a>'));
       expect(a, contains('>3 runs</summary>'));
@@ -119,7 +119,7 @@ void main() {
       expect(b, contains('<span>AndThen skill</span> <code>andthen:review</code>'));
       expect(b, contains('>4 runs</summary>'));
       expect(b, contains('<span class="chip">Workflow run</span>'));
-      expect(b, contains('<a href="/workflows/run-1">implement-story</a>'));
+      expect(b, contains('<a href="/workflows/run-1">implement-plan</a>'));
       expect(b, contains('<span class="chip">Task</span>'));
       expect(b, contains('<a href="/tasks/task-1">Add retry to webhook sender</a>'));
       expect(b, contains('>15 Nov</span>'));
@@ -580,7 +580,7 @@ ImprovementInboxSnapshot _snapshot(
   const runs = <String, ImprovementRunLink>{
     'task-1': (title: 'Add retry to webhook sender', href: '/tasks/task-1'),
     'task-2': (title: 'Migrate settings page', href: '/tasks/task-2'),
-    'run-1': (title: 'implement-story', href: '/workflows/run-1'),
+    'run-1': (title: 'implement-plan', href: '/workflows/run-1'),
     'run-2': (title: 'review', href: '/workflows/run-2'),
   };
   const names = {'website': 'Website', 'cookbook': 'Cookbook', 'intranet': 'Intranet'};

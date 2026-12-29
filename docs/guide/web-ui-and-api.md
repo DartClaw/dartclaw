@@ -555,7 +555,7 @@ Content-Type: application/json
 {"agent.model": "sonnet", "port": 3333}
 ```
 
-Validates and applies configuration changes. Fields requiring restart are flagged in the response metadata. Returns `422` with field-level errors on validation failure.
+Validates and applies configuration changes. Fields requiring restart are flagged in the response metadata. Returns `400` with field-level errors on validation failure.
 Requires admin access. Non-admin or unauthenticated requests receive `403`.
 
 ### Scheduling
@@ -829,7 +829,7 @@ other than `workflow` (`details.field` is `workflow`), an unparsable time, or a 
   "until": "2026-11-26T10:00:00.000Z",
   "rows": [
     {
-      "kind": "workflow", "id": "run-1", "title": "implement-story", "projectId": "acme", "status": "completed",
+      "kind": "workflow", "id": "run-1", "title": "implement-plan", "projectId": "acme", "status": "completed",
       "createdAt": "2026-11-25T11:00:00.000Z", "interventions": 1, "durationMs": 1800000,
       "tokens": {"input": 4000, "output": 600, "cacheRead": 1000, "cacheWrite": 0},
       "usd": {"state": "partial", "estimate": 0.4}
@@ -858,8 +858,11 @@ PostgreSQL storage. The CLI owner for this endpoint is `dartclaw metrics`.
 POST /api/workflows/run
 Content-Type: application/json
 
-{"definition": "implement-story", "variables": {"FEATURE": "Add trace UI"}}
+{"definition": "implement-plan", "variables": {"FEATURE": "dev/specs/checkout"}}
 ```
+
+`implement-plan` takes the directory of a plan `andthen:plan` wrote, or the spec file of one story in it. See
+[`implement-plan`](workflows.md#implement-plan--run-a-plan-or-one-story).
 
 #### Start workflow from the workflows page
 
@@ -867,7 +870,7 @@ Content-Type: application/json
 POST /api/workflows/run-form
 Content-Type: application/x-www-form-urlencoded
 
-definition=implement-story&var_FEATURE=Add+trace+UI
+definition=implement-plan&var_FEATURE=dev%2Fspecs%2Fcheckout
 ```
 
 On success the response includes `HX-Location: /workflows/<runId>`.
@@ -929,7 +932,7 @@ X-GitHub-Event: pull_request
 X-Hub-Signature-256: sha256=<digest>
 ```
 
-When enabled, pull request events can start the built-in `code-review` workflow. Signature validation uses HMAC-SHA256 and invalid signatures emit `FailedAuthEvent`.
+When enabled, a pull request event starts the workflow named by the first trigger it matches; see [GitHub pull-request webhook](workflows.md#github-pull-request-webhook). Signature validation uses HMAC-SHA256 and invalid signatures emit `FailedAuthEvent`.
 
 ### Tasks
 
@@ -1201,30 +1204,44 @@ Workflow discovery and execution endpoints:
 | `POST` | `/api/workflows/run` | Start a workflow run from a named definition |
 | `POST` | `/api/workflows/run-form` | Start a workflow run from the `/workflows` HTMX form |
 | `GET` | `/api/workflows/runs` | List workflow runs (filterable by `status` and `definition`) |
-| `GET` | `/api/workflows/runs/<id>` | Get a single run with step/task detail |
+| `GET` | `/api/workflows/runs/<id>` | Get a single run with step/task detail, including the provider, model and effort recorded for each step |
 | `POST` | `/api/workflows/runs/<id>/pause` | Pause a running workflow |
 | `POST` | `/api/workflows/runs/<id>/resume` | Resume a paused workflow |
 | `POST` | `/api/workflows/runs/<id>/retry` | Retry a failed workflow run |
 | `POST` | `/api/workflows/runs/<id>/request-changes` | Send a run at an approval gate back to the gate's `revise` step with feedback |
 | `POST` | `/api/workflows/runs/<id>/cancel` | Cancel a running or paused workflow |
 | `GET` | `/api/workflows/runs/<id>/events` | SSE stream for a specific run |
-| `GET` | `/api/workflows/definitions` | List workflow summaries |
-| `GET` | `/api/workflows/definitions/<name>` | Fetch a full workflow definition |
+| `GET` | `/api/workflows/definitions` | List workflow summaries; a project's own definition carries `project` |
+| `GET` | `/api/workflows/definitions/<name>` | Fetch the definition a start with the same project and variables runs, as YAML or JSON |
 | `POST` | `/webhook/github` | Trigger webhook-driven workflow launches for matching GitHub PR events |
 
 Common request shape for `POST /api/workflows/run`:
 
 ```json
 {
-  "definition": "implement-story",
+  "definition": "implement-plan",
   "variables": {
-    "FEATURE": "Add pagination"
+    "FEATURE": "dev/specs/checkout"
   },
   "project": "main"
 }
 ```
 
-The route returns the created run as JSON. Missing required variables produce a `400` error with a machine-readable payload; unknown definitions return `404`.
+The route returns the created run as JSON. Missing required variables produce a `400` error with a machine-readable payload, and an unknown project or a malformed `BRANCH` or `BASE_BRANCH` a `400 INVALID_INPUT` naming it; unknown definitions return `404`. A project's own definition that fails to load returns `422 DEFINITION_LOAD_FAILED` with its `path` and `errors` in `details`, and no run is created.
+
+`GET /api/workflows/definitions/<name>` takes these query parameters:
+
+| Parameter | Effect |
+|---|---|
+| `project=<id>` | Resolve for this project. Without it, `var=PROJECT=<id>` applies, else the default project |
+| `var=KEY=VALUE` | A variable value, as a start would pass it. Repeatable |
+| `resolve=true` | Apply `stepDefaults` and the variables, and fill in each agent step's configured provider, model and effort |
+| `step=<id>` | With `resolve=true`, only this step and the steps it contains |
+| `format=json` | Answer the document `workflow show --json` prints instead of YAML ([fields](cli-reference.md#workflow-show)) |
+
+It returns `404 DEFINITION_NOT_FOUND` for an unknown name, `404 STEP_NOT_FOUND` for an unknown `step`, `400 INVALID_INPUT` for an unknown project, and the same `422 DEFINITION_LOAD_FAILED` as a start.
+
+Each entry in the `steps` of `GET /api/workflows/runs/<id>` carries `provider`, `model` and `effort` as recorded on the step's task when it was created, so a later config change does not alter them. All three are `null` for a step with no task. `model` or `effort` alone is `null` when the step left it to `agent.model`, `agent.effort` or the harness.
 
 Every run records its **run origin** once, at start, and never changes it. Run responses (`GET /api/workflows/runs` and `/api/workflows/runs/<id>`, and the start response) carry it as `origin`:
 
@@ -1248,7 +1265,7 @@ These tools let the agent start work and produce content on the owner's behalf, 
 
 | Tool | Parameters | Description |
 |------|-----------|-------------|
-| `workflow_run` | `definition`, optional `variables` object, optional `project` | Start a registered workflow. Returns the run's ID and its `/workflows/<id>` location. Required-variable validation, declared defaults and the `PROJECT` fallback are the workflow service's, exactly as for the HTTP start route. |
+| `workflow_run` | `definition`, optional `variables` object, optional `project` | Start a registered workflow. Returns the run's ID and its `/workflows/<id>` location. Required-variable validation, declared defaults and the `PROJECT` fallback are the workflow service's, exactly as for the HTTP start route. A project's own definition that fails to load is refused with `definition_load_failed`. |
 | `workflow_list` | no arguments | List the workflow catalog with each definition's description, step count and declared variables (required flag and default), so `workflow_run` can be called without a second lookup. An empty catalog is an empty list, not an error. |
 | `workflow_status` | `run_id` | Report a run's `status`, `current_step` (the pending approval step, else the step at the current index), `pending_approval` (`step`, `message` cut at 1,000 characters, `requested_at`, and for a gate that names a `revise` step `revision` and `max_revisions`; or `null`) and `last_error`. Read-only and not admin-gated; it never returns the approval's single-use nonce. |
 | `workflow_resume` | `run_id` | Resume a paused or approval-held run, approving an ordinary pending approval. Execution-surface holds require person approval. Needs a chat turn from a sender in `governance.admin_senders`; a call from web chat, a scheduled turn or the shared gateway token is refused, and every call is audited (guard `RunApprovalGate`). The sender is the host's record of the turn, never an argument. |

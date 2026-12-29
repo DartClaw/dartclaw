@@ -2,32 +2,25 @@ import 'dart:io';
 
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkspaceSkillLinker;
 import 'package:path/path.dart' as p;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show WriteLine, configuredProjectDirectories;
 
 import '../config_loader.dart';
+import 'earlier_version_skills.dart';
 
 typedef WorkflowCleanupExitFn = void Function(int code);
 
 class WorkflowCleanupSkillsCommand extends Command<void> {
   final DartclawConfig? _config;
-  final WorkspaceSkillLinker _linker;
   final WriteLine _writeLine;
   final WorkflowCleanupExitFn _exitFn;
   final String _currentDirectory;
 
-  new({
-    DartclawConfig? config,
-    WorkspaceSkillLinker? linker,
-    WriteLine? writeLine,
-    WorkflowCleanupExitFn? exitFn,
-    String? currentDirectory,
-  }) : _config = config,
-       _linker = linker ?? WorkspaceSkillLinker(),
-       _writeLine = writeLine ?? stdout.writeln,
-       _exitFn = exitFn ?? exit,
-       _currentDirectory = currentDirectory ?? Directory.current.path {
+  new({DartclawConfig? config, WriteLine? writeLine, WorkflowCleanupExitFn? exitFn, String? currentDirectory})
+    : _config = config,
+      _writeLine = writeLine ?? stdout.writeln,
+      _exitFn = exitFn ?? exit,
+      _currentDirectory = currentDirectory ?? Directory.current.path {
     argParser
       ..addMultiOption(
         'workspace',
@@ -41,7 +34,8 @@ class WorkflowCleanupSkillsCommand extends Command<void> {
   String get name => 'cleanup-skills';
 
   @override
-  String get description => 'Remove DartClaw-managed workflow skill links from project workspaces';
+  String get description =>
+      'Remove the skill copies and links DartClaw 0.31 and earlier left in the data directory and project workspaces';
 
   @override
   Future<void> run() async {
@@ -50,31 +44,35 @@ class WorkflowCleanupSkillsCommand extends Command<void> {
       _writeLine('WARNING: $warning');
     }
 
-    final targets = _cleanupTargets(config);
-    if (targets.isEmpty) {
-      _writeLine('No workflow skill workspaces configured.');
-      _exitFn(0);
-      return;
-    }
+    final dataDir = _normalizePath(config.server.dataDir);
+    final workspaces = _workspaces(config);
 
     var cleaned = 0;
+    var unchanged = 0;
     var skipped = 0;
-    for (final target in targets) {
+    for (final target in {dataDir, ...workspaces.toList()..sort()}) {
+      final isWorkspace = workspaces.contains(target);
       if (!Directory(target).existsSync()) {
         skipped++;
-        _writeLine('Skipped missing workspace: $target');
+        _writeLine('Skipped missing ${isWorkspace ? 'workspace' : 'data directory'}: $target');
         continue;
       }
-      _linker.clean(workspaceDir: target);
-      cleaned++;
-      _writeLine('Cleaned workflow skill links: $target');
+      var removed = target == dataDir && removeDataDirSkills(target);
+      if (isWorkspace && await removeWorkspaceSkills(target)) removed = true;
+      if (removed) {
+        cleaned++;
+        _writeLine('Cleaned workflow skill ${isWorkspace ? 'links' : 'copies'}: $target');
+      } else {
+        unchanged++;
+        _writeLine('Checked, nothing removed: $target');
+      }
     }
 
-    _writeLine('Workflow skill cleanup complete: $cleaned cleaned, $skipped skipped.');
+    _writeLine('Workflow skill cleanup complete: $cleaned cleaned, $unchanged unchanged, $skipped skipped.');
     _exitFn(0);
   }
 
-  List<String> _cleanupTargets(DartclawConfig config) {
+  Set<String> _workspaces(DartclawConfig config) {
     final targets = <String>{};
     for (final path in configuredProjectDirectories(config)) {
       targets.add(_normalizePath(path));
@@ -86,7 +84,10 @@ class WorkflowCleanupSkillsCommand extends Command<void> {
     if (argResults!['include-cwd'] as bool || (targets.isEmpty && config.projects.definitions.isEmpty)) {
       targets.add(_normalizePath(_currentDirectory));
     }
-    return targets.toList()..sort();
+    for (final definition in config.agent.definitions) {
+      if (definition.workspace case final workspace?) targets.add(_normalizePath(workspace.directory));
+    }
+    return targets;
   }
 }
 

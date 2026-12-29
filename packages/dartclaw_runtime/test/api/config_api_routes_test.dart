@@ -264,7 +264,9 @@ channels:
 github:
   enabled: true
   webhook_secret: secret
-  webhook_path: /hooks/github''');
+  webhook_path: /hooks/github
+  triggers:
+    - workflow: code-review''');
       final router = createRouter();
       final json = await api(router).expectJsonObject('GET', '/api/config');
 
@@ -485,16 +487,34 @@ github:
       final json = await adminApi(router)
           .expectJsonObject('PATCH', '/api/config', json: {'github.enabled': true}, status: 400);
 
-      final errors = json['errors'] as List;
-      expect(errors, hasLength(1));
-      expect((errors.single as Map<String, dynamic>)['field'], 'github.webhook_secret');
+      expect(
+        [for (final error in json['errors'] as List) (error as Map)['field']],
+        ['github.webhook_secret', 'github.triggers'],
+      );
+    });
+
+    test('enabling github over a stored trigger without a workflow returns 400 and writes nothing', () async {
+      writeConfigYaml('''
+github:
+  enabled: false
+  webhook_secret: secret
+  triggers:
+    - event: pull_request''');
+      final before = File(configPath).readAsStringSync();
+      final router = createRouter();
+      final json = await adminApi(router)
+          .expectJsonObject('PATCH', '/api/config', json: {'github.enabled': true}, status: 400);
+      expect([for (final error in json['errors'] as List) (error as Map)['field']], ['github.triggers[0].workflow']);
+      expect(File(configPath).readAsStringSync(), before);
     });
 
     test('enabling github succeeds when webhook secret already exists in current config', () async {
       writeConfigYaml('''
 github:
   enabled: false
-  webhook_secret: secret''');
+  webhook_secret: secret
+  triggers:
+    - workflow: code-review''');
       final router = createRouter();
       await adminApi(router).expectJsonObject('PATCH', '/api/config', json: {'github.enabled': true});
     });

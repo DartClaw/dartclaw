@@ -54,6 +54,14 @@ Never _throwMissingCodexExecutable(String executable) => throw UnsupportedCapabi
   remediation: 'Install "$executable" and ensure it is available on PATH.',
 );
 
+final class _CodexChild {
+  String? turn;
+  int? readId;
+  // Null until first activity. Codex reports idle both during startup and
+  // just before turn/completed, so a status event alone never settles a child.
+  bool? active;
+}
+
 /// Thin subprocess lifecycle manager for `codex app-server`.
 class CodexHarness extends BaseHarness
     implements
@@ -116,10 +124,8 @@ class CodexHarness extends BaseHarness
   String? _activeSessionId;
   String? _activeAgentId;
   int _nextRequestId = 0;
-  Object? _initializeRequestId;
+  int? _turnRequestId;
   ({Object id, String method, Completer<Map<String, dynamic>> completer})? _setupRequest;
-  ({Object id, String method, Completer<String> completer})? _threadRequest;
-  Completer<Map<String, dynamic>>? _initializeCompleter;
   Completer<TurnResult>? _turnCompleter;
   final Set<String> _agentMessageDeltaIds = <String>{};
   final Set<String> _reportedQuestionItems = <String>{};
@@ -128,7 +134,9 @@ class CodexHarness extends BaseHarness
   ProviderTurnInput? _providerInput;
   String? _activeThreadId;
   String? _activeTurnId;
-  final Map<String, ({String turnId, Timer timer})> _pendingOperatorApprovals = {};
+  final Map<String, _CodexChild> _children = {};
+  (String, Map<String, dynamic>?, String?)? _heldRoot;
+  final Map<String, ({String turnId, Timer timer, bool Function() owns})> _pendingOperatorApprovals = {};
 
   static const _turnResponseNotificationMethods = <String>{
     'turn/started',
@@ -507,7 +515,7 @@ class CodexHarness extends BaseHarness
         outputSchema: outputSchema,
         images: turnImageInput(messages.last['images']),
       );
-      payload['id'] = ++_nextRequestId;
+      payload['id'] = _turnRequestId = ++_nextRequestId;
       final params = payload['params'] as Map<String, dynamic>?;
       final sandboxPolicy = params?['sandboxPolicy'] as Map<String, dynamic>?;
       _log.info(
@@ -548,19 +556,22 @@ class CodexHarness extends BaseHarness
       }
       _agentMessageDeltaIds.clear();
       _reportedQuestionItems.clear();
-      _threadRequest = null;
+      _setupRequest = null;
       _turnCompleter = null;
       _activeSessionId = null;
       _activeAgentId = null;
       _activeProviderSessionId = null;
       _activeThreadId = null;
       _activeTurnId = null;
+      _turnRequestId = null;
+      _children.clear();
+      _heldRoot = null;
     }
   }
 
   Future<T> _stopAfterTurnTimeout<T>(Duration effectiveTimeout) {
     _log.warning('Turn timeout exceeded, stopping Codex...');
-    _threadRequest = null;
+    _setupRequest = null;
     _turnCompleter = null;
     return stop().then<T>((_) => throw TimeoutException('Codex turn exceeded $effectiveTimeout'));
   }
@@ -718,15 +729,7 @@ class CodexHarness extends BaseHarness
   }
 
   Future<void> _initialize() async {
-    final id = ++_nextRequestId;
-    _initializeRequestId = id;
-    _initializeCompleter = Completer<Map<String, dynamic>>();
-    _writeLine(adapter.buildInitializeRequest(id: id));
-    try {
-      await _initializeCompleter!.future.timeout(_initializeTimeout);
-    } on TimeoutException {
-      throw StateError('Codex initialize handshake timed out after ${_initializeTimeout.inSeconds}s');
-    }
+    await _setupCall((id) => adapter.buildInitializeRequest(id: id));
     _writeLine(adapter.buildInitializedNotification());
   }
 
@@ -750,9 +753,8 @@ class CodexHarness extends BaseHarness
     );
   }
 
-  /// Sends one request outside any turn and awaits its result, bounded by the
-  /// initialize timeout.
-  Future<Map<String, dynamic>> _setupCall(Map<String, dynamic> Function(int id) build) async {
+  /// Thread setup already runs under the caller's turn deadline.
+  Future<Map<String, dynamic>> _setupCall(Map<String, dynamic> Function(int id) build, {bool inTurn = false}) async {
     final id = ++_nextRequestId;
     final request = build(id);
     final method = request['method'] as String;
@@ -760,9 +762,11 @@ class CodexHarness extends BaseHarness
     _setupRequest = (id: id, method: method, completer: completer);
     _writeLine(request);
     try {
-      return await completer.future.timeout(_initializeTimeout);
+      return await (inTurn ? completer.future : completer.future.timeout(_initializeTimeout));
     } on TimeoutException {
       throw StateError('Codex $method timed out after ${_initializeTimeout.inSeconds}s');
+    } finally {
+      if (_setupRequest?.id == id) _setupRequest = null;
     }
   }
 
@@ -785,22 +789,23 @@ class CodexHarness extends BaseHarness
     String? providerSessionId, {
     required bool durable,
   }) async {
-    final id = ++_nextRequestId;
-    final completer = Completer<String>();
     final method = providerSessionId == null ? 'thread/start' : 'thread/resume';
-    _threadRequest = (id: id, method: method, completer: completer);
-    if (providerSessionId != null) {
-      _writeLine(adapter.buildThreadResumeRequest(id: id, threadId: providerSessionId));
-    } else {
+    final result = await _setupCall((id) {
+      if (providerSessionId != null) return adapter.buildThreadResumeRequest(id: id, threadId: providerSessionId);
       final params = <String, dynamic>{'thread_id': '$sessionId-thread-$id', if (!durable) 'ephemeral': true};
       if (developerInstructions != null) params['developerInstructions'] = developerInstructions;
       final sandbox = _effectiveSandbox;
       if (sandbox != null) params['sandbox'] = sandbox;
       final approval = _stringProviderOption('approval');
       if (approval != null) params['approvalPolicy'] = approval;
-      _writeLine(adapter.buildThreadStartRequest(id: id, params: params));
+      return adapter.buildThreadStartRequest(id: id, params: params);
+    }, inTurn: true);
+    // Codex v0.118.0 may wrap the result in a ClientResponse envelope.
+    final thread = mapValue(result['thread']) ?? mapValue(mapValue(result['response'])?['thread']);
+    final threadId = result['thread_id'] ?? result['id'] ?? thread?['id'];
+    if (threadId is! String || threadId.isEmpty) {
+      throw StateError('Codex $method response missing thread_id, id, or thread.id');
     }
-    final threadId = await completer.future;
     if (providerSessionId != null && threadId != providerSessionId) {
       throw StateError('Codex thread/resume returned $threadId, requested $providerSessionId');
     }
@@ -811,9 +816,35 @@ class CodexHarness extends BaseHarness
   @override
   void handleProcessStdoutLine(String line) {
     final decoded = decodeJsonObject(line);
-    if (_isUnrelatedTurnNotification(decoded)) {
-      return;
+    final previous = _children.length;
+    _handlePendingResponse(decoded);
+    final accepted = _acceptNotification(decoded);
+    // Parsing the root completion settles all cumulative usage. A child
+    // can still be spending tokens after the root's final answer.
+    if (_heldRoot case (final root, final frame, final error) when previous != _children.length) {
+      emitEvent(BackgroundTasksOutstandingEvent(count: _children.length));
+      if (_children.isEmpty) {
+        _heldRoot = null;
+        _dispatchLine(root, frame, childError: error);
+        return;
+      }
     }
+    if (!accepted) return;
+    if (_children.isNotEmpty && decoded?['method'] == 'turn/completed') {
+      final turn = mapValue(mapValue(decoded?['params'])?['turn']);
+      if (turn?['error'] == null && (turn?['status'] == 'completed' || turn?['status'] == null)) {
+        _heldRoot = (line, decoded, null);
+        emitEvent(BackgroundTasksOutstandingEvent(count: _children.length));
+        for (final entry in _children.entries) {
+          _readChild(entry.key, entry.value);
+        }
+        return;
+      }
+    }
+    _dispatchLine(line, decoded);
+  }
+
+  void _dispatchLine(String line, Map<String, dynamic>? decoded, {String? childError}) {
     late final params = mapValue(decoded?['params']);
     if (decoded?['method'] == 'thread/tokenUsage/updated' && _isActiveRoot(params)) {
       emitEvent(switch (params?['tokenUsage']) {
@@ -825,8 +856,7 @@ class CodexHarness extends BaseHarness
       });
     }
     _recordUserInputQuestion(decoded);
-    _emitCompletedAgentMessageFallback(line);
-    _handlePendingResponse(line);
+    _emitCompletedAgentMessageFallback(decoded);
 
     final message = adapter.parseLine(line);
     if (message == null) {
@@ -863,9 +893,20 @@ class CodexHarness extends BaseHarness
 
       case proto.ControlRequest(:final requestId, :final subtype, :final data):
         _log.fine('Control request: $subtype (id=$requestId)');
-        unawaited(
-          _dispatchControlRequest(requestId, subtype, data, sessionId: _activeSessionId, agentId: _activeAgentId),
-        );
+        final owner = _turnCompleter;
+        final thread = stringValue(params?['threadId']);
+        final turn = stringValue(params?['turnId']);
+        // Only the two legacy approval methods omit both IDs.
+        final legacy = decoded?['method'] == 'control/approval' || decoded?['method'] == 'approval/request';
+        bool owns() =>
+            owner == _turnCompleter &&
+            (legacy && thread == null && turn == null || thread != null && turn != null) &&
+            _ownsTurn(thread, turn);
+        if (subtype == 'approval' && !owns()) {
+          _tryWriteApprovalResponse(requestId, allow: false, reason: 'Inactive Codex turn');
+          return;
+        }
+        unawaited(_dispatchControlRequest(requestId, subtype, data, owns));
 
       case proto.TurnComplete(
         :final stopReason,
@@ -892,15 +933,17 @@ class CodexHarness extends BaseHarness
                     providerSessionId: _activeProviderSessionId,
                   )
                 : TurnResult(
-                    stopReason: stopReason ?? 'completed',
-                    finalText: finalText,
+                    stopReason: childError == null ? stopReason ?? 'completed' : 'error',
+                    error: childError,
+                    finalText: childError == null ? finalText : null,
                     providerSessionId: _activeProviderSessionId,
                     providerInput: _providerInput,
                     inputTokens: inputTokens ?? 0,
                     outputTokens: outputTokens ?? 0,
                     cacheReadTokens: cacheReadTokens ?? 0,
                     cacheWriteTokens: cacheWriteTokens ?? 0,
-                    tokenUsageComplete: inputTokens != null && outputTokens != null,
+                    tokenUsageComplete:
+                        inputTokens != null && outputTokens != null && _children.isEmpty && childError == null,
                   ),
           );
         }
@@ -935,47 +978,97 @@ class CodexHarness extends BaseHarness
       _activeTurnId != null &&
       params?['turnId'] == _activeTurnId;
 
-  bool _isUnrelatedTurnNotification(Map<String, dynamic>? decoded) {
+  bool _ownsTurn(String? thread, String? turn) {
+    if (_turnCompleter?.isCompleted != false || _activeThreadId == null) return false;
+    if (thread == null || thread == _activeThreadId) return turn == null || turn == _activeTurnId;
+    return turn != null && _children[thread]?.turn == turn;
+  }
+
+  void _readChild(String thread, _CodexChild child) {
+    final id = child.readId = ++_nextRequestId;
+    _writeLine({
+      'id': id,
+      'method': 'thread/read',
+      'params': {'threadId': thread, 'includeTurns': false},
+    });
+  }
+
+  void _reconcileChild(int id, Map<String, dynamic>? result) {
+    if (_heldRoot case (final root, final frame, final error) when _turnCompleter?.isCompleted == false) {
+      final thread = mapValue(result?['thread']) ?? mapValue(mapValue(result?['response'])?['thread']);
+      final name = stringValue(thread?['id']);
+      final child = _children[name];
+      if (child == null || child.readId != id) return;
+      child.readId = null;
+      final status = stringValue(mapValue(thread?['status'])?['type']);
+      if (status == 'active') child.active = true;
+      if (child.active == null || (status != 'idle' && status != 'notLoaded')) return;
+      _children.remove(name);
+      _heldRoot = (root, frame, error ?? 'Codex child $name is $status without a terminal turn event');
+    }
+  }
+
+  bool _acceptNotification(Map<String, dynamic>? decoded) {
     final method = stringValue(decoded?['method']);
+    if (method == null || decoded?['id'] != null) return true;
     final params = mapValue(decoded?['params']);
-    final itemType = stringValue(mapValue(params?['item'])?['type']);
-    final isAgentMessageItem =
-        (method == 'item/started' || method == 'item/completed') &&
-        (itemType == 'agentMessage' || itemType == 'agent_message');
-    if (method == null || (!_turnResponseNotificationMethods.contains(method) && !isAgentMessageItem)) {
+    final thread = stringValue(params?['threadId']);
+    final turn = stringValue(params?['turnId']) ?? stringValue(mapValue(params?['turn'])?['id']);
+    if (method == 'thread/started') {
+      final child = mapValue(params?['thread']);
+      if (_activeTurnId != null && child != null) {
+        final parent = child['parentThreadId'];
+        final id = stringValue(child['id']);
+        if (id != null && (parent == _activeThreadId || _children.containsKey(parent))) {
+          _children.putIfAbsent(id, _CodexChild.new);
+        }
+      }
       return false;
     }
-
-    final completer = _turnCompleter;
-    final activeThreadId = _activeThreadId;
-    if (completer == null) {
+    if (method == 'thread/status/changed' || method == 'thread/closed') {
+      final child = _children[thread];
+      if (thread == null || child == null) return false;
+      final status = method == 'thread/closed' ? 'notLoaded' : stringValue(mapValue(params?['status'])?['type']);
+      if (status == 'active') {
+        child.active = true;
+        child.readId = null;
+      } else if (child.active == true && (status == 'idle' || status == 'notLoaded')) {
+        child.active = false;
+        if (_heldRoot != null) _readChild(thread, child);
+      }
       return false;
     }
-    if (completer.isCompleted || activeThreadId == null) {
-      return true;
+    if (!_turnResponseNotificationMethods.contains(method) && !method.startsWith('item/')) return true;
+    if (_turnCompleter?.isCompleted != false || _activeThreadId == null) return false;
+    if (thread != null && thread != _activeThreadId) {
+      final child = _children[thread];
+      if (child == null) return false;
+      if (method == 'turn/started' && child.turn == null) {
+        child.turn = turn;
+        child.active = true;
+        child.readId = null;
+      }
+      if (!_ownsTurn(thread, turn)) return false;
+      if (method == 'turn/completed' || method == 'turn/failed') _children.remove(thread);
+      // Only a root can answer. Owned children share the guard and budget.
+      if (method == 'thread/tokenUsage/updated') return true;
+      if (method != 'item/started' && method != 'item/completed') return false;
+      if (mapValue(params?['item'])?['type'] case 'agentMessage' || 'agent_message' || 'contextCompaction') {
+        return false;
+      }
+    } else {
+      if (method == 'turn/started') _activeTurnId ??= turn;
+      if (!_ownsTurn(thread, turn)) return false;
     }
-    // Usage reported while the turn runs is the turn's, whichever thread
-    // reports it: the process runs one turn at a time, and a subagent the turn
-    // spawns reports under its own thread and turn ids. Its other frames stay
-    // filtered – a child's `turn/completed` must not settle the parent's turn.
-    if (method == 'thread/tokenUsage/updated') {
-      return false;
+    if (mapValue(params?['item']) case {
+      'type': 'subAgentActivity',
+      'agentThreadId': final String id,
+      'kind': final kind,
+    }) {
+      if (kind == 'started' || kind == 'interacted') _children.putIfAbsent(id, _CodexChild.new);
+      if (kind == 'completed' || kind == 'interrupted') _children.remove(id);
     }
-
-    final threadId = stringValue(params?['threadId']);
-    if (threadId != null && threadId != activeThreadId) {
-      return true;
-    }
-
-    final turnId = stringValue(params?['turnId']) ?? stringValue(mapValue(params?['turn'])?['id']);
-    final activeTurnId = _activeTurnId;
-    if (activeTurnId != null && turnId != null && turnId != activeTurnId) {
-      return true;
-    }
-    if (method == 'turn/started' && turnId != null) {
-      _activeTurnId = turnId;
-    }
-    return false;
+    return true;
   }
 
   void _recordUserInputQuestion(Map<String, dynamic>? decoded) {
@@ -989,17 +1082,9 @@ class CodexHarness extends BaseHarness
     final isSummary = method == 'turn/completed';
     if (!isRequest && !isMessage && !isSummary) return;
 
-    final completer = _turnCompleter;
     final threadId = stringValue(params?['threadId']);
     final turnId = stringValue(params?['turnId']) ?? stringValue(mapValue(params?['turn'])?['id']);
-    if (completer == null ||
-        completer.isCompleted ||
-        threadId == null ||
-        threadId != _activeThreadId ||
-        turnId == null ||
-        turnId != _activeTurnId) {
-      return;
-    }
+    if (threadId == null || turnId == null || threadId != _activeThreadId || !_ownsTurn(threadId, turnId)) return;
 
     final items = isSummary ? listValue(mapValue(params?['turn'])?['items']) : null;
     if (isSummary) {
@@ -1078,8 +1163,7 @@ class CodexHarness extends BaseHarness
   Future<void> shutdownAfterStreamFailure() =>
       shutdownCurrentProcess(label: 'Codex', gracePeriod: _killGracePeriod, platformCapabilities: platformCapabilities);
 
-  void _emitCompletedAgentMessageFallback(String line) {
-    final decoded = decodeJsonObject(line);
+  void _emitCompletedAgentMessageFallback(Map<String, dynamic>? decoded) {
     if (decoded == null) {
       return;
     }
@@ -1119,10 +1203,9 @@ class CodexHarness extends BaseHarness
   Future<void> _dispatchControlRequest(
     String requestId,
     String subtype,
-    Map<String, dynamic> data, {
-    String? sessionId,
-    String? agentId,
-  }) async {
+    Map<String, dynamic> data,
+    bool Function() owns,
+  ) async {
     if (subtype == 'unsupported_user_input_request') {
       _tryWriteApprovalResponse(requestId, allow: false, reason: 'Unsupported Codex request');
       return;
@@ -1146,7 +1229,7 @@ class CodexHarness extends BaseHarness
     }
 
     try {
-      await _handleApprovalRequest(requestId, data, sessionId: sessionId, agentId: agentId);
+      await _handleApprovalRequest(requestId, data, owns);
     } catch (error, stackTrace) {
       _log.severe('Failed to handle Codex approval request $requestId: $error', error, stackTrace);
       if (_tryWriteApprovalResponse(requestId, allow: false, reason: 'Approval handler error: $error')) {
@@ -1155,12 +1238,7 @@ class CodexHarness extends BaseHarness
     }
   }
 
-  Future<void> _handleApprovalRequest(
-    String requestId,
-    Map<String, dynamic> data, {
-    String? sessionId,
-    String? agentId,
-  }) async {
+  Future<void> _handleApprovalRequest(String requestId, Map<String, dynamic> data, bool Function() owns) async {
     final rawToolName = data['tool_name'] as String? ?? '';
     final operatorActionable =
         (activeTurnContext?.allowOperatorApproval ?? false) && _stringProviderOption('approval') == 'on-request';
@@ -1185,10 +1263,15 @@ class CodexHarness extends BaseHarness
           final verdict = await chain.evaluateBeforeToolCall(
             evaluation.$1,
             evaluation.$2,
-            sessionId: sessionId,
-            agentId: agentId,
+            sessionId: _activeSessionId,
+            agentId: _activeAgentId,
             rawProviderToolName: rawToolName,
           );
+          if (!owns()) {
+            _tryWriteApprovalResponse(requestId, allow: false, reason: 'Inactive Codex turn');
+            emitEvent(ToolApprovalResolvedEvent(requestId: requestId, approved: false));
+            return;
+          }
           if (verdict.isBlock) {
             if (_tryWriteApprovalResponse(requestId, allow: false, reason: verdict.message)) {
               emitEvent(ToolApprovalResolvedEvent(requestId: requestId));
@@ -1215,7 +1298,7 @@ class CodexHarness extends BaseHarness
       final timer = Timer(expiresAt.difference(DateTime.now().toUtc()), () {
         _declineOperatorApproval(requestId, expired: true);
       });
-      _pendingOperatorApprovals[requestId] = (turnId: context.turnId, timer: timer);
+      _pendingOperatorApprovals[requestId] = (turnId: context.turnId, timer: timer, owns: owns);
       emitEvent(
         ToolApprovalWaitEvent(
           requestId: requestId,
@@ -1236,13 +1319,13 @@ class CodexHarness extends BaseHarness
   @override
   bool canResolveToolApproval({required String turnId, required String requestId}) {
     final pending = _pendingOperatorApprovals[requestId];
-    return pending?.turnId == turnId && activeTurnContext?.turnId == turnId;
+    return pending != null && pending.turnId == turnId && activeTurnContext?.turnId == turnId && pending.owns();
   }
 
   @override
   Future<void> resolveToolApproval({required String turnId, required String requestId, required bool approved}) async {
     final pending = _pendingOperatorApprovals[requestId];
-    if (pending == null || pending.turnId != turnId || activeTurnContext?.turnId != turnId) {
+    if (pending == null || !canResolveToolApproval(turnId: turnId, requestId: requestId)) {
       throw StateError('Approval request is not owned by the active Codex turn');
     }
     _pendingOperatorApprovals.remove(requestId);
@@ -1313,43 +1396,25 @@ class CodexHarness extends BaseHarness
     return evaluations;
   }
 
-  void _handlePendingResponse(String line) {
-    final decoded = decodeJsonObject(line);
-    if (decoded == null) {
-      return;
-    }
-
+  void _handlePendingResponse(Map<String, dynamic>? decoded) {
+    if (decoded == null || decoded.containsKey('method')) return;
     final id = decoded['id'];
     final result = mapValue(decoded['result']);
     final error = decoded['error'];
-
-    if (_initializeCompleter != null && !(_initializeCompleter!.isCompleted) && id == _initializeRequestId) {
+    if (id is int && error == null && _heldRoot != null) _reconcileChild(id, result);
+    if (id != null && id == _turnRequestId && _turnCompleter?.isCompleted == false) {
+      _turnRequestId = null;
       if (error != null) {
-        _initializeCompleter!.completeError(StateError('Codex initialize failed: $error'));
-      } else {
-        _initializeCompleter!.complete(result ?? const <String, dynamic>{});
-      }
-      _initializeRequestId = null;
-      _initializeCompleter = null;
-    }
-
-    final pendingThread = _threadRequest;
-    if (pendingThread != null && !pendingThread.completer.isCompleted && id == pendingThread.id) {
-      // Codex v0.118.0 may wrap the result in a ClientResponse envelope.
-      // Support both flat (legacy) and nested (v0.118.0) shapes.
-      final responseEnvelope = mapValue(result?['response']);
-      final thread = mapValue(result?['thread']) ?? mapValue(responseEnvelope?['thread']);
-      final threadId = result?['thread_id'] ?? result?['id'] ?? thread?['id'];
-      if (error != null) {
-        pendingThread.completer.completeError(StateError('Codex ${pendingThread.method} failed: $error'));
-      } else if (threadId is String && threadId.isNotEmpty) {
-        pendingThread.completer.complete(threadId);
-      } else {
-        pendingThread.completer.completeError(
-          StateError('Codex ${pendingThread.method} response missing thread_id, id, or thread.id'),
+        _turnCompleter!.complete(
+          TurnResult(
+            stopReason: 'error',
+            error: 'Codex turn/start failed: $error',
+            providerSessionId: _activeProviderSessionId,
+          ),
         );
+      } else {
+        _activeTurnId ??= stringValue(mapValue(result?['turn'])?['id']);
       }
-      _threadRequest = null;
     }
 
     final setupRequest = _setupRequest;
@@ -1364,20 +1429,9 @@ class CodexHarness extends BaseHarness
   }
 
   void _completePendingWithError(Object error) {
-    final initializeCompleter = _initializeCompleter;
-    if (initializeCompleter != null && !initializeCompleter.isCompleted) {
-      initializeCompleter.completeError(error);
-    }
-    _initializeCompleter = null;
-    _initializeRequestId = null;
-
     final setupRequest = _setupRequest;
     if (setupRequest != null && !setupRequest.completer.isCompleted) setupRequest.completer.completeError(error);
     _setupRequest = null;
-
-    final threadRequest = _threadRequest;
-    if (threadRequest != null && !threadRequest.completer.isCompleted) threadRequest.completer.completeError(error);
-    _threadRequest = null;
 
     final turnCompleter = _turnCompleter;
     if (turnCompleter != null && !turnCompleter.isCompleted) {

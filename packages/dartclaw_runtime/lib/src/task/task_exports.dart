@@ -66,11 +66,5 @@ export 'task_review_service.dart'
         ReviewActionFailed;
 export 'task_service.dart' show TaskService;
 export 'worktree_manager.dart'
-    show
-        WorktreeManager,
-        WorktreeInfo,
-        WorktreeException,
-        NoLocalRepositoryException,
-        GitNotFoundException,
-        WorktreeSkillMaterializer;
+    show WorktreeManager, WorktreeInfo, WorktreeException, NoLocalRepositoryException, GitNotFoundException;
 export 'workflow_git_port_process.dart' show WorkflowGitPortProcess;

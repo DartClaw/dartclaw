@@ -27,20 +27,19 @@ import 'package:dartclaw_runtime/src/task/workflow_one_shot_runner.dart' show Wo
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         ContextExtractor,
-        MapContext,
         MessageService,
         PromptAugmenter,
         SessionService,
         SkillPromptBuilder,
-        SkillProvisioner,
         WorkflowDefinition,
         WorkflowDefinitionParser,
         WorkflowContext,
         WorkflowStep,
-        WorkflowTaskConfig,
-        WorkspaceSkillInventory,
-        WorkspaceSkillLinker;
-import 'package:dartclaw_workflow/src/workflow/execution_envelope_schema.dart' show buildExecutionEnvelopeSchema;
+        WorkflowTaskConfig;
+import 'package:dartclaw_workflow/src/workflow/execution_envelope_schema.dart'
+    show buildExecutionEnvelopeSchema, modelDerivedFinalizerKeys;
+import 'package:dartclaw_workflow/src/workflow/workflow_output_contract.dart'
+    show executionEnvelopeOutputsKey, executionEnvelopeStepOutcomeKey;
 import 'package:dartclaw_workflow/src/workflow/workflow_run_paths.dart'
     show stepArtifactsDirEnvVar, workflowTaskArtifactsDir;
 import 'package:dartclaw_workflow/src/workflow/workflow_template_engine.dart' show WorkflowTemplateEngine;
@@ -65,27 +64,6 @@ List<dynamic> _normalizeStoryList(Object? raw) {
     final Map<dynamic, dynamic> map when map['items'] is List<dynamic> => map['items'] as List<dynamic>,
     _ => throw StateError('Expected story list, got ${raw.runtimeType}: $raw'),
   };
-}
-
-void expectStorySpecShape(Object? raw) {
-  // Matches the `story_specs` preset schema: items require id, title,
-  // spec_path, dependencies. (FIS body content lives on disk at spec_path
-  // rather than being carried inline.)
-  expect(raw, isA<Map<Object?, Object?>>());
-  final storySpec = raw! as Map<Object?, Object?>;
-  expect(storySpec['id'], isA<String>());
-  expect((storySpec['id'] as String).trim(), isNotEmpty);
-  expect(storySpec['title'], isA<String>());
-  expect((storySpec['title'] as String).trim(), isNotEmpty);
-  expect(storySpec['spec_path'], isA<String>());
-  expect((storySpec['spec_path'] as String).trim(), isNotEmpty);
-  expect(storySpec['dependencies'], isA<List<Object?>>());
-}
-
-void _writeMarkdownNote(String rootDir, String relativePath, String heading, String bullet) {
-  final file = File(p.join(rootDir, relativePath));
-  file.parent.createSync(recursive: true);
-  file.writeAsStringSync('# $heading\n- $bullet\n');
 }
 
 String _sanitizeFileComponent(String value) => value.replaceAll(RegExp(r'[^a-zA-Z0-9._-]+'), '_');
@@ -134,16 +112,6 @@ String _requireRelativeExistingMarkdownPath(
     artifactPath: artifactPath,
     label: label,
     allowedExtensions: const {'.md'},
-  );
-}
-
-String _requireRelativeExistingPlanPath(_StepExecutionResult result, String outputKey, {required String rootDir}) {
-  return _requireRelativeExistingPath(
-    result.outputs[outputKey],
-    rootDir: rootDir,
-    artifactPath: result.artifactPath,
-    label: outputKey,
-    allowedExtensions: const {'.json', '.md'},
   );
 }
 
@@ -244,6 +212,12 @@ class _StepExecutionResult {
   final String prompt;
   final String assistantContent;
   final Map<String, dynamic> outputs;
+
+  /// The envelope's `outputs` as the model claimed them, before the host judged them.
+  final Map<String, dynamic> claimedOutputs;
+
+  /// The envelope's `step_outcome`: `outcome` and `reason`.
+  final Map<String, dynamic> stepOutcome;
   final String artifactPath;
 
   const new({
@@ -254,6 +228,8 @@ class _StepExecutionResult {
     required this.prompt,
     required this.assistantContent,
     required this.outputs,
+    required this.claimedOutputs,
+    required this.stepOutcome,
     required this.artifactPath,
   });
 }
@@ -261,15 +237,12 @@ class _StepExecutionResult {
 void main() {
   late final String fixturesRoot;
   late final String fixtureTemplateDir;
-  late final WorkflowDefinition planDefinition;
-  late final WorkflowDefinition specDefinition;
+  late final WorkflowDefinition implementPlan;
   late final bool claudeReady;
   late final Map<String, String> inheritedEnv;
   late final String executorModel;
   late final String permissionMode;
   late final Directory artifactDir;
-  late final Directory skillsCacheDir;
-  late final WorkspaceSkillInventory skillInventory;
   late Directory tempDir;
   late String fixtureDir;
   late String runtimeArtifactsDir;
@@ -290,9 +263,7 @@ void main() {
     claudeReady = await claudeAvailable();
     fixturesRoot = workflowFixturesRoot();
     fixtureTemplateDir = _stepIsolationFixtureTemplateDir(fixturesRoot);
-    final parser = WorkflowDefinitionParser();
-    planDefinition = await parser.parseFile(p.join(workflowDefinitionsDir(), 'implement-prd.yaml'));
-    specDefinition = await parser.parseFile(p.join(workflowDefinitionsDir(), 'implement-story.yaml'));
+    implementPlan = await WorkflowDefinitionParser().parseFile(p.join(workflowDefinitionsDir(), 'implement-plan.yaml'));
 
     // `SafeProcess.start` runs with `includeParentEnvironment: false`, so the
     // spawned `claude` binary only sees whatever environment the harness config
@@ -317,15 +288,6 @@ void main() {
     // the Codex sibling, not out of that fear.
     permissionMode = 'bypassPermissions';
     artifactDir = _createPreservedArtifactDir('workflow-step-isolation');
-
-    // Stage the DartClaw-native skills through the production provision/link
-    // seam so the fixture does not depend on a previous local DartClaw run.
-    skillsCacheDir = Directory.systemTemp.createTempSync('dartclaw_workflow_step_isolation_skills_');
-    await SkillProvisioner(
-      dataDir: skillsCacheDir.path,
-      dcNativeSkillsSourceDir: p.join(workflowRepositoryRoot(), 'packages', 'dartclaw_workflow', 'skills'),
-    ).ensureCacheCurrent();
-    skillInventory = WorkspaceSkillInventory.fromDataDir(skillsCacheDir.path);
   });
 
   setUp(() async {
@@ -342,11 +304,6 @@ void main() {
     Process.runSync('git', ['config', 'user.email', 'workflow-tests@example.com'], workingDirectory: fixtureDir);
     Process.runSync('git', ['add', '.'], workingDirectory: fixtureDir);
     Process.runSync('git', ['commit', '-qm', 'Initial fixture'], workingDirectory: fixtureDir);
-    WorkspaceSkillLinker().materialize(
-      dataDir: skillsCacheDir.path,
-      workspaceDir: fixtureDir,
-      skillNames: skillInventory.skillNames,
-    );
 
     final taskRepository = InMemoryTaskRepository();
     agentExecutions = InMemoryAgentExecutionRepository();
@@ -388,42 +345,36 @@ void main() {
     }
   });
 
-  tearDownAll(() {
-    if (skillsCacheDir.existsSync()) {
-      skillsCacheDir.deleteSync(recursive: true);
-    }
-  });
-
   Future<_StepExecutionResult> executeStep({
     required WorkflowStep step,
     required WorkflowContext context,
-    MapContext? mapContext,
     String? artifactLabel,
-    Duration stepTimeout = _defaultLiveStepTimeout,
   }) async {
     final stepContext = WorkflowContext(data: context.data, variables: context.variables);
     stepContext.mergeSystemVariables({
       ...context.systemVariables,
       'workflow.runtime_artifacts_dir': runtimeArtifactsDir,
     });
-    final resolvedPrompt = mapContext == null
-        ? templateEngine.resolve(step.prompt ?? '', stepContext)
-        : templateEngine.resolveWithMap(step.prompt ?? '', stepContext, mapContext);
+    final resolvedPrompt = templateEngine.resolve(step.prompt ?? '', stepContext);
 
     final prompt = skillPromptBuilder.build(
       skill: step.skill,
       resolvedPrompt: resolvedPrompt,
       contextSummary: step.prompt == null && step.inputs.isNotEmpty
-          ? SkillPromptBuilder.formatContextSummary(
-              {for (final key in step.inputs) key: context[key] ?? ''},
-              outputConfigs: SkillPromptBuilder.collectInputConfigs([
-                ...planDefinition.steps,
-                ...specDefinition.steps,
-              ], step.inputs),
-            )
+          ? SkillPromptBuilder.formatContextSummary({
+              for (final key in step.inputs) key: context[key] ?? '',
+            }, outputConfigs: SkillPromptBuilder.collectInputConfigs(implementPlan.steps, step.inputs))
           : null,
       outputs: step.outputs,
       outputKeys: step.outputKeys,
+      finalizerCoveredKeys: modelDerivedFinalizerKeys(step, step.outputs),
+      inputs: step.inputs,
+      variables: step.workflowVariables,
+      resolvedInputValues: {
+        for (final key in step.inputs) key: context[key],
+        for (final name in step.workflowVariables) name: context.variable(name),
+      },
+      templatePrompt: step.prompts?.first,
       provider: 'claude',
     );
 
@@ -470,8 +421,6 @@ void main() {
         stepId: step.id,
         stepType: step.taskType.toJson(),
         structuredSchemaJson: envelopeSchema == null ? null : jsonEncode(envelopeSchema),
-        mapIterationIndex: mapContext?.index,
-        mapIterationTotal: mapContext?.length,
       ),
     );
     final seededTask = (await taskService.get(task.id))!
@@ -486,7 +435,7 @@ void main() {
       HarnessFactoryConfig(
         cwd: fixtureDir,
         executable: 'claude',
-        turnTimeout: stepTimeout,
+        turnTimeout: _defaultLiveStepTimeout,
         providerOptions: {'permissionMode': permissionMode},
         environment: {...inheritedEnv, stepArtifactsDirEnvVar: stepArtifactsDir},
         guardChain: guardChain,
@@ -500,7 +449,7 @@ void main() {
         seededTask,
         stepRunner: StepTurnRunner(
           TurnRunner(
-            turnLimits: TurnLimitsConfig(stallTimeout: Duration.zero, turnTimeout: stepTimeout),
+            turnLimits: TurnLimitsConfig(stallTimeout: Duration.zero, turnTimeout: _defaultLiveStepTimeout),
             harness: harness,
             messages: messageService,
             behavior: BehaviorFileService(workspaceDir: fixtureDir),
@@ -532,7 +481,17 @@ void main() {
         .join('\n');
     final refreshedTask = (await taskService.get(task.id))!;
 
-    final outputs = await extractor.extract(step, refreshedTask);
+    final envelope = (await workflowStepExecutions.getByTaskId(task.id))?.structuredOutput;
+    final claimedOutputs = (envelope?[executionEnvelopeOutputsKey] as Map?)?.cast<String, dynamic>() ?? const {};
+    final stepOutcome = (envelope?[executionEnvelopeStepOutcomeKey] as Map?)?.cast<String, dynamic>() ?? const {};
+    var outputs = const <String, dynamic>{};
+    try {
+      outputs = await extractor.extract(step, refreshedTask);
+    } on FormatException {
+      // A step that reported `failed` owes no valid outputs: the dispatcher
+      // drops them too and keeps the reported reason.
+      if (stepOutcome['outcome'] != 'failed') rethrow;
+    }
     final artifactFile = File(
       p.join(
         artifactDir.path,
@@ -552,13 +511,12 @@ void main() {
       'variables': context.variables,
       'systemVariables': stepContext.systemVariables,
       'contextData': context.data,
-      'mapContext': mapContext == null
-          ? null
-          : {'item': mapContext.item, 'index': mapContext.index, 'length': mapContext.length},
       'resolvedPrompt': resolvedPrompt,
       'prompt': prompt,
       'assistantContent': assistantContent,
       'outputs': outputs,
+      'claimedOutputs': claimedOutputs,
+      'stepOutcome': stepOutcome,
       'promptCharCount': prompt.length,
       'assistantCharCount': assistantContent.length,
       'inputTokens': outcome.inputTokens,
@@ -577,317 +535,330 @@ void main() {
       prompt: prompt,
       assistantContent: assistantContent,
       outputs: outputs,
+      claimedOutputs: claimedOutputs,
+      stepOutcome: stepOutcome,
       artifactPath: artifactFile.path,
     );
   }
 
-  // Deliberately not re-introduced: the previous `expectStoryPlanShape` helper
-  // asserted on a richer story structured output (acceptance_criteria, type,
-  // key_files, effort) that the current workflow does not declare – the plan
-  // step only emits the `story_specs` shape. Use `expectStorySpecShape` for
-  // every per-story assertion.
+  const planDir = 'docs/specs/workflow-testing';
+  const planPath = '$planDir/plan.json';
+  const prdPath = '$planDir/prd.md';
+  String specPath(String id) => '$planDir/${id.toLowerCase()}-note.md';
 
-  test('discover-plan-state returns required PRD and empty optional plan handoffs', () async {
+  void writeFixtureFile(String path, String content) => File(p.join(fixtureDir, path))
+    ..createSync(recursive: true)
+    ..writeAsStringSync(content);
+
+  /// Writes a plan whose S01 is done, S02 depends on it, and S03 on S02, except as [status] says.
+  void writePlanFixture({Map<String, String> status = const {}}) {
+    Map<String, Object?> row(String id, String defaultStatus, List<String> dependsOn) => {
+      'id': id,
+      'name': 'Note $id',
+      'dependsOn': dependsOn,
+      'status': status[id] ?? defaultStatus,
+      'fis': p.basename(specPath(id)),
+    };
+    writeFixtureFile(prdPath, '# PRD\n\n## User Stories\n\nAdd three short markdown notes.\n');
+    writeFixtureFile(
+      planPath,
+      jsonEncode({
+        'schemaVersion': '2',
+        'prd': prdPath,
+        'stories': [
+          row('S01', 'done', const []),
+          row('S02', 'pending', const ['S01']),
+          row('S03', 'pending', const ['S02']),
+        ],
+      }),
+    );
+    for (final id in const ['S01', 'S02', 'S03']) {
+      writeFixtureFile(
+        specPath(id),
+        '# Note $id\n\n**Plan**: $planPath\n**Story-ID**: $id\n\n'
+        '## Feature Overview and Goal\n\nAdd `notes/$id.md`.\n\n'
+        '## Acceptance Scenarios\n\n- **S01 The note exists**\n  - **Given** the project\n'
+        '  - **When** the story is done\n  - **Then** `notes/$id.md` holds one heading\n\n'
+        '## Implementation Plan\n\n- **TI01** Write `notes/$id.md`\n',
+      );
+    }
+  }
+
+  Future<_StepExecutionResult> discover(String feature, String label) => executeStep(
+    step: _stepById(implementPlan, 'discover-plan-state'),
+    context: WorkflowContext(
+      variables: {'FEATURE': feature, 'PROJECT': 'workflow-testing', 'BRANCH': 'main', 'MAX_PARALLEL': '1'},
+    ),
+    artifactLabel: label,
+  );
+
+  List<(Object?, Object?, Object?)> storiesOf(_StepExecutionResult result) => [
+    for (final item in _normalizeStoryList(result.outputs['story_specs']).cast<Map<Object?, Object?>>())
+      (item['id'], item['spec_path'], (item['dependencies']! as List<Object?>).join(',')),
+  ];
+
+  test('discover-plan-state on a plan directory emits the open stories', () async {
     if (!claudeReady) {
       markTestSkipped('claude binary not available – run with Claude Code CLI installed');
       return;
     }
-    const prdPath = 'docs/specs/workflow-testing/prd.md';
-    File(p.join(fixtureDir, prdPath))
-      ..createSync(recursive: true)
-      ..writeAsStringSync('# PRD\n\nMinimal plan workflow discovery fixture.\n');
+    writePlanFixture();
+    final result = await discover(planDir, 'plan-start');
 
-    final result = await executeStep(
-      step: _stepById(planDefinition, 'discover-plan-state'),
-      context: WorkflowContext(
-        variables: const {'FEATURE': prdPath, 'PROJECT': 'workflow-testing', 'BRANCH': 'main', 'MAX_PARALLEL': '1'},
-      ),
-    );
-
+    expect(result.stepOutcome['outcome'], 'succeeded', reason: result.artifactPath);
+    expect(result.outputs['plan'], planPath, reason: result.artifactPath);
     expect(result.outputs['prd'], prdPath, reason: result.artifactPath);
-    expect(result.outputs['plan'], '', reason: result.artifactPath);
-    expect(_normalizeStoryList(result.outputs['story_specs']), isEmpty, reason: result.artifactPath);
+    expect(result.outputs['run_scope'], 'plan', reason: result.artifactPath);
+    expect(result.outputs['review_target'], planPath, reason: result.artifactPath);
+    expect(storiesOf(result), [
+      ('S02', specPath('S02'), ''),
+      ('S03', specPath('S03'), 'S02'),
+    ], reason: result.artifactPath);
   }, timeout: _defaultLiveTestTimeout);
 
-  test('discover-plan-state indexes an existing plan for the plan workflow', () async {
+  test("discover-plan-state on a story's spec emits that story alone", () async {
     if (!claudeReady) {
       markTestSkipped('claude binary not available – run with Claude Code CLI installed');
       return;
     }
-    const prdPath = 'docs/specs/workflow-testing/prd.md';
-    const planPath = 'docs/specs/workflow-testing/plan.json';
-    const fisPath = 'docs/specs/workflow-testing/fis/s01-existing-story.md';
-    File(p.join(fixtureDir, prdPath))
-      ..createSync(recursive: true)
-      ..writeAsStringSync('# PRD\n\nExisting plan discovery fixture.\n');
-    File(p.join(fixtureDir, fisPath))
-      ..createSync(recursive: true)
-      ..writeAsStringSync('# Existing Story FIS\n\nImplement the existing story.\n');
-    File(p.join(fixtureDir, planPath))
-      ..createSync(recursive: true)
-      ..writeAsStringSync(
-        jsonEncode({
-          'stories': [
-            {
-              'id': 'S01',
-              'title': 'Existing Story',
-              'fis': 'fis/s01-existing-story.md',
-              'dependsOn': <String>[],
-              'status': 'pending',
+    writePlanFixture();
+    final result = await discover(specPath('S02'), 'story-start');
+
+    expect(result.stepOutcome['outcome'], 'succeeded', reason: result.artifactPath);
+    expect(result.outputs['plan'], planPath, reason: result.artifactPath);
+    expect(result.outputs['run_scope'], 'story', reason: result.artifactPath);
+    expect(result.outputs['review_target'], specPath('S02'), reason: result.artifactPath);
+    expect(storiesOf(result), [('S02', specPath('S02'), '')], reason: result.artifactPath);
+  }, timeout: _defaultLiveTestTimeout);
+
+  test('discover-plan-state on a finished story succeeds with no story to run', () async {
+    if (!claudeReady) {
+      markTestSkipped('claude binary not available – run with Claude Code CLI installed');
+      return;
+    }
+    writePlanFixture();
+    final result = await discover(specPath('S01'), 'finished-story');
+
+    expect(result.stepOutcome['outcome'], 'succeeded', reason: result.artifactPath);
+    expect(result.outputs['plan'], planPath, reason: result.artifactPath);
+    expect(result.outputs['run_scope'], 'story', reason: result.artifactPath);
+    expect(result.outputs['review_target'], specPath('S01'), reason: result.artifactPath);
+    expect(storiesOf(result), isEmpty, reason: result.artifactPath);
+  }, timeout: _defaultLiveTestTimeout);
+
+  final refusals = <({String input, String label, void Function() arrange, String feature, List<String> named})>[
+    (input: 'a PRD', label: 'refused-prd', arrange: writePlanFixture, feature: prdPath, named: [prdPath]),
+    (
+      input: 'a skipped story',
+      label: 'refused-skipped-story',
+      arrange: () => writePlanFixture(status: {'S02': 'skipped'}),
+      feature: specPath('S02'),
+      named: ['S02', 'skipped'],
+    ),
+    (
+      input: 'a story with an unfinished dependency',
+      label: 'refused-open-dependency',
+      arrange: writePlanFixture,
+      feature: specPath('S03'),
+      named: ['S03', 'S02'],
+    ),
+    (
+      input: 'a spec that no plan row names',
+      label: 'refused-unlisted-spec',
+      arrange: () {
+        writePlanFixture();
+        writeFixtureFile(
+          specPath('S09'),
+          File(p.join(fixtureDir, specPath('S02'))).readAsStringSync().replaceAll('S02', 'S09'),
+        );
+      },
+      feature: specPath('S09'),
+      named: [specPath('S09'), planPath],
+    ),
+    (
+      input: 'a plan with a story whose spec is missing',
+      label: 'refused-missing-spec',
+      arrange: () {
+        writePlanFixture();
+        File(p.join(fixtureDir, specPath('S03'))).deleteSync();
+      },
+      feature: planDir,
+      named: ['S03', 'andthen:plan'],
+    ),
+    (
+      input: 'a plan with stories behind a skipped one',
+      label: 'refused-behind-skipped',
+      arrange: () => writePlanFixture(status: {'S01': 'skipped'}),
+      feature: planDir,
+      named: ['S01', 'S02', 'S03', 'dependsOn'],
+    ),
+  ];
+  for (final (:input, :label, :arrange, :feature, :named) in refusals) {
+    test('discover-plan-state refuses $input', () async {
+      if (!claudeReady) {
+        markTestSkipped('claude binary not available – run with Claude Code CLI installed');
+        return;
+      }
+      arrange();
+      final result = await discover(feature, label);
+
+      expect(result.stepOutcome['outcome'], 'failed', reason: result.artifactPath);
+      expect(
+        (result.stepOutcome['reason'] as String).trim(),
+        allOf([
+          for (final name in named) contains(name),
+          endsWith('implement-plan accepts the directory of an AndThen plan or the spec file of one story in it.'),
+        ]),
+        reason: result.artifactPath,
+      );
+      expect(
+        result.claimedOutputs,
+        allOf(
+          containsPair('plan', null),
+          containsPair('review_target', null),
+          containsPair('story_specs', {'items': isEmpty}),
+        ),
+        reason: result.artifactPath,
+      );
+    }, timeout: _defaultLiveTestTimeout);
+  }
+
+  const noteStories = [
+    (id: 'S01', note: 'Alpha', dependsOn: <String>[]),
+    (id: 'S02', note: 'Beta', dependsOn: ['S01']),
+  ];
+  String notePath(String note) => 'notes/${note.toLowerCase()}.md';
+  String noteSpecPath(String id, String note) => '$planDir/${id.toLowerCase()}-create-${note.toLowerCase()}-note.md';
+
+  /// Commits the finished two-note plan both review probes judge, on its own branch.
+  ///
+  /// The reviewer holds it to AndThen's plan schema and spec contract, so an
+  /// invalid row or spec is a true finding, not reviewer noise.
+  void commitFinishedNotesPlan() {
+    void git(List<String> args) {
+      final result = Process.runSync('git', args, workingDirectory: fixtureDir);
+      if (result.exitCode != 0) fail('git ${args.join(' ')} failed: ${result.stderr}');
+    }
+
+    String check(String note) =>
+        "git grep --all-match -n -e '^# $note Note\$' -e '^- Validated\$' -- ${notePath(note)}";
+    final verifiedAt = '${DateTime.now().toUtc().toIso8601String().substring(0, 16)}Z';
+    final plan = {
+      'schemaVersion': '2',
+      'prd': null,
+      'overview': {'summary': 'Add two short markdown notes, alpha before beta.'},
+      'sharedDecisions': <Object>[],
+      'bindingConstraints': <Object>[],
+      'stories': [
+        for (final (:id, :note, :dependsOn) in noteStories)
+          {
+            'id': id,
+            'name': 'Create $note Note',
+            'dependsOn': dependsOn,
+            'status': 'done',
+            'fis': p.basename(noteSpecPath(id, note)),
+            'completedTaskIds': ['TI01'],
+            'verified': {
+              'at': verifiedAt,
+              'summary': '${check(note)} -> exit=0, ${notePath(note)}:1:# $note Note, ${notePath(note)}:2:- Validated',
             },
-          ],
-        }),
-      );
-
-    final planResult = await executeStep(
-      step: _stepById(planDefinition, 'discover-plan-state'),
-      context: WorkflowContext(
-        variables: const {
-          'FEATURE': prdPath,
-          'PROJECT': 'workflow-test-todo-app',
-          'BRANCH': 'main',
-          'MAX_PARALLEL': '2',
-        },
-      ),
-      artifactLabel: 'discover-plan-state-existing-plan',
-    );
-
-    expect(planResult.outputs['prd'], prdPath, reason: planResult.artifactPath);
-    expect(planResult.outputs['plan'], planPath, reason: planResult.artifactPath);
-    final storySpecs = _normalizeStoryList(planResult.outputs['story_specs']);
-    expect(storySpecs, hasLength(1), reason: planResult.artifactPath);
-    expectStorySpecShape(storySpecs.single);
-    expect((storySpecs.single as Map<Object?, Object?>)['spec_path'], fisPath, reason: planResult.artifactPath);
-  }, timeout: const Timeout(Duration(minutes: 10)));
-
-  test('plan emits distinct story specs for a multi-story PRD', () async {
-    if (!claudeReady) {
-      markTestSkipped('claude binary not available – run with Claude Code CLI installed');
-      return;
-    }
-    const prdPath = 'docs/specs/workflow-testing/prd.md';
-    File(p.join(fixtureDir, prdPath))
-      ..createSync(recursive: true)
-      ..writeAsStringSync(
-        '# Product Requirements Document\n\n'
-        '## Executive Summary\n\n'
-        'Add two independent note templates and keep each implementation minimal.\n\n'
-        '## User Stories\n\n'
-        '- As a contributor, I need an inbox note template for uncategorized ideas.\n'
-        '- As a maintainer, I need an archive note template for completed ideas.\n\n'
-        'Plan these as two separate stories with distinct implementation specifications. '
-        'Each template has its own content validation and can be delivered independently.\n',
-      );
-
-    final result = await executeStep(
-      step: _stepById(planDefinition, 'plan'),
-      context: WorkflowContext(
-        variables: const {
-          'FEATURE': 'Create separate inbox and archive note templates from the PRD.',
-          'PROJECT': 'workflow-testing',
-          'BRANCH': 'main',
-          'MAX_PARALLEL': '1',
-        },
-        data: {
-          'project_index': {
-            'framework': 'markdown',
-            'project_root': fixtureDir,
-            'document_locations': {'prd': prdPath, 'readme': 'README.md', 'agent_rules': 'AGENTS.md'},
-            'state_protocol': {'state_file': 'STATE.md'},
+            'scope': 'Create `${notePath(note)}` with heading "$note Note" and bullet "Validated".',
+            'sourceRefs': <String>[],
+            'provenance': 'The plan came from a one-line request; no requirements document exists.',
+            'assetRefs': <String>[],
+            'sequencing': dependsOn.isEmpty ? null : 'The request asks for the alpha note first.',
           },
-          'prd': prdPath,
-        },
-      ),
-      // Planning waits for authoring, review, correction and validation subagent turns.
-      stepTimeout: const Duration(minutes: 20),
-    );
+      ],
+    };
+    writeFixtureFile(planPath, '${const JsonEncoder.withIndent('  ').convert(plan)}\n');
+    for (final (:id, :note, dependsOn: _) in noteStories) {
+      final path = notePath(note);
+      writeFixtureFile(path, '# $note Note\n- Validated\n');
+      writeFixtureFile(noteSpecPath(id, note), '''
+# Create $note Note
 
-    final storySpecsList = _normalizeStoryList(result.outputs['story_specs']);
-    expect(storySpecsList, hasLength(greaterThanOrEqualTo(2)), reason: 'each independent PRD story needs its own FIS');
-    final firstStorySpec = storySpecsList.first;
-    expectStorySpecShape(firstStorySpec);
-    expect(
-      storySpecsList.whereType<Map<Object?, Object?>>().map((story) => story['spec_path']).toSet(),
-      hasLength(storySpecsList.length),
-      reason: 'the plan cannot reuse one FIS path for distinct stories',
-    );
+**Plan**: $planPath
+**Story-ID**: $id
 
-    _requireRelativeExistingPlanPath(result, 'plan', rootDir: fixtureDir);
-    for (final storySpec in storySpecsList.whereType<Map<Object?, Object?>>()) {
-      _requireRelativeExistingMarkdownPath(
-        storySpec['spec_path'],
-        rootDir: fixtureDir,
-        artifactPath: result.artifactPath,
-        label: 'story_specs.items[].spec_path',
-      );
+## Feature Overview and Goal
+
+**Intent**: The project carries the $note note its owner asked for.
+
+**Expected Outcomes**:
+
+- [OC01] `$path` exists with the heading "$note Note" and the bullet "Validated".
+
+## Acceptance Scenarios
+
+- **S01 [OC01] The note has its heading**
+  - **Given** the project has no `$path`
+  - **When** the story is done
+  - **Then** `$path` holds the line `# $note Note`
+
+- **S02 [OC01] The note has its bullet**
+  - **Given** the project has no `$path`
+  - **When** the story is done
+  - **Then** `$path` holds the line `- Validated`
+
+## Scope & Boundaries
+
+### Work Areas
+
+- `$path`
+
+### What We're NOT Doing
+
+- An index of the notes – the request names only the note files
+
+## Architecture Decision
+
+**Approach**: One hand-written markdown file.
+**Why this over the floor**: OC01 needs a file the project does not have.
+
+## Implementation Plan
+
+### Implementation Tasks
+
+- **TI01** `$path` holds the heading and the bullet
+  - **Verify**: `cmd: ${check(note)}` – both lines are present
+  - **SATISFIES**: S01, S02
+''');
     }
+    git(['checkout', '-q', '-b', 'two-notes']);
+    git(['add', '.']);
+    git(['commit', '-qm', 'Implement $planPath']);
+  }
 
-    final resolvedStorySpec = templateEngine.resolveWithMap(
-      '{{map.item}}',
-      WorkflowContext(data: result.outputs, variables: const {}),
-      MapContext(item: firstStorySpec as Object, index: 0, length: storySpecsList.length),
-    );
-    expect(resolvedStorySpec.trim(), contains('"id"'));
-    expect(resolvedStorySpec.trim(), contains('"spec_path"'));
-    // AC is resolved from the FIS body at spec_path, not carried inline.
-    expect(resolvedStorySpec.trim(), isNot(contains('"acceptance_criteria"')));
-  }, timeout: const Timeout(Duration(minutes: 22)));
-
-  // Live authoring probe for implement-story. The heavy implement-story
-  // e2e feeds a pre-authored FIS and skips the `spec` step, so the one live
-  // authoring turn that used to run there is relocated here as a single thin
-  // probe: run `spec` on a free-text feature and assert it produces an on-disk
-  // synthesized FIS. Downstream branch coverage stays in the stubbed built-in suite; the plan-authoring
-  // counterpart is the "plan emits stories and story_specs" test above.
-  test('spec authors a synthesized FIS for a free-text feature', () async {
-    if (!claudeReady) {
-      markTestSkipped('claude binary not available – run with Claude Code CLI installed');
-      return;
-    }
-    final result = await executeStep(
-      step: _stepById(specDefinition, 'spec'),
-      context: WorkflowContext(
-        variables: const {
-          'FEATURE':
-              'Add exactly one new markdown note file at notes/spec-probe.md with one heading '
-              '"Spec Probe" and one bullet "Authored by the spec step".',
-          'PROJECT': 'workflow-testing',
-          'BRANCH': 'main',
+  /// The run context both review probes start from, as discovery and the story pipeline leave it.
+  final notesReviewData = <String, Object?>{
+    'story_specs': [
+      for (final (:id, :note, :dependsOn) in noteStories)
+        {
+          'id': id,
+          'title': 'Create $note Note',
+          'spec_path': noteSpecPath(id, note),
+          'dependencies': dependsOn,
+          'status': 'pending',
         },
-        data: {
-          'project_index': {
-            'framework': 'markdown',
-            'project_root': fixtureDir,
-            'document_locations': {'readme': 'README.md', 'agent_rules': 'AGENTS.md'},
-            'state_protocol': {'state_file': 'STATE.md'},
-          },
+    ],
+    'story_results': [
+      for (final (id: _, :note, dependsOn: _) in noteStories)
+        {
+          'implement': {'story_result': 'Created ${notePath(note)} with heading "$note Note" and bullet "Validated".'},
         },
-      ),
-      stepTimeout: const Duration(minutes: 14),
-      artifactLabel: 'spec-synthesized-free-text-feature',
-    );
-
-    expect(
-      result.outputs['spec_source'],
-      'synthesized',
-      reason:
-          'the spec step authors a new FIS from free text, so spec_source is synthesized. '
-          'Artifact: ${result.artifactPath}',
-    );
-    _requireRelativeExistingMarkdownPath(
-      result.outputs['spec_path'],
-      rootDir: fixtureDir,
-      artifactPath: result.artifactPath,
-      label: 'spec_path',
-    );
-  }, timeout: const Timeout(Duration(minutes: 15)));
-
-  test('integrated-review returns verdict with findings_count for a trivial markdown change', () async {
-    if (!claudeReady) {
-      markTestSkipped('claude binary not available – run with Claude Code CLI installed');
-      return;
-    }
-    final result = await executeStep(
-      step: _stepById(specDefinition, 'integrated-review'),
-      context: WorkflowContext(
-        variables: const {
-          'FEATURE': 'Create exactly one new markdown file at notes/e2e-test.md with one heading and one bullet.',
-          'PROJECT': 'workflow-testing',
-          'BRANCH': 'main',
-        },
-        data: {
-          'project_index': {
-            'framework': 'markdown',
-            'project_root': fixtureDir,
-            'document_locations': {'readme': 'README.md', 'agent_rules': 'AGENTS.md'},
-            'state_protocol': {'state_file': 'STATE.md'},
-          },
-          'spec_document': '# Specification\n\nCreate `notes/e2e-test.md` containing one heading "E2E Test" and one bullet "Automated test artifact".',
-          'validation_summary':
-              'Implementation validated. File notes/e2e-test.md exists with expected content. No issues found.',
-          'diff_summary':
-              'diff --git a/notes/e2e-test.md b/notes/e2e-test.md\n'
-              'new file mode 100644\n'
-              '--- /dev/null\n'
-              '+++ b/notes/e2e-test.md\n'
-              '@@ -0,0 +1,2 @@\n'
-              '+# E2E Test\n'
-              '+- Automated test artifact\n',
-          'acceptance_criteria': '- One markdown file notes/e2e-test.md exists\n- Contains heading "E2E Test"\n- Contains bullet "Automated test artifact"',
-        },
-      ),
-      artifactLabel: 'integrated-review-trivial-markdown-change',
-    );
-
-    // integrated-review step declares the scoped output key
-    // `integrated-review.findings_count` (so the remediation loop gate
-    // `integrated-review.findings_count > 0` disambiguates it from
-    // re-review.findings_count). ContextExtractor stores results under the
-    // literal declared key – assert on that key directly.
-    _expectReviewReportPathOrCleanCounts(
-      result,
-      'integrated-review.review_report_path',
-      'integrated-review.findings_count',
-      rootDir: fixtureDir,
-      runtimeArtifactsDir: runtimeArtifactsDir,
-    );
-    _expectGatingCountNotGreaterThanTotal(
-      result,
-      'integrated-review.findings_count',
-      'integrated-review.gating_findings_count',
-    );
-  }, timeout: _defaultLiveTestTimeout);
+    ],
+    'review_target': planPath,
+  };
 
   test('plan-review returns zero gating findings for a trivially clean two-story batch', () async {
     if (!claudeReady) {
       markTestSkipped('claude binary not available – run with Claude Code CLI installed');
       return;
     }
-    _writeMarkdownNote(fixtureDir, 'notes/alpha.md', 'Alpha Note', 'Validated');
-    _writeMarkdownNote(fixtureDir, 'notes/beta.md', 'Beta Note', 'Validated');
-
-    final storySpecs = [
-      {
-        'id': 'S01',
-        'title': 'Create Alpha Note',
-        'description': 'Create the alpha note file.',
-        'acceptance_criteria': [
-          'notes/alpha.md exists',
-          'Contains heading "Alpha Note"',
-          'Contains bullet "Validated"',
-        ],
-        'type': 'coding',
-        'dependencies': <String>[],
-        'key_files': ['notes/alpha.md'],
-        'effort': 'small',
-        'spec': 'Create notes/alpha.md with heading "Alpha Note" and bullet "Validated".',
-      },
-      {
-        'id': 'S02',
-        'title': 'Create Beta Note',
-        'description': 'Create the beta note file.',
-        'acceptance_criteria': ['notes/beta.md exists', 'Contains heading "Beta Note"', 'Contains bullet "Validated"'],
-        'type': 'coding',
-        'dependencies': ['S01'],
-        'key_files': ['notes/beta.md'],
-        'effort': 'small',
-        'spec': 'Create notes/beta.md with heading "Beta Note" and bullet "Validated".',
-      },
-    ];
-    // Only the implement step promotes outputs to the per-story aggregate:
-    // review-story's review keys stay loop-scoped, so each aggregate carries
-    // only the implement payload.
-    final storyResults = [
-      {
-        'implement': {'story_result': 'Created notes/alpha.md with heading "Alpha Note" and bullet "Validated".'},
-      },
-      {
-        'implement': {'story_result': 'Created notes/beta.md with heading "Beta Note" and bullet "Validated".'},
-      },
-    ];
+    commitFinishedNotesPlan();
 
     final result = await executeStep(
-      step: _stepById(planDefinition, 'plan-review'),
+      step: _stepById(implementPlan, 'plan-review'),
       context: WorkflowContext(
         variables: const {
           'FEATURE': 'Create two small markdown notes exactly as specified.',
@@ -895,16 +866,7 @@ void main() {
           'BRANCH': 'main',
           'MAX_PARALLEL': '1',
         },
-        data: {
-          'project_index': {
-            'framework': 'markdown',
-            'project_root': fixtureDir,
-            'document_locations': {'readme': 'README.md', 'agent_rules': 'AGENTS.md'},
-            'state_protocol': {'state_file': 'STATE.md'},
-          },
-          'story_specs': storySpecs,
-          'story_results': storyResults,
-        },
+        data: notesReviewData,
       ),
       artifactLabel: 'plan-review-clean-two-story-batch',
     );
@@ -927,48 +889,10 @@ void main() {
       markTestSkipped('claude binary not available – run with Claude Code CLI installed');
       return;
     }
-    _writeMarkdownNote(fixtureDir, 'notes/alpha.md', 'Alpha Note', 'Validated');
-    _writeMarkdownNote(fixtureDir, 'notes/beta.md', 'Beta Note', 'Validated');
-    const planPath = 'docs/specs/workflow-testing/plan.md';
-    final planFile = File(p.join(fixtureDir, planPath));
-    planFile.parent.createSync(recursive: true);
-    planFile.writeAsStringSync(
-      '# Plan\n\n'
-      '1. Create `notes/alpha.md` with heading "Alpha Note" and bullet "Validated".\n'
-      '2. Create `notes/beta.md` with heading "Beta Note" and bullet "Validated".\n',
-    );
-
-    final storySpecs = [
-      {
-        'id': 'S01',
-        'title': 'Create Alpha Note',
-        'description': 'Create the alpha note file.',
-        'acceptance_criteria': [
-          'notes/alpha.md exists',
-          'Contains heading "Alpha Note"',
-          'Contains bullet "Validated"',
-        ],
-        'type': 'coding',
-        'dependencies': <String>[],
-        'key_files': ['notes/alpha.md'],
-        'effort': 'small',
-        'spec': 'Create notes/alpha.md with heading "Alpha Note" and bullet "Validated".',
-      },
-      {
-        'id': 'S02',
-        'title': 'Create Beta Note',
-        'description': 'Create the beta note file.',
-        'acceptance_criteria': ['notes/beta.md exists', 'Contains heading "Beta Note"', 'Contains bullet "Validated"'],
-        'type': 'coding',
-        'dependencies': ['S01'],
-        'key_files': ['notes/beta.md'],
-        'effort': 'small',
-        'spec': 'Create notes/beta.md with heading "Beta Note" and bullet "Validated".',
-      },
-    ];
+    commitFinishedNotesPlan();
 
     final result = await executeStep(
-      step: _stepById(planDefinition, 're-review'),
+      step: _stepById(implementPlan, 're-review'),
       context: WorkflowContext(
         variables: const {
           'FEATURE': 'Create two small markdown notes exactly as specified.',
@@ -977,20 +901,8 @@ void main() {
           'MAX_PARALLEL': '1',
         },
         data: {
-          'project_index': {
-            'framework': 'markdown',
-            'project_root': fixtureDir,
-            'document_locations': {'readme': 'README.md', 'agent_rules': 'AGENTS.md'},
-            'state_protocol': {'state_file': 'STATE.md'},
-          },
-          'story_specs': storySpecs,
-          'plan': planPath,
-          'implementation_summary':
-              'Both planned stories were implemented exactly as specified. '
-              'Alpha and Beta note files exist with the expected heading and bullet, and the batch is otherwise clean.',
-          'validation_summary': 'Post-remediation validation is clean. Both note files still exist with the exact expected content, and no validation findings remain.',
+          ...notesReviewData,
           'remediation_summary': 'Performed a consistency pass over the batch summary and confirmed that no code or content changes were required.',
-          'diff_summary': 'No file changes were necessary because the implementation already matched the story specs.',
         },
       ),
       artifactLabel: 're-review-clean-remediation-pass',

@@ -28,14 +28,14 @@ void main() {
   group('WorkflowRunCommand — variable parsing', () {
     // Expose _parseVariables via a test subclass.
     test('valid KEY=VALUE pair parsed correctly', () {
-      _testParseVariables(['FEATURE=Add pagination'], equals({'FEATURE': 'Add pagination'}));
+      _testParseVariables(['TITLE=Add pagination'], equals({'TITLE': 'Add pagination'}));
     });
 
     test('multiple --var flags produce correct map', () {
       _testParseVariables([
-        'FEATURE=Add pagination',
+        'TITLE=Add pagination',
         'PROJECT=dartclaw-public',
-      ], equals({'FEATURE': 'Add pagination', 'PROJECT': 'dartclaw-public'}));
+      ], equals({'TITLE': 'Add pagination', 'PROJECT': 'dartclaw-public'}));
     });
 
     test('KEY=A=B splits on first = only', () {

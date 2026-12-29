@@ -1,0 +1,19 @@
+{
+  "name": "dartclaw",
+  "interface": {
+    "displayName": "DartClaw"
+  },
+  "plugins": [
+    {
+      "name": "dartclaw",
+      "source": {
+        "source": "local",
+        "path": "./plugin"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      }
+    }
+  ]
+}

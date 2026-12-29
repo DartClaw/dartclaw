@@ -21,7 +21,6 @@ const _proposal = {
 
 void main() {
   final driver = BuiltInWorkflowDriver();
-  setUpAll(driver.setUpAll);
   setUp(driver.setUp);
   tearDown(driver.tearDown);
 

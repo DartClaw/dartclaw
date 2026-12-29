@@ -11,6 +11,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowDefinition,
         WorkflowDefinitionParser,
         WorkflowExecutionCursorNodeType,
+        WorkflowLoop,
         WorkflowStep,
         WorkflowTaskType,
         workflowCanRetry;
@@ -63,8 +64,11 @@ void main() {
     expect(data['after.status'], 'success');
   });
 
-  WorkflowDefinition checkWorkflow(Directory checkDir, {required String onError}) =>
-      WorkflowDefinitionParser().parse('''
+  WorkflowDefinition checkWorkflow(
+    Directory checkDir, {
+    required String onError,
+    String onMaxIterations = WorkflowLoop.onMaxIterationsFail,
+  }) => WorkflowDefinitionParser().parse('''
 name: recover-exhausted-loop
 description: Failed checks prevent publication
 steps:
@@ -73,6 +77,7 @@ steps:
     type: loop
     maxIterations: 1
     exitGate: 'check.status == success'
+    onMaxIterations: $onMaxIterations
     steps:
       - id: prepare
         name: Prepare
@@ -146,6 +151,33 @@ steps:
     expect(File('${checkDir.path}/verified').existsSync(), isTrue);
     expect(File('${checkDir.path}/followup').existsSync(), isTrue);
     expect(File('${h.tempDir.path}/published').existsSync(), isTrue);
+  });
+
+  test('retry refuses a run failed at a fail-and-push loop cap', () async {
+    final checkDir = Directory('${h.tempDir.path}/check');
+    File(checkDir.path).createSync();
+    final definition = checkWorkflow(
+      checkDir,
+      onError: 'continue',
+      onMaxIterations: WorkflowLoop.onMaxIterationsFailAndPush,
+    );
+    final run = await h.workflowService.start(definition, {}, origin: RunOrigin.unknown);
+    await h.waitForRunStatus(run.id, WorkflowRunStatus.failed);
+    final failed = (await h.workflowService.get(run.id))!;
+    expect(failed.executionCursor?.nodeId, 'verify');
+    expect(failed.errorMessage, contains("Loop 'verify' reached max iterations"));
+    expect(workflowCanRetry(failed), isFalse);
+
+    await expectLater(
+      h.workflowService.retry(run.id),
+      throwsA(isA<StateError>().having((error) => error.message, 'message', contains('start a new run'))),
+    );
+    await expectLater(
+      h.workflowService.resume(run.id),
+      throwsA(isA<StateError>().having((error) => error.message, 'message', contains('failed state'))),
+    );
+    expect((await h.workflowService.get(run.id))?.status, WorkflowRunStatus.failed);
+    expect(File('${h.tempDir.path}/published').existsSync(), isFalse);
   });
 
   test('retry refuses a legacy exhausted loop even when its saved index points to publish', () async {

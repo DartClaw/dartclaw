@@ -184,7 +184,7 @@ String? _placeholderFor(FieldMeta meta, ResolvedFieldValue resolved, SettingsVal
   if (resolved.isSet && resolved.value != null && '${resolved.value}'.isNotEmpty) return null;
   if (!SettingsValueResolver.inherits(meta.yamlPath)) return null;
   final inherited = resolver.inheritedValueFor(meta.yamlPath);
-  return inherited == null ? 'Unset (inherits the agent default)' : 'Inherits $inherited';
+  return inherited == null ? 'Unset (harness default)' : 'Inherits $inherited';
 }
 
 String _mutabilityNote(List<SettingsFieldGroup> groups) {

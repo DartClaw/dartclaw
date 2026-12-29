@@ -15,10 +15,21 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         TaskStatus,
         TaskStatusChangedEvent,
         WorkflowContext,
+        WorkflowDefinition,
         WorkflowExecutionCursorNodeType,
+        WorkflowExecutionSurfaceHold,
+        WorkflowGitException,
+        WorkflowGitPublishResult,
+        WorkflowGitStrategy,
         WorkflowLoop,
+        WorkflowPublishStatus,
+        WorkflowRun,
         WorkflowStep,
-        WorkflowStepCompletedEvent;
+        WorkflowStepCompletedEvent,
+        WorkflowTaskType,
+        WorkflowTurnAdapter,
+        WorkflowVariable;
+import 'package:dartclaw_workflow/src/workflow/workflow_run_repository.dart' show WorkflowRunOwnershipLost;
 import 'package:test/test.dart';
 
 import 'workflow_executor_test_support.dart';
@@ -185,6 +196,254 @@ void main() {
     expect(taskCount, equals(2));
     final finalRun = await h.repository.getById('run-1');
     expect(finalRun?.status, equals(WorkflowRunStatus.failed));
+  });
+
+  group('a review loop that runs out of iterations', () {
+    const integrationBranch = 'dartclaw/workflow/run-1/integration';
+    const definition = WorkflowDefinition(
+      name: 'review-loop',
+      description: 'A remediation loop whose reviews keep their gating findings',
+      gitStrategy: WorkflowGitStrategy(integrationBranch: true, publish: true, publishWhen: 'PUBLISH == true'),
+      variables: {
+        'PROJECT': WorkflowVariable(required: false),
+        'BRANCH': WorkflowVariable(required: false),
+        'BASE_BRANCH': WorkflowVariable(required: false),
+        'PUBLISH': WorkflowVariable(required: false),
+      },
+      steps: [
+        WorkflowStep(id: 'remediate', name: 'Remediate', taskType: WorkflowTaskType.bash, prompts: ['true']),
+        WorkflowStep(id: 'ship', name: 'Ship', taskType: WorkflowTaskType.bash, prompts: ['true']),
+      ],
+      loops: [
+        WorkflowLoop(
+          id: 'remediation-loop',
+          steps: ['remediate'],
+          maxIterations: 3,
+          exitGate: 'plan-review.gating_findings_count == 0 && architecture-review.gating_findings_count == 0',
+          onMaxIterations: WorkflowLoop.onMaxIterationsFailAndPush,
+        ),
+      ],
+    );
+    const counts = {'plan-review.gating_findings_count': 2, 'architecture-review.gating_findings_count': 1};
+
+    WorkflowDefinition withLoop(Map<String, Object?> changes) => WorkflowDefinition.fromJson({
+      ...definition.toJson(),
+      'loops': [
+        {...definition.loops.single.toJson(), ...changes},
+      ],
+    });
+
+    late List<({String branch, String? base, bool pushOnly, bool pullRequest})> pushes;
+    late List<String> cleanedUp;
+
+    setUp(() {
+      pushes = [];
+      cleanedUp = [];
+    });
+
+    WorkflowTurnAdapter host(
+      WorkflowPublishStatus status, {
+      String? error,
+      List<String> heldPaths = const [],
+      List<String> uncommitted = const [],
+      Future<void> Function()? onPush,
+    }) => standardTurnAdapter(
+      integrationBranch: integrationBranch,
+      publishWorkflowBranch:
+          ({
+            required runId,
+            required projectId,
+            required branch,
+            required pullRequestBase,
+            required pushOnly,
+            pullRequest,
+          }) async {
+            pushes.add((branch: branch, base: pullRequestBase, pushOnly: pushOnly, pullRequest: pullRequest != null));
+            await onPush?.call();
+            return WorkflowGitPublishResult(
+              status: status,
+              branch: branch,
+              remote: status == WorkflowPublishStatus.success ? 'origin' : '',
+              prUrl: '',
+              error: error,
+              heldPaths: heldPaths,
+              heldCandidate: heldPaths.isEmpty ? null : 'candidate-1',
+            );
+          },
+      uncommittedWorktrees: ({required runId, required projectId}) async => uncommitted,
+      cleanupWorkflowGit: ({required runId, required projectId, required status, required preserveWorktrees}) async =>
+          cleanedUp.add(status),
+    );
+
+    Future<WorkflowRun> insertRun(WorkflowDefinition definition, {required String choice}) async {
+      final variables = {
+        'PROJECT': 'my-project',
+        'BRANCH': 'main',
+        'BASE_BRANCH': 'develop',
+        // The recorded choice decides, whatever its condition would say now.
+        'PUBLISH': choice == 'publish' ? 'false' : 'true',
+      };
+      final context = WorkflowContext(data: {...counts, 'publish.choice': choice}, variables: variables);
+      final run = h.makeRun(definition).copyWith(contextJson: context.toJson(), variablesJson: variables);
+      await h.repository.insert(run);
+      return run;
+    }
+
+    Future<WorkflowRun> runToCap(
+      WorkflowTurnAdapter? adapter, {
+      WorkflowDefinition definition = definition,
+      String choice = 'publish',
+    }) async {
+      final run = await insertRun(definition, choice: choice);
+      await h
+          .makeExecutor(turnAdapter: adapter)
+          .execute(run, definition, WorkflowContext.fromJson({...run.contextJson, 'variables': run.variablesJson}));
+      final settled = (await h.repository.getById(run.id))!;
+      expect(settled.status, WorkflowRunStatus.failed);
+      expect(_contextData(settled), isNot(contains('ship.status')));
+      return settled;
+    }
+
+    test('a top-level cap failure names the gating counts and the branch', () async {
+      final failing = withLoop({'onMaxIterations': WorkflowLoop.onMaxIterationsFail});
+
+      final run = await runToCap(host(WorkflowPublishStatus.success), definition: failing);
+
+      expect(
+        run.errorMessage,
+        "Loop 'remediation-loop' reached max iterations (3). Exit condition not met: "
+        'plan-review.gating_findings_count == 0 && architecture-review.gating_findings_count == 0. '
+        '3 gating findings remain (plan-review.gating_findings_count: 2, architecture-review.gating_findings_count: 1). '
+        'The work is on branch "$integrationBranch". Correct the failure on that branch and start a new run.',
+      );
+      expect(pushes, isEmpty);
+      expect(cleanedUp, ['failed']);
+    });
+
+    test('a cap failure whose gate reads no gating count names the branch alone', () async {
+      final run = await runToCap(
+        host(WorkflowPublishStatus.success),
+        definition: withLoop({'exitGate': 'done == true'}),
+        choice: 'local',
+      );
+
+      expect(run.errorMessage, allOf(contains('"$integrationBranch"'), isNot(contains('gating finding'))));
+    });
+
+    test('fail-and-push pushes the branch of a run that chose publishing', () async {
+      final run = await runToCap(host(WorkflowPublishStatus.success));
+
+      expect(pushes, [(branch: integrationBranch, base: 'develop', pushOnly: true, pullRequest: false)]);
+      expect(
+        run.errorMessage,
+        allOf(
+          contains('remediation-loop'),
+          contains('3 gating findings remain'),
+          contains('"$integrationBranch", pushed to "origin" without a pull request.'),
+          endsWith('start a new run.'),
+        ),
+      );
+      expect(
+        _contextData(run),
+        allOf(
+          containsPair('publish.status', 'success'),
+          containsPair('publish.branch', integrationBranch),
+          containsPair('publish.remote', 'origin'),
+          isNot(contains('publish.pr_url')),
+          isNot(contains('publish.error')),
+        ),
+      );
+      expect(cleanedUp, ['failed']);
+    });
+
+    test('fail-and-push pushes nothing for a run that ends locally', () async {
+      final run = await runToCap(host(WorkflowPublishStatus.success), choice: 'local');
+
+      expect(pushes, isEmpty);
+      expect(_contextData(run), isNot(contains('publish.status')));
+      expect(
+        run.errorMessage,
+        allOf(contains('3 gating findings remain'), contains('"$integrationBranch"'), isNot(contains('pushed'))),
+      );
+    });
+
+    test('fail-and-push reports a held push and leaves the run failed', () async {
+      final run = await runToCap(
+        host(WorkflowPublishStatus.held, heldPaths: const ['.mcp.json', 'AGENTS.md'], uncommitted: const ['/wt/run-1']),
+      );
+
+      expect(
+        run.errorMessage,
+        allOf(
+          contains('held for review and the branch stays local: it changes .mcp.json, AGENTS.md.'),
+          contains('Uncommitted changes are kept in "/wt/run-1".'),
+          isNot(contains('pushed to')),
+        ),
+      );
+      expect(_contextData(run), containsPair('publish.status', 'held'));
+      expect(WorkflowExecutionSurfaceHold.read(run.contextJson), isNull);
+      expect(jsonEncode(run.contextJson), isNot(contains('candidate-1')));
+    });
+
+    test('fail-and-push reports a failed push with its detail and the worktree it leaves', () async {
+      final run = await runToCap(
+        host(WorkflowPublishStatus.failed, error: 'the remote refused the push', uncommitted: const ['/wt/run-1']),
+      );
+
+      expect(
+        run.errorMessage,
+        allOf(
+          contains('Its push failed and the branch stays local: the remote refused the push. Correct the failure'),
+          endsWith('Uncommitted changes are kept in "/wt/run-1".'),
+        ),
+      );
+      expect(
+        _contextData(run),
+        allOf(
+          containsPair('publish.status', 'failed'),
+          containsPair('publish.error', 'the remote refused the push'),
+          containsPair('publish.branch', integrationBranch),
+        ),
+      );
+    });
+
+    test('fail-and-push records a push that throws, or that no host can make, as failed', () async {
+      final thrown = await runToCap(
+        host(WorkflowPublishStatus.success, onPush: () => throw const WorkflowGitException('cannot commit')),
+      );
+
+      expect(thrown.errorMessage, allOf(contains('the branch stays local'), contains('cannot commit')));
+      expect(
+        _contextData(thrown),
+        allOf(containsPair('publish.status', 'failed'), containsPair('publish.error', contains('cannot commit'))),
+      );
+
+      await h.repository.delete(thrown.id);
+      final hostless = await runToCap(standardTurnAdapter(integrationBranch: integrationBranch));
+
+      expect(hostless.errorMessage, contains('host publish callback is not configured'));
+      expect(_contextData(hostless), containsPair('publish.status', 'failed'));
+    });
+
+    test('a run cancelled in its last iteration pushes nothing', () async {
+      final cancelling = withLoop({'maxIterations': 1});
+      final run = await insertRun(cancelling, choice: 'publish');
+      final sub = h.eventBus.on<WorkflowStepCompletedEvent>().listen((_) async {
+        final current = (await h.repository.getById(run.id))!;
+        await h.repository.update(current.copyWith(status: WorkflowRunStatus.cancelled));
+      });
+      addTearDown(sub.cancel);
+
+      await expectLater(
+        h
+            .makeExecutor(turnAdapter: host(WorkflowPublishStatus.success))
+            .execute(run, cancelling, WorkflowContext.fromJson({...run.contextJson, 'variables': run.variablesJson})),
+        throwsA(isA<WorkflowRunOwnershipLost>()),
+      );
+
+      expect(pushes, isEmpty);
+      expect((await h.repository.getById(run.id))!.status, WorkflowRunStatus.cancelled);
+    });
   });
 
   test('step failure inside loop fails the run', () async {
@@ -426,3 +685,5 @@ void main() {
     expect(finalRun?.status, equals(WorkflowRunStatus.completed));
   });
 }
+
+Map<String, dynamic> _contextData(WorkflowRun run) => run.contextJson['data'] as Map<String, dynamic>;

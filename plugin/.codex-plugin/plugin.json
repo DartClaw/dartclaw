@@ -1,0 +1,16 @@
+{
+  "name": "dartclaw",
+  "version": "0.32.0",
+  "description": "The skills DartClaw's workflows run, at the version of the DartClaw binary that runs them",
+  "author": {
+    "name": "DartClaw"
+  },
+  "homepage": "https://github.com/DartClaw/dartclaw",
+  "repository": "https://github.com/DartClaw/dartclaw",
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "DartClaw",
+    "shortDescription": "The skills DartClaw's workflows run."
+  }
+}

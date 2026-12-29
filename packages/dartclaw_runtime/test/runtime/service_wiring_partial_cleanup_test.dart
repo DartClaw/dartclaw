@@ -88,7 +88,6 @@ Future<DartclawRuntime> _build(
     messageRedactor: MessageRedactor(),
     resolvedAssets: const ResolvedAssets.embedded(),
     serverFactory: failServerAssembly ? (_) => throw StateError('server assembly failed') : null,
-    runWorkflowSkillsBootstrap: false,
     providerAuthPreflight: FakeProviderAuthPreflight(),
   );
 }

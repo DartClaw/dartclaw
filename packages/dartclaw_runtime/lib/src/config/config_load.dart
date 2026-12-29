@@ -2,6 +2,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' show GroupEntry;
 
 import 'channel_config_resolver.dart';
+import 'github_config_refusal.dart';
 import 'slack_config_refusal.dart';
 
 /// Loads config and parses every channel section.
@@ -15,8 +16,9 @@ import 'slack_config_refusal.dart';
 /// `agent.agents` does not declare: a warning would leave that peer silently on
 /// the primary lane, the opposite of what the binding was written for. Rows
 /// with domains require a bound agent and token authentication. An
-/// enabled Slack section the adapter cannot run is refused the same way
-/// (`refuseUnusableSlackConfig`).
+/// enabled Slack section the adapter cannot run (`refuseUnusableSlackConfig`)
+/// and an enabled GitHub section that names no workflow to start
+/// (`refuseUnusableGitHubConfig`) are refused the same way.
 DartclawConfig loadDartclawConfig({
   String? configPath,
   Map<String, String>? cliOverrides,
@@ -33,6 +35,7 @@ DartclawConfig loadDartclawConfig({
   );
   _validateAllowlistReaders(config, channelAllowlists(config).toList());
   refuseUnusableSlackConfig(config, storedCredentialsResolved: resolveStoredCredentials);
+  refuseUnusableGitHubConfig(config);
   return config;
 }
 

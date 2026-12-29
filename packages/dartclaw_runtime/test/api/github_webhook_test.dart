@@ -5,12 +5,19 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService, WorkflowStartPreconditionException;
 import 'package:dartclaw_runtime/src/api/github_webhook.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTaskRepository;
 import 'package:dartclaw_workflow/testing.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowDefinition, WorkflowDefinitionSource, WorkflowRun, WorkflowStep, WorkflowVariable;
+    show
+        WorkflowDefinition,
+        WorkflowDefinitionLoadException,
+        WorkflowDefinitionSource,
+        WorkflowRun,
+        WorkflowStep,
+        WorkflowVariable;
+import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
@@ -195,6 +202,101 @@ void main() {
     expect(workflows.calls, isEmpty);
   });
 
+  test("a webhook for a project's repository runs that project's own definition", () async {
+    final own = WorkflowDefinition(
+      name: 'code-review',
+      description: "The repository's own review",
+      steps: const [
+        WorkflowStep(id: 'step-1', name: 'Review', prompts: ['Review']),
+      ],
+    );
+    final handler = buildHandler(
+      definitionSource: InMemoryDefinitionSource(
+        [definitions.getByName('code-review')!],
+        projectDefinitions: {
+          'owner-repo': [own],
+        },
+      ),
+      projects: _StaticProjectService([
+        Project(
+          id: 'owner-repo',
+          name: 'Owner Repo',
+          remoteUrl: 'git@github.com:owner/repo.git',
+          localPath: '/projects/owner-repo',
+          defaultBranch: 'main',
+          status: ProjectStatus.ready,
+          createdAt: DateTime.utc(2026, 1, 1),
+        ),
+      ]),
+    );
+
+    final response = await handler.handle(
+      _signedRequest(_pullRequestPayload(action: 'opened'), 'secret', deliveryId: 'del-own'),
+    );
+
+    expect(response.statusCode, 200);
+    expect(workflows.lastDefinition, same(own));
+  });
+
+  test('a project definition that fails to load is reported, not replaced', () async {
+    const failure = WorkflowDefinitionLoadException(
+      name: 'implement-plan',
+      projectId: 'alpha',
+      path: '/projects/alpha/workflows/implement-plan.yaml',
+      errors: ['invalid YAML: unexpected end of flow', 'no steps declared'],
+    );
+    final shared = WorkflowDefinition(
+      name: 'implement-plan',
+      description: 'Shared plan run',
+      steps: const [
+        WorkflowStep(id: 'work', name: 'Work', prompts: ['Do the work']),
+      ],
+    );
+    final deliveryStore = openWebhookDeliveryStore(p.join(tempDir.path, 'webhook-deliveries'));
+    final warnings = <String>[];
+    final logs = Logger.root.onRecord.where((r) => r.level == Level.WARNING).listen((r) => warnings.add(r.message));
+    addTearDown(logs.cancel);
+    final handler = buildHandler(
+      config: const GitHubWebhookConfig(
+        enabled: true,
+        webhookSecret: 'secret',
+        triggers: [
+          GitHubWorkflowTrigger(event: 'pull_request', actions: ['opened'], labels: [], workflow: 'implement-plan'),
+        ],
+      ),
+      definitionSource: InMemoryDefinitionSource([shared], loadFailures: const [failure]),
+      projects: _StaticProjectService([
+        Project(
+          id: 'alpha',
+          name: 'Alpha',
+          remoteUrl: 'git@github.com:owner/repo.git',
+          localPath: '/projects/alpha',
+          defaultBranch: 'main',
+          status: ProjectStatus.ready,
+          createdAt: DateTime.utc(2026, 1, 1),
+        ),
+      ]),
+      deliveryStore: deliveryStore,
+    );
+
+    final response = await handler.handle(
+      _signedRequest(_pullRequestPayload(action: 'opened'), 'secret', deliveryId: 'del-broken'),
+    );
+
+    expect(response.statusCode, 422);
+    expect(jsonDecode(await response.readAsString()), {
+      'error': {
+        'code': 'DEFINITION_LOAD_FAILED',
+        'message': failure.message,
+        'details': {'path': failure.path, 'errors': failure.errors},
+      },
+    });
+    expect(workflows.calls, isEmpty);
+    expect(warnings, [contains(failure.message)]);
+    // GitHub redelivers under the same ID once the file is fixed.
+    expect(deliveryStore.reservePending('del-broken'), WebhookDeliveryReservation.reservedNew);
+  });
+
   test('webhook review start passes PROJECT context instead of REPO-only context', () async {
     final handler = buildHandler(
       definitionSource: definitionSourceFor('PROJECT'),
@@ -365,6 +467,31 @@ void main() {
       expect(workflows.calls.where((call) => call == 'start:code-review'), hasLength(2));
       expect(workflows.activeRuns, hasLength(1));
     });
+
+    const refusal = 'the start is refused';
+    for (final (error, status, code) in [
+      (ArgumentError(refusal), 400, 'INVALID_INPUT'),
+      (const WorkflowStartPreconditionException(refusal), 409, 'WORKFLOW_PRECONDITION_FAILED'),
+    ]) {
+      test('a start the service refuses answers $status $code and leaves the delivery replayable', () async {
+        final handler = makeHandler(store: deliveryStore);
+        final payload = _pullRequestPayload(action: 'opened');
+        const deliveryId = 'refused-start';
+        workflows.startError = error;
+
+        final refused = await handler.handle(_signedRequest(payload, 'secret', deliveryId: deliveryId));
+
+        expect(refused.statusCode, status);
+        expect(jsonDecode(await refused.readAsString()), {
+          'error': {'code': code, 'message': refusal},
+        });
+
+        workflows.startError = null;
+        final replay = await handler.handle(_signedRequest(payload, 'secret', deliveryId: deliveryId));
+
+        expect(jsonDecode(await replay.readAsString()), containsPair('runId', isA<String>()));
+      });
+    }
 
     test('accepted run stays deduped after processed-state commit failure and pending reclaim', () async {
       var now = DateTime.parse('2026-03-15T09:30:00Z');

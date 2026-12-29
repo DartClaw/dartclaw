@@ -362,7 +362,10 @@ List<_Case> _allCases() {
     }
   }
 
-  cases['github#enabled-without-secret'] = const _Case('github#enabled-without-secret', '{"github":{"enabled":true}}');
+  cases['github#enabled-without-secret'] = const _Case(
+    'github#enabled-without-secret',
+    '{"github":{"enabled":true,"triggers":[{"workflow":"code-review"}]}}',
+  );
   return cases.values.toList()..sort((a, b) => a.key.compareTo(b.key));
 }
 

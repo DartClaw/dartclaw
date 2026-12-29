@@ -29,7 +29,7 @@
 It is self-hosted and runs on the Claude or Codex subscription you already have, or on an API key. It remembers across sessions, works on a schedule and in the background, answers from WhatsApp, Signal, Slack, and Google Chat, and takes a spec to a reviewed pull request. All of it ships as one AOT-compiled Dart binary with its own web UI, REST API, and CLI, and with no Node.js and no npm. The boundaries are enforced by the host, not by the prompt: a fail-closed guard chain, opt-in container isolation, and provider credentials that never enter the container.
 
 <p align="center">
-  <a href="assets/screenshots/hero.jpg"><img src="assets/screenshots/hero.jpg" alt="DartClaw's web UI: an implement-prd workflow run paused at its approval gate, beside an assistant answer built from 11 tool calls, knowledge-graph facts with citations, and the scheduled jobs" width="100%"></a>
+  <a href="assets/screenshots/hero.jpg"><img src="assets/screenshots/hero.jpg" alt="DartClaw's web UI: a workflow run paused at its approval gate, beside an assistant answer built from 11 tool calls, knowledge-graph facts with citations, and the scheduled jobs" width="100%"></a>
 </p>
 
 > [!NOTE]
@@ -43,7 +43,7 @@ It is self-hosted and runs on the Claude or Codex subscription you already have,
 | [**An assistant on your phone**](docs/guide/web-ui-and-api.md) | Chat in the web UI or over WhatsApp, Signal, Slack, and Google Chat. A team channel gets one shared agent session per thread, and workflow approvals arrive there with Approve and Reject buttons for your admins. |
 | [**Memory that lasts**](docs/guide/context-engine.md) | The Context Engine keeps an agent-curated wiki, a knowledge graph with history, and long-term memory. Agents get compact answers with citations. You browse the same knowledge as it is now or as it was at any earlier point, and other tools such as your IDE read it with their own read-only token. |
 | [**Work that happens without you**](docs/guide/scheduling.md) | Scheduled jobs deliver a morning briefing at 7, scan a knowledge inbox at noon, and reflect on the day overnight. The [recipes](docs/guide/recipes/README.md) are complete setups to copy. |
-| [**A software factory**](docs/guide/workflows.md) | Built-in workflows take a spec to reviewed, pull-request-ready code, with approval gates and per-step token accounting. [More below](#from-spec-to-pull-request). |
+| [**A software factory**](docs/guide/workflows.md) | The built-in workflow takes a plan and its specs to a reviewed pull request, with per-step token accounting. Your own definitions can add approval gates. [More below](#from-spec-to-pull-request). |
 | [**Background tasks with a review queue**](docs/guide/tasks.md) | Hand off work, keep chatting, and accept or reject the result later. A task can run in its own git worktree and on a different provider, so Claude and Codex work side by side. |
 | [**Several agents, one runtime**](docs/guide/agents.md) | Claude Code and Codex are first-class. Goose and Vibe run over the Agent Client Protocol (ACP) as verified, host-only targets. Named agents carry their own model, persona, and private memory, and hand work to each other. |
 | [**Operable from anywhere**](docs/guide/cli-reference.md) | A full web UI with live streaming, a REST API, and a CLI for everything from `serve` to tasks, workflows, and jobs. |
@@ -106,7 +106,7 @@ Open the link `serve` prints. It carries your sign-in token and leads to `http:/
 
 - **Isolate the agents.** Out of the box they run on your machine with guards but no container. To put them in one, install Docker or Podman, set `container.enabled: true`, and store a provider credential with `claude setup-token` followed by `dartclaw auth claude`, because a container cannot use your CLI login ([Security guide](docs/guide/security.md#container-isolation)).
 - **Use Codex or an API key.** `init` asks which provider to use and whether it signs in with your subscription or reads an API key from `ANTHROPIC_API_KEY` or `CODEX_API_KEY`.
-- **Run the built-in coding workflows.** Install the [AndThen](docs/guide/andthen-skills.md) plugin for the provider you use.
+- **Run the built-in coding workflow.** Install the [AndThen](docs/guide/andthen-skills.md) and [DartClaw](docs/guide/andthen-skills.md#the-dartclaw-plugin) plugins for the provider you use.
 - **Connect a chat channel, run as a service, or use a managed database.** [Getting Started](docs/guide/getting-started.md) covers each. If you chose another instance directory in `init`, pass `--config <path>` to the commands above.
 
 <details>
@@ -133,13 +133,12 @@ Container isolation is unavailable on native Windows; the [Windows guide](docs/g
 ```bash
 brew install DartClaw/dartclaw/dartclaw-workflow
 dartclaw-workflow init
-dartclaw-workflow run code-review --json \
-  --var TARGET="Review pull request #42 for regressions and missing tests" \
-  --var PR_NUMBER=42 --var PROJECT=my-project-id
+dartclaw-workflow run implement-plan --json --var FEATURE=dev/specs/checkout
 ```
 
-The built-in workflows call skills from the [AndThen](docs/guide/andthen-skills.md) plugin, so install it for the
-provider you run.
+`dev/specs/checkout` is a plan directory that `andthen:plan` wrote. The built-in `implement-plan` calls skills from the
+[AndThen](docs/guide/andthen-skills.md) and [DartClaw](docs/guide/andthen-skills.md#the-dartclaw-plugin) plugins, so
+install both for the provider you run.
 
 **From source** (requires the Dart SDK 3.13 or later):
 
@@ -157,23 +156,23 @@ The build produces `build/bin/dartclaw` and `build/bin/dartclaw-workflow`.
 ## From spec to pull request
 
 <p align="center">
-  <a href="assets/diagrams/readme-spec-to-pr.svg"><img src="assets/diagrams/readme-spec-to-pr.svg" alt="The implement-prd workflow in six stages: plan, an opt-in approval gate, implement each story in its own git worktree, review, remediate for at most three rounds, and ship one pull request on GitHub-backed projects" width="100%"></a>
+  <a href="assets/diagrams/readme-spec-to-pr.svg"><img src="assets/diagrams/readme-spec-to-pr.svg" alt="The implement-plan workflow in six stages: discover the plan, implement each open story in its own git worktree with the fast check, review the code and the architecture side by side, remediate and re-review for up to three passes, run the full check, and ship as a pull request" width="100%"></a>
 </p>
 
-The built-in `implement-story`, `implement-prd`, and `code-review` workflows take a spec to reviewed, pull-request-ready code. Each agent step is a task with its own session and token count, and an approval gate stops the run until you decide, in the web UI or from Slack or Google Chat.
+The built-in `implement-plan` workflow takes an existing AndThen plan, or one story's spec, to a reviewed pull request. `code-review`, which reviews a branch or pull request and fixes what it finds, is a [starting point](docs/guide/workflows.md#starting-points): a file you copy into your project and own. Each agent step is a task with its own session and token count. An approval gate in your own definition stops the run until you decide, in the web UI or from Slack or Google Chat.
 
 - **Start a run from anywhere**: chat, a web form, a GitHub PR webhook, or CI.
 - **Write your own** in YAML, with loops, parallel steps, gates, and typed outputs ([YAML reference](docs/guide/workflows-reference.md)).
 - **Run it without a server.** The standalone `dartclaw-workflow` binary needs no server and no database, which suits CI.
-- The built-ins use skills from the [AndThen](docs/guide/andthen-skills.md) plugin.
+- `implement-plan` and `code-review` use skills from the [AndThen](docs/guide/andthen-skills.md) plugin; `implement-plan` also needs the [DartClaw](docs/guide/andthen-skills.md#the-dartclaw-plugin) plugin.
 
 <table>
   <tr>
-    <td width="50%"><a href="assets/screenshots/workflows.jpg"><img src="assets/screenshots/workflows.jpg" alt="Workflows: an implement-prd run awaiting approval above completed code-review and implement-story runs, and the three built-in definitions"></a></td>
+    <td width="50%"><a href="assets/screenshots/workflows.jpg"><img src="assets/screenshots/workflows.jpg" alt="Workflows: a run awaiting approval above two completed runs, and cards for three available workflows with their steps and variables"></a></td>
     <td width="50%"><a href="assets/screenshots/workflow-run.jpg"><img src="assets/screenshots/workflow-run.jpg" alt="A workflow run paused at its approval gate, with Approve, Reject and Request changes, token count, and the step list"></a></td>
   </tr>
   <tr>
-    <td align="center"><em>Runs and built-in workflows</em></td>
+    <td align="center"><em>Runs and available workflows</em></td>
     <td align="center"><em>A run waiting at its approval gate</em></td>
   </tr>
 </table>
@@ -190,7 +189,7 @@ Agent frameworks usually ask the model to behave. DartClaw puts the boundaries i
 - **No credentials in the container.** The Host Gateway serves separate `provider`, `mcp` and `registry` bridge surfaces over host-opened pipes. The host adds credentials to model calls and grants MCP by tool allowlist. Only `workspace` can read public package registries over the mirror. No socket is mounted and no port is published.
 - **A fail-closed guard chain.** Command, file, network, and content guards check the agent's tool calls and block when in doubt. The content guard has a model classify what is handed to an agent and what it fetches from the web. Every block lands in the audit log.
 - **Runtime governance you switch on.** Per-sender rate limits, daily token budgets, loop detection, and `/stop`, `/pause`, `/resume` commands that the host, not the model, handles on every channel.
-- **Nothing fetched at runtime.** One compiled binary carries its web UI, templates, skills, and workflows. A bare install starts with no asset downloads and no first-run network request, and local fitness checks hold dependencies and package boundaries.
+- **Nothing fetched at runtime.** One compiled binary carries its web UI, templates, and built-in workflow. A bare install starts with no asset downloads and no first-run network request, and local fitness checks hold dependencies and package boundaries.
 
 > [!IMPORTANT]
 > Container isolation is opt-in. Until you set `container.enabled: true`, Claude Code and Codex run as host processes in

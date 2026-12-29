@@ -1,12 +1,21 @@
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnManager, TurnRunner;
-import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness, openPreparedTaskBackend;
+import 'package:dartclaw_testing/dartclaw_testing.dart'
+    show
+        FakeAgentHarness,
+        InMemoryAgentExecutionRepository,
+        InMemoryExecutionRepositoryTransactor,
+        InMemoryTaskRepository,
+        InMemoryWorkflowStepExecutionRepository,
+        openPreparedTaskBackend;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart'
+    show PluginState, SkillIntrospector, WorkflowDefinition, WorkflowStep;
+import 'package:dartclaw_workflow/testing.dart' show FakeSkillIntrospector, InMemoryWorkflowRunRepository;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -103,7 +112,7 @@ void main() {
     );
   }
 
-  Future<DartclawRuntime> wire(DartclawConfig config) async {
+  Future<DartclawRuntime> wire(DartclawConfig config, {SkillIntrospector? skillIntrospector}) async {
     final runtime = await DartclawRuntime.build(
       config,
       dataDir: dataDir.path,
@@ -111,6 +120,11 @@ void main() {
       harnessFactory: _harnessFactory(),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
       taskBackendIsPrepared: true,
+      taskRepositoryFactory: (_) => InMemoryTaskRepository(),
+      workflowRunRepositoryFactory: (_) => InMemoryWorkflowRunRepository(),
+      agentExecutionRepositoryFactory: (_) => InMemoryAgentExecutionRepository(),
+      workflowStepExecutionRepositoryFactory: (_) => InMemoryWorkflowStepExecutionRepository(),
+      executionRepositoryTransactorFactory: (_) => const InMemoryExecutionRepositoryTransactor(),
       stderrLine: (_) {},
       exitFn: _unexpectedExit,
       resolvedConfigPath: p.join(tempDir.path, 'dartclaw.yaml'),
@@ -120,8 +134,8 @@ void main() {
         staticDir: config.server.staticDir,
         source: AssetSource.sourceTreeDefault,
       ),
-      runWorkflowSkillsBootstrap: false,
       environment: {'HOME': p.join(tempDir.path, 'operator')},
+      skillIntrospector: skillIntrospector,
     );
     addTearDown(runtime.shutdownExtras);
     return runtime;
@@ -202,5 +216,41 @@ void main() {
     expect(transitions.single.providerId, 'codex');
     expect(transitions.single.state, CredentialHealthState.reauthRequired);
     expect(transitions.single.remediation, contains(config.credentialsDir));
+  });
+
+  test('a run whose harness has another dartclaw plugin version fails before any step naming both versions and the update commands', () async {
+    final introspector = FakeSkillIntrospector(
+      const {},
+      pluginsByProvider: const {'claude': PluginState.installed(version: '0.31.0', enabled: true)},
+    );
+    final runtime = await wire(configFor(), skillIntrospector: introspector);
+    const definition = WorkflowDefinition(
+      name: 'skewed-plugin',
+      description: 'Uses a skill of the DartClaw plugin',
+      steps: [WorkflowStep(id: 'discover', name: 'Discover', skill: 'dartclaw:discover-andthen-plan')],
+    );
+
+    final started = await runtime.workflowService.start(definition, const {}, origin: const RunOrigin(surface: 'test'));
+    final settled = await runtime.eventBus
+        .on<WorkflowRunStatusChangedEvent>()
+        .firstWhere((event) => event.runId == started.id && event.newStatus.terminal)
+        .timeout(const Duration(seconds: 30));
+    final run = (await runtime.workflowService.get(settled.runId))!;
+
+    expect(run.status, WorkflowRunStatus.failed);
+    expect(
+      run.errorMessage,
+      allOf(
+        contains('0.31.0'),
+        contains('$dartclawVersion is required'),
+        contains(
+          'claude plugin marketplace remove dartclaw && '
+          'claude plugin marketplace add DartClaw/dartclaw@v$dartclawVersion && '
+          'claude plugin install dartclaw@dartclaw',
+        ),
+      ),
+    );
+    expect(await runtime.taskService.list(), isEmpty);
+    expect(introspector.pluginCalls, [(provider: 'claude', pluginId: 'dartclaw@dartclaw')]);
   });
 }

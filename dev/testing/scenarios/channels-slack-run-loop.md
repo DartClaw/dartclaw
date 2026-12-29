@@ -10,7 +10,7 @@ Proves the run loop on a real Slack workspace: a channel answers from shared kno
 
 Mark each step as the file convention says. A conversational step (the model chooses the tool) allows one retry and records it. `$DATA` is `DARTCLAW_CHANNELS_DATA_DIR`; the Runner reads `$DATA/audit-<UTC date>.ndjson` (or `GET /health-dashboard/audit?guard=<name>` with the Bearer token) for audit entries and the server log for the rest.
 
-Preparation (Owner, once per transport): in `$DATA/dartclaw.yaml`, set `channels.slack.enabled: true` and the transport `mode`; list your member ID under `governance.admin_senders`; add one test channel to `channels.slack.group_allowlist` as `{id: <channel ID>, agent: eng-bot}` and invite the bot to it; set `workflow.chat_notifications` to `{channel: slack, recipient: <that channel ID>}`; set the top-level `base_url` to an address your browser reaches; register the workflow fixture project and seed one wiki page and one graph fact the bot can cite. None of these values is written into the repository.
+Preparation (Owner, once per transport): in `$DATA/dartclaw.yaml`, set `channels.slack.enabled: true` and the transport `mode`; list your member ID under `governance.admin_senders`; add one test channel to `channels.slack.group_allowlist` as `{id: <channel ID>, agent: eng-bot}` and invite the bot to it; set `workflow.chat_notifications` to `{channel: slack, recipient: <that channel ID>}`; set the top-level `base_url` to an address your browser reaches; register the workflow fixture project for S16's runs and seed one wiki page and one graph fact the bot can cite. None of these values is written into the repository.
 
 ## S1: A Channel Mention Is Answered Once, With Citations
 
@@ -173,11 +173,11 @@ Preparation (Owner, once per transport): in `$DATA/dartclaw.yaml`, set `channels
 
 ## S12: A Run Started From A Thread, Approved By Button
 
-The approval-gated run is `implement-prd` with `PLAN_REVIEW=true`, on the fixture project and with the smallest scope `workflow-implement-prd-publish` S2 uses; close any pull request it publishes afterwards.
+The approval-gated run is `approval-demo`, which the profile's `run.sh` installs from `dev/testing/profiles/shared-workflows/approval-demo.yaml` as an instance custom workflow. It writes a short plan about its optional `FEATURE`, pauses for the plan's approval and, once approved, only records it. It needs no project and publishes nothing.
 
 ### Steps
 
-1. Owner: in a thread, ask the bot to start `implement-prd` with `PLAN_REVIEW=true` for the fixture project. Conversational: allow one retry and record it
+1. Owner: in a thread, ask the bot to start `approval-demo` with a `FEATURE` of your choice. Conversational: allow one retry and record it
 2. Runner: watch the thread and the audit log until the awaiting-approval post appears, and record the posts and their times
 3. Owner: click **Approve** as an admin
 4. Owner: click **Approve** again on the same post
@@ -233,7 +233,7 @@ Start a second gated run as in S12 steps 1 and 2.
 ### Steps
 
 1. Owner: start a gated run from a thread as in S12 step 1
-2. Owner: delete the thread's first message and its replies, while the run is still working
+2. Owner: delete the thread's first message and its replies as soon as the started post appears, before the run reaches its gate
 3. Runner: read the server log when the run reaches the gate and finishes
 4. Runner: cancel the run through `POST /api/workflows/runs/<id>/cancel` with the Bearer token
 

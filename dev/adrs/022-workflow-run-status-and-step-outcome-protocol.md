@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — 2026-04-20; amended 2026-07-04, 2026-08-21 and 2026-09-28
+Accepted — 2026-04-20; amended 2026-07-04, 2026-08-21, 2026-09-28 and 2026-12-29
 
 ## Context
 
@@ -107,6 +107,16 @@ failed unit, and makes that unit retryable through resume. A terminal error uses
 `needsInput` or approval gate continues to use `awaitingApproval`. Completed siblings retain their outputs and
 accounted usage. Cancellation, budget/security stops and unavailable required token accounting keep their own
 precedence over `onError` continuation.
+
+## Amendment (0.32) — Task budget covers finalization
+
+**Accepted 2026-12-29.** A no-tools finalizer and its single re-ask each spend tokens. The one-shot runner
+checks the current task budget before every dispatch, including both requests. Exhaustion stops dispatch and
+preserves usage already incurred. A malformed envelope grants no exception to the budget.
+
+The step receipt and the session ledger count fresh input plus output. Cache reads are recorded separately.
+A receipt alone supplies a lower bound when the ledger cannot confirm the charge. The existing run-level
+[budget and accounting rules](../architecture/workflow-architecture.md#76-budgets-and-token-accounting) still apply.
 
 ## References
 

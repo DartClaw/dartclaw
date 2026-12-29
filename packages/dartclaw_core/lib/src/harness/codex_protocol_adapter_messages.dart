@@ -249,6 +249,7 @@ extension _CodexProtocolMessages on CodexProtocolAdapter {
             'cache_write_input_tokens': accrued.cacheWrite,
           }
         : (inlineUsage ?? const <String, dynamic>{});
+    if (turn?['status'] == 'interrupted') return codexBuildTurnComplete(usage, stopReason: 'cancelled');
     final complete = codexBuildTurnComplete(usage, stopReason: 'completed');
     return finalText == null
         ? complete

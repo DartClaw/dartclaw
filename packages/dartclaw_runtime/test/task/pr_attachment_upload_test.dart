@@ -112,6 +112,7 @@ void main() {
     project: makeProject(remoteUrl: 'git@github.com:u/my-app.git', credentialsRef: 'github-main'),
     task: Task(id: 'task-1', title: 'T', description: 'D', createdAt: DateTime.now()),
     branch: 'dartclaw/workflow/run-1',
+    base: 'main',
     pullRequest: pullRequest,
   );
 
@@ -261,16 +262,13 @@ void main() {
     expect(uploadedBody, contains('](login.png)'));
   });
 
-  test('a handoff base or head other than the pull request\'s is reported, and DartClaw\'s wins', () async {
+  test('a handoff head other than the pull request\'s is reported, and DartClaw\'s wins', () async {
     final fixture = creator(responses: [_created], gh: modernGh);
 
     final result = await create(fixture.creator, await writeHandoff(base: 'develop', head: 'feat/login')) as PrCreated;
 
     final payload = jsonDecode(fixture.api.first.body!) as Map<String, dynamic>;
     expect((payload['base'], payload['head']), ('main', 'dartclaw/workflow/run-1'));
-    expect(result.warnings, [
-      allOf(contains('base "develop"'), contains('"main"')),
-      allOf(contains('head "feat/login"'), contains('"dartclaw/workflow/run-1"')),
-    ]);
+    expect(result.warnings, [allOf(contains('head "feat/login"'), contains('"dartclaw/workflow/run-1"'))]);
   });
 }

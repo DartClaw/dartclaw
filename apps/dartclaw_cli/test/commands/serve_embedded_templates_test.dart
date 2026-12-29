@@ -63,7 +63,6 @@ void main() {
         stderrLine: stderrLines.add,
         exitFn: (code) => throw _ExitIntercept(code),
         assetResolver: const AssetResolver(),
-        runWorkflowSkillsBootstrap: false,
       );
       final localRunner = DartclawRunner()..addCommand(command);
 

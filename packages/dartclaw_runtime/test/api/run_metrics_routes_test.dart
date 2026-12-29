@@ -39,7 +39,7 @@ void main() {
 
   test('a workflow name beside any kind but workflow answers 400 naming workflow before the query runs', () async {
     for (final kind in ['task', 'prompt_job']) {
-      final response = await get('workflow=implement-story&kind=$kind');
+      final response = await get('workflow=implement-plan&kind=$kind');
       final body = jsonDecode(await response.readAsString()) as Map<String, dynamic>;
 
       expect(response.statusCode, 400, reason: kind);
@@ -66,10 +66,10 @@ void main() {
         RunMetricsFilter(since: DateTime.utc(2026, 11, 20), until: DateTime.utc(2026, 11, 20)),
       ),
       ('kind=workflow', const RunMetricsFilter(kind: RunMetricsKind.workflow)),
-      ('workflow=implement-story', const RunMetricsFilter(workflow: 'implement-story')),
+      ('workflow=implement-plan', const RunMetricsFilter(workflow: 'implement-plan')),
       (
-        'workflow=implement-story&kind=workflow',
-        const RunMetricsFilter(kind: RunMetricsKind.workflow, workflow: 'implement-story'),
+        'workflow=implement-plan&kind=workflow',
+        const RunMetricsFilter(kind: RunMetricsKind.workflow, workflow: 'implement-plan'),
       ),
       ('workflow=', const RunMetricsFilter()),
       ('kind=task&projectId=', const RunMetricsFilter(kind: RunMetricsKind.task)),

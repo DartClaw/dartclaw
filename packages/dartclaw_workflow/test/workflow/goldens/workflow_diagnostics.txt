@@ -25,7 +25,7 @@ hybridStepConstraint|approval||Step "approval" uses continueSession but is a "ap
 hybridStepConstraint|approval||Step "approval" uses continueSession but crosses a loop boundary (step is in loop "approval-loop", target step "prior" is outside a loop). continueSession cannot span loop boundaries.
 hybridStepConstraint|approval||Approval step "approval" is inside loop "approval-loop". Approval steps in loops will pause the loop on every iteration — ensure the loop exit gate accounts for approval outcomes.
 [unknown-loop-policy]
-invalidLoopPolicy||unknown|Loop "unknown" has invalid onMaxIterations "sometimes" (must be "fail", "continue", or "escalate").
+invalidLoopPolicy||unknown|Loop "unknown" has invalid onMaxIterations "sometimes" (must be "fail", "continue", "escalate", or "fail-and-push").
 [nested-loop-policy]
 invalidLoopPolicy||nested-loop|Loop "nested-loop" is nested under a foreach body and cannot use onMaxIterations "continue"; nested loops must keep fail-on-exhaustion or opt into "escalate".
 [top-level-loop-policy]

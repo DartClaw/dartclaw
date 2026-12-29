@@ -12,11 +12,10 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         ProviderAuthPreflight,
         SkillIntrospector,
-        WorkflowExclusion,
+        WorkflowDefinitionLoadException,
         WorkflowPreflightException,
         WorkflowRunRepository,
         WorkflowStepExecutionRepository;
-import 'package:path/path.dart' as p;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
     show
         CredentialPreflight,
@@ -25,7 +24,9 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart'
         ExitFn,
         HeadlessRuntimeStaging,
         StandaloneExecutionLeaseException,
-        WriteLine;
+        WorkflowStartPreconditionException,
+        WriteLine,
+        resolveLaunchDefinition;
 
 import '../cli_global_options.dart';
 import '../config_loader.dart';
@@ -53,7 +54,6 @@ class WorkflowRunCommand extends Command<void> {
   final WriteLine _stderrLine;
   final ExitFn _exitFn;
   final Stream<void> Function() _interrupts;
-  final bool _runWorkflowSkillsBootstrap;
   final SkillIntrospector? _skillIntrospector;
   final ProviderAuthPreflight? _providerAuthPreflight;
 
@@ -78,7 +78,6 @@ class WorkflowRunCommand extends Command<void> {
     WriteLine? stderrLine,
     ExitFn? exitFn,
     Stream<void> Function()? interrupts,
-    bool runWorkflowSkillsBootstrap = true,
     SkillIntrospector? skillIntrospector,
     ProviderAuthPreflight? providerAuthPreflight,
   }) : _config = config,
@@ -95,7 +94,6 @@ class WorkflowRunCommand extends Command<void> {
        _stderrLine = stderrLine ?? stderr.writeln,
        _exitFn = exitFn ?? exit,
        _interrupts = interrupts ?? (() => ProcessSignal.sigint.watch().map((_) {})),
-       _runWorkflowSkillsBootstrap = runWorkflowSkillsBootstrap,
        _skillIntrospector = skillIntrospector,
        _providerAuthPreflight = providerAuthPreflight {
     argParser
@@ -131,14 +129,7 @@ class WorkflowRunCommand extends Command<void> {
             : 'Run the workflow in-process without using the server API',
       )
       ..addFlag('force', negatable: false, help: 'Bypass the standalone safety check')
-      ..addFlag('json', negatable: false, help: 'Output structured JSON events')
-      ..addFlag(
-        'no-skill-bootstrap',
-        negatable: false,
-        help:
-            'Skip DartClaw-native workflow skill provisioning in standalone mode. Use when skills are pre-staged or '
-            'when running in an installed/AOT layout that cannot resolve the built-in skill source.',
-      );
+      ..addFlag('json', negatable: false, help: 'Output structured JSON events');
   }
 
   @override
@@ -157,7 +148,7 @@ class WorkflowRunCommand extends Command<void> {
       throw UsageException('Workflow name required', usage);
     }
     final workflowName = args.first;
-    final variables = _parseVariables(argResults!['var'] as List<String>);
+    final variables = parseWorkflowVariables(argResults!['var'] as List<String>, usage: usage);
     final projectId = argResults!['project'] as String?;
     final approvals = _parseApprovalPolicy(argResults!['approvals'] as String?);
     final allowDirtyLocalPath = argResults!['allow-dirty-localpath'] as bool;
@@ -165,13 +156,9 @@ class WorkflowRunCommand extends Command<void> {
     final standalone = standaloneOnly || argResults!['standalone'] as bool;
     final force = argResults!['force'] as bool;
     final jsonOutput = argResults!['json'] as bool;
-    final skipSkillBootstrap = argResults!['no-skill-bootstrap'] as bool;
 
     if (force && !standalone) {
       throw UsageException('--force can only be used together with --standalone', usage);
-    }
-    if (skipSkillBootstrap && !standalone) {
-      throw UsageException('--no-skill-bootstrap can only be used together with --standalone', usage);
     }
 
     if (standalone) {
@@ -186,7 +173,6 @@ class WorkflowRunCommand extends Command<void> {
         inline: inline,
         force: force,
         jsonOutput: jsonOutput,
-        runWorkflowSkillsBootstrap: _runWorkflowSkillsBootstrap && !skipSkillBootstrap,
         preferSourceTreeAssets: _resolvePreferSourceTreeAssets(),
       );
       return;
@@ -234,7 +220,6 @@ class WorkflowRunCommand extends Command<void> {
     required bool inline,
     required bool force,
     required bool jsonOutput,
-    required bool runWorkflowSkillsBootstrap,
     required bool preferSourceTreeAssets,
   }) async {
     final serverUri = resolveServerUri(config: config, serverOverride: serverOverride(globalResults));
@@ -265,7 +250,6 @@ class WorkflowRunCommand extends Command<void> {
         config,
         dataDir: dataDir,
         environment: environment,
-        skillProvisionerEnvironment: environment,
         harnessFactory: _harnessFactory ?? HarnessFactory(),
         taskBackendFactory: _taskBackendFactory,
         taskBackendIsPrepared: _taskBackendIsPrepared,
@@ -276,7 +260,6 @@ class WorkflowRunCommand extends Command<void> {
         executionRepositoryTransactorFactory: _executionRepositoryTransactorFactory,
         stderrLine: _stderrLine,
         exitFn: exitStandaloneAfterCleanup,
-        runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap,
         preferSourceTreeAssets: preferSourceTreeAssets,
         skillIntrospector: _skillIntrospector,
         providerAuthPreflight: _providerAuthPreflight,
@@ -284,9 +267,16 @@ class WorkflowRunCommand extends Command<void> {
 
       DartclawRuntime? runtime;
       try {
-        final definition = staging.workflowRegistry.getByName(workflowName);
+        final definition = await resolveLaunchDefinition(
+          staging.workflowRegistry,
+          staging.projects,
+          workflowName,
+          projectId: projectId,
+          variables: variables,
+          inCurrentCheckout: staging.startsInCurrentCheckout,
+        );
         if (definition == null) {
-          _reportUnknownWorkflow(staging, workflowName, runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap);
+          _reportUnknownWorkflow(staging, workflowName);
           return 1;
         }
         // Gate referenced-provider auth before configuring execution services.
@@ -325,17 +315,32 @@ class WorkflowRunCommand extends Command<void> {
           stdoutLine: _stdoutLine,
           interrupts: _interrupts,
           exitFn: _exitFn,
-          trigger: () => runtime!.workflowService.start(
-            definition,
-            variables,
-            projectId: projectId,
-            allowDirtyLocalPath: allowDirtyLocalPath,
-            inline: inline,
-            approvals: approvals,
-            origin: const RunOrigin(surface: 'cli', starter: 'operator'),
-          ),
+          trigger: () async {
+            try {
+              return await runtime!.workflowService.start(
+                definition,
+                variables,
+                projectId: projectId,
+                allowDirtyLocalPath: allowDirtyLocalPath,
+                inline: inline,
+                approvals: approvals,
+                origin: const RunOrigin(surface: 'cli', starter: 'operator'),
+              );
+            } on ArgumentError catch (error) {
+              throw _StartRefusedException('${error.message}');
+            } on WorkflowStartPreconditionException catch (error) {
+              throw _StartRefusedException(error.message);
+            }
+          },
+          onStarted: runtime.standaloneLease!.recordRun,
         );
         return standaloneWorkflowExitCode(finalRun.status);
+      } on WorkflowDefinitionLoadException catch (error) {
+        _stderrLine(error.message);
+        return 1;
+      } on _StartRefusedException catch (error) {
+        _stderrLine(error.message);
+        return 1;
       } finally {
         if (runtime != null) {
           await runtime.shutdown();
@@ -350,21 +355,10 @@ class WorkflowRunCommand extends Command<void> {
   /// Explains why a requested workflow did not resolve: its own load-time
   /// exclusion when it has one, the available names, and any sibling exclusion,
   /// so partial-registry damage stays visible either way.
-  void _reportUnknownWorkflow(
-    HeadlessRuntimeStaging staging,
-    String workflowName, {
-    required bool runWorkflowSkillsBootstrap,
-  }) {
+  void _reportUnknownWorkflow(HeadlessRuntimeStaging staging, String workflowName) {
     final allExclusions = staging.workflowRegistry.exclusions;
-    // Match parse-failure entries (workflowName == null) by filename
-    // basename so "dartclaw run foo" surfaces a foo.yaml parse failure.
-    bool matchesRequested(WorkflowExclusion excl) {
-      if (excl.workflowName != null) return excl.workflowName == workflowName;
-      return p.basenameWithoutExtension(excl.sourcePath) == workflowName;
-    }
-
-    final namedExclusions = allExclusions.where(matchesRequested).toList();
-    final otherExclusions = allExclusions.where((excl) => !matchesRequested(excl)).toList();
+    final namedExclusions = allExclusions.where((excl) => excl.matches(workflowName)).toList();
+    final otherExclusions = allExclusions.where((excl) => !excl.matches(workflowName)).toList();
     if (namedExclusions.isNotEmpty) {
       _stderrLine('Workflow "$workflowName" was excluded at load time:');
       for (final excl in namedExclusions) {
@@ -393,50 +387,17 @@ class WorkflowRunCommand extends Command<void> {
         _stderrLine('  $label: ${excl.errors.join('; ')}');
       }
     }
-    // Suppress the --no-skill-bootstrap skill hint when an explicit
-    // exclusion reason was already surfaced — the hint tells the operator
-    // to fix skill provisioning, which is misleading if the actual cause
-    // was (e.g.) a structural validation error.
-    if (!runWorkflowSkillsBootstrap && allExclusions.isEmpty) {
-      // Workflows that reference unresolved skills are silently excluded
-      // by WorkflowRegistry; with --no-skill-bootstrap that almost always
-      // means workflow skills weren't pre-staged. Surface the hint.
-      _stderrLine(
-        'Note: --no-skill-bootstrap was set. If "$workflowName" uses DartClaw-native workflow skills, '
-        'pre-stage them under the data-dir native skill roots and materialize the project workspace links, '
-        'or omit --no-skill-bootstrap to provision those native skills automatically. '
-        'Externally provided skills (e.g. andthen:*) must be installed separately for the selected provider.',
-      );
-    }
   }
 
   /// Reads the `DARTCLAW_WORKFLOWS_PREFER_SOURCE` env var.
   ///
-  /// The maintainer profile (`dev/tools/dartclaw-workflows/run.sh`) sets this
-  /// to `1` so live source-tree edits to skills and workflow YAMLs win over
-  /// embedded built-ins. Currently
-  /// consulted only on the `--standalone` path; a connected `dartclaw run`
-  /// dispatches to whatever the running server's wiring decided at startup,
-  /// so this env var has no effect there. The maintainer `run.sh` only
-  /// invokes standalone, which is the only path that needs the override.
+  /// `1` makes source-tree workflow YAMLs win over embedded built-ins.
+  /// Consulted only on the `--standalone` path; a connected `dartclaw run`
+  /// dispatches to whatever the running server's wiring decided at startup.
   bool _resolvePreferSourceTreeAssets() {
     final env = _environment ?? Platform.environment;
     final value = env['DARTCLAW_WORKFLOWS_PREFER_SOURCE']?.trim().toLowerCase();
     return value == '1' || value == 'true' || value == 'yes';
-  }
-
-  Map<String, String> _parseVariables(List<String> varArgs) {
-    final variables = <String, String>{};
-    for (final arg in varArgs) {
-      final eqIndex = arg.indexOf('=');
-      if (eqIndex < 1) {
-        throw UsageException('Invalid variable format: "$arg" (expected KEY=VALUE)', usage);
-      }
-      final key = arg.substring(0, eqIndex);
-      final value = arg.substring(eqIndex + 1);
-      variables[key] = value;
-    }
-    return variables;
   }
 
   WorkflowApprovalPolicy? _parseApprovalPolicy(String? raw) {
@@ -444,3 +405,6 @@ class WorkflowRunCommand extends Command<void> {
     return WorkflowApprovalPolicy.fromYaml(raw);
   }
 }
+
+/// A start the service refused, told apart from the same error types raised later in the run, which must propagate.
+class const _StartRefusedException(final String message) implements Exception;

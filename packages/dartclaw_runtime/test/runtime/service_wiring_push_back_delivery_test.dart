@@ -173,7 +173,6 @@ void main() {
         staticDir: config.server.staticDir,
         source: AssetSource.sourceTreeDefault,
       ),
-      runWorkflowSkillsBootstrap: false,
       stderrLine: (_) {},
       exitFn: (code) => fail('wiring exited with $code'),
       environment: {'HOME': tempDir.path},

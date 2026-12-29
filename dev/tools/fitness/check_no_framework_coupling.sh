@@ -12,8 +12,8 @@ cd "$ROOT_DIR"
 #   - **/definitions/*.yaml  (built-in workflow YAMLs reference skills by name — legitimate)
 #   - **/generated/*         (generated embedded assets are data, not engine code)
 #
-# Note: packages/dartclaw_workflow/skills/ (bundled skill payloads at the package root) is
-# outside the scan scope entirely and is not affected by these excludes.
+# Note: the plugin's skill payloads live in plugin/skills/, outside the scan scope, so these excludes do not
+# touch them.
 #
 # Any match outside the excluded subtrees is an undeclared framework dependency
 # violating the governance invariant in ADR-041 (governance level 2, sibling to

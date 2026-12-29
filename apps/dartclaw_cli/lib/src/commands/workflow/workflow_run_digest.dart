@@ -7,10 +7,31 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowRun,
         stepStatusFromTask,
         workflowCanRetry,
+        workflowFinalBranchKey,
+        workflowPublishLocalReasonKey,
         workflowStatusLabel;
 
 import 'live_status_line.dart';
 import 'standalone_execution_surface_recovery.dart';
+
+/// The branch a run recorded for its work in [contextJson], and why that work stayed local. Each is null when the run
+/// recorded none.
+({String? branch, String? localReason}) recordedWorkLocation(Map<String, dynamic> contextJson) {
+  final data = _contextData(contextJson);
+  String? recorded(String key) => switch (data[key]) {
+    final String value when value.isNotEmpty => scrubAgentReportedText(value),
+    _ => null,
+  };
+  return (
+    branch: recorded('publish.branch') ?? recorded(workflowFinalBranchKey),
+    localReason: recorded(workflowPublishLocalReasonKey),
+  );
+}
+
+Map<String, dynamic> _contextData(Map<String, dynamic> contextJson) => switch (contextJson['data']) {
+  final Map<Object?, Object?> data => Map<String, dynamic>.from(data),
+  _ => const <String, dynamic>{},
+};
 
 /// One per-step row in a settle-time [WorkflowRunDigest].
 class WorkflowRunDigestRow {
@@ -64,6 +85,9 @@ class WorkflowRunDigest {
   final bool tokenUsageComplete;
   final List<WorkflowRunDigestRow> rows;
 
+  /// Where the run left its work ([recordedWorkLocation]).
+  final ({String? branch, String? localReason}) workLocation;
+
   /// Concrete next-action commands for this run id and settle state.
   final List<String> nextActions;
   final WorkflowExecutionSurfaceHold? executionSurfaceHold;
@@ -74,6 +98,7 @@ class WorkflowRunDigest {
     required this.totalTokens,
     required this.tokenUsageComplete,
     required this.rows,
+    required this.workLocation,
     required this.nextActions,
     this.executionSurfaceHold,
   });
@@ -85,6 +110,8 @@ class WorkflowRunDigest {
     'totalTokens': totalTokens,
     'tokenUsageComplete': tokenUsageComplete,
     'steps': rows.map((row) => row.toJson()).toList(),
+    'publishBranch': ?workLocation.branch,
+    'publishLocalReason': ?workLocation.localReason,
     'nextActions': nextActions,
     if (executionSurfaceHold case final hold?) ...{
       'executionSurfaceHold': hold.toJson(),
@@ -103,11 +130,7 @@ WorkflowRunDigest buildWorkflowRunDigest({
   required List<Task> childTasks,
   WorkflowExecutionSurfaceHold? executionSurfaceHold,
 }) {
-  final contextData = switch (run.contextJson['data']) {
-    final Map<String, dynamic> data => data,
-    final Map<Object?, Object?> data => Map<String, dynamic>.from(data),
-    _ => const <String, dynamic>{},
-  };
+  final contextData = _contextData(run.contextJson);
   final taskByStepIndex = <int, Task>{};
   for (final task in childTasks) {
     final index = task.stepIndex;
@@ -178,6 +201,7 @@ WorkflowRunDigest buildWorkflowRunDigest({
     totalTokens: run.totalTokens,
     tokenUsageComplete: run.tokenUsageComplete,
     rows: rows,
+    workLocation: recordedWorkLocation(run.contextJson),
     nextActions: executionSurfaceHold == null ? _nextActions(commandPrefix, run) : const [],
     executionSurfaceHold: executionSurfaceHold,
   );
@@ -230,6 +254,9 @@ List<String> renderWorkflowRunDigestLines(WorkflowRunDigest digest, {bool color 
     if (metrics.isNotEmpty) spans.add(StyledSpan(' (${metrics.join(', ')})', ansiDim));
     lines.add(line(spans));
   }
+  final (:branch, :localReason) = digest.workLocation;
+  if (branch != null) lines.add(line([const StyledSpan('  Branch: '), StyledSpan(branch, ansiCyan)]));
+  if (localReason != null) lines.add(line([const StyledSpan('  Kept local: '), StyledSpan(localReason, ansiDim)]));
   if (digest.nextActions.isNotEmpty) {
     lines.add(line([const StyledSpan('[digest]', ansiMagenta), const StyledSpan(' Next:')]));
     for (final action in digest.nextActions) {

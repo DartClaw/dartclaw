@@ -3,7 +3,7 @@ part of '../workflow_definition_validator.dart';
 extension _WorkflowCodexAllowedToolsRules on WorkflowDefinitionValidator {
   void _warnCodexAllowedToolsPolicy(WorkflowDefinition definition, List<WorkflowValidationError> warnings) {
     for (final step in definition.steps) {
-      final resolved = resolveStepConfig(step, definition.stepDefaults, roleDefaults: roleDefaults);
+      final resolved = _resolvedConfig(definition, step);
       if (resolved.provider != 'codex') continue;
       final allowedTools = resolved.allowedTools;
       if (allowedTools == null || allowedTools.isEmpty || _isReadOnlyToolPolicy(allowedTools)) continue;

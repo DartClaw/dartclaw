@@ -1,5 +1,5 @@
 /// Environment variable names injected into agent processes that execute the
-/// `dartclaw-merge-resolve` skill.
+/// `dartclaw:merge-resolve` skill.
 ///
 /// All values are decimal strings or branch names.
 const mergeResolveIntegrationBranchEnvVar = 'MERGE_RESOLVE_INTEGRATION_BRANCH';

@@ -341,7 +341,6 @@ Future<DartclawRuntime> _build(PostgresBackend backend, Directory dataDir) async
     messageRedactor: MessageRedactor(),
     resolvedAssets: const ResolvedAssets.embedded(),
     postgresInterlockFactory: () => PostgresInterlock(key: 1000000 + Random.secure().nextInt(1000000000)),
-    runWorkflowSkillsBootstrap: false,
     providerAuthPreflight: FakeProviderAuthPreflight(),
   );
 }

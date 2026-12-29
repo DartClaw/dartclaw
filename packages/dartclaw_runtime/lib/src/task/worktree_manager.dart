@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' show Task;
@@ -68,9 +67,6 @@ final class _RegisteredWorktree {
   const new({required this.path, required this.branch});
 }
 
-/// Hook invoked after a worktree is created and before it is returned.
-typedef WorktreeSkillMaterializer = Future<void> Function(String worktreePath);
-
 /// Git worktree lifecycle manager for tasks that declare worktree isolation.
 ///
 /// Worktrees are keyed by the caller-supplied `taskId`, which must be globally
@@ -97,13 +93,16 @@ class WorktreeManager {
   final Map<String, WorktreeInfo> _worktrees = {};
   final Future<Task?> Function(String taskId)? _taskLookup;
   final Future<Project?> Function(String projectId)? _projectLookup;
-  final WorktreeSkillMaterializer _skillMaterializer;
+  final Future<bool> Function(String worktreePath)? _keepsWorktree;
 
   bool? _gitAvailable;
 
   /// Injectable git runner for testing.
   final GitRunner _runGit;
 
+  /// [keepsWorktree] names a stale worktree [detectStaleWorktrees] must leave
+  /// because its workflow run has not ended, or failed and left uncommitted
+  /// changes there.
   new({
     required String dataDir,
     required String? projectDir,
@@ -112,7 +111,7 @@ class WorktreeManager {
     String? worktreesDir,
     Future<Task?> Function(String taskId)? taskLookup,
     Future<Project?> Function(String projectId)? projectLookup,
-    WorktreeSkillMaterializer? skillMaterializer,
+    Future<bool> Function(String worktreePath)? keepsWorktree,
     GitRunner? processRunner,
   }) : _projectDir = projectDir,
        _baseRef = baseRef,
@@ -120,10 +119,8 @@ class WorktreeManager {
        _worktreesDir = worktreesDir ?? p.join(dataDir, 'worktrees'),
        _taskLookup = taskLookup,
        _projectLookup = projectLookup,
-       _skillMaterializer = skillMaterializer ?? _noopSkillMaterializer,
+       _keepsWorktree = keepsWorktree,
        _runGit = processRunner ?? runGit;
-
-  static Future<void> _noopSkillMaterializer(String worktreePath) async {}
 
   /// The repository whose worktrees this manager creates for [project]: its
   /// clone, or the constructor's local repository when [project] is null.
@@ -143,6 +140,11 @@ class WorktreeManager {
   /// When [project] is null, falls back to the constructor-provided defaults:
   /// two-step `git branch` + `git worktree add` from the local base ref.
   ///
+  /// Without [createBranch] the worktree has [baseRef] itself checked out when
+  /// that is a local branch no other worktree holds, else a new branch cut from
+  /// it; the returned [WorktreeInfo.branch] says which. With [ownBranchWhenHeld]
+  /// false a branch another worktree holds is refused instead.
+  ///
   /// Throws [NoLocalRepositoryException] before any Git runs when [project] is
   /// null and this manager has no local repository.
   /// Throws [GitNotFoundException] if git is not available.
@@ -152,6 +154,7 @@ class WorktreeManager {
     String? baseRef,
     Project? project,
     bool createBranch = true,
+    bool ownBranchWhenHeld = true,
     Map<String, dynamic>? existingWorktreeJson,
   }) async {
     final effectiveProjectDir = projectDirFor(project);
@@ -175,13 +178,14 @@ class WorktreeManager {
       return adopted;
     }
 
-    final branch = normalizeGitRefOperand(
-      createBranch
-          ? await _resolveBranchName(taskId, projectDir: effectiveProjectDir)
-          : (_trimmedOrNull(baseRef) ??
-                persistedInfo?.branch ??
-                await _resolveBranchName(taskId, projectDir: effectiveProjectDir)),
-      label: 'worktree branch',
+    final newBranch = createBranch ? await _resolveBranchName(taskId, projectDir: effectiveProjectDir) : null;
+    final String branch;
+    Future<(List<String>, String)> attachment(String ref) => _attachment(
+      taskId,
+      worktreePath,
+      ref,
+      workingDirectory: effectiveProjectDir,
+      ownBranchWhenHeld: ownBranchWhenHeld,
     );
 
     if (project != null) {
@@ -200,9 +204,10 @@ class WorktreeManager {
         workingDirectory: effectiveProjectDir,
         preserveLocalRef: hasExplicitBaseRef,
       );
-      final args = createBranch
-          ? ['worktree', 'add', worktreePath, '-b', branch, effectiveBaseRef]
-          : await _attachWorktreeArgs(worktreePath, effectiveBaseRef, workingDirectory: effectiveProjectDir);
+      final List<String> args;
+      (args, branch) = newBranch == null
+          ? await attachment(effectiveBaseRef)
+          : (['worktree', 'add', worktreePath, '-b', newBranch, effectiveBaseRef], newBranch);
       final worktreeResult = await _runGit(args, workingDirectory: effectiveProjectDir);
       if (worktreeResult.exitCode != 0) {
         throw WorktreeException(
@@ -212,24 +217,25 @@ class WorktreeManager {
         );
       }
       if (!createBranch) {
-        _log.info('Attached worktree $worktreePath to existing ref $effectiveBaseRef');
+        _log.info('Attached worktree $worktreePath to ref $effectiveBaseRef on branch $branch');
       }
     } else {
       // Local fallback: two-step branch + worktree creation.
       final ref = normalizeGitRefOperand(baseRef ?? _baseRef, label: 'worktree base ref');
-      if (createBranch) {
-        final branchResult = await _runGit(['branch', '--', branch, ref], workingDirectory: effectiveProjectDir);
+      if (newBranch != null) {
+        final branchResult = await _runGit(['branch', '--', newBranch, ref], workingDirectory: effectiveProjectDir);
         if (branchResult.exitCode != 0) {
           throw WorktreeException(
-            'Failed to create branch $branch from $ref',
+            'Failed to create branch $newBranch from $ref',
             gitStderr: (branchResult.stderr as String).trim(),
             exitCode: branchResult.exitCode,
           );
         }
       }
-      final worktreeArgs = createBranch
-          ? ['worktree', 'add', worktreePath, branch]
-          : await _attachWorktreeArgs(worktreePath, ref, workingDirectory: effectiveProjectDir);
+      final List<String> worktreeArgs;
+      (worktreeArgs, branch) = newBranch == null
+          ? await attachment(ref)
+          : (['worktree', 'add', worktreePath, newBranch], newBranch);
       final worktreeResult = await _runGit(worktreeArgs, workingDirectory: effectiveProjectDir);
       if (worktreeResult.exitCode != 0) {
         if (createBranch) {
@@ -244,21 +250,7 @@ class WorktreeManager {
       }
     }
 
-    final info = WorktreeInfo(
-      path: worktreePath,
-      branch: createBranch ? branch : ((baseRef != null && baseRef.trim().isNotEmpty) ? baseRef.trim() : branch),
-      createdAt: DateTime.now(),
-    );
-    try {
-      await _skillMaterializer(worktreePath);
-    } catch (e) {
-      await _rollbackCreatedWorktree(
-        worktreePath: worktreePath,
-        branch: createBranch ? branch : null,
-        workingDirectory: effectiveProjectDir,
-      );
-      throw WorktreeException('Failed to materialize workflow skills for worktree at $worktreePath: $e');
-    }
+    final info = WorktreeInfo(path: worktreePath, branch: branch, createdAt: DateTime.now());
     _worktrees[taskId] = info;
     _log.info(
       'Created worktree for task $taskId at $worktreePath '
@@ -267,44 +259,30 @@ class WorktreeManager {
     return info;
   }
 
-  // Attaching checks the ref out as a branch so commits made in the worktree
-  // advance it (the shared workflow worktree on the integration branch). Git
-  // refuses that when another worktree already holds the branch — the operator
-  // reviewing the branch they are standing on — so only that case detaches,
-  // and the branch name then travels as WorktreeInfo metadata only.
-  Future<List<String>> _attachWorktreeArgs(String worktreePath, String ref, {required String workingDirectory}) async {
-    final list = await _runGit(['worktree', 'list', '--porcelain'], workingDirectory: workingDirectory);
-    final held =
-        list.exitCode == 0 && const LineSplitter().convert(list.stdout as String).contains('branch refs/heads/$ref');
-    return ['worktree', 'add', if (held) '--detach', worktreePath, ref];
+  /// The Git arguments that attach [worktreePath] to [ref], and the branch it then has checked out.
+  ///
+  /// Commits made in the worktree must advance a branch, or they are lost when
+  /// it is removed. Git checks a branch out in one worktree only, and detaches
+  /// on a ref that is none (a remote-tracking ref, a commit), so both cases get
+  /// a branch named after [taskId]. A ref that does not resolve is left to Git,
+  /// which may still find it on a remote.
+  Future<(List<String>, String)> _attachment(
+    String taskId,
+    String worktreePath,
+    String ref, {
+    required String workingDirectory,
+    required bool ownBranchWhenHeld,
+  }) async {
+    final needsOwnBranch = await _localRefExists('refs/heads/$ref', workingDirectory)
+        ? ownBranchWhenHeld && await _isCheckedOut(ref, workingDirectory: workingDirectory)
+        : await _localRefExists(ref, workingDirectory);
+    if (!needsOwnBranch) return (['worktree', 'add', worktreePath, ref], ref);
+    final branch = await _resolveBranchName(taskId, projectDir: workingDirectory);
+    return (['worktree', 'add', worktreePath, '-b', branch, ref], branch);
   }
 
-  Future<void> _rollbackCreatedWorktree({
-    required String worktreePath,
-    required String? branch,
-    required String workingDirectory,
-  }) async {
-    final removeResult = await _runGit([
-      'worktree',
-      'remove',
-      '--force',
-      worktreePath,
-    ], workingDirectory: workingDirectory);
-    if (removeResult.exitCode != 0) {
-      _log.warning(
-        'Failed to roll back worktree $worktreePath after skill materialization failure: '
-        '${(removeResult.stderr as String).trim()}',
-      );
-    }
-    if (branch == null) return;
-    final branchResult = await _runGit(['branch', '--delete', '--force', branch], workingDirectory: workingDirectory);
-    if (branchResult.exitCode != 0) {
-      _log.warning(
-        'Failed to roll back branch $branch after skill materialization failure: '
-        '${(branchResult.stderr as String).trim()}',
-      );
-    }
-  }
+  Future<bool> _isCheckedOut(String branch, {required String workingDirectory}) async =>
+      (await _listRegisteredWorktrees(workingDirectory: workingDirectory)).any((worktree) => worktree.branch == branch);
 
   Future<String> _resolveProjectBaseRef({
     required String requestedBaseRef,
@@ -384,6 +362,9 @@ class WorktreeManager {
 
   /// Reaps worktrees older than [_staleTimeoutHours] whose task is missing or
   /// terminal; one whose task is still active is left with a warning.
+  ///
+  /// A workflow run's shared worktree is named after the run, so its task is
+  /// always missing here; only `keepsWorktree` can save its work.
   Future<void> detectStaleWorktrees() async {
     final dir = Directory(_worktreesDir);
     if (!dir.existsSync()) return;
@@ -418,6 +399,13 @@ class WorktreeManager {
       }
 
       try {
+        if (await _keepsWorktree?.call(entity.path) ?? false) {
+          _log.info(
+            'Kept stale worktree $taskId at ${entity.path}: its workflow run has not ended, or failed and the worktree '
+            'holds changes that are not committed, or Git cannot read it',
+          );
+          continue;
+        }
         final reapWorkingDir = await _resolveReapWorkingDirectory(task);
         await _reapWorktreePath(entity.path, workingDirectory: reapWorkingDir);
         _worktrees.remove(taskId);

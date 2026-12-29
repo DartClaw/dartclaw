@@ -1,14 +1,9 @@
-[built-in/implement-prd]
+[built-in/implement-plan]
 <clean>
-[built-in/implement-story]
+[starting-point/code-review]
 <clean>
-[built-in/code-review]
-<clean>
-[maintainer/implement-prd-inline]
-<clean>
-[maintainer/implement-story-inline]
-<clean>
-[maintainer/review-and-remediate-inline]
-<clean>
-[maintainer/multi-agent-review-inline]
-unsupportedProviderCapability|codex-review||Workflow "multi-agent-review-inline" step "codex-review" declares non-read-only allowedTools for Codex. Codex CLI has no native tool allowlist; allowedTools is advisory while sandbox/approval policy carries enforcement.
+[maintainer/implement-plan-multi-agent]
+unsupportedProviderCapability|codex-review||Workflow "implement-plan-multi-agent" step "codex-review" declares non-read-only allowedTools for Codex. Codex CLI has no native tool allowlist; allowedTools is advisory while sandbox/approval policy carries enforcement.
+[maintainer/multi-agent-review]
+unsupportedProviderCapability|codex-review||Workflow "multi-agent-review" step "codex-review" declares non-read-only allowedTools for Codex. Codex CLI has no native tool allowlist; allowedTools is advisory while sandbox/approval policy carries enforcement.
+unsupportedProviderCapability|full-check-triage||Workflow "multi-agent-review" step "full-check-triage" declares non-read-only allowedTools for Codex. Codex CLI has no native tool allowlist; allowedTools is advisory while sandbox/approval policy carries enforcement.

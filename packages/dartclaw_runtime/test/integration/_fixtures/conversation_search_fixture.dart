@@ -88,7 +88,6 @@ final class ConversationSearchFixture {
       resolvedConfigPath: configFile.path,
       messageRedactor: MessageRedactor(),
       resolvedAssets: const ResolvedAssets.embedded(),
-      runWorkflowSkillsBootstrap: false,
       providerAuthPreflight: FakeProviderAuthPreflight(),
     );
     final fixture = ConversationSearchFixture._(await open(), index, indexState, open, harnesses);

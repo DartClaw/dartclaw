@@ -28,7 +28,9 @@ typedef StructuredOutputFallbackRecorder = void Function(
 /// controls. Assistant prose is never one of them.
 ///
 /// A declared output resolves from exactly one of:
-/// 1. `OutputConfig.source` (`worktree.*`) – read from persisted task metadata.
+/// 1. `OutputConfig.source` (`worktree.branch`, `worktree.path`) – read from
+///    persisted task metadata. [OutputConfig.sourceWorktreeHead] is left
+///    unresolved: it needs Git, which only the executor holds.
 /// 2. The validated execution envelope's `outputs` – every model-derived claim.
 /// 3. The host-owned step artifacts dir, for a `format: path` output with no
 ///    usable claim (see `filesystem_output_resolver.dart`).
@@ -91,7 +93,11 @@ class ContextExtractor {
       // Determine output config for this key.
       final config = configs?[outputKey];
 
-      // source: worktree.* – read directly from persisted task.worktreeJson.
+      // The executor reads this one from Git right after extraction. A claim under the same key in the envelope is
+      // not evidence of a revision, so it is never read here.
+      if (config?.source == OutputConfig.sourceWorktreeHead) continue;
+
+      // source: worktree.branch / worktree.path – read directly from persisted task.worktreeJson.
       if (config?.source != null) {
         final worktreeJson = task.worktreeJson;
         final value = switch (config!.source) {

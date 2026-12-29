@@ -30,8 +30,11 @@ const Map<String, FieldMeta> _governanceFields = {
     jsonKey: 'github.triggers',
     type: ConfigFieldType.objectList,
     mutability: ConfigMutability.restart,
-    description: 'Rules mapping an inbound event onto the workflow that should launch.',
+    description:
+        'Rules mapping an inbound event onto the workflow that should launch. At least one is required once the '
+        'handler is on.',
     entry: ObjectEntry(
+      requiredFields: ['workflow'],
       fields: {
         'event': EntryFieldMeta(
           type: ConfigFieldType.string,
@@ -47,7 +50,7 @@ const Map<String, FieldMeta> _governanceFields = {
         ),
         'workflow': EntryFieldMeta(
           type: ConfigFieldType.string,
-          description: 'Name of the workflow definition launched on a match. Omitted defaults to code-review.',
+          description: 'Name of the workflow definition launched on a match.',
         ),
       },
     ),

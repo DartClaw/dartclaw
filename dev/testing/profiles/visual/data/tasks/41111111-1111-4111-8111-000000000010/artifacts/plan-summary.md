@@ -1,5 +1,4 @@
 # Welcome Dashboard Plan
 
-- 11 stories grouped into 4 phases.
-- Publish branch: `codex/welcome-dashboard-plan`.
-- Next step: execute the highest-priority story bundle.
+- 11 stories grouped into 4 phases, starting with the setup checklist.
+- Next step: approve the plan.

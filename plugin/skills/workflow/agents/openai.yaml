@@ -1,0 +1,7 @@
+interface:
+  display_name: "DartClaw - Workflow"
+  short_description: "Write, adapt, validate or update a project's own DartClaw workflow definition"
+  default_prompt: "Write or update this project's DartClaw workflow definition and validate it. Request: "
+
+policy:
+  allow_implicit_invocation: true

@@ -4,15 +4,10 @@ import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory;
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime, PrCreator;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime, PrCreator, customWorkflowsDir;
 import 'package:dartclaw_testing/dartclaw_testing.dart' show openPreparedTaskBackend;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show
-        SkillProvisioner,
-        WorkflowMaterializer,
-        WorkflowDefinitionParser,
-        WorkflowDefinition,
-        WorkflowDefinitionResolver;
+    show WorkflowAssetSourceResolver, WorkflowDefinitionParser, WorkflowDefinition, WorkflowDefinitionResolver;
 import 'package:path/path.dart' as p;
 
 import '../workflow/_support/workflow_test_paths.dart';
@@ -159,7 +154,6 @@ final class E2EFixture {
   final String taskCompletionAction;
   final bool workspaceGitSyncEnabled;
   final bool workspaceGitSyncPushEnabled;
-  final bool provisionWorkflowSkills;
   final E2EProjectSetup? projectSetup;
   final Map<String, String> environment;
 
@@ -188,7 +182,6 @@ final class E2EFixture {
     String taskCompletionAction = 'accept',
     bool workspaceGitSyncEnabled = false,
     bool workspaceGitSyncPushEnabled = true,
-    bool provisionWorkflowSkills = false,
     E2EProjectSetup? projectSetup,
     Map<String, String>? environment,
   }) {
@@ -226,7 +219,6 @@ final class E2EFixture {
       taskCompletionAction: taskCompletionAction,
       workspaceGitSyncEnabled: workspaceGitSyncEnabled,
       workspaceGitSyncPushEnabled: workspaceGitSyncPushEnabled,
-      provisionWorkflowSkills: provisionWorkflowSkills,
       projectSetup: projectSetup,
       environment: Map<String, String>.unmodifiable(environment ?? Platform.environment),
     );
@@ -257,7 +249,6 @@ final class E2EFixture {
     required this.taskCompletionAction,
     required this.workspaceGitSyncEnabled,
     required this.workspaceGitSyncPushEnabled,
-    required this.provisionWorkflowSkills,
     required this.projectSetup,
     required this.environment,
   });
@@ -405,16 +396,6 @@ final class E2EFixture {
       features: FeaturesConfig(threadBinding: ThreadBindingFeatureConfig(enabled: threadBindingEnabled)),
     );
 
-    if (provisionWorkflowSkills) {
-      final sourceDir = _builtInSkillsSourceDir();
-      final provisioner = SkillProvisioner(
-        dataDir: dataDir,
-        dcNativeSkillsSourceDir: sourceDir,
-        environment: environment,
-      );
-      await provisioner.ensureCacheCurrent();
-    }
-
     return E2EFixtureInstance._(
       runtimeDir: runtimeDir,
       dataDir: dataDir,
@@ -453,7 +434,6 @@ final class E2EFixture {
     String? taskCompletionAction,
     bool? workspaceGitSyncEnabled,
     bool? workspaceGitSyncPushEnabled,
-    bool? provisionWorkflowSkills,
     Object? projectSetup = _unset,
     Map<String, String>? environment,
   }) {
@@ -484,7 +464,6 @@ final class E2EFixture {
       taskCompletionAction: taskCompletionAction ?? this.taskCompletionAction,
       workspaceGitSyncEnabled: workspaceGitSyncEnabled ?? this.workspaceGitSyncEnabled,
       workspaceGitSyncPushEnabled: workspaceGitSyncPushEnabled ?? this.workspaceGitSyncPushEnabled,
-      provisionWorkflowSkills: provisionWorkflowSkills ?? this.provisionWorkflowSkills,
       projectSetup: identical(projectSetup, _unset) ? this.projectSetup : projectSetup as E2EProjectSetup?,
       environment: Map<String, String>.unmodifiable(environment ?? this.environment),
     );
@@ -521,14 +500,14 @@ final class E2EFixture {
   }
 
   /// Retains a disposable workflow's worktree for collection, proving its remaining definition is unchanged.
+  ///
+  /// The edited definition is an instance custom, which replaces the built-in of its name.
   Future<Map<String, dynamic>> retainWorkflowForInspection(String dataDir, String workflowName) async {
-    final sourceDir = WorkflowMaterializer.resolveBuiltInWorkflowSourceDir();
+    final sourceDir = WorkflowAssetSourceResolver.resolveBuiltInWorkflowSourceDir();
     if (sourceDir == null) throw StateError('No shipped workflow source tree found');
     final canonicalFile = File('$sourceDir/$workflowName.yaml');
     final parser = WorkflowDefinitionParser();
     final canonical = parser.parse(canonicalFile.readAsStringSync());
-    await WorkflowMaterializer.materialize(dataDir: dataDir, sourceDir: sourceDir);
-    final workflowFile = File('${WorkflowMaterializer.builtInDir(dataDir)}/$workflowName.yaml');
     final retainedJson = canonical.toJson();
     (retainedJson['gitStrategy'] as Map<String, dynamic>)['cleanup'] = {'enabled': false};
     final retained = WorkflowDefinition.fromJson(retainedJson);
@@ -545,7 +524,8 @@ final class E2EFixture {
     if (observed.gitStrategy?.cleanup != false || jsonEncode(restoredJson) != jsonEncode(canonical.toJson())) {
       throw StateError('Disposable workflow changed beyond gitStrategy.cleanup.enabled');
     }
-    workflowFile.writeAsStringSync(yaml);
+    final customDir = Directory(customWorkflowsDir(dataDir))..createSync(recursive: true);
+    File(p.join(customDir.path, '$workflowName.yaml')).writeAsStringSync(yaml);
     return {
       'workflow': canonical.name,
       'canonicalFieldsUnchanged': true,
@@ -610,37 +590,19 @@ final class E2EFixtureInstance {
     required this.environment,
   });
 
-  Future<DartclawRuntime> wire({
-    PrCreator? prCreator,
-    HarnessFactory? harnessFactory,
-    bool runWorkflowSkillsBootstrap = false,
-  }) async {
+  Future<DartclawRuntime> wire({PrCreator? prCreator, HarnessFactory? harnessFactory}) async {
     final staging = await DartclawRuntime.stageHeadless(
       config,
       dataDir: config.server.dataDir,
       runtimeCwd: runtimeCwd,
       environment: environment,
-      skillProvisionerEnvironment: environment,
       harnessFactory: harnessFactory ?? HarnessFactory(),
       taskBackendFactory: (_) => openPreparedTaskBackend(),
       stderrLine: (_) {},
       exitFn: (code) => throw StateError('Headless runtime exited with code $code'),
-      runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap,
       prCreator: prCreator,
     );
     return staging.completeForExecution({config.agent.provider});
-  }
-
-  void writeDataDirWorkflowSkills({Iterable<String> codexNames = const [], Iterable<String> claudeNames = const []}) {
-    void write(String root, Iterable<String> names) {
-      for (final name in names) {
-        final skillDir = Directory(p.join(root, name))..createSync(recursive: true);
-        File(p.join(skillDir.path, 'SKILL.md')).writeAsStringSync('---\nname: $name\n---\n\n# $name\n');
-      }
-    }
-
-    write(p.join(config.server.dataDir, '.agents', 'skills'), codexNames);
-    write(p.join(config.server.dataDir, '.claude', 'skills'), claudeNames);
   }
 
   Future<void> dispose() async {
@@ -670,18 +632,5 @@ extension on CredentialEntry {
       };
     }
     return this;
-  }
-}
-
-String _builtInSkillsSourceDir() {
-  var current = Directory.current;
-  while (true) {
-    final candidate = p.join(current.path, 'packages', 'dartclaw_workflow', 'skills');
-    if (Directory(candidate).existsSync()) return candidate;
-    final parent = current.parent;
-    if (parent.path == current.path) {
-      throw StateError('Could not locate DartClaw built-in skills source');
-    }
-    current = parent;
   }
 }

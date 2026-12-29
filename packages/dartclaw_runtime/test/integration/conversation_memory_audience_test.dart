@@ -1103,7 +1103,6 @@ Future<DartclawRuntime> _openRuntime(
     resolvedAssets: const ResolvedAssets.embedded(),
     resolvedConfigPath: p.join(config.server.dataDir, 'dartclaw.yaml'),
     messageRedactor: MessageRedactor(),
-    runWorkflowSkillsBootstrap: false,
     stderrLine: (_) {},
     exitFn: (code) => fail('unexpected exit $code'),
   );

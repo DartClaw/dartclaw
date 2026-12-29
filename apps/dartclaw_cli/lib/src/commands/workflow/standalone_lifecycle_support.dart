@@ -13,13 +13,12 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowDefinition,
         WorkflowContext,
         WorkflowPreflightException,
-        WorkflowRoleDefaults,
         WorkflowRun,
         WorkflowRunRepository,
         WorkflowStep,
         WorkflowTaskType,
-        syntheticWorkflowSkillSteps,
-        resolveStepConfig;
+        resolveEffectiveStepConfig,
+        syntheticWorkflowSkillSteps;
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
@@ -29,6 +28,7 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart'
         DartclawRuntime,
         LogService,
         StandaloneExecutionLeaseException,
+        buildWorkflowSkillPreflightConfig,
         workflowRoleDefaultsFromConfig;
 
 import '../config_loader.dart';
@@ -111,7 +111,6 @@ abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedComma
   final HarnessFactory? harnessFactory;
   final Map<String, String>? environment;
   final Stream<void> Function() interrupts;
-  final bool runWorkflowSkillsBootstrap;
   final SkillIntrospector? skillIntrospector;
   final ProviderAuthPreflight? providerAuthPreflight;
 
@@ -136,7 +135,6 @@ abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedComma
     this.environment,
     super.stderrLine,
     Stream<void> Function()? interrupts,
-    this.runWorkflowSkillsBootstrap = true,
     this.skillIntrospector,
     this.providerAuthPreflight,
   }) : interrupts = interrupts ?? (() => ProcessSignal.sigint.watch().map((_) {})) {
@@ -177,22 +175,13 @@ abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedComma
   /// code; a `StateError` it throws (engine guard violation) is mapped to its
   /// message on stderr + exit `1`.
   /// [preflightRun] can refuse a loaded run before provisioning providers.
-  ///
-  /// [runWorkflowSkillsBootstrap] overrides the command-level
-  /// [StandaloneWorkflowLifecycleCommand.runWorkflowSkillsBootstrap] for this
-  /// call; null inherits it. Lifecycle-only verbs (cancel/pause) pass `false`:
-  /// they only transition persisted run state, so DC-native skill provisioning
-  /// is unnecessary work — and a hard failure when the version-pinned asset dir
-  /// was never downloaded.
   @protected
   Future<void> runStandaloneLifecycle({
     required String runId,
     required bool provisionWorkers,
     required Future<int> Function(StandaloneLifecycleSession session) action,
     void Function(WorkflowRun)? preflightRun,
-    bool? runWorkflowSkillsBootstrap,
   }) async {
-    final bootstrapSkills = runWorkflowSkillsBootstrap ?? this.runWorkflowSkillsBootstrap;
     final force = argResults!['force'] as bool;
     final configPath = resolveStandaloneWorkflowConfigPath(
       configPath: globalOptionString(globalResults, 'config'),
@@ -234,7 +223,6 @@ abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedComma
         config,
         dataDir: dataDir,
         environment: env,
-        skillProvisionerEnvironment: env,
         harnessFactory: harnessFactory ?? HarnessFactory(),
         taskBackendFactory: taskBackendFactory,
         taskBackendIsPrepared: taskBackendIsPrepared,
@@ -245,7 +233,6 @@ abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedComma
         executionRepositoryTransactorFactory: executionRepositoryTransactorFactory,
         stderrLine: stderrLine,
         exitFn: exitStandaloneAfterCleanup,
-        runWorkflowSkillsBootstrap: bootstrapSkills,
         skillIntrospector: skillIntrospector,
         providerAuthPreflight: providerAuthPreflight,
       );
@@ -273,7 +260,7 @@ abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedComma
             return 1;
           }
           try {
-            runtime = await staging.completeForExecution(executionProviders);
+            runtime = await staging.completeForExecution(executionProviders, runId: runId);
           } on StandaloneExecutionLeaseException catch (error) {
             stderrLine(error.message);
             return 1;
@@ -307,11 +294,16 @@ Set<String> requiredWorkflowProviders(
   WorkflowContext? context,
 }) {
   final roleDefaults = workflowRoleDefaultsFromConfig(config);
-  final stepsById = {for (final step in definition.steps) step.id: step};
+  final launchDefaults = buildWorkflowSkillPreflightConfig(config).launchDefaults;
   final providers = <String>{};
   void addProvider(WorkflowStep step) {
-    final provider = _effectiveAgentStepProvider(definition, step, config, roleDefaults, stepsById);
-    if (provider.trim().isEmpty) {
+    final provider = resolveEffectiveStepConfig(
+      definition,
+      step,
+      roleDefaults: roleDefaults,
+      launchDefaults: launchDefaults,
+    ).provider.value;
+    if (provider == null || provider.trim().isEmpty) {
       throw StateError('Workflow step "${step.id}" provider must not be blank');
     }
     providers.add(ProviderIdentity.normalize(provider));
@@ -329,49 +321,4 @@ Set<String> requiredWorkflowProviders(
     addProvider(step);
   }
   return providers;
-}
-
-String _effectiveAgentStepProvider(
-  WorkflowDefinition definition,
-  WorkflowStep step,
-  DartclawConfig config,
-  WorkflowRoleDefaults roleDefaults,
-  Map<String, WorkflowStep> stepsById,
-) {
-  final resolved = resolveStepConfig(step, definition.stepDefaults, roleDefaults: roleDefaults);
-  final rootStep = step.continueSession == null ? null : _resolveContinueSessionRootStep(definition, step, stepsById);
-  if (rootStep == null) {
-    return resolved.provider ?? config.agent.provider;
-  }
-  final rootResolved = resolveStepConfig(rootStep, definition.stepDefaults, roleDefaults: roleDefaults);
-  return rootResolved.provider ?? resolved.provider ?? config.agent.provider;
-}
-
-WorkflowStep? _resolveContinueSessionRootStep(
-  WorkflowDefinition definition,
-  WorkflowStep step,
-  Map<String, WorkflowStep> stepsById,
-) {
-  final visited = <String>{step.id};
-  var current = step;
-
-  while (current.continueSession != null) {
-    final targetStepId = _resolveContinueSessionTargetStepId(definition, current);
-    if (targetStepId == null || !visited.add(targetStepId)) return null;
-    final targetStep = stepsById[targetStepId];
-    if (targetStep == null) return null;
-    if (targetStep.continueSession == null) return targetStep;
-    current = targetStep;
-  }
-
-  return null;
-}
-
-String? _resolveContinueSessionTargetStepId(WorkflowDefinition definition, WorkflowStep step) {
-  final ref = step.continueSession;
-  if (ref == null) return null;
-  if (ref != '@previous') return ref;
-  final index = definition.steps.indexWhere((candidate) => candidate.id == step.id);
-  if (index <= 0) return null;
-  return definition.steps[index - 1].id;
 }

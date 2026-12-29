@@ -43,18 +43,10 @@ class ResolvedAssets {
   final String? root;
   final String? templatesDir;
   final String? staticDir;
-  final String? skillsDir;
   final String? workflowsDir;
   final AssetSource source;
 
-  const new({
-    this.root,
-    required this.templatesDir,
-    required this.staticDir,
-    required this.source,
-    this.skillsDir,
-    this.workflowsDir,
-  });
+  const new({this.root, required this.templatesDir, required this.staticDir, required this.source, this.workflowsDir});
 
   factory fromSourceTree({required String templatesDir, required String staticDir, required AssetSource source}) {
     final root = _inferSourceTreeRoot(templatesDir: templatesDir, staticDir: staticDir);
@@ -62,7 +54,6 @@ class ResolvedAssets {
       root: root,
       templatesDir: templatesDir,
       staticDir: staticDir,
-      skillsDir: root == null ? null : p.join(root, 'packages', 'dartclaw_workflow', 'skills'),
       workflowsDir: root == null
           ? null
           : p.join(root, 'packages', 'dartclaw_workflow', 'lib', 'src', 'workflow', 'definitions'),
@@ -74,7 +65,6 @@ class ResolvedAssets {
     : root = null,
       templatesDir = null,
       staticDir = null,
-      skillsDir = null,
       workflowsDir = null,
       source = AssetSource.embedded;
 

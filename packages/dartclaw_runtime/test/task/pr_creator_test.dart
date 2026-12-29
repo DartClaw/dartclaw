@@ -47,6 +47,7 @@ void main() {
         project: makeProject(remoteUrl: 'git@github.com:u/my-app.git'),
         task: _makeTask(),
         branch: 'dartclaw/task-1',
+        base: 'main',
       );
 
       expect(result, isA<PrCreationFailed>());
@@ -70,6 +71,7 @@ void main() {
         project: makeProject(remoteUrl: 'git@github.com:u/my-app.git', credentialsRef: 'github-main'),
         task: _makeTask(),
         branch: 'dartclaw/task-1',
+        base: 'main',
       );
 
       expect(result, isA<PrCreated>());
@@ -83,6 +85,33 @@ void main() {
       expect(payload['head'], 'dartclaw/task-1');
       expect(payload['base'], 'main');
       expect(payload['draft'], isNull);
+    });
+
+    test('creates the PR against the base it is given', () async {
+      final calls = <_ApiCall>[];
+      final creator = PrCreator(
+        credentials: const CredentialsConfig(
+          entries: {'github-main': CredentialEntry.githubToken(token: 'ghp_test', repository: 'u/my-app')},
+        ),
+        apiRunner: _recordingRunner(
+          calls,
+          responses: [(statusCode: 201, body: '{"html_url":"https://github.com/u/my-app/pull/43","number":43}')],
+        ),
+      );
+
+      await creator.create(
+        project: makeProject(
+          remoteUrl: 'git@github.com:u/my-app.git',
+          credentialsRef: 'github-main',
+          defaultBranch: 'main',
+        ),
+        task: _makeTask(),
+        branch: 'dartclaw/task-1',
+        base: 'release/1.0',
+      );
+
+      final payload = jsonDecode(calls.single.body!) as Map<String, dynamic>;
+      expect(payload['base'], 'release/1.0');
     });
 
     test('appends notes to the PR body under an Unresolved items heading', () async {
@@ -101,6 +130,7 @@ void main() {
         project: makeProject(remoteUrl: 'git@github.com:u/my-app.git', credentialsRef: 'github-main'),
         task: _makeTask(),
         branch: 'dartclaw/task-1',
+        base: 'main',
         notes: "Foreach step 'story-pipeline': 1 item(s) blocked (recoverable): S03",
       );
 
@@ -126,6 +156,7 @@ void main() {
         project: makeProject(remoteUrl: 'git@github.com:u/my-app.git', credentialsRef: 'github-main'),
         task: _makeTask(),
         branch: 'dartclaw/workflow/run-1',
+        base: 'main',
         notes: "Foreach step 'story-pipeline': 1 item(s) blocked (recoverable): S03",
         pullRequest: const WorkflowPullRequest(
           title: 'Add\n feature X\u001B[31m',
@@ -162,8 +193,8 @@ void main() {
       );
 
       final project = makeProject(remoteUrl: 'git@github.com:u/my-app.git', credentialsRef: 'github-main');
-      await creator.create(project: project, task: _makeTask(), branch: 'dartclaw/task-1');
-      await creator.create(project: project, task: _makeTask(), branch: 'dartclaw/task-1', notes: '   ');
+      await creator.create(project: project, task: _makeTask(), branch: 'dartclaw/task-1', base: 'main');
+      await creator.create(project: project, task: _makeTask(), branch: 'dartclaw/task-1', base: 'main', notes: '   ');
       for (final call in calls) {
         final payload = jsonDecode(call.body!) as Map<String, dynamic>;
         expect(payload['body'], isNot(contains('### Unresolved items')));
@@ -190,6 +221,7 @@ void main() {
         ),
         task: _makeTask(),
         branch: 'dartclaw/task-1',
+        base: 'main',
       );
 
       final payload = jsonDecode(calls.single.body!) as Map<String, dynamic>;
@@ -219,6 +251,7 @@ void main() {
         ),
         task: _makeTask(),
         branch: 'dartclaw/task-1',
+        base: 'main',
       );
 
       expect(result, isA<PrCreated>());
@@ -240,6 +273,7 @@ void main() {
         project: makeProject(remoteUrl: 'git@github.com:u/my-app.git', credentialsRef: 'github-main'),
         task: _makeTask(),
         branch: 'dartclaw/task-1',
+        base: 'main',
       );
 
       expect(result, isA<PrCreationFailed>());
@@ -265,6 +299,7 @@ void main() {
         project: makeProject(remoteUrl: 'git@github.com:u/my-app.git', credentialsRef: 'github-main'),
         task: _makeTask(),
         branch: 'dartclaw/task-1',
+        base: 'main',
       );
 
       final failed = result as PrCreationFailed;
@@ -293,6 +328,7 @@ void main() {
         ),
         task: _makeTask(),
         branch: 'dartclaw/task-1',
+        base: 'main',
       );
 
       expect(result, isA<PrCreationFailed>());
@@ -332,6 +368,7 @@ void main() {
         project: makeProject(remoteUrl: 'git@github.com:u/my-app.git', credentialsRef: 'github-main'),
         task: _makeTask(),
         branch: 'dartclaw/task-1',
+        base: 'main',
       );
 
       expect(result, isA<PrCreated>(), reason: '$result');

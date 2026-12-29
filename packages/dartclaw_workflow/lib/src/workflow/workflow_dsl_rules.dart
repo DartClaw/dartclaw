@@ -288,6 +288,7 @@ abstract final class WorkflowDslRules {
   static const gitPublish = WorkflowBlockRule('gitPublish', [
     WorkflowFieldRule(['enabled'], [WorkflowValueKind.boolean]),
     WorkflowFieldRule(['pullRequest'], [WorkflowValueKind.string]),
+    WorkflowFieldRule(['when'], [WorkflowValueKind.string]),
   ]);
   static const gitCleanup = WorkflowBlockRule('gitCleanup', [
     WorkflowFieldRule(['enabled'], [WorkflowValueKind.boolean]),
@@ -330,6 +331,7 @@ abstract final class WorkflowDslRules {
     WorkflowLoop.onMaxIterationsFail,
     WorkflowLoop.onMaxIterationsContinue,
     WorkflowLoop.onMaxIterationsEscalate,
+    WorkflowLoop.onMaxIterationsFailAndPush,
   ];
 
   static const aggregateReviewOutputs = [

@@ -44,7 +44,13 @@ void main() {
       await stack.turn('task-1', 'session-a', (1000, 200, 500, 50), at: at(10, 5), usdPerTurn: 0.10);
       await stack.turn('task-1', 'session-b', (2000, 300, 0, 0), at: at(10, 25), usdPerTurn: 0.05);
 
-      await stack.run('run-1', project: 'acme', startedAt: at(11, 0), completedAt: at(11, 30));
+      await stack.run(
+        'run-1',
+        project: 'acme',
+        definition: 'approval-demo',
+        startedAt: at(11, 0),
+        completedAt: at(11, 30),
+      );
       await stack.task('child-1', runId: 'run-1', createdAt: at(11, 1), startedAt: at(11, 2), completedAt: at(11, 20));
       await stack.turn('child-1', 'session-c', (4000, 600, 1000, 0), at: at(11, 3), usdPerTurn: 0.20);
       for (final (id, resolution, resolver, minute) in [
@@ -71,7 +77,7 @@ void main() {
         {
           'kind': 'workflow',
           'id': 'run-1',
-          'title': 'implement-story',
+          'title': 'approval-demo',
           'projectId': 'acme',
           'status': 'completed',
           'createdAt': at(11, 0).toUtc().toIso8601String(),
@@ -111,7 +117,7 @@ void main() {
       expect(table[1].split(RegExp(r'\s{2,}')), [
         'workflow',
         'run-1',
-        'implement-story',
+        'approval-demo',
         'acme',
         'completed',
         formatLocalDateTime(at(11, 0).toUtc().toIso8601String()),
@@ -176,7 +182,7 @@ void main() {
       expect(await ids(['--kind', 'task']), ['task-none', 'task-other', 'task-acme', 'task-29d']);
       expect(await ids(['--kind', 'workflow']), ['run-other', 'run-acme']);
       expect(await ids(['--kind', 'prompt_job']), ['fire-new', 'fire-old']);
-      expect(await ids(['--workflow', 'implement-story']), ['run-acme']);
+      expect(await ids(['--workflow', 'implement-plan']), ['run-acme']);
       expect(await ids(['--workflow', 'plan-and-implement', '--kind', 'workflow']), ['run-other']);
 
       final none = ['--project', 'acme', '--kind', 'prompt_job'];
@@ -241,11 +247,16 @@ void main() {
   test('the query stays within the page budget at 1,000 runs', () async {
     await _withMetricsStack((stack) async {
       final runner = (await Isolate.resolvePackageUri(Uri.parse('package:dartclaw_cli/src/runner.dart')))!;
-      final profileData = p.normalize(
-        p.join(p.dirname(p.fromUri(runner)), '../../../../dev/testing/profiles/visual/data'),
-      );
+      final profiles = p.normalize(p.join(p.dirname(p.fromUri(runner)), '../../../../dev/testing/profiles'));
+      // The parts of the launcher's data directory the seed reads.
+      final dataDir = await Directory.systemTemp.createTemp('dartclaw-visual-data-');
+      addTearDown(() => dataDir.delete(recursive: true));
+      await Link(p.join(dataDir.path, 'tasks')).create(p.join(profiles, 'visual', 'data', 'tasks'));
+      final custom = await Directory(p.join(dataDir.path, 'workflows', 'custom')).create(recursive: true);
+      await File(p.join(profiles, 'shared-workflows', 'approval-demo.yaml'))
+          .copy(p.join(custom.path, 'approval-demo.yaml'));
       final now = DateTime.now();
-      await seedVisualProfile(backend: stack.backend, dataDir: profileData, now: now);
+      await seedVisualProfile(backend: stack.backend, dataDir: dataDir.path, now: now);
       await writeSyntheticRuns(stack.backend, count: 1000, from: now.subtract(const Duration(days: 21)), to: now);
 
       final filter = RunMetricsFilter(since: now.subtract(const Duration(days: 30)), until: now);
@@ -351,7 +362,7 @@ final class _MetricsStack {
   Future<void> run(
     String id, {
     String? project,
-    String definition = 'implement-story',
+    String definition = 'implement-plan',
     required DateTime startedAt,
     DateTime? completedAt,
   }) => runs.insert(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dartclaw_core/src/harness/claude_code_harness.dart';
@@ -8,11 +9,13 @@ import 'package:test/test.dart';
 import 'harness_test_support.dart';
 
 Future<(ClaudeCodeHarness, CapturingFakeProcess)> _startHarness({
+  GuardChain? guardChain,
   GuardAuditLogger? auditLogger,
   void Function(String, String?)? onPermissionDenied,
 }) async {
   final process = makeCapturingClaudeProcess();
   final harness = buildClaudeHarness(
+    guardChain: guardChain,
     processFactory: capturingInitFactory(process: process),
     auditLogger: auditLogger,
     onPermissionDenied: onPermissionDenied,
@@ -36,6 +39,27 @@ Iterable<Map<String, dynamic>> _responses(CapturingFakeProcess process, String r
     process.capturedStdinJson.where((message) => (message['response'] as Map?)?['request_id'] == requestId);
 
 void main() {
+  test('a guard that finishes after its Claude turn cannot grant access', () async {
+    final guard = _DelayedGuard();
+    final (h, process) = await _startHarness(guardChain: GuardChain(guards: [guard]));
+    final turn = h.turn(
+      sessionId: 'owner',
+      messages: const [
+        {'role': 'user', 'content': 'read'},
+      ],
+      systemPrompt: '',
+    );
+    await pumpEventQueue();
+    _emitHook(process, 'late', {'hook_event_name': 'PreToolUse', 'tool_name': 'Read', 'tool_input': {}});
+    await guard.entered.future;
+    process.emitStdout(jsonEncode({'type': 'result', 'result': 'done'}));
+    await turn;
+    guard.decision.complete(GuardVerdict.pass());
+    await pumpEventQueue();
+    final response = _responses(process, 'late').single['response']['response'];
+    expect(response['hookSpecificOutput']['permissionDecision'], 'deny');
+  });
+
   test('PermissionDenied observer failure still acknowledges this and the next callback exactly once', () async {
     final (_, process) = await _startHarness(onPermissionDenied: (_, _) => throw StateError('observer failed'));
 
@@ -65,6 +89,17 @@ void main() {
     expect(_responses(process, 'post-fail'), hasLength(1));
     expect(_responses(process, 'post-next'), hasLength(1));
   });
+}
+
+final class _DelayedGuard extends RecordingGuard {
+  final entered = Completer<void>();
+  final decision = Completer<GuardVerdict>();
+
+  @override
+  Future<GuardVerdict> evaluate(GuardContext context) {
+    entered.complete();
+    return decision.future;
+  }
 }
 
 final class _ThrowingPostToolUseAuditLogger extends GuardAuditLogger {

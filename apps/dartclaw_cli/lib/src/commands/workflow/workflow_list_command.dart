@@ -1,36 +1,39 @@
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:args/command_runner.dart';
+import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show AssetResolver, WriteLine, configuredProjectDirectory;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart'
+    show WriteLine, loadWorkflowDefinitions, workflowValidationFromConfig;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
-        WorkflowDefinition,
+        WorkflowAssetSourceResolver,
+        WorkflowDefinitionOrigin,
         WorkflowDefinitionParser,
-        WorkflowDefinitionValidator,
-        WorkflowMaterializer,
         WorkflowRegistry,
-        WorkflowSource;
-import 'package:path/path.dart' as p;
+        WorkflowSource,
+        WorkflowSummary;
 
+import '../cli_command.dart';
+import '../cli_global_options.dart' show globalOptionString;
 import '../config_loader.dart';
 
-/// Lists available workflows (materialized + custom).
+/// Lists available workflows: the built-ins, the instance's and each project's.
 ///
 /// Default output is tabular with columns NAME, STEPS, SOURCE, DESCRIPTION.
 /// Use `--json` for machine-readable JSON array output.
-class WorkflowListCommand extends Command<void> {
-  final DartclawConfig? _config;
-  final AssetResolver _assetResolver;
-  final WriteLine _writeLine;
-
+class WorkflowListCommand extends CliCommand {
   final bool standaloneOnly;
+  final Iterable<String>? _candidateRootsForTesting;
 
-  new({this.standaloneOnly = false, DartclawConfig? config, AssetResolver? assetResolver, WriteLine? writeLine})
-    : _config = config,
-      _assetResolver = assetResolver ?? AssetResolver(),
-      _writeLine = writeLine ?? stdout.writeln {
+  /// [candidateRootsForTesting] is
+  /// [WorkflowAssetSourceResolver.resolveBuiltInWorkflowSourceDir]'s.
+  new({
+    this.standaloneOnly = false,
+    super.config,
+    super.writeLine,
+    super.stderrLine,
+    Iterable<String>? candidateRootsForTesting,
+  }) : _candidateRootsForTesting = candidateRootsForTesting {
     argParser
       ..addFlag('json', negatable: false, help: 'Output as JSON')
       ..addFlag(
@@ -49,134 +52,150 @@ class WorkflowListCommand extends Command<void> {
 
   @override
   Future<void> run() async {
-    final globalConfigPath = globalResults?.options.contains('config') ?? false
-        ? globalResults!['config'] as String?
-        : null;
+    final globalConfigPath = globalOptionString(globalResults, 'config');
     final configPath = (standaloneOnly || argResults!['standalone'] as bool)
         ? resolveStandaloneWorkflowConfigPath(configPath: globalConfigPath)
         : resolveCliConfigPath(configPath: globalConfigPath);
-    final config = _config ?? loadCliConfig(configPath: configPath);
-    final registry = await buildWorkflowRegistry(config, assetResolver: _assetResolver);
+    final config = injectedConfig ?? loadCliConfig(configPath: configPath);
+    final registry = await buildWorkflowRegistry(
+      config,
+      stderrLine: stderrLine,
+      candidateRootsForTesting: _candidateRootsForTesting,
+    );
 
-    final definitions = registry.listAll();
+    final rows = [
+      for (final summary in registry.listSummaries())
+        (summary: summary, origin: registry.originOf(summary.name, projectId: summary.projectId)),
+    ];
     if (argResults!['json'] as bool) {
-      _printJson(definitions, registry);
+      _printJson(rows);
     } else {
-      _printTable(definitions, registry);
+      _printTable(rows, registry);
     }
   }
 
   void _printExclusions(WorkflowRegistry registry) {
     final exclusions = registry.exclusions;
     if (exclusions.isEmpty) return;
-    _writeLine('');
-    _writeLine('Excluded at load time (${exclusions.length}):');
+    writeLine('');
+    writeLine('Excluded at load time (${exclusions.length}):');
     for (final excl in exclusions) {
-      final label = excl.workflowName ?? excl.sourcePath;
-      _writeLine('  $label: ${excl.errors.join('; ')}');
+      final name = excl.workflowName;
+      final label = name == null ? excl.sourcePath : '$name (${excl.sourcePath})';
+      writeLine('  $label: ${excl.errors.join('; ')}');
     }
   }
 
-  void _printJson(List<WorkflowDefinition> definitions, WorkflowRegistry registry) {
-    final list = definitions.map((d) {
-      final source = registry.sourceOf(d.name);
-      return {
-        'name': d.name,
-        'description': d.description,
-        'stepCount': d.steps.length,
-        'source': source?.name,
-        'variables': {
-          for (final entry in d.variables.entries)
-            entry.key: {
-              'required': entry.value.required,
-              if (entry.value.description.isNotEmpty) 'description': entry.value.description,
-              if (entry.value.defaultValue != null) 'default': entry.value.defaultValue,
-            },
+  void _printJson(List<_ListRow> rows) {
+    final list = [
+      for (final (:summary, :origin) in rows)
+        {
+          'name': summary.name,
+          'project': ?origin?.projectId,
+          'description': summary.description,
+          'stepCount': summary.stepCount,
+          'source': origin?.source.name,
+          'variables': {
+            for (final entry in summary.variables.entries)
+              entry.key: {
+                'required': entry.value.required,
+                if (entry.value.description.isNotEmpty) 'description': entry.value.description,
+                if (entry.value.defaultValue != null) 'default': entry.value.defaultValue,
+              },
+          },
         },
-      };
-    }).toList();
-    _writeLine(const JsonEncoder.withIndent('  ').convert(list));
+    ];
+    writeLine(const JsonEncoder.withIndent('  ').convert(list));
   }
 
-  void _printTable(List<WorkflowDefinition> definitions, WorkflowRegistry registry) {
-    if (definitions.isEmpty) {
-      _writeLine('No workflows available.');
+  void _printTable(List<_ListRow> rows, WorkflowRegistry registry) {
+    if (rows.isEmpty) {
+      writeLine('No workflows available.');
       _printExclusions(registry);
       return;
     }
 
-    _writeLine('Available workflows:');
-    _writeLine('');
+    writeLine('Available workflows:');
+    writeLine('');
 
     // Calculate column widths
     const minNameWidth = 24;
     const minDescWidth = 40;
+    const minSourceWidth = 11;
     const minVarsWidth = 9; // 'VARIABLES'.length
-    final nameWidth = definitions.fold(minNameWidth, (w, d) => d.name.length > w ? d.name.length : w);
-    final varsWidth = definitions.fold(
-      minVarsWidth,
-      (w, d) => _requiredVariablesLabel(d).length > w ? _requiredVariablesLabel(d).length : w,
-    );
+    int widest(int floor, String Function(_ListRow) label) =>
+        rows.fold(floor, (w, row) => label(row).length > w ? label(row).length : w);
+    final nameWidth = widest(minNameWidth, (row) => row.summary.name);
+    final sourceWidth = widest(minSourceWidth, _sourceLabel);
+    final varsWidth = widest(minVarsWidth, _requiredVariablesLabel);
 
-    _writeLine(
-      '  ${'NAME'.padRight(nameWidth)}  ${'STEPS'.padRight(5)}  ${'SOURCE'.padRight(11)}  '
+    writeLine(
+      '  ${'NAME'.padRight(nameWidth)}  ${'STEPS'.padRight(5)}  ${'SOURCE'.padRight(sourceWidth)}  '
       '${'VARIABLES'.padRight(varsWidth)}  DESCRIPTION',
     );
 
-    final materializedCount = registry.listMaterialized().length;
-    final customCount = registry.listCustom().length;
-    for (final d in definitions) {
-      final source = registry.sourceOf(d.name);
-      final sourceLabel = (source?.name ?? 'unknown').padRight(11);
-      final varsLabel = _requiredVariablesLabel(d).padRight(varsWidth);
-      final desc = d.description.length > minDescWidth
-          ? '${d.description.substring(0, minDescWidth - 3)}...'
-          : d.description;
-      _writeLine(
-        '  ${d.name.padRight(nameWidth)}  ${d.steps.length.toString().padRight(5)}  $sourceLabel  $varsLabel  $desc',
+    for (final row in rows) {
+      final summary = row.summary;
+      final desc = summary.description.length > minDescWidth
+          ? '${summary.description.substring(0, minDescWidth - 3)}...'
+          : summary.description;
+      writeLine(
+        '  ${summary.name.padRight(nameWidth)}  ${summary.stepCount.toString().padRight(5)}  '
+        '${_sourceLabel(row).padRight(sourceWidth)}  ${_requiredVariablesLabel(row).padRight(varsWidth)}  $desc',
       );
     }
 
-    _writeLine('');
-    final parts = <String>['${definitions.length} workflow${definitions.length == 1 ? '' : 's'}'];
-    if (materializedCount > 0 || customCount > 0) {
-      final breakdown = <String>[];
-      if (materializedCount > 0) breakdown.add('$materializedCount materialized');
-      if (customCount > 0) breakdown.add('$customCount custom');
-      parts.add('(${breakdown.join(', ')})');
-    }
-    _writeLine('Total: ${parts.join(' ')}');
+    writeLine('');
+    final breakdown = [
+      for (final source in WorkflowSource.values)
+        if (rows.where((row) => row.origin?.source == source).length case final count when count > 0)
+          '$count ${source.name}',
+    ];
+    writeLine('Total: ${rows.length} workflow${rows.length == 1 ? '' : 's'} (${breakdown.join(', ')})');
     _printExclusions(registry);
   }
 }
 
+typedef _ListRow = ({WorkflowSummary summary, WorkflowDefinitionOrigin? origin});
+
+/// A project's own definition names its project; the others name their source.
+String _sourceLabel(_ListRow row) => switch (row.origin) {
+  (source: .project, :final projectId, path: _) => 'project:$projectId',
+  final origin => origin?.source.name ?? 'unknown',
+};
+
 /// Comma-joined required-variable names for a definition, or `—` when none are
 /// required. Names only — types/defaults stay in `--json`.
-String _requiredVariablesLabel(WorkflowDefinition definition) {
-  final required = definition.variables.entries.where((e) => e.value.required).map((e) => e.key).toList();
+String _requiredVariablesLabel(_ListRow row) {
+  final required = row.summary.variables.entries.where((e) => e.value.required).map((e) => e.key).toList();
   return required.isEmpty ? '—' : required.join(', ');
 }
 
-/// Builds a [WorkflowRegistry] synchronously for the `list` command.
+/// Builds the local [WorkflowRegistry] the `list` and `show` commands read:
+/// the built-ins, the instance's custom workflows and each configured
+/// project's own.
 ///
-/// Custom workflows from the workspace and per-project directories cannot be
-/// loaded synchronously, so this helper is kept separate and used from within
-/// an async context by [WorkflowListCommand.run]. The async loading is
-/// extracted here for reuse.
-Future<WorkflowRegistry> buildWorkflowRegistry(DartclawConfig config, {AssetResolver? assetResolver}) async {
-  final registry = WorkflowRegistry(parser: WorkflowDefinitionParser(), validator: WorkflowDefinitionValidator());
-  await WorkflowMaterializer.materialize(dataDir: config.server.dataDir);
-  await registry.loadFromDirectory(
-    WorkflowMaterializer.builtInDir(config.server.dataDir),
-    source: WorkflowSource.materialized,
+/// These commands install no logging, so the loader's notice goes to
+/// [stderrLine], which keeps `--json` output parseable.
+Future<WorkflowRegistry> buildWorkflowRegistry(
+  DartclawConfig config, {
+  required WriteLine stderrLine,
+  Iterable<String>? candidateRootsForTesting,
+}) async {
+  final (:validator, :continuityProviders) = workflowValidationFromConfig(config, HarnessFactory());
+  final registry = WorkflowRegistry(
+    parser: WorkflowDefinitionParser(),
+    validator: validator,
+    continuityProviders: continuityProviders,
   );
-  await registry.loadFromDirectory(WorkflowMaterializer.customDir(config.server.dataDir));
-  await registry.loadFromDeprecatedLegacyDirectory(
-    p.join(config.server.dataDir, 'workflows'),
-    replacementDirectory: WorkflowMaterializer.customDir(config.server.dataDir),
+  final notice = await loadWorkflowDefinitions(
+    registry,
+    config,
+    dataDir: config.server.dataDir,
+    builtInSourceDir: WorkflowAssetSourceResolver.resolveBuiltInWorkflowSourceDir(
+      candidateRootsForTesting: candidateRootsForTesting,
+    ),
   );
-  for (final projectDef in config.projects.definitions.values) {
-    await registry.loadFromDirectory(p.join(configuredProjectDirectory(config, projectDef), 'workflows'));
-  }
+  if (notice != null) stderrLine(notice);
   return registry;
 }

@@ -33,6 +33,7 @@ import 'package:uuid/uuid.dart';
 import 'workflow_context.dart';
 import 'workflow_execution_surface_hold.dart';
 import 'workflow_output_contract.dart';
+import 'workflow_publish_choice.dart';
 import 'workflow_approval_interaction.dart';
 import 'workflow_approval_policy.dart';
 import 'workflow_cleanup_policy.dart';
@@ -44,6 +45,7 @@ import 'step_config_resolver.dart';
 import 'workflow_executor.dart';
 import 'workflow_context_persistence.dart';
 import 'workflow_gate_feedback.dart';
+import 'workflow_git_lifecycle.dart' show cleanupWorkflowGit, withKeptWorktrees;
 import 'workflow_failure.dart' show workflowExhaustedLoop;
 import 'workflow_run_paths.dart';
 import 'workflow_service_deps.dart';
@@ -110,6 +112,9 @@ class WorkflowService {
 
   // Cancellation tokens per run ID.
   final _cancelFlags = <String, bool>{};
+
+  // Tasks earlier owners left running; they never ran here, so dispose must not cancel them.
+  final _interruptedTaskIds = <String>{};
 
   // A run can resume while the previous executor is still closing its status watcher.
   final Map<String, Set<Future<void>>> _activeExecutors;
@@ -240,6 +245,9 @@ class WorkflowService {
   /// Validates required variables, creates the run, and spawns the executor
   /// in the background. Returns the created [WorkflowRun]. The run records
   /// [origin] in its initial insert, before any run event fires.
+  ///
+  /// An [inline] start of a publishing definition always ends locally, whatever its publish condition says. Throws an
+  /// [ArgumentError], inserting no run, where the host rules a local ending out.
   Future<WorkflowRun> start(
     WorkflowDefinition definition,
     Map<String, String> variables, {
@@ -276,13 +284,18 @@ class WorkflowService {
     };
 
     final resolver = _turnAdapter?.resolveStartContext;
+    var localEndingAvailable = true;
     if (resolver != null) {
       final resolution = await resolver(
         definition,
         resolvedVariables,
         projectId: trimmedProjectId,
         allowDirtyLocalPath: allowDirtyLocalPath,
+        mayPublish: ({required localEndingAvailable}) =>
+            !inline &&
+            startMayPublish(definition, resolvedVariables, GateEvaluator(), localEndingAvailable: localEndingAvailable),
       );
+      localEndingAvailable = resolution.localEndingAvailable;
       final resolvedProjectId = resolution.projectId?.trim();
       if (resolvedProjectId != null && resolvedProjectId.isNotEmpty) {
         if (definition.variables.containsKey('PROJECT')) {
@@ -293,6 +306,7 @@ class WorkflowService {
       if (resolvedBranch != null && resolvedBranch.isNotEmpty && definition.variables.containsKey('BRANCH')) {
         resolvedVariables['BRANCH'] = resolvedBranch;
       }
+      if (resolution.pullRequestBase case final base?) resolvedVariables['BASE_BRANCH'] = base;
     }
 
     final now = DateTime.now();
@@ -300,7 +314,11 @@ class WorkflowService {
     final effectiveApprovals = approvals ?? _approvalPolicyDefault;
     final context = WorkflowContext(
       variables: resolvedVariables,
-      data: {workflowApprovalsContextKey: effectiveApprovals.yamlValue},
+      data: {
+        workflowApprovalsContextKey: effectiveApprovals.yamlValue,
+        if (definition.gitStrategy?.publish == true)
+          workflowPublishLocalEndingKey: workflowLocalEndingStatement(available: localEndingAvailable),
+      },
     );
 
     var effectiveDefinition = definition;
@@ -319,6 +337,17 @@ class WorkflowService {
       contextJson: {workflowApprovalsContextKey: effectiveApprovals.yamlValue, ...context.toJson()},
       origin: origin,
     );
+    // An inline start drops the definition's publish, so its choice is settled here. A definition that declares an
+    // inline worktree itself keeps its publish and is decided by the executor like any other.
+    if (definition.gitStrategy?.publish == true &&
+        effectiveDefinition.gitStrategy?.publish != true &&
+        isInlineWorkflowRun(run)) {
+      context[workflowPublishChoiceKey] = WorkflowPublishChoice.local.name;
+      final refusal = localEndingRefusal(context, projectId: workflowRunProjectId(run) ?? trimmedProjectId);
+      if (refusal != null) throw ArgumentError(refusal);
+      context[workflowPublishLocalReasonKey] = workflowInlineLocalReason;
+      run = run.copyWith(contextJson: {...run.contextJson, ...context.toJson()});
+    }
     await _repository.insert(run);
 
     return _withRunLock(runId, () async {
@@ -449,12 +478,18 @@ class WorkflowService {
   ///
   /// Web/API approval of an execution-surface hold requires the
   /// [executionSurfaceCandidate] the operator reviewed.
+  ///
+  /// [takeOver] also accepts a `running` run and retires the task rows its
+  /// previous owner left unfinished. Only a caller that holds exclusive
+  /// ownership of the run store may pass it, because nothing else tells a dead
+  /// owner's run from a live one.
   Future<WorkflowRun> resume(
     String runId, {
     WorkflowApprovalExpectation? expect,
     bool Function(RunOrigin)? mayAct,
     WorkflowApprovalResolver? resolver,
     String? executionSurfaceCandidate,
+    bool takeOver = false,
   }) async {
     _requirePauseConfirmed(runId, approvalResolution: expect != null || resolver != null);
     return _withRunLock(
@@ -465,6 +500,7 @@ class WorkflowService {
         mayAct: mayAct,
         resolver: resolver,
         executionSurfaceCandidate: executionSurfaceCandidate,
+        takeOver: takeOver,
       ),
     );
   }
@@ -487,12 +523,17 @@ class WorkflowService {
     bool Function(RunOrigin)? mayAct,
     WorkflowApprovalResolver? resolver,
     String? executionSurfaceCandidate,
+    required bool takeOver,
   }) async {
     var run = await _requireRun(runId, mayAct: mayAct);
     _requireWorkContinuation(run, approvalResolution: expect != null || resolver != null);
     _requirePauseConfirmed(runId, run: run, approvalResolution: expect != null || resolver != null);
     if (expect != null) _checkExpectation(run, expect);
-    if (run.status != WorkflowRunStatus.paused && run.status != WorkflowRunStatus.awaitingApproval) {
+    final resumable =
+        run.status == WorkflowRunStatus.paused ||
+        run.status == WorkflowRunStatus.awaitingApproval ||
+        (takeOver && run.status == WorkflowRunStatus.running);
+    if (!resumable) {
       final message =
           'Cannot resume workflow in ${run.status.name} state '
           '(only paused or awaitingApproval workflows can be resumed)';
@@ -508,6 +549,7 @@ class WorkflowService {
       expect: expect,
       source: resolver?.source,
     );
+    if (takeOver) await _retireUnfinishedTasks(runId);
     if (pendingApprovalStepId != null) {
       run = await _recordApprovalResolution(
         run: run,
@@ -1067,7 +1109,7 @@ class WorkflowService {
     final activeRunIds = _activeExecutors.keys.toList(growable: false);
     final activeRunTasks = await _taskService.listByWorkflowRunIds(activeRunIds);
     for (final task in activeRunTasks) {
-      if (!task.status.terminal) {
+      if (!task.status.terminal && !_interruptedTaskIds.contains(task.id)) {
         var taskToCancel = task;
         if (task.status == TaskStatus.queued) {
           final promoted = await _promoteQueuedTaskForDispose(task);
@@ -1262,7 +1304,11 @@ class WorkflowService {
           if (current != null && current.status == WorkflowRunStatus.running) {
             final failed = current.copyWith(
               status: WorkflowRunStatus.failed,
-              errorMessage: 'Unexpected executor error: $e',
+              errorMessage: await withKeptWorktrees(
+                current,
+                'Unexpected executor error: $e',
+                turnAdapter: _turnAdapter,
+              ),
               completedAt: DateTime.now(),
               updatedAt: DateTime.now(),
             );
@@ -1437,13 +1483,9 @@ class WorkflowService {
   }
 
   Future<void> _invokeWorkflowGitCleanup(WorkflowRun run) async {
-    final cleanup = _turnAdapter?.cleanupWorkflowGit;
-    if (cleanup == null) return;
-    final projectId = workflowRunProjectId(run);
-    if (projectId == null) return;
     final preserveWorktrees = !workflowCleanupEnabledForRun(run, _log);
     try {
-      await cleanup(runId: run.id, projectId: projectId, status: run.status.name, preserveWorktrees: preserveWorktrees);
+      await cleanupWorkflowGit(run: run, turnAdapter: _turnAdapter, preserveWorktrees: preserveWorktrees);
     } catch (e, st) {
       _log.warning("Workflow '${run.id}' cleanup callback failed", e, st);
     }

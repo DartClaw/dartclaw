@@ -54,6 +54,19 @@ class WorkflowDefinitionParser {
     );
   }
 
+  /// The `name` that [source] declares, readable even where [parse] rejects the
+  /// rest of the definition; null when [source] is not valid YAML or names none.
+  String? declaredName(String source) {
+    try {
+      return switch (loadYaml(source)) {
+        {'name': final String name} => name,
+        _ => null,
+      };
+    } on YamlException {
+      return null;
+    }
+  }
+
   Future<WorkflowDefinition> parseFile(String path) async {
     final content = await File(path).readAsString();
     return parse(content, sourcePath: path);
@@ -707,6 +720,7 @@ class WorkflowDefinitionParser {
     final publishRaw = raw['publish'];
     bool? publish;
     String? publishPullRequest;
+    String? publishWhen;
     if (publishRaw != null) {
       if (publishRaw is! YamlMap) {
         throw FormatException('Field "gitStrategy.publish" must be a mapping${_at(sourcePath)}.');
@@ -718,6 +732,7 @@ class WorkflowDefinitionParser {
         'gitStrategy.publish.pullRequest',
         sourcePath,
       );
+      publishWhen = _optionalStringValue(publishRaw['when'], 'gitStrategy.publish.when', sourcePath);
     }
 
     final cleanupRaw = raw['cleanup'];
@@ -782,6 +797,7 @@ class WorkflowDefinitionParser {
       promotion: _optionalStringValue(raw['promotion'], 'gitStrategy.promotion', sourcePath),
       publish: publish,
       publishPullRequest: publishPullRequest,
+      publishWhen: publishWhen,
       cleanup: cleanup,
       artifacts: artifacts,
       mergeResolve: rawMergeResolve != null ? MergeResolveConfig.fromJson(rawMergeResolve) : null,

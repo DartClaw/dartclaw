@@ -112,7 +112,8 @@ bash dev/tools/release_check.sh --version 0.27.0 --gate linux
 ```
 
 `--local` includes `linux` after the host gates. The guest runs `--local --omit linux,ci` to prevent recursion and
-GitHub API calls, then runs `sudo -E env "PATH=$PATH" bash dev/testing/profiles/container/run.sh --ci`. The guest
+GitHub API calls, then runs `sudo -E env "PATH=$PATH" bash dev/testing/profiles/container/run.sh --ci --built`.
+Both boots exercise the executable and embedded bridge freshly built in that guest checkout. The guest
 sets `DARTCLAW_NATIVE_ALLOW_DOWNLOAD=1` for the build's checksum-pinned native archive; pinned release-asset downloads
 are allowed. The host receipt retains combined output and the candidate identity. Any failed guest gate stops the
 lane before the profile; a failed profile fails the lane. A broken VM error names the VM and its recreation command.
@@ -126,7 +127,7 @@ The PowerShell parser and Error-severity analyzer have one entry point shared wi
 The Windows user needs Git and the script's pinned PSScriptAnalyzer version; the script fails if either is unavailable.
 Pass `-InstallAnalyzer` to install that exact analyzer version for the current user, as CI does. Run commands against one
 VM serially. Windows ARM64 can check scripts but does not prove native Windows x64 artifact compatibility. Retain the
-five-target release matrix for native builds and the Windows x64 archive/installer tests. Local preparation need not
+four-target release matrix for native builds and the Windows x64 archive/installer tests. Local preparation need not
 wait for that matrix on every iteration.
 
 ## Repository protection setup
@@ -184,6 +185,7 @@ Then bump in a single commit:
 - **every** publishable `packages/*/pubspec.yaml` `version:` field plus `apps/dartclaw_cli/pubspec.yaml` (lockstep — see `dev/guidelines/DART-PACKAGE-GUIDELINES.md` § Workspace-Wide Versioning Policy)
 - `version` in both canonical Homebrew templates `package/homebrew/dartclaw.rb` and `package/homebrew/dartclaw-workflow.rb` (lockstep with `dartclawVersion`)
 - `version` and concrete install-time URL in both canonical Scoop manifests `package/scoop/dartclaw.json` and `package/scoop/dartclaw-workflow.json` (lockstep with `dartclawVersion`)
+- `version` of the `dartclaw` plugin entry in `.claude-plugin/marketplace.json`, and `version` in `plugin/.claude-plugin/plugin.json` and `plugin/.codex-plugin/plugin.json` (lockstep with `dartclawVersion`)
 - `$id` in `schemas/dartclaw.schema.json`: regenerate after the version bump with
   `dart run packages/dartclaw_kernel/tool/generate_config_schema.dart`; never edit it by hand
 - CHANGELOG and "Current through" markers in docs. Only the section being
@@ -194,8 +196,8 @@ Then bump in a single commit:
   section as `CHANGELOG § <version>` from the pin on.
 
 `dev/tools/check_versions.sh` enforces every pin above except the schema `$id` — the pubspecs, `version.dart`, both
-Homebrew formulas, both Scoop manifests including each manifest's concrete install-time URL, and the CHANGELOG's top
-heading. The local fitness runner, release check `versions` gate and the tag workflow's *Verify release version lockstep*
+Homebrew formulas, both Scoop manifests including each manifest's concrete install-time URL, the three plugin version
+fields, and the CHANGELOG's top heading. The local fitness runner, release check `versions` gate and the tag workflow's *Verify release version lockstep*
 step all run it, so a drifted packaging pin or a heading left at `[Unreleased]` past the pin fails the build instead
 of shipping a formula or manifest naming assets that do not exist for that tag. The `$id` is held by the schema
 generator's `--check`, which the fitness suite runs.

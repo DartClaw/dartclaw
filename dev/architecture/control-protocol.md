@@ -2,7 +2,7 @@
 
 How DartClaw drives provider binaries and runs a turn: the `AgentHarness` abstraction, the three subprocess protocols behind it (Claude Code JSONL, Codex app-server JSON-RPC, ACP stdio JSON-RPC), the execution coordinator and turn runner that wrap a harness, MCP tool exposure, and harness crash recovery. Package topology and service wiring live in [System Architecture](system-architecture.md). Guard semantics, credential mediation and container isolation live in [Security Architecture](security-architecture.md). Sessions, locks and the event bus live in [Session & State Architecture](session-state-architecture.md). Task and workflow orchestration on top of turns live in [Task Execution](task-execution-architecture.md) and [Workflow Architecture](workflow-architecture.md).
 
-**Current through**: 0.31.0
+**Current through**: 0.32.0
 
 ---
 
@@ -149,7 +149,7 @@ Codex applies persona, model and effort to its thread and reuses a thread only w
 
 ```
 claude --print --input-format stream-json --output-format stream-json --verbose --include-partial-messages
-       [--no-session-persistence | --resume <provider-session-id>]
+       --replay-user-messages [--no-session-persistence | --resume <provider-session-id>]
        [--permission-mode <mode>] [--permission-prompts none]
        [--dangerously-skip-permissions | --permission-prompt-tool stdio]
        [--setting-sources project] [--add-dir <agent-workspace>]
@@ -196,18 +196,19 @@ Dart → claude (stdin):
 | `user` | Each turn | The user message |
 | `control_response` | Reply to a claude `control_request` | Approval, hook result, MCP result |
 
-claude → Dart (stdout), parsed by `parseJsonlLine` (`claude_protocol.dart`) into the sealed `ClaudeMessage`; malformed JSON and unknown types return `null` and are ignored:
+claude → Dart (stdout), parsed by `parseJsonlLine` (`claude_protocol.dart`) into the sealed `ProtocolMessage`; malformed JSON and unknown types return `null` and are ignored:
 
 | `type` | Parsed as |
 |---|---|
 | `system` / `init` | `SystemInit` (session id, tool count, context window). Emitted per turn; the id is stable within a process. The context window feeds `ContextMonitor` |
 | `system` / `compact_boundary` | `CompactBoundary` (trigger and available pre/post token counts) |
+| Replayed `user` with `origin.kind: "task-notification"` | `SessionMetadataUpdate.deliveredTaskRunId` (3.4) |
 | `system` / `background_tasks_changed` | `BackgroundTasksChanged` (3.4) |
-| `stream_event` | Only `content_block_delta` with a `text_delta` becomes `StreamTextDelta`. Other lifecycle events are ignored |
-| `assistant` | `tool_use` blocks → `ToolUseBlock`. Text blocks are skipped; text comes from deltas to avoid double counting |
-| `user` | `tool_result` blocks → `ToolResultBlock`. The CLI reports results on a synthetic `user` message, not on the `assistant` message that requested the tool |
+| `stream_event` | Only `content_block_delta` with a `text_delta` becomes `TextDelta`. Other lifecycle events are ignored |
+| `assistant` | `tool_use` blocks → `ToolUse`. Text blocks are skipped; text comes from deltas to avoid double counting |
+| `user` | `tool_result` blocks → `ToolResultMessage`. The CLI reports results on a synthetic `user` message, not on the `assistant` message that requested the tool |
 | `control_request` | `can_use_tool`, `hook_callback`; any other subtype gets an empty success response |
-| `result` | `TerminalResult`: `stop_reason`, `subtype`, `structured_output`, `result` text, `total_cost_usd`, `usage`, `modelUsage` |
+| `result` | `TurnComplete`: `stop_reason`, `subtype`, `structured_output`, `result` text, `total_cost_usd`, `usage`, `modelUsage` |
 
 Representative exchanges:
 
@@ -246,9 +247,15 @@ Hook inputs that are malformed, or name an unknown event, are denied. Hook behav
 
 ### 3.4 Background tasks at the turn boundary
 
-Claude Code 2.1.x runs the `Agent` tool in the background by default and re-lists its background tasks on every change as `system/background_tasks_changed`. The model's turn ends with an ordinary `result` while those tasks still run; when one reports, the CLI runs a notification turn by itself (a new `system/init`, the model's reaction, a second `result` with `origin.kind: "task-notification"`) with no stdin input.
+Claude Code re-lists its tasks on every change as `system/background_tasks_changed`. DartClaw counts each non-`local_bash` task while listed. When it disappears, the last inventory determines whether Claude still owes a report (verified on 2.1.358).
 
-`ClaudeCodeHarness` keeps the last inventory and tracks non-`local_bash` tasks that left it before their notification turn started. A successful `result` does not complete the caller's turn while any such task is listed or owed: the harness logs `Turn boundary held`, emits `ProviderProgressBridgeEvent(kind: background_tasks)` for the progress view, and sums only root-session `usage` across held results. The final `result` supplies one cumulative `modelUsage`/cost snapshot for the whole turn. An error `result` completes the turn at once. A backgrounded shell command never holds the turn: the CLI's own `--print` policy kills it shortly after the final result, and a step that left a dev server running must still end. Whenever the count of listed-or-owed tasks changes, the harness emits `BackgroundTasksOutstandingEvent(count)`; the turn runner treats a non-zero count as work in flight (§ 6.5), because during the hold the stream can stay silent for minutes: a background subagent's model output does not stream, its calls one level down reach the host only as PreToolUse hook callbacks, and a command it backgrounded reports nothing until it ends (measured on 2.1.345). The turn timeout bounds the wait. Without the hold, the next turn's restart (a finalizer's `--json-schema`, a session switch) would kill every running subagent. The CLI offers no flag, setting or env var that makes `Agent` foreground by default (checked on 2.1.263; the notification race was observed on 2.1.284), so the boundary is made safe host-side.
+- With `awaited: true`, Claude waits for the task inline. A foreground agent resumed by `SendMessage` returns its report directly and needs no notification turn.
+- Otherwise a `result` with `origin.kind: "task-notification"` identifies the run by `origin.runId`. A peer handback identifies the task by `senderTaskId`. A late receipt for a run outside the waiting list cannot settle a new turn. An empty matching receipt preserves the previous answer and structured output.
+- Claude can also deliver a notification during an existing turn. With `--replay-user-messages`, the root `user` replay carries `origin.kind: "task-notification"` and `origin.runId`. Only the matching `run_id` leaves the waiting list. A `system/task_notification` alone proves completion but says nothing about delivery.
+
+The host and container set `CLAUDE_CODE_SDK_READS_SESSION_STATE=1`. A matching `system/session_state_changed` to `idle` fails a held turn if the inventory has drained, a report is still missing and all started turns have returned results. This relies on Claude staying busy between removing a task and starting its notification turn, as observed on 2.1.358. An open turn may still flush a buffered result. Neither `Stop` nor `SubagentStop` establishes delivery. Older CLIs without session state keep the existing turn deadline.
+
+A successful `result` does not complete the caller's turn while a task is outstanding. Only for tasks without a run ID does each subsequent `system/init` stand in for one missing notification. In that case the harness also waits for the corresponding result because Claude can buffer the launch result until after `init`. The harness logs `Turn boundary held`, emits `ProviderProgressBridgeEvent(kind: background_tasks)` for outstanding tasks, and sums only root-session `usage` across held results. The final `result` supplies one cumulative `modelUsage`/cost snapshot for the whole turn. An error `result` completes the turn at once. A backgrounded shell command never holds the turn: the CLI's own `--print` policy kills it shortly after the final result, and a step that left a dev server running must still end. Whenever the count of listed-or-owed tasks changes, the harness emits `BackgroundTasksOutstandingEvent(count)`; the turn runner treats a non-zero count as work in flight (§ 6.5), because during the hold the stream can stay silent for minutes: a background subagent's model output does not stream, its calls one level down reach the host only as PreToolUse hook callbacks, and a command it backgrounded reports nothing until it ends (measured on 2.1.345). The turn timeout bounds the wait. Without the hold, the next turn's restart (a finalizer's `--json-schema`, a session switch) would kill every running subagent.
 
 ### 3.5 Tool approval chain
 
@@ -308,9 +315,11 @@ Each turn is a `turn/start` on the thread with:
 
 An absent or blank `approval` omits the field and Codex inherits its own. Serve logs a warning whenever tool-restricted agents or jobs exist while a Codex provider's `approval` is anything but `on-request` (`HarnessWiring`), because the guard chain only sees operations for which the app server emits an approval request.
 
-Every new thread gets developer instructions stating that DartClaw cannot answer native mid-turn questions and that clarification belongs in the final reply. An explicit `thread/resume` keeps the instructions saved at creation. The harness correlates notifications with the active thread and, after `turn/started`, the active turn; agent messages and terminal notifications from background subagent threads or an earlier turn cannot emit response text or settle the parent turn (`_isUnrelatedTurnNotification`). Child tool items and child approval requests are not filtered: they still reach the event stream and the guard chain. `thread/tokenUsage/updated` is the exception: usage reported while the turn runs is the turn's.
+Every new thread gets developer instructions stating that DartClaw cannot answer native mid-turn questions and that clarification belongs in the final reply. An explicit `thread/resume` keeps the instructions saved at creation. A rejected `turn/start` fails its caller by RPC ID. The reply or `turn/started` binds the active turn ID. Only the matching root can answer, and `interrupted` means cancelled. The harness registers child threads from `subAgentActivity` (`started` or `interacted`) or `thread/started` and binds child turns on `turn/started`. Only owned child tool events, approvals and usage pass through. The harness checks approval ownership again after the guard returns. A successful root result waits for owned child work to end so the same turn pays for it. Errors and interruptions return immediately. Only the root supplies the answer, so a workflow needing a child's report must still collect it inside Codex.
 
 ### 4.3 Notifications
+
+At a held root completion, DartClaw requests `thread/read` with `includeTurns: false` for each remaining child. Ephemeral threads reject history reads. A child can be `notLoaded` or `idle` before it starts. After activity, an idle or closed notification prompts another read because the terminal event normally follows the status change. A matching reply confirming inactivity while the child is still outstanding records an error. DartClaw waits for siblings to finish before returning that error with incomplete usage. A terminal event, renewed activity or a new turn invalidates the old read. There is no polling. The configured deadline still applies if the provider stops responding.
 
 | Codex message | Handling |
 |---|---|
@@ -424,7 +433,7 @@ Claude's `result.usage` covers only the root conversation, while delegated model
 
 Two budgets come from `governance.turn_limits` (`TurnLimitsConfig`): `stall_timeout` (default 5 min) and `turn_timeout` (default 30 min); zero disables either. A step or request can override the wall-clock budget (`TurnContext.turnTimeout`). The stall budget is ignored when the turn budget is not larger.
 
-`TurnLivenessTracker` resets the stall timer on forward progress: text deltas, tool use and results, provider progress events (including background-task holds), background-task count changes, and `SystemInitEvent`. Progress also calls `SessionResetService.touchActivity`, so long turns keep the session alive by activity rather than age. While a tool approval is pending, or while work is in flight, stall accounting is suspended. Work in flight is any tool call that has started and not yet completed (a tool use without its result: Claude `tool_use`/`tool_result`, Codex `item/started`/`item/completed`, subagent calls included) and any background task the harness reports outstanding (`BackgroundTasksOutstandingEvent` with a non-zero count, § 3.4; Claude only, because Codex never holds a turn boundary for its subagents and waits for them inside a tool call). The stall clock restarts when the last of them ends, and `turn_timeout` alone bounds work that never does. The wall-clock timer never resets. `stall_action` is `warn` (log and SSE `turn_progress_stall`), `cancel` (default; same event, then cancels) or `ignore` (log only). Wait state (`running`, `waiting`, `stuck`, `cancelling`, terminal) is published as `TurnWaitStateChangedEvent` with reason `session_lock`, `provider_turn`, `tool_approval` or `unknown`.
+`TurnLivenessTracker` resets the stall timer on forward progress: text deltas, tool use and results, provider progress events (including background-task holds), background-task count changes, and `SystemInitEvent`. Progress also calls `SessionResetService.touchActivity`, so long turns keep the session alive by activity rather than age. While a tool approval is pending, or while work is in flight, stall accounting is suspended. Work in flight is any tool call that has started and not yet completed (a tool use without its result: Claude `tool_use`/`tool_result`, Codex `item/started`/`item/completed`, subagent calls included) and any background task the harness reports outstanding (`BackgroundTasksOutstandingEvent` with a non-zero count, § 3.4; Claude tasks and Codex children still active when the root finishes). The stall clock restarts when the last of them ends, and `turn_timeout` alone bounds work that never does. The wall-clock timer never resets. `stall_action` is `warn` (log and SSE `turn_progress_stall`), `cancel` (default; same event, then cancels) or `ignore` (log only). Wait state (`running`, `waiting`, `stuck`, `cancelling`, terminal) is published as `TurnWaitStateChangedEvent` with reason `session_lock`, `provider_turn`, `tool_approval` or `unknown`.
 
 **Cancellation.** The JSONL protocol has no cancel message. `TurnManager.cancelTurnById(sessionId, turnId, reason)` (`operator_cancel`, `admin_cancel`, `automation_cancel`) answers `TURN_NOT_FOUND` (404) for an unknown turn and `TURN_NOT_CANCELLABLE` (409) once the provider has returned. Called with the API's default check it also refuses a turn that is still plainly `running`, or waiting on a tool approval and not yet stuck (`canCancel`); `cancelTurn(sessionId)` and the automatic stall, timeout and loop cancels skip that check. An accepted cancel settles immediately: the outcome is `cancelled` (with `limitBreach` when a budget caused it), the session lock is released and the turn-state record deleted. Worker recovery then runs in the background (`_worker.cancel()`, `stop()`, `start()`), and the session's next dispatch waits for it (`_awaitAcceptedCancelRecovery`). A failed recovery marks the runner non-reusable. Loop-detection abort and the budget timers use the same path.
 

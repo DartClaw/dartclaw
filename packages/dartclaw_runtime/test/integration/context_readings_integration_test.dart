@@ -212,6 +212,7 @@ void main() {
         final params = frame['params'] as Map<String, dynamic>;
         final isRoot = params['threadId'] == root;
         final turnBody = params['turn'] as Map<String, dynamic>?;
+        final child = params['thread'] as Map<String, dynamic>?;
         process.emitLine({
           ...frame,
           'params': {
@@ -219,6 +220,7 @@ void main() {
             if (isRoot) 'threadId': thread,
             if (isRoot && params.containsKey('turnId')) 'turnId': turn,
             if (isRoot && turnBody != null) 'turn': {...turnBody, 'id': turn},
+            if (child != null && child['parentThreadId'] == root) 'thread': {...child, 'parentThreadId': thread},
           },
         });
       }

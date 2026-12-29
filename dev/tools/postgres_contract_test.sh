@@ -15,8 +15,8 @@ set -euo pipefail
 echo "docker $*" >> "$POSTGRES_TEST_LOG"
 case "$1" in
   info) exit "${POSTGRES_TEST_DOCKER_EXIT:-0}" ;;
-  run) echo test-container ;;
-  port) echo '127.0.0.1:49152' ;;
+  run) echo "test-container-$(rg -c '^docker run ' "$POSTGRES_TEST_LOG")" ;;
+  port) echo "127.0.0.1:4915${2##*-}" ;;
   exec)
     if [[ "$*" == *pg_isready* ]]; then
       exit "${POSTGRES_TEST_READY_EXIT:-0}"
@@ -40,6 +40,9 @@ for arg in "$@"; do
   fi
 done
 echo "dart $* URL=${DARTCLAW_TEST_POSTGRES_URL:-}" >> "$POSTGRES_TEST_LOG"
+if [[ "$*" == *postgres_backend_contract_test.dart* ]]; then
+  exit "${POSTGRES_TEST_CORE_EXIT:-${POSTGRES_TEST_DART_EXIT:-0}}"
+fi
 exit "${POSTGRES_TEST_DART_EXIT:-0}"
 EOF
 cat > "$fixture/bin/sleep" <<'EOF'
@@ -61,14 +64,20 @@ unset DARTCLAW_TEST_POSTGRES_URL DARTCLAW_TEST_POSTGRES_PLAIN_URL DARTCLAW_TEST_
 
 bash "$fixture/dev/tools/postgres_contract.sh" > "$fixture/output" 2>&1
 check_cleanup
-if [[ "$(rg -c 'docker run .*127.0.0.1::5432' "$POSTGRES_TEST_LOG")" != 2 ]]; then
-  echo 'The contract must provision separate plain PostgreSQL and pgvector databases.' >&2
+if [[ "$(rg -c 'docker run .*127.0.0.1::5432' "$POSTGRES_TEST_LOG")" != 3 ]]; then
+  echo 'The contract must isolate plain core tests, plain app tests and pgvector.' >&2
   exit 1
 fi
 rg -q 'postgres:14@sha256:' "$POSTGRES_TEST_LOG"
 rg -q 'pgvector/pgvector:pg14@sha256:' "$POSTGRES_TEST_LOG"
 rg -q 'CREATE EXTENSION vector' "$POSTGRES_TEST_LOG"
+rg -q '^dart test .*postgres_backend_contract_test.dart .*URL=.*:49151/' "$POSTGRES_TEST_LOG"
+rg -q '^dart test .*postgres_serve_run_probe_test.dart .*URL=.*:49152/' "$POSTGRES_TEST_LOG"
+rg -q '^dart test .*postgres_schema_gate_vector_live_test.dart .*URL=.*:49153/' "$POSTGRES_TEST_LOG"
 rg -q 'URL=postgres://postgres:PostgresFixturePasswordX9@127.0.0.1:49152/dartclaw_test\?sslmode=disable' "$POSTGRES_TEST_LOG"
+for id in 1 2 3; do
+  rg -q "docker rm -f -v .*test-container-$id" "$POSTGRES_TEST_LOG"
+done
 rg -q 'docker rm -f -v test-container' "$POSTGRES_TEST_LOG"
 rg -q 'including managed research, rebuild, and temporary retention' "$fixture/output"
 
@@ -83,6 +92,20 @@ if rg -q '^docker ' "$POSTGRES_TEST_LOG"; then
 fi
 rg -q 'URL=postgres://plain.invalid/test' "$POSTGRES_TEST_LOG"
 rg -q 'URL=postgres://vector.invalid/test' "$POSTGRES_TEST_LOG"
+# One serial process per endpoint must still cover all three packages.
+for endpoint in plain vector; do
+  tests="$(rg "^dart test .*URL=postgres://$endpoint.invalid/test" "$POSTGRES_TEST_LOG")"
+  if [[ "$tests" == *$'\n'* || "$tests" != *--concurrency=1* ]]; then
+    echo "$endpoint must run in one serial invocation" >&2
+    exit 1
+  fi
+  for package in packages/dartclaw_core packages/dartclaw_runtime apps/dartclaw_cli; do
+    if [[ "$tests" != *"$package/test/"* ]]; then
+      echo "$endpoint missing $package" >&2
+      exit 1
+    fi
+  done
+done
 
 expect_failure() {
   local code="$1"
@@ -123,6 +146,13 @@ fi
 
 expect_failure 9 POSTGRES_TEST_DART_EXIT 9
 rg -q 'docker rm -f -v test-container' "$POSTGRES_TEST_LOG"
+
+expect_failure 8 POSTGRES_TEST_CORE_EXIT 8
+rg -q 'docker rm -f -v test-container-1 test-container-2' "$POSTGRES_TEST_LOG"
+if rg -q 'pgvector/pgvector' "$POSTGRES_TEST_LOG"; then
+  echo 'A failed background contract must block the vector phase.' >&2
+  exit 1
+fi
 
 expect_failure 143 POSTGRES_TEST_INTERRUPT 1
 rg -q 'docker rm -f -v test-container' "$POSTGRES_TEST_LOG"

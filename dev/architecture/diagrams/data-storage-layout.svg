@@ -141,9 +141,9 @@
     <rect class="box" x="32" y="458" width="408" height="70" rx="9"/>
     <text class="name" x="44" y="481">reproducible</text>
     <g class="badge"><rect x="355" y="469" width="75" height="16" rx="8"/><text x="392" y="481">RE-CREATE</text></g>
-    <text class="sub" x="44" y="499">projects/&lt;id&gt;/ clones · worktrees/ · workflows/built-in/</text>
+    <text class="sub" x="44" y="499">projects/&lt;id&gt;/ clones · worktrees/ · workflow-workspace/</text>
     <text class="sub" x="44" y="515">containers/ · bridge/ · models/ · .claude/ .agents/</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">reproducible</tspan> · git clones, task worktrees, shipped workflow definitions, container state, bridge binary, embedding model</text><text class="p2" x="36" y="800">Re-cloned, re-materialized or re-downloaded; built-in workflow definitions carry .dartclaw-managed.json fingerprints.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">reproducible</tspan> · git clones, task worktrees, default workflow workspace, container state, bridge binary, embedding model</text><text class="p2" x="36" y="800">Re-cloned, rewritten or re-downloaded. Built-in workflow definitions are read from the binary and have no copy here.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n line k-store" id="lexical">
     <rect class="box" x="560" y="138" width="408" height="150" rx="9"/>
@@ -194,7 +194,7 @@
     <text class="name mono-name" x="316" y="623">execution.owner.lock</text>
     <text class="sub" x="316" y="641">one executing process per data dir</text>
     <text class="sub" x="316" y="657">execution.json.lock: OS file lock</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">execution.owner.lock</tspan> · StandaloneExecutionLease holds it for the life of the process</text><text class="p2" x="36" y="800">Protects the per-process caches of the standalone session and KV services; status, pause and cancel skip the lease and use only the file lock.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">execution.owner.lock</tspan> · StandaloneExecutionLease holds it for the life of the process; it names the owner, its run and its agent processes</text><text class="p2" x="36" y="800">Protects the per-process caches of the standalone session and KV services; status, pause and cancel skip the lease and use only the file lock.</text></g>
   </g></a>
   <g transform="translate(24,706)">
     <g class="tint k-store"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">canonical or authoritative</text>

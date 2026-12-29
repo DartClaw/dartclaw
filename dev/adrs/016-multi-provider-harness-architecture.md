@@ -15,6 +15,26 @@ coordinator-owned runner and runner ID. Capacity remains a lease count rather th
 lease-derived observability now includes the workflow worker's runner identity. The dispose-then-quarantine protocol
 for unconfirmed worker teardown is unchanged; only the caller-driven quarantine API is retired.
 
+## Amendment (2026-12-29, 0.32) — Provider subagents belong to the originating turn
+
+The harness owns completion of provider-native work under the caller's lease. Starting the next turn can
+restart the provider and kill unfinished work or charge it to the next task. A successful root result therefore
+waits for the work it owns. The runner tracks outstanding work independently of its bounded tool history.
+
+- Claude owes no second report for a task it awaited inline. Background delivery can occur during the work
+  turn or in a later notification turn. Stopping a subagent alone does not establish delivery.
+- A DartClaw session has one **root** Codex thread. Owned child turns contribute usage and can request tools,
+  but only the root supplies the answer. An approval must still belong to the turn when its guard returns.
+
+Inactivity alone cannot authorize success. When provider state contradicts a pending completion, the harness
+returns an error with known usage marked incomplete. This assumes the provider delivers the expected receipt
+before the confirming state signal. Reordering can cause a false error. Hooks can fire before delivery, and
+the stall action can be disabled or only warn. Neither replaces a receipt. Without sufficient evidence the
+configured turn deadline remains the backstop. Disabling it removes that bound.
+
+See [Claude delivery](../architecture/control-protocol.md#34-background-tasks-at-the-turn-boundary) and
+[Codex notifications](../architecture/control-protocol.md#43-notifications) for the exact checks.
+
 ## Context
 
 DartClaw is locked to a single LLM provider (Anthropic) via the `claude` binary. The `AgentHarness` interface (ADR-007, shipped 0.2) was designed for multiple implementations, but only `ClaudeCodeHarness` exists. Competitive pressure (Maestro supports 6 backends, OpenClaw forks add OpenAI) and strategic opportunity (Codex CLI's `app-server` protocol is structurally analogous to DartClaw's existing JSONL control protocol) make this the right time to ship a second harness.
@@ -217,7 +237,7 @@ Common `ProtocolMessage` envelope wrapping raw JSON. Central dispatcher routes t
 
 ### Codex Thread/Session Lifecycle
 
-One Codex thread per DartClaw session (or task). First turn creates the thread (`thread/start`); subsequent turns continue on it (`turn/start` on existing thread). After app-server crash, DartClaw restarts the process, creates a new thread, and replays message history from its NDJSON store — same crash recovery pattern as `ClaudeCodeHarness`. Codex runs in ephemeral mode; DartClaw owns all persistence.
+One root Codex thread per DartClaw session (or task). First turn creates the thread (`thread/start`); subsequent turns continue on it (`turn/start` on existing thread). After app-server crash, DartClaw restarts the process, creates a new thread, and replays message history from its NDJSON store — same crash recovery pattern as `ClaudeCodeHarness`. Codex runs in ephemeral mode; DartClaw owns all persistence.
 
 ### Authentication Model
 

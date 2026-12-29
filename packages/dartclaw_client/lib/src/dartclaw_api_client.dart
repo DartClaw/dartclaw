@@ -26,6 +26,9 @@ class DartclawApiClient {
 
   /// Sends a GET request to [path] and decodes the JSON body.
   ///
+  /// A query parameter whose value is an [Iterable] repeats its key once per
+  /// item, here and in every other request.
+  ///
   /// Returns `null` for an empty body. Throws [DartclawApiException] on a
   /// non-2xx status.
   Future<Object?> get(String path, {Map<String, Object?>? queryParameters}) {
@@ -215,7 +218,8 @@ class DartclawApiClient {
           ? null
           : {
               for (final entry in queryParameters.entries)
-                if (entry.value != null) entry.key: entry.value.toString(),
+                if (entry.value case final value?)
+                  entry.key: value is Iterable ? [for (final item in value) '$item'] : '$value',
             },
     );
     final headers = <String, String>{

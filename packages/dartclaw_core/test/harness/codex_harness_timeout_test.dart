@@ -121,10 +121,14 @@ void main() {
 
   test('busy stop requests Windows hard termination only once', () async {
     final process = FakeCodexProcess(completeExitOnKill: true);
+    final replacement = FakeCodexProcess(completeExitOnKill: true, pid: 4243);
+    final processes = [process, replacement];
+    var spawnIndex = 0;
     final harness = CodexHarness(
       cwd: '/tmp',
       executable: 'codex',
-      processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async => process,
+      processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async =>
+          processes[spawnIndex++],
       commandProbe: defaultCommandProbe,
       delayFactory: noOpDelay,
       environment: const {'OPENAI_API_KEY': 'sk-test-key'},
@@ -152,6 +156,15 @@ void main() {
 
     await turnExpectation;
     expect(process.killSignals, [ProcessSignal.sigterm]);
-    await expectLater(harness.start(), throwsStateError);
+
+    // A confirmed exit permits a new handshake. A stale ownership error must not pass as a failed handshake.
+    final restart = expectLater(
+      harness.start(),
+      throwsA(isA<StateError>().having((error) => error.message, 'message', contains('restart refused'))),
+    );
+    await waitForSentMessage(replacement, 'initialize');
+    replacement.emitLine({'id': latestRequestId(replacement, 'initialize'), 'error': 'restart refused'});
+    await restart;
+    expect(process.killSignals, [ProcessSignal.sigterm]);
   });
 }

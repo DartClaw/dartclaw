@@ -116,7 +116,13 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
       );
     }
 
-    final resolved = resolveStepConfig(step, definition.stepDefaults, roleDefaults: _roleDefaults);
+    final effective = resolveEffectiveStepConfig(
+      definition,
+      step,
+      roleDefaults: _roleDefaults,
+      launchDefaults: _skillPreflightConfig.launchDefaults,
+    );
+    final resolved = effective.settings;
     final authoredFirstPrompt = step.prompts != null
         ? _templateEngine.resolveWithMap(step.prompts!.first, context, mapCtx)
         : null;
@@ -146,11 +152,9 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
       enclosingMapScope: mapCtx != null,
     );
     final effectivePromotion = _effectivePromotion(definition.gitStrategy, resolvedWorktreeMode: resolvedWorktreeMode);
-    final continuedRootStep = step.continueSession != null ? _resolveContinueSessionRootStep(definition, step) : null;
-    final effectiveProvider = continuedRootStep != null
-        ? _resolveContinueSessionProvider(definition, step, continuedRootStep, resolved)
-        : resolved.provider;
-    final taskProvider = effectiveProvider ?? resolved.provider ?? _skillPreflightConfig.defaultProvider;
+    final continuedRootStep = continuedSessionRootStep(definition, step);
+    _warnOnContinuedProviderMismatch(step, effective);
+    final taskProvider = effective.provider.value;
     final visibleSkill = step.skill == null
         ? null
         : _skillPreflightResult.visibleSkillFor(provider: taskProvider, skill: step.skill!);
@@ -160,9 +164,8 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
       run,
       definition,
       step,
-      resolved,
+      effective,
       context,
-      taskProvider: taskProvider,
       resolvedWorktreeMode: resolvedWorktreeMode,
       effectivePromotion: effectivePromotion,
       effectiveOutputs: effectiveOutputs,
@@ -383,6 +386,7 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
             extractionFailure = StepValidationFailure(reason: e.toString());
             WorkflowExecutor._log.warning("Context extraction failed for step '${step.id}'", e, st);
           }
+          outputs.addAll(await _readWorktreeHeadOutputs(run, step, finalTask, effectiveOutputs));
         }
 
         final wj = finalTask.worktreeJson;
@@ -405,8 +409,7 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
         final outputWorkspaceRoot = _outputValidationWorkspaceRoot(wj, activeWorkspaceRoot);
         final normalizedOutputs = _validateStorySpecOutputs(run, step, outputs, outputWorkspaceRoot);
         outputs = normalizedOutputs.outputs;
-        // The story-spec validator is not a catch arm and wins over all three of
-        // them, matching the `effectiveReason` precedence below.
+        // The story-spec validator is not a catch arm and wins over all three.
         final validationFailure = normalizedOutputs.validationFailure ?? extractionFailure;
         final providerSessionId = _workflowStepExecutionRepository == null
             ? null
@@ -415,18 +418,30 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
           outputs['${step.id}.providerSessionId'] = providerSessionId;
         }
         final (outcome, outcomeReason) = await _resolveStepOutcome(step, finalTask, runId: run.id);
-        final effectiveOutcome = validationFailure != null && outcome != 'needsInput' && outcome != 'cancelled'
-            ? 'failed'
-            : outcome;
+        // No approval can supply the handoff publish opens its pull request
+        // from, so its producer fails where another step would hold.
+        final blockedHandoff =
+            outcome == 'needsInput' && definition.publishHandoffProducers.any((producer) => producer.id == step.id);
+        final effectiveOutcome = switch (outcome) {
+          'cancelled' => outcome,
+          'needsInput' => blockedHandoff ? 'failed' : outcome,
+          _ => validationFailure != null ? 'failed' : outcome,
+        };
+        final taskReason = (outcomeReason != null && outcomeReason.isNotEmpty)
+            ? outcomeReason
+            : (finalTask.configJson['failReason'] as String?) ?? finalTask.status.name;
         // A SIGTERM'd task usually leaves declared outputs unwritten, so a
         // co-occurring validation failure must not mask the interruption
         // reason (or rewrite the outcome) for cancelled tasks.
-        final effectiveReason =
-            (effectiveOutcome == 'cancelled' ? null : validationFailure?.reason) ??
-            ((outcomeReason != null && outcomeReason.isNotEmpty)
-                ? outcomeReason
-                : (finalTask.configJson['failReason'] as String?) ?? finalTask.status.name);
-        if (validationFailure != null && outcome != effectiveOutcome) {
+        final effectiveReason = switch (validationFailure) {
+          final failure? when effectiveOutcome != 'cancelled' =>
+            // The bare status name stands in for a reason no step reported.
+            taskReason == finalTask.status.name
+                ? failure.reason
+                : '$taskReason – output validation failed: ${failure.reason}',
+          _ => taskReason,
+        };
+        if (validationFailure != null && !blockedHandoff && outcome != effectiveOutcome) {
           WorkflowExecutor._log.warning(
             "Workflow '${run.id}': step '${step.id}' outcome overridden from "
             "'$outcome' to 'failed' due to post-extraction validation failure: "
@@ -527,7 +542,7 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
         }
 
         if (effectiveOutcome == 'failed') {
-          switch (step.onFailure) {
+          switch (blockedHandoff ? OnFailurePolicy.fail : step.onFailure) {
             case OnFailurePolicy.continueWorkflow:
               return buildTaskOutcome(success: true, error: effectiveReason, reason: effectiveReason);
             case OnFailurePolicy.retry:
@@ -637,7 +652,7 @@ String? _outputValidationWorkspaceRoot(Map<String, dynamic>? worktreeJson, Strin
 /// Names the typed failure the host knows an attempt hit.
 ///
 /// Null for every outcome the retry loop cannot see; a validation failure wins
-/// over the task's terminal status, as the reason precedence does.
+/// over the task's terminal status.
 WorkflowStepRetryFailure? _stepRetryFailure({
   required String? outcome,
   required String reason,
@@ -651,7 +666,7 @@ WorkflowStepRetryFailure? _stepRetryFailure({
 
 /// States what the previous attempt hit. How to correct it belongs to the
 /// step's own output contract — the skill's `## Output Contract` for a
-/// DC-native skill, `buildFinalizerPrompt` for every other — not to a paragraph
+/// DartClaw skill, `buildFinalizerPrompt` for every other — not to a paragraph
 /// this engine re-teaches on every attempt.
 String _withWorkflowRetryFeedback(String prompt, WorkflowStepRetryFailure? failure) {
   final message = failure?.message.trim();

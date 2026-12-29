@@ -20,11 +20,22 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../helpers/fake_github_api.dart';
+import '../helpers/github_ssh_remote.dart';
+
+/// A remote that holds [remoteBranches], each at the checkout's branch of that name.
 class _FakeRemotePushService extends RemotePushService {
   final PushResult result;
+  final Set<String> remoteBranches;
   int callCount = 0;
 
-  new(this.result);
+  new(this.result, {this.remoteBranches = const {'main'}});
+
+  @override
+  Future<ProcessResult> fetchTrackingRef({required Project project, required String branch}) async =>
+      remoteBranches.contains(branch)
+      ? _git(project.localPath, ['update-ref', 'refs/remotes/origin/$branch', 'refs/heads/$branch'])
+      : ProcessResult(0, 128, '', "fatal: couldn't find remote ref refs/heads/$branch");
 
   @override
   Future<PushResult> push({
@@ -40,7 +51,10 @@ class _FakeRemotePushService extends RemotePushService {
 
 class _FakePrCreator extends PrCreator {
   final PrCreationResult result;
-  final List<({Project project, Task task, String branch, String? notes, WorkflowPullRequest? pullRequest})> calls = [];
+  final List<
+    ({Project project, Task task, String branch, String base, String? notes, WorkflowPullRequest? pullRequest})
+  >
+  calls = [];
 
   new(this.result);
 
@@ -49,10 +63,11 @@ class _FakePrCreator extends PrCreator {
     required Project project,
     required Task task,
     required String branch,
+    required String base,
     String? notes,
     WorkflowPullRequest? pullRequest,
   }) async {
-    calls.add((project: project, task: task, branch: branch, notes: notes, pullRequest: pullRequest));
+    calls.add((project: project, task: task, branch: branch, base: base, notes: notes, pullRequest: pullRequest));
     return result;
   }
 }
@@ -79,10 +94,13 @@ void main() {
     }
   });
 
-  Project makeProject({PrConfig pr = const PrConfig.defaults()}) => Project(
+  Project makeProject({
+    PrConfig pr = const PrConfig.defaults(),
+    String remoteUrl = 'git@github.com:acme/workflow-testing.git',
+  }) => Project(
     id: 'workflow-testing',
     name: 'workflow-testing',
-    remoteUrl: 'git@github.com:acme/workflow-testing.git',
+    remoteUrl: remoteUrl,
     localPath: projectPath,
     defaultBranch: 'main',
     credentialsRef: 'github-main',
@@ -156,16 +174,20 @@ void main() {
       required ProjectService projectService,
       required RemotePushService remotePushService,
       required PrCreator prCreator,
+      String? pullRequestBase,
+      bool pushOnly = false,
       String? notes,
       WorkflowPullRequest? pullRequest,
     }) => publishWorkflowBranchWithProjectAuth(
       runId: 'run-123',
       projectId: 'workflow-testing',
       branch: 'dartclaw/workflow/run123',
+      pullRequestBase: pullRequestBase,
       projectService: projectService,
       taskService: taskService,
       remotePushService: remotePushService,
       prCreator: prCreator,
+      pushOnly: pushOnly,
       notes: notes,
       pullRequest: pullRequest,
     );
@@ -224,6 +246,247 @@ void main() {
       );
 
       expect(prCreator.calls.single.pullRequest, same(pullRequest));
+    });
+
+    FakeProjectService githubPrProject() => FakeProjectService(
+      projects: [makeProject(pr: const PrConfig(strategy: PrStrategy.githubPr))],
+      includeLocalProjectInGetAll: false,
+      defaultProjectId: 'workflow-testing',
+    );
+
+    test('refuses a handoff whose base differs from the pull-request base', () async {
+      final pushService = _FakeRemotePushService(const PushSuccess(), remoteBranches: {'main', 'develop'});
+      final prCreator = _FakePrCreator(const PrCreated('https://github.com/acme/workflow-testing/pull/46'));
+
+      final result = await publish(
+        projectService: githubPrProject(),
+        remotePushService: pushService,
+        prCreator: prCreator,
+        pullRequest: WorkflowPullRequest(
+          title: 'Ship feature X',
+          body: '## Ship summary',
+          handoff: WorkflowPullRequestHandoff(
+            directory: tempDir.path,
+            base: 'develop',
+            head: 'dartclaw/workflow/run123',
+            headSha: 'unread',
+            attachments: const [],
+            digest: 'digest',
+          ),
+        ),
+      );
+
+      expect(result.status, WorkflowPublishStatus.failed);
+      expect(result.error, allOf(contains('"develop"'), contains('"main"')));
+      expect(pushService.callCount, 0);
+      expect(prCreator.calls, isEmpty);
+    });
+
+    test('refuses a pull-request base the remote lacks', () async {
+      await _expectGit(projectPath, ['branch', 'release/2.0', 'main']);
+      final pushService = _FakeRemotePushService(const PushSuccess());
+      final prCreator = _FakePrCreator(const PrCreated('https://github.com/acme/workflow-testing/pull/47'));
+
+      final result = await publish(
+        projectService: githubPrProject(),
+        remotePushService: pushService,
+        prCreator: prCreator,
+        pullRequestBase: 'release/2.0',
+      );
+
+      expect(result.status, WorkflowPublishStatus.failed);
+      expect(result.error, allOf(contains('"release/2.0"'), contains('"origin"')));
+      expect(pushService.callCount, 0);
+      expect(prCreator.calls, isEmpty);
+    });
+
+    test('opens the pull request against a named base', () async {
+      await _expectGit(projectPath, ['branch', 'release/1.0', 'main']);
+      final prCreator = _FakePrCreator(const PrCreated('https://github.com/acme/workflow-testing/pull/48'));
+
+      final result = await publish(
+        projectService: githubPrProject(),
+        remotePushService: _FakeRemotePushService(const PushSuccess(), remoteBranches: {'release/1.0'}),
+        prCreator: prCreator,
+        pullRequestBase: 'release/1.0',
+      );
+
+      expect(result.status, WorkflowPublishStatus.success, reason: result.error);
+      expect(prCreator.calls.single.base, 'release/1.0');
+    });
+
+    group('push-only', () {
+      const branch = 'dartclaw/workflow/run123';
+      late _FakePrCreator prCreator;
+
+      setUp(() async {
+        await putWorkflowTask('task-1', 'run-123', DateTime.parse('2026-04-15T10:01:00Z'));
+        prCreator = _FakePrCreator(const PrCreated('https://github.com/acme/workflow-testing/pull/49'));
+      });
+
+      Future<WorkflowGitPublishResult> pushOnly(
+        _FakeRemotePushService pushService, {
+        String? pullRequestBase,
+        ProjectService? projectService,
+      }) => publish(
+        projectService: projectService ?? githubPrProject(),
+        remotePushService: pushService,
+        prCreator: prCreator,
+        pullRequestBase: pullRequestBase,
+        pushOnly: true,
+      );
+
+      Future<Set<String>> pushedBranches() async =>
+          workflowPushedBranches(taskService, [(await taskService.get('task-1'))!]);
+
+      test('a push-only publish runs the candidate checks and opens no pull request', () async {
+        final pushService = _FakeRemotePushService(const PushSuccess());
+        File(p.join(projectPath, '.envrc')).writeAsStringSync('fixture\n');
+
+        final held = await pushOnly(pushService);
+
+        expect(held.status, WorkflowPublishStatus.held, reason: held.error);
+        expect(held.heldPaths, ['.envrc']);
+        expect(pushService.callCount, 0);
+        expect(await pushedBranches(), isEmpty);
+
+        File(p.join(projectPath, '.envrc')).deleteSync();
+        File(p.join(projectPath, 'work.txt')).writeAsStringSync('ready\n');
+        final result = await pushOnly(pushService);
+
+        expect(result.status, WorkflowPublishStatus.success, reason: result.error);
+        expect((result.branch, result.remote, result.prUrl), (branch, 'origin', ''));
+        expect(pushService.callCount, 1);
+        expect(prCreator.calls, isEmpty);
+        expect(await pushedBranches(), {branch});
+        expect((await taskService.listArtifacts('task-1')).map((artifact) => artifact.kind), [ArtifactKind.branch]);
+      });
+
+      test('a rejected push fails and records no pushed branch', () async {
+        final result = await pushOnly(_FakeRemotePushService(const PushRejected('protected branch')));
+
+        expect(result.status, WorkflowPublishStatus.failed);
+        expect(result.error, contains('protected branch'));
+        expect(prCreator.calls, isEmpty);
+        expect(await pushedBranches(), isEmpty);
+      });
+
+      test('a pull-request base the remote lacks fails before any push', () async {
+        await _expectGit(projectPath, ['branch', 'release/2.0', 'main']);
+        final pushService = _FakeRemotePushService(const PushSuccess());
+
+        final result = await pushOnly(pushService, pullRequestBase: 'release/2.0');
+
+        expect(result.status, WorkflowPublishStatus.failed);
+        expect(result.error, contains('"release/2.0"'));
+        expect(pushService.callCount, 0);
+        expect(await pushedBranches(), isEmpty);
+      });
+
+      test('a named pull-request base the remote holds needs no handoff', () async {
+        await _expectGit(projectPath, ['branch', 'release/1.0', 'main']);
+        final pushService = _FakeRemotePushService(const PushSuccess(), remoteBranches: {'release/1.0'});
+
+        final result = await pushOnly(pushService, pullRequestBase: 'release/1.0');
+
+        expect(result.status, WorkflowPublishStatus.success, reason: result.error);
+        expect(pushService.callCount, 1);
+        expect(prCreator.calls, isEmpty);
+        expect(await pushedBranches(), {branch});
+      });
+    });
+
+    group('of a local-path project', () {
+      late String bareRepo;
+      late FakeGitHubApi gitHub;
+
+      setUp(() async {
+        bareRepo = p.join(tempDir.path, 'remote.git');
+        await _expectGit(tempDir.path, ['clone', '--bare', projectPath, bareRepo]);
+        gitHub = await FakeGitHubApi.start({
+          'POST /repos/acme/app/pulls': (
+            status: HttpStatus.created,
+            body: {'html_url': 'https://github.com/acme/app/pull/7', 'number': 7},
+          ),
+        });
+        addTearDown(gitHub.close);
+      });
+
+      Future<WorkflowGitPublishResult> publishLocalPath({bool pushOnly = false}) => publish(
+        pushOnly: pushOnly,
+        projectService: FakeProjectService(
+          projects: [
+            makeProject(
+              pr: const PrConfig(strategy: PrStrategy.githubPr),
+              remoteUrl: '',
+            ),
+          ],
+          includeLocalProjectInGetAll: false,
+          defaultProjectId: 'workflow-testing',
+        ),
+        remotePushService: _FakeRemotePushService(const PushSuccess()),
+        prCreator: PrCreator(
+          credentials: const CredentialsConfig(
+            entries: {'github-main': CredentialEntry.githubToken(token: 'placeholder-token')},
+          ),
+          apiBaseUri: gitHub.uri,
+        ),
+        pullRequest: pushOnly ? null : const WorkflowPullRequest(title: 'Ship feature X', body: '## Ship summary'),
+      );
+
+      test("a local-path project's publish opens the pull request on its origin's repository", () async {
+        final remote = GitHubSshRemote.install(
+          checkout: projectPath,
+          repository: 'acme/app',
+          bareRepo: bareRepo,
+          scriptDir: tempDir,
+        );
+
+        final result = await publishLocalPath();
+
+        expect(result.status, WorkflowPublishStatus.success, reason: result.error);
+        expect(result.prUrl, 'https://github.com/acme/app/pull/7');
+        expect(remote.pushes, 1);
+        final request = gitHub.requests.single;
+        expect(request.path, '/repos/acme/app/pulls');
+        expect(request.authorization, 'Bearer placeholder-token');
+        expect(jsonDecode(request.body), containsPair('head', 'dartclaw/workflow/run123'));
+        expect(jsonDecode(request.body), containsPair('base', 'main'));
+      });
+
+      test("a push-only publish pushes to the origin's repository and opens no pull request there", () async {
+        await putWorkflowTask('task-1', 'run-123', DateTime.parse('2026-04-15T10:01:00Z'));
+        final remote = GitHubSshRemote.install(
+          checkout: projectPath,
+          repository: 'acme/app',
+          bareRepo: bareRepo,
+          scriptDir: tempDir,
+        );
+
+        final result = await publishLocalPath(pushOnly: true);
+
+        expect(result.status, WorkflowPublishStatus.success, reason: result.error);
+        expect(result.prUrl, isEmpty);
+        expect(remote.pushes, 1);
+        expect(
+          (await _git(bareRepo, ['rev-parse', 'refs/heads/dartclaw/workflow/run123'])).stdout,
+          (await _git(projectPath, ['rev-parse', 'dartclaw/workflow/run123'])).stdout,
+        );
+        expect(gitHub.requests, isEmpty);
+        expect(await workflowPushedBranches(taskService, [(await taskService.get('task-1'))!]), {
+          'dartclaw/workflow/run123',
+        });
+      });
+
+      test('a promised pull request fails the publish when origin is not on GitHub', () async {
+        await _expectGit(projectPath, ['remote', 'set-url', 'origin', bareRepo]);
+
+        final result = await publishLocalPath();
+
+        expect(result.status, WorkflowPublishStatus.failed);
+        expect(result.error, contains('pr.strategy github-pr'));
+        expect(gitHub.requests, isEmpty);
+      });
     });
 
     for (final scenario in ['working tree changes', 'branch advances', 'branch advances before retry']) {
@@ -296,6 +559,7 @@ void main() {
             runId: 'run-123',
             projectId: 'workflow-testing',
             branch: 'dartclaw/workflow/run123',
+            pullRequestBase: null,
             projectService: FakeProjectService(
               projects: [makeProject(pr: const PrConfig(strategy: PrStrategy.githubPr))],
               includeLocalProjectInGetAll: false,

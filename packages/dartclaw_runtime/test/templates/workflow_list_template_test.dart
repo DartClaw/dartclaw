@@ -1,6 +1,7 @@
 import 'package:dartclaw_runtime/src/templates/loader.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/templates/workflow_list.dart';
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowSummary;
 import 'package:test/test.dart';
 
 import '../test_utils.dart';
@@ -18,12 +19,12 @@ final SidebarData _emptySidebar = (
 );
 
 Map<String, dynamic> _makeDefinition({
-  String name = 'implement-story',
+  String name = 'implement-plan',
   String description = 'Full feature pipeline',
   int stepCount = 6,
   bool hasLoops = false,
   List<Map<String, dynamic>> variableHints = const [
-    {'name': 'FEATURE', 'description': 'Feature to implement', 'required': true},
+    {'name': 'FEATURE', 'description': 'Plan directory or story spec', 'required': true},
     {'name': 'PROJECT', 'description': 'Target project', 'required': false},
   ],
 }) {
@@ -49,12 +50,16 @@ Map<String, dynamic> _makeDefinition({
   };
 }
 
-String _render({List<Map<String, dynamic>> definitions = const [], String appName = 'DartClaw'}) {
+String _render({
+  List<Map<String, dynamic>> definitions = const [],
+  List<Map<String, dynamic>> projectOptions = const [],
+  String appName = 'DartClaw',
+}) {
   return workflowListPageTemplate(
     sidebarData: _emptySidebar,
     navItems: const [],
     definitions: definitions,
-    projectOptions: const [],
+    projectOptions: projectOptions,
     appName: appName,
   );
 }
@@ -80,7 +85,7 @@ void main() {
     test('S08 the page is the definition browser alone: every definition keeps its launch form, no run list', () {
       final html = _render(
         definitions: [
-          _makeDefinition(name: 'implement-story'),
+          _makeDefinition(name: 'implement-plan'),
           _makeDefinition(name: 'code-review'),
         ],
       );
@@ -114,8 +119,8 @@ void main() {
       expect(html, contains('workflow-definitions-section'));
       expect(html, contains('class="workflow-definition-card card"'));
       expect(html, contains('data-icon="workflow"'));
-      expect(html, contains('<h3 class="workflow-definition-name t-heading">implement-story</h3>'));
-      expect(html, contains('implement-story'));
+      expect(html, contains('<h3 class="workflow-definition-name t-heading">implement-plan</h3>'));
+      expect(html, contains('implement-plan'));
     });
 
     test('definition cards include launch forms', () {
@@ -126,6 +131,38 @@ void main() {
       expect(html, isNot(contains('onclick=')));
     });
 
+    test("a project's own definition is labelled with its project and launches for it alone", () {
+      WorkflowSummary summary({String? projectId}) => (
+        name: 'implement-plan',
+        projectId: projectId,
+        description: 'Plan run',
+        stepCount: 3,
+        hasLoops: false,
+        maxTokens: null,
+        variables: const {},
+      );
+      final html = _render(
+        definitions: workflowDefinitionViewModels(
+          [summary(), summary(projectId: 'alpha')],
+          projectNames: const {'alpha': 'Alpha'},
+        ),
+        projectOptions: const [
+          {'value': 'alpha', 'label': 'Alpha'},
+        ],
+      );
+      final cards = [
+        for (final card in html.split('class="workflow-definition-card card"').skip(1)) card.split('</article>').first,
+      ];
+
+      expect(cards, hasLength(2));
+      expect(cards.first, contains('<select class="form-select" id="workflow-project-implement-plan" name="project">'));
+      expect(cards.first, isNot(contains('type="hidden" name="project"')));
+      expect(cards.last, contains('<span class="chip">Alpha</span>'));
+      expect(cards.last, contains('<input type="hidden" name="project" value="alpha">'));
+      expect(cards.last, isNot(contains('<select')));
+      expect(cards.last, contains('id="workflow-error-implement-plan-alpha"'));
+    });
+
     test('launch forms expose required variables without blocking server validation', () {
       final html = _render(definitions: [_makeDefinition()]);
       final requiredVariableInput = RegExp(r'<input[^>]*name="var_FEATURE"[^>]*>').firstMatch(html)?.group(0);
@@ -133,7 +170,7 @@ void main() {
       expect(requiredVariableInput, isNotNull);
       expect(requiredVariableInput, contains('aria-required="true"'));
       expect(requiredVariableInput, isNot(contains(' required')));
-      expect(html, contains('id="workflow-error-implement-story"'));
+      expect(html, contains('id="workflow-error-implement-plan"'));
     });
 
     test('renders definition description', () {
@@ -161,7 +198,7 @@ void main() {
         definitions: [
           _makeDefinition(
             variableHints: [
-              {'name': 'FEATURE', 'description': 'Feature to implement', 'required': true},
+              {'name': 'FEATURE', 'description': 'Plan directory or story spec', 'required': true},
               {'name': 'PROJECT', 'description': 'Target project', 'required': false},
             ],
           ),

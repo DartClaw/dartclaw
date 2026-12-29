@@ -11,6 +11,8 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         OnFailurePolicy,
+        OutputConfig,
+        OutputFormat,
         SessionService,
         TaskStatus,
         TaskStatusChangedEvent,
@@ -870,6 +872,52 @@ void main() {
       );
 
       expect(run?.status, equals(WorkflowRunStatus.awaitingApproval));
+    });
+
+    group("a step's reported reason survives a validation failure of its outputs", () {
+      const pathStep = WorkflowStep(
+        id: 'step1',
+        name: 'Step 1',
+        prompts: ['Write the report'],
+        outputs: {
+          'report': OutputConfig(format: OutputFormat.path, schema: {'type': 'string', 'minLength': 1}),
+        },
+      );
+
+      const envelopeWithoutOutcome = {
+        executionEnvelopeOutputsKey: {'report': null},
+        executionEnvelopeMarkerKey: executionEnvelopeVersion,
+      };
+
+      for (final (:outcome, :status) in [
+        (outcome: 'failed', status: WorkflowRunStatus.failed),
+        (outcome: 'succeeded', status: WorkflowRunStatus.failed),
+        (outcome: 'needsInput', status: WorkflowRunStatus.awaitingApproval),
+      ]) {
+        test('reported $outcome', () async {
+          final run = await runStep(
+            pathStep,
+            seedEnvelope: envelope(outcome: outcome, reason: 'the build is red', outputs: {'report': null}),
+          );
+
+          expect(run?.status, status);
+          expect(run?.errorMessage, allOf(contains('the build is red'), contains('"report"')));
+        });
+      }
+
+      test('a step that reported no reason fails with the validation failure alone', () async {
+        final run = await runStep(pathStep, seedEnvelope: envelopeWithoutOutcome);
+
+        expect(run?.status, WorkflowRunStatus.failed);
+        expect(run?.errorMessage, allOf(contains('"report"'), isNot(contains('accepted –'))));
+      });
+
+      test('a cancelled step keeps its interruption reason', () async {
+        final run = await runStep(pathStep, seedEnvelope: envelopeWithoutOutcome, finalStatus: TaskStatus.cancelled);
+
+        expect(run?.status, WorkflowRunStatus.paused);
+        expect(run?.contextJson['data']?['step.step1.outcome.reason'], contains('interrupted by task cancellation'));
+      });
     });
 
     test('lifecycle cancellation overrides a succeeded execution envelope outcome', () async {

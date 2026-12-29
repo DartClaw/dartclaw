@@ -1,5 +1,6 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
+import 'package:dartclaw_workflow/src/workflow/workflow_skill_preflight.dart' show preflightWorkflowSkillRefs;
 import 'package:dartclaw_workflow/testing.dart';
 import 'package:test/test.dart';
 
@@ -17,7 +18,46 @@ final class _ThrowingSkillIntrospector implements SkillIntrospector {
     calls.add((provider: provider, executable: executable));
     throw StateError('probe unavailable');
   }
+
+  @override
+  Future<PluginState> pluginState({
+    required String provider,
+    required String pluginId,
+    String? executable,
+    Map<String, dynamic> providerOptions = const <String, dynamic>{},
+  }) async => throw StateError('plugin list unavailable');
 }
+
+/// The `dartclaw:` skills of these tests come from this plugin, with recognisable stand-ins for the remedies.
+const _requiredPlugins = {
+  'dartclaw': RequiredSkillPlugin(
+    pluginId: 'dartclaw@dartclaw',
+    version: '0.32.0',
+    skills: {'discover-andthen-plan', 'merge-resolve', 'propose-improvements'},
+    remediesByFamily: {
+      'claude': SkillPluginRemedies(
+        install: 'claude-install v0.32.0',
+        update: 'claude-update v0.32.0',
+        enable: 'claude-enable',
+        unhide: 'Set claude-setting',
+      ),
+      'codex': SkillPluginRemedies(
+        install: 'codex-install v0.32.0',
+        update: 'codex-update v0.32.0',
+        enable: 'codex-enable',
+        unhide: 'Set codex-setting',
+      ),
+    },
+  ),
+};
+
+const _pluginCheckConfig = WorkflowSkillPreflightConfig(
+  defaultProvider: 'claude',
+  providerExecutables: {'claude': '/bin/claude', 'codex': '/bin/codex', 'goose': '/bin/goose'},
+  requiredPlugins: _requiredPlugins,
+);
+
+const _installed = PluginState.installed(version: '0.32.0', enabled: true);
 
 void main() {
   late WorkflowExecutorHarness h;
@@ -87,7 +127,7 @@ steps:
       steps: [
         WorkflowStep(id: 'one', name: 'One', provider: 'claude', skill: 'andthen:review'),
         WorkflowStep(id: 'two', name: 'Two', provider: 'claude', skill: 'andthen:review'),
-        WorkflowStep(id: 'three', name: 'Three', provider: 'codex', skill: 'dartclaw-validate-workflow'),
+        WorkflowStep(id: 'three', name: 'Three', provider: 'codex', skill: 'sample-skill'),
       ],
     );
     final introspector = FakeSkillIntrospector({
@@ -170,7 +210,8 @@ steps:
   group('when workflow steps run in containers', () {
     const containerConfig = WorkflowSkillPreflightConfig(
       providerExecutables: {'claude': '/bin/claude'},
-      containerVisibleSkills: {'dartclaw-validate-workflow'},
+      stepsRunInContainer: true,
+      requiredPlugins: _requiredPlugins,
     );
 
     test('a host-installed plugin skill fails preflight without probing the host', () async {
@@ -197,30 +238,40 @@ steps:
       expect(introspector.calls, isEmpty);
     });
 
-    test('a bundled DartClaw skill dispatches', () async {
-      final definition = const WorkflowDefinition(
-        name: 'preflight-container-bundled',
-        description: 'preflight container bundled test',
+    test('a DartClaw plugin skill fails preflight without probing the host', () async {
+      const definition = WorkflowDefinition(
+        name: 'preflight-container-dartclaw',
+        description: 'preflight container DartClaw skill test',
         steps: [
-          WorkflowStep(id: 'validate', name: 'Validate', provider: 'claude', skill: 'dartclaw-validate-workflow'),
+          WorkflowStep(id: 'discover', name: 'Discover', provider: 'claude', skill: 'dartclaw:discover-andthen-plan'),
         ],
       );
-      final introspector = FakeSkillIntrospector({'claude': const <String>{}});
-      final executor = h.makeExecutor(skillIntrospector: introspector, skillPreflightConfig: containerConfig);
+      final introspector = FakeSkillIntrospector(const {}, pluginsByProvider: const {'claude': _installed});
+      final auth = FakeProviderAuthPreflight();
+      final executor = h.makeExecutor(
+        skillIntrospector: introspector,
+        skillPreflightConfig: containerConfig,
+        providerAuthPreflight: auth,
+      );
       final run = h.makeRun(definition);
       await h.repository.insert(run);
-      final sub = h.eventBus.on<TaskStatusChangedEvent>().where((event) => event.newStatus == TaskStatus.queued).listen(
-        (event) async {
-          await h.completeTask(event.taskId);
-        },
-      );
-      addTearDown(sub.cancel);
 
       await executor.execute(run, definition, WorkflowContext());
 
-      expect((await h.repository.getById(run.id))?.status, WorkflowRunStatus.completed);
-      expect(await h.taskService.list(), hasLength(1));
+      final failedRun = await h.repository.getById(run.id);
+      expect(failedRun?.status, WorkflowRunStatus.failed);
+      expect(
+        failedRun?.errorMessage,
+        allOf(
+          contains('dartclaw:discover-andthen-plan'),
+          contains('run in containers, which carry no skills'),
+          contains('tasks.execution: host'),
+        ),
+      );
+      expect(await h.taskService.list(), isEmpty);
       expect(introspector.calls, isEmpty);
+      expect(introspector.pluginCalls, isEmpty);
+      expect(auth.probed, isEmpty);
     });
 
     test('validate --skills reports a host-installed plugin skill as unresolved', () async {
@@ -619,7 +670,7 @@ steps:
 
     final failedRun = await h.repository.getById(run.id);
     expect(failedRun?.status, WorkflowRunStatus.failed);
-    expect(failedRun?.errorMessage, contains('dartclaw-merge-resolve'));
+    expect(failedRun?.errorMessage, contains('dartclaw:merge-resolve'));
     expect(await h.taskService.list(), isEmpty);
     expect(introspector.calls, [(provider: 'codex', executable: '/bin/codex')]);
   });
@@ -659,22 +710,20 @@ steps:
 
     final failedRun = await h.repository.getById(run.id);
     expect(failedRun?.status, WorkflowRunStatus.failed);
-    expect(failedRun?.errorMessage, contains('dartclaw-merge-resolve'));
+    expect(failedRun?.errorMessage, contains('dartclaw:merge-resolve'));
     expect(await h.taskService.list(), isEmpty);
     expect(introspector.calls, [(provider: 'codex', executable: '/bin/codex')]);
   });
 
   for (final provider in ['claude', 'codex']) {
-    test('preflights and dispatches DC-native skill for $provider', () async {
+    test('preflights and dispatches an un-namespaced skill for $provider', () async {
       final definition = WorkflowDefinition(
-        name: 'preflight-dc-native-$provider',
-        description: 'preflight DC-native skill test',
-        steps: [
-          WorkflowStep(id: 'validate', name: 'Validate', provider: provider, skill: 'dartclaw-validate-workflow'),
-        ],
+        name: 'preflight-plain-$provider',
+        description: 'preflight un-namespaced skill test',
+        steps: [WorkflowStep(id: 'validate', name: 'Validate', provider: provider, skill: 'sample-skill')],
       );
       final introspector = FakeSkillIntrospector({
-        provider: {'dartclaw-validate-workflow'},
+        provider: {'sample-skill'},
       });
       final executor = h.makeExecutor(
         skillIntrospector: introspector,
@@ -696,13 +745,372 @@ steps:
 
       expect(introspector.calls, [(provider: provider, executable: '/bin/$provider')]);
       if (provider == 'codex') {
-        expect(capturedTask?.description, startsWith(r'$dartclaw-validate-workflow'));
+        expect(capturedTask?.description, startsWith(r'$sample-skill'));
       } else {
-        expect(capturedTask?.description, startsWith('/dartclaw-validate-workflow'));
+        expect(capturedTask?.description, startsWith('/sample-skill'));
       }
       expect(capturedTask?.provider, provider);
     });
   }
+
+  group('plugin check', () {
+    const discover = 'dartclaw:discover-andthen-plan';
+
+    WorkflowDefinition definitionWith(List<WorkflowStep> steps, {bool mergeResolve = false}) => WorkflowDefinition(
+      name: 'plugin-check',
+      description: 'plugin check test',
+      project: mergeResolve ? 'proj' : null,
+      gitStrategy: mergeResolve ? const WorkflowGitStrategy(mergeResolve: MergeResolveConfig(enabled: true)) : null,
+      steps: steps,
+    );
+
+    WorkflowStep step(String skill, {String provider = 'claude', String id = 'step'}) =>
+        WorkflowStep(id: id, name: id, provider: provider, skill: skill);
+
+    var runs = 0;
+
+    /// Runs [definition] and returns the finished run and the tasks it dispatched.
+    Future<(WorkflowRun, List<Task>)> execute(
+      WorkflowDefinition definition,
+      SkillIntrospector introspector, {
+      WorkflowSkillPreflightConfig config = _pluginCheckConfig,
+      Map<String, dynamic> data = const {},
+    }) async {
+      final executor = h.makeExecutor(skillIntrospector: introspector, skillPreflightConfig: config);
+      final run = h.makeRun(definition).copyWith(id: 'run-${++runs}');
+      await h.repository.insert(run);
+      final tasks = <Task>[];
+      final sub = h.eventBus.on<TaskStatusChangedEvent>().where((event) => event.newStatus == TaskStatus.queued).listen(
+        (event) async {
+          tasks.add((await h.taskService.get(event.taskId))!);
+          await h.completeTask(event.taskId);
+        },
+      );
+      await executor.execute(run, definition, WorkflowContext(data: {...data}));
+      await sub.cancel();
+      return ((await h.repository.getById(run.id))!, tasks);
+    }
+
+    void expectRefused((WorkflowRun, List<Task>) result, String error) {
+      final (run, tasks) = result;
+      expect(run.status, WorkflowRunStatus.failed);
+      expect(run.errorMessage, contains(error));
+      expect(tasks, isEmpty);
+    }
+
+    test('a dartclaw skill fails preflight before any step when its plugin is not installed', () async {
+      final introspector = FakeSkillIntrospector({
+        'claude': {discover},
+      });
+
+      expectRefused(
+        await execute(definitionWith([step(discover)]), introspector),
+        'Plugin dartclaw@dartclaw is not installed for provider "claude"; 0.32.0 is required. '
+        'Run `claude-install v0.32.0`. Needed by: $discover.',
+      );
+      expect(introspector.calls, isEmpty, reason: 'the plugin check comes before the skill list');
+    });
+
+    test('a dartclaw skill fails preflight before any step when the plugin version differs', () async {
+      for (final version in ['0.31.0', '0.32.1']) {
+        expectRefused(
+          await execute(
+            definitionWith([step(discover)]),
+            FakeSkillIntrospector(const {}, pluginsByProvider: {'claude': .installed(version: version, enabled: true)}),
+          ),
+          'Plugin dartclaw@dartclaw is $version for provider "claude"; 0.32.0 is required. '
+          'Run `claude-update v0.32.0`. Needed by: $discover.',
+        );
+      }
+    });
+
+    test('a dartclaw skill fails preflight before any step when the plugin is disabled', () async {
+      for (final provider in ['claude', 'codex']) {
+        expectRefused(
+          await execute(
+            definitionWith([step(discover, provider: provider)]),
+            FakeSkillIntrospector(
+              const {},
+              pluginsByProvider: {provider: const .installed(version: '0.32.0', enabled: false)},
+            ),
+          ),
+          'Plugin dartclaw@dartclaw is disabled for provider "$provider". Run `$provider-enable`. '
+          'Needed by: $discover.',
+        );
+      }
+    });
+
+    test('a dartclaw skill fails preflight before any step when the plugin does not load', () async {
+      const problem = 'Plugin directory not found at path: /checkout/plugin';
+      const introspected = {'claude': PluginState.broken(problem)};
+      final definition = definitionWith([step(discover)]);
+      const failure = 'Plugin dartclaw@dartclaw does not load on provider "claude" ($problem).';
+
+      expectRefused(
+        await execute(definition, FakeSkillIntrospector(const {}, pluginsByProvider: introspected)),
+        '$failure Needed by: $discover.',
+      );
+
+      final result = await checkWorkflowSkillRefs(
+        definition: definition,
+        introspector: FakeSkillIntrospector(const {}, pluginsByProvider: introspected),
+        skillPreflightConfig: _pluginCheckConfig,
+        roleDefaults: const WorkflowRoleDefaults(),
+      );
+      expect(result.unresolved.single.pluginFailure, failure);
+    });
+
+    test('a dartclaw skill fails preflight before any step when settings hide user plugins', () async {
+      expectRefused(
+        await execute(
+          definitionWith([step(discover)]),
+          FakeSkillIntrospector(const {}, pluginsByProvider: const {'claude': .hiddenBySettings()}),
+        ),
+        'Provider "claude" hides user plugins, so plugin dartclaw@dartclaw is not visible. Set claude-setting. '
+        'Needed by: $discover.',
+      );
+    });
+
+    test('a dartclaw skill fails preflight on a provider that loads no plugins', () async {
+      final introspector = FakeSkillIntrospector(const {}, pluginsByProvider: const {'goose': _installed});
+
+      expectRefused(
+        await execute(definitionWith([step(discover, provider: 'goose')]), introspector),
+        'Plugin dartclaw@dartclaw does not load on provider "goose". Run the step on: claude, codex.',
+      );
+      expect(introspector.pluginCalls, isEmpty);
+    });
+
+    test('a plugin state that cannot be read fails preflight before any step', () async {
+      expectRefused(
+        await execute(definitionWith([step(discover)]), _ThrowingSkillIntrospector()),
+        'Plugin check failed for provider "claude" using "/bin/claude": Bad state: plugin list unavailable',
+      );
+    });
+
+    test('a leftover hyphenated copy never satisfies a dartclaw skill', () async {
+      const skill = 'dartclaw:merge-resolve';
+      const leftover = {
+        'codex': {'dartclaw-merge-resolve'},
+      };
+      final definition = definitionWith([step(skill, provider: 'codex')]);
+
+      expectRefused(
+        await execute(definition, FakeSkillIntrospector(leftover)),
+        'Plugin dartclaw@dartclaw is not installed for provider "codex"; 0.32.0 is required. '
+        'Run `codex-install v0.32.0`. Needed by: $skill.',
+      );
+
+      final (run, tasks) = await execute(
+        definition,
+        FakeSkillIntrospector(leftover, pluginsByProvider: const {'codex': _installed}),
+      );
+      expect(run.status, WorkflowRunStatus.completed, reason: run.errorMessage);
+      expect(tasks.single.description.split('\n').first, r'$dartclaw:merge-resolve');
+    });
+
+    test("the engine's merge resolution requires the plugin", () async {
+      expectRefused(
+        await execute(
+          definitionWith(mergeResolve: true, const [
+            WorkflowStep(id: 'stories', name: 'Stories', mapOver: 'items', maxParallel: 2, foreachSteps: ['implement']),
+            WorkflowStep(id: 'implement', name: 'Implement', prompts: ['Implement {{map.item}}']),
+          ]),
+          FakeSkillIntrospector(const {}),
+          data: {
+            'items': ['one'],
+          },
+        ),
+        'Plugin dartclaw@dartclaw is not installed for provider "claude"; 0.32.0 is required. '
+        'Run `claude-install v0.32.0`. Needed by: dartclaw:merge-resolve.',
+      );
+    });
+
+    test("the engine's merge resolution requires the plugin on each foreach step's own provider", () async {
+      const definition = WorkflowDefinition(
+        name: 'plugin-check',
+        description: 'plugin check test',
+        project: 'proj',
+        gitStrategy: WorkflowGitStrategy(mergeResolve: MergeResolveConfig(enabled: true)),
+        stepDefaults: [StepConfigDefault(match: '_merge_resolve_fan*', provider: 'codex')],
+        steps: [
+          WorkflowStep(id: 'stories', name: 'Stories', mapOver: 'items', foreachSteps: ['implement']),
+          WorkflowStep(id: 'implement', name: 'Implement', prompts: ['Implement {{map.item}}']),
+          WorkflowStep(id: 'fan', name: 'Fan', mapOver: 'items', foreachSteps: ['polish']),
+          WorkflowStep(id: 'polish', name: 'Polish', prompts: ['Polish {{map.item}}']),
+        ],
+      );
+      final introspector = FakeSkillIntrospector(const {}, pluginsByProvider: const {'claude': _installed});
+
+      expectRefused(
+        await execute(
+          definition,
+          introspector,
+          data: {
+            'items': ['one'],
+          },
+        ),
+        'Plugin dartclaw@dartclaw is not installed for provider "codex"; 0.32.0 is required. '
+        'Run `codex-install v0.32.0`. Needed by: dartclaw:merge-resolve.',
+      );
+      expect(introspector.pluginCalls.map((call) => call.provider), ['claude', 'codex']);
+    });
+
+    test('a provider that runs no dartclaw skill is not plugin-checked', () async {
+      final introspector = FakeSkillIntrospector(
+        {
+          'codex': {'andthen:review'},
+        },
+        pluginsByProvider: const {'claude': _installed},
+      );
+
+      final (run, tasks) = await execute(
+        definitionWith([step(discover, id: 'discover'), step('andthen:review', provider: 'codex', id: 'review')]),
+        introspector,
+      );
+
+      expect(run.status, WorkflowRunStatus.completed, reason: run.errorMessage);
+      expect(tasks, hasLength(2));
+      expect(introspector.pluginCalls, [(provider: 'claude', pluginId: 'dartclaw@dartclaw')]);
+      expect(introspector.calls.map((call) => call.provider), ['codex']);
+    });
+
+    test("an installed plugin at the binary's version dispatches the dartclaw skill by its namespaced name", () async {
+      for (final (provider, sigil) in [('claude', '/'), ('codex', r'$')]) {
+        final introspector = FakeSkillIntrospector(const {}, pluginsByProvider: {provider: _installed});
+
+        final (run, tasks) = await execute(definitionWith([step(discover, provider: provider)]), introspector);
+
+        expect(run.status, WorkflowRunStatus.completed, reason: run.errorMessage);
+        expect(tasks.single.description.split('\n').first, '$sigil$discover');
+        expect(introspector.calls, isEmpty, reason: 'no harness list decides a dartclaw skill');
+      }
+    });
+
+    test('a dartclaw skill the plugin does not carry fails preflight before any step', () async {
+      for (final provider in ['claude', 'codex']) {
+        expectRefused(
+          await execute(
+            definitionWith([
+              step(discover, provider: provider, id: 'discover'),
+              step('dartclaw:no-such-skill', provider: provider, id: 'first'),
+              step('dartclaw:no-such-skill', provider: provider, id: 'second'),
+            ]),
+            // Listed or not, the binary's own list decides.
+            FakeSkillIntrospector(
+              {
+                provider: {'dartclaw:no-such-skill'},
+              },
+              pluginsByProvider: {provider: _installed},
+            ),
+          ),
+          'Unknown skill "dartclaw:no-such-skill" in step "first", "second". Plugin dartclaw@dartclaw 0.32.0 has no '
+          'such skill. It has: discover-andthen-plan, merge-resolve, propose-improvements.',
+        );
+      }
+    });
+
+    test('a failed plugin check is reported before an unknown skill name', () async {
+      final (run, tasks) = await execute(
+        definitionWith([step('dartclaw:no-such-skill')]),
+        FakeSkillIntrospector(const {}, pluginsByProvider: {'claude': .installed(version: '0.31.0', enabled: true)}),
+      );
+
+      expect(run.errorMessage, allOf(contains('Run `claude-update v0.32.0`.'), isNot(contains('no such skill'))));
+      expect(tasks, isEmpty);
+    });
+
+    test("the engine's merge resolution passes with the plugin in place", () async {
+      final introspector = FakeSkillIntrospector(const {}, pluginsByProvider: const {'claude': _installed});
+
+      final result = await preflightWorkflowSkillRefs(
+        definition: definitionWith(mergeResolve: true, const [
+          WorkflowStep(id: 'stories', name: 'Stories', mapOver: 'items', foreachSteps: ['implement']),
+          WorkflowStep(id: 'implement', name: 'Implement', prompts: ['Implement {{map.item}}']),
+        ]),
+        introspector: introspector,
+        skillPreflightConfig: _pluginCheckConfig,
+        roleDefaults: const WorkflowRoleDefaults(),
+        context: WorkflowContext(),
+      );
+
+      expect(result.visibleSkillFor(provider: 'claude', skill: 'dartclaw:merge-resolve'), 'dartclaw:merge-resolve');
+      expect(introspector.pluginCalls, hasLength(1));
+    });
+
+    test('validate --skills warns about a dartclaw skill the plugin does not carry', () async {
+      final result = await checkWorkflowSkillRefs(
+        definition: definitionWith([
+          step(discover, id: 'discover'),
+          step('dartclaw:no-such-skill', id: 'typo'),
+          step('dartclaw:no-such-skill', id: 'codex-typo', provider: 'codex'),
+        ]),
+        introspector: FakeSkillIntrospector(const {}, pluginsByProvider: {'claude': _installed, 'codex': _installed}),
+        skillPreflightConfig: _pluginCheckConfig,
+        roleDefaults: const WorkflowRoleDefaults(),
+      );
+
+      expect(result.probeNotes, isEmpty);
+      expect(result.unresolved.map((warning) => (warning.stepId, warning.skill, warning.provider)), [
+        ('typo', 'dartclaw:no-such-skill', 'claude'),
+        ('codex-typo', 'dartclaw:no-such-skill', 'codex'),
+      ]);
+      expect(
+        result.unresolved.map((warning) => warning.pluginFailure),
+        everyElement(
+          'Plugin dartclaw@dartclaw 0.32.0 has no such skill. '
+          'It has: discover-andthen-plan, merge-resolve, propose-improvements.',
+        ),
+      );
+    });
+
+    test('validate --skills reports a failed plugin check as a warning', () async {
+      final introspector = FakeSkillIntrospector(
+        {
+          'claude': {'andthen:review'},
+        },
+        pluginsByProvider: const {'claude': .installed(version: '0.31.0', enabled: true)},
+      );
+
+      final result = await checkWorkflowSkillRefs(
+        definition: definitionWith([
+          step(discover, id: 'discover'),
+          step('dartclaw:propose-improvements', id: 'propose'),
+          step('andthen:review', id: 'review'),
+        ]),
+        introspector: introspector,
+        skillPreflightConfig: _pluginCheckConfig,
+        roleDefaults: const WorkflowRoleDefaults(),
+      );
+
+      expect(result.probeNotes, isEmpty);
+      expect(result.unresolved.map((warning) => (warning.stepId, warning.skill, warning.provider)), [
+        ('discover', discover, 'claude'),
+        ('propose', 'dartclaw:propose-improvements', 'claude'),
+      ]);
+      expect(
+        result.unresolved.map((warning) => warning.pluginFailure),
+        everyElement(
+          'Plugin dartclaw@dartclaw is 0.31.0 for provider "claude"; 0.32.0 is required. '
+          'Run `claude-update v0.32.0`.',
+        ),
+      );
+      expect(introspector.pluginCalls, hasLength(1));
+      expect(await h.taskService.list(), isEmpty);
+    });
+
+    test('validate --skills notes a plugin state it cannot read', () async {
+      final result = await checkWorkflowSkillRefs(
+        definition: definitionWith([step(discover), step('dartclaw:no-such-skill', id: 'typo')]),
+        introspector: _ThrowingSkillIntrospector(),
+        skillPreflightConfig: _pluginCheckConfig,
+        roleDefaults: const WorkflowRoleDefaults(),
+      );
+
+      expect(result.unresolved.map((warning) => warning.stepId), ['typo'], reason: 'an unknown name needs no probe');
+      expect(result.probeNotes.single, contains('plugin list unavailable'));
+    });
+  });
 
   group('checkWorkflowSkillRefs (validate --skills diagnostic)', () {
     const config = WorkflowSkillPreflightConfig(
@@ -811,7 +1219,7 @@ steps:
       );
 
       expect(result.unresolved, hasLength(1));
-      expect(result.unresolved.single.skill, 'dartclaw-merge-resolve');
+      expect(result.unresolved.single.skill, 'dartclaw:merge-resolve');
       expect(result.probeNotes, isEmpty);
     });
 
@@ -829,7 +1237,7 @@ steps:
       final result = await checkWorkflowSkillRefs(
         definition: definition,
         introspector: FakeSkillIntrospector({
-          'claude': {'dartclaw-merge-resolve'},
+          'claude': {'dartclaw:merge-resolve'},
         }),
         skillPreflightConfig: config,
         roleDefaults: const WorkflowRoleDefaults(),

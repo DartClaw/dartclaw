@@ -7,6 +7,7 @@
 - **Probe on every load**: `document.documentElement.scrollWidth` against the viewport width; visible elements whose right edge passes the viewport outside an intended scroller (`.chips`, `.tabs`, `.box.flush`); controls under 44px tall at ≤768px; overflowing `.chips`/`.tabs`.
 - **Reference**: `dev/specs/0.29/prd.md` FR2, FR4, FR5, FR6, FR8, § Edge Cases. Not reported, by instruction: grayscale instead of Afterglow, `.anno` blocks, dashed tags, rail placeholder bars, links to older wireframes.
 - **Coverage**: 5 pages × 4 viewports in `default` (20 captures in `screenshots/`). Every other listed state loaded and judged at 375×667 and 1280×800 (29 states × 2). work-navigation states at mobile were judged with the ☰ drawer open, because the rail is the subject of that page. Nothing is `not judged`.
+- **Sample data re-check (2026-12-25)**: the sample runs and `workflow-definition.html` now show `implement-plan`. That page was re-captured in all three states at the four viewports, and its evidence below describes the new version: no horizontal scroll, and nothing passes a card's edge.
 - **Horizontal page scroll**: none. `scrollWidth` equalled the viewport width on every page, state and viewport.
 
 ## Per page
@@ -64,7 +65,7 @@ Pass evidence: the strip reads "50% Approval rate · 2 approved ÷ 4 resolved". 
 | desktop 1280 | pass | unresolved, not-found: pass |
 | wide 1920 | pass | – |
 
-Pass evidence: every step card lists id, name, role alias, provider · model, effort, skill, allowed tools, MCP servers, secrets and container, with a link like `implement-story.yaml:51`. Loop children 6.1 and 6.2 sit in the well. unresolved replaces provider · model with "role @executor is not configured" on steps 3 and 6.1 only. not-found shows "Workflow not found" with the misspelled `implement-storey`. At mobile the topbar wraps cleanly to 112px because this page sets `flex-shrink:0` (contrast FW-05). The static mono chips at 23px are not controls, so they are not counted as targets.
+Pass evidence: every step card lists id, name, role alias, provider · model, effort, skill, allowed tools, MCP servers, secrets and container, with a link like `implement-plan.yaml:54`. Foreach and loop children sit in the well of their parent, two levels deep at 3.3. unresolved replaces provider · model with "role @executor is not configured" on steps 3.1, 6.1 and 6.2 only. not-found shows "Workflow not found" with the misspelled `implement-plann`. At mobile the topbar wraps cleanly to 108px because this page sets `flex-shrink:0` (contrast FW-05). The static mono chips at 23px are not controls, so they are not counted as targets.
 
 ## Findings
 
@@ -121,7 +122,7 @@ Pass evidence: every step card lists id, name, role alias, provider · model, ef
   - The rail shows "Add retry to webhook sender 04:12" as running, while the runs list has it in Review.
   - The rail shows "Fix flaky login test · review", but that task is not in the runs list's waiting group.
   - In runs-list `empty` ("No runs yet") the rail still lists two running tasks and an active workflow.
-  - run-metrics shows "implement-story: Billing export" accepted in 2h 14m, while the runs list has it "Awaiting approval · 5h 02m so far".
+  - run-metrics shows the "Billing export" workflow run accepted in 2h 14m, while the runs list has it "Awaiting approval · 5h 02m so far".
 - **Where**: `factory-work.js:31-37`; `runs-list.html:335-341`; `run-metrics.html:147-153`.
 - **Evidence**: `screenshots/runs-list-empty-desktop.png`.
 - **Fix**: align the rail fixture and the metrics rows with the runs-list rows, and pass `tasks:false, workflows:false`-style empty live sections in the empty state.

@@ -141,7 +141,7 @@ in the repository; `DARTCLAW_NATIVE_ARCHIVE_CACHE` overrides that location. Wind
 snapshot (`libdartaot<binary>.so`), which the `bin/` launcher loads from `../lib`, so keep both directories together. Windows builds use `dev/tools/build_windows.ps1` to emit
 `dartclaw-v<version>-windows-x64.zip` and `dartclaw-workflow-v<version>-windows-x64.zip`, each with `VERSION`,
 its matching `.exe` in `bin/`. Windows embedding backend modules and their dependencies
-are also staged in `bin/` for native backend discovery; keep the complete archive layout when installing. Templates, static assets, skills, and workflows are
+are also staged in `bin/` for native backend discovery; keep the complete archive layout when installing. Templates, static assets, and the built-in workflow are
 embedded in the executable, so it needs no companion asset files and no first-run network request. `dart build cli`
 cannot cross-compile: each release target (`macos-arm64`, `linux-x64`, `linux-arm64`, `windows-x64`)
 must be built on a native runner for that OS/arch.

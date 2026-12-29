@@ -61,6 +61,61 @@ void main() {
       });
     });
 
+    group('publish.when', () {
+      WorkflowDefinition withWhen(String expression, {bool? publish = true}) => WorkflowDefinition(
+        name: 'wf',
+        description: 'd',
+        variables: const {'PUBLISH': WorkflowVariable(required: false, description: 'd', defaultValue: 'auto')},
+        steps: const [
+          WorkflowStep(
+            id: 'review',
+            name: 'Review',
+            prompts: ['p'],
+            outputs: {
+              'run_scope': OutputConfig(format: OutputFormat.text),
+              'review.verdict': OutputConfig(format: OutputFormat.text),
+            },
+          ),
+        ],
+        gitStrategy: WorkflowGitStrategy(publish: publish, publishWhen: expression),
+      );
+
+      for (final (label, expression) in const [
+        (
+          "the built-in's expression",
+          'PUBLISH == true || PUBLISH == auto && run_scope == plan || '
+              'PUBLISH == auto && publish.local_ending == unavailable',
+        ),
+        ('a dotted step output', 'review.verdict == pass'),
+      ]) {
+        test('accepts $label', () {
+          expect(validator.validate(withWhen(expression)).errors, isEmpty);
+        });
+      }
+
+      for (final (label, expression, problem) in const [
+        ('a malformed condition', 'PUBLISH == true || run_scope plan', 'has invalid expression: "run_scope plan"'),
+        ('a key nothing declares', 'PUBLISH == true || run_scop == plan', 'reads "run_scop"'),
+        ('an undeclared key under a step id', 'review.verdit == pass', 'reads "review.verdit"'),
+        ('the choice it decides', 'publish.choice == publish', 'reads "publish.choice"'),
+      ]) {
+        test('rejects $label', () {
+          final errors = validator.validate(withWhen(expression)).errors;
+          expect(errors.single.message, allOf(startsWith('gitStrategy.publish.when '), contains(problem)));
+        });
+      }
+
+      for (final publish in [null, false]) {
+        test('rejects it when publish.enabled is $publish', () {
+          final errors = validator.validate(withWhen('PUBLISH == true', publish: publish)).errors;
+          expect(
+            errors.single.message,
+            contains('gitStrategy.publish.when requires gitStrategy.publish.enabled: true'),
+          );
+        });
+      }
+    });
+
     test('integration branch workflows warn when BRANCH defaults to main', () {
       final def = WorkflowDefinition(
         name: 'wf',

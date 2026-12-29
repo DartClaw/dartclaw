@@ -28,8 +28,7 @@ Modes:
                        multi-minute real-provider agent e2e (tag: live-e2e),
                        keeping the fast integration tests as a quick gate.
   --e2e                Run only the heavy real-provider agent e2e
-                       (implement-story, implement-prd, merge-resolve;
-                       tag: live-e2e).
+                       (implement-plan, merge-resolve; tag: live-e2e).
   --canary <name>      Single targeted canary (see below).
   --skip-preflight     Skip the fail-fast provider preflight (version, codex
                        bundled-tool run check, pinned role-model
@@ -38,7 +37,8 @@ Modes:
 Canaries:
   core                 Real core bridge protocol smoke.
   user-plugins         User-only plugin consumption in Claude and Codex,
-                       including Claude tool denials and Codex dedicated homes.
+                       including Claude tool denials and Codex dedicated homes,
+                       and the DartClaw plugin installed from this checkout.
   step-isolation       Live workflow step/output contract probes. Two files,
                        two providers by design: the env-export canary pins
                        codex, the step/declared-output suite pins claude
@@ -47,8 +47,8 @@ Canaries:
   background-subagent  Turn-boundary probe: a workflow step that leaves an
                        Agent running in the background must still succeed
                        with the agent's marker present (Claude only).
-  implement-story      Single spec workflow E2E.
-  implement-prd        Multi-story plan workflow E2E.
+  implement-plan       implement-plan E2E on a plan directory and on one
+                       story's spec.
   merge-resolve        Live merge-resolve conflict workflow.
   server               Server integration files.
   cli                  CLI live integration files.
@@ -71,9 +71,13 @@ Environment:
                                 distinct overrides. Defaults to the fixture preset.
 
 Codex runs require the AndThen plugin under ~/.codex/plugins/cache/andthen. This
-script copies and enables it in a hermetic CODEX_HOME under the log dir, seeds
-auth.json, and pins the executor model so operator config cannot override the
-fixtures.
+script copies and enables it in a hermetic CODEX_HOME under the log dir, installs
+the dartclaw plugin there from this checkout, seeds auth.json, and pins the
+executor model so operator config cannot override the fixtures.
+
+Claude runs use your own dartclaw plugin, which must be at this checkout's
+version. dev/tools/dartclaw-workflows/README.md gives the commands to install it
+and to refresh it after a skill edit.
 EOF
 }
 
@@ -82,6 +86,7 @@ FULL_FILES=(
   "packages/dartclaw_workflow/test/workflow/step_artifacts_env_live_canary_test.dart"
   "packages/dartclaw_workflow/test/workflow/claude_user_plugin_inheritance_test.dart"
   "packages/dartclaw_workflow/test/workflow/codex_user_plugin_inheritance_test.dart"
+  "packages/dartclaw_workflow/test/workflow/dartclaw_plugin_live_test.dart"
   "packages/dartclaw_workflow/test/workflow/workflow_step_isolation_test.dart"
   "packages/dartclaw_workflow/test/workflow/workflow_e2e_integration_test.dart"
   "packages/dartclaw_workflow/test/workflow/merge_resolve_integration_test.dart"
@@ -185,6 +190,7 @@ case "${MODE}:${CANARY:-}" in
     FILES=(
       "packages/dartclaw_workflow/test/workflow/claude_user_plugin_inheritance_test.dart"
       "packages/dartclaw_workflow/test/workflow/codex_user_plugin_inheritance_test.dart"
+      "packages/dartclaw_workflow/test/workflow/dartclaw_plugin_live_test.dart"
     )
     LOG_LABEL="canary-user-plugins"
     ;;
@@ -193,15 +199,10 @@ case "${MODE}:${CANARY:-}" in
     NAME_FILTER="backgrounded subagent survives"
     LOG_LABEL="canary-background-subagent"
     ;;
-  canary:implement-story)
+  canary:implement-plan)
     FILES=("packages/dartclaw_workflow/test/workflow/workflow_e2e_integration_test.dart")
-    NAME_FILTER="implement-story e2e"
-    LOG_LABEL="canary-implement-story"
-    ;;
-  canary:implement-prd)
-    FILES=("packages/dartclaw_workflow/test/workflow/workflow_e2e_integration_test.dart")
-    NAME_FILTER="implement-prd e2e"
-    LOG_LABEL="canary-implement-prd"
+    NAME_FILTER="implement-plan e2e"
+    LOG_LABEL="canary-implement-plan"
     ;;
   canary:merge-resolve)
     FILES=("packages/dartclaw_workflow/test/workflow/merge_resolve_integration_test.dart")
@@ -252,6 +253,15 @@ case "${PROVIDER}" in
     ;;
 esac
 
+install_dartclaw_plugin() {
+  local output
+  if ! output="$(codex plugin marketplace add "${REPO_ROOT}" 2>&1 && codex plugin add dartclaw@dartclaw 2>&1)"; then
+    echo "Error: installing the dartclaw plugin from ${REPO_ROOT} into ${CODEX_HOME} failed:" >&2
+    echo "${output}" >&2
+    exit 1
+  fi
+}
+
 LOG_DIR="${DARTCLAW_TEST_LOG_DIR:-${REPO_ROOT}/.agent_temp}"
 mkdir -p "${LOG_DIR}"
 
@@ -266,7 +276,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [ "${MODE}" = "e2e" ] || { [ "${MODE}" = "full" ] && [ "${SKIP_E2E}" -eq 0 ]; } || \
-  { [ "${MODE}" = "canary" ] && { [ "${CANARY}" = "implement-story" ] || [ "${CANARY}" = "implement-prd" ] || [ "${CANARY}" = "merge-resolve" ]; }; }; then
+  { [ "${MODE}" = "canary" ] && { [ "${CANARY}" = "implement-plan" ] || [ "${CANARY}" = "merge-resolve" ]; }; }; then
   if [ -n "${DARTCLAW_TEST_POSTGRES_URL:-}" ]; then
     echo "Using supplied disposable PostgreSQL database for live workflow E2E."
   else
@@ -300,7 +310,8 @@ fi
 # model/effort overrides) must not leak into codex spawns that don't pass
 # --model — skill-introspection probes and direct executeTurn calls fall back to
 # CODEX_HOME/config.toml otherwise. Seed auth and the required AndThen plugin
-# from the operator home, pin the executor model, and export so it reaches
+# from the operator home, install the dartclaw plugin from this checkout, pin the
+# executor model, and export so it reaches
 # `dart test` → Platform.environment → the sanitized spawn passthrough.
 if [ "${PROVIDER}" = "codex" ]; then
   SEED_CODEX_HOME="${CODEX_HOME:-${HOME}/.codex}"
@@ -327,6 +338,9 @@ if [ "${PROVIDER}" = "codex" ]; then
   printf 'model = "%s"\n\n[plugins."andthen@andthen"]\nenabled = true\n' \
     "${EXECUTOR_MODEL}" >"${CODEX_HOME_DIR}/config.toml"
   export CODEX_HOME="${CODEX_HOME_DIR}"
+  # Installed, not copied from a cache: the run's plugin check reads the
+  # marketplace registration, and the home is new, so the skills are current.
+  install_dartclaw_plugin
 fi
 LOG_FILE="${LOG_DIR}/workflow-live-${LOG_LABEL}-$(date '+%Y%m%d-%H%M%S').log"
 

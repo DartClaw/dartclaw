@@ -35,7 +35,7 @@ const _gates = <String, List<List<String>>>{
     ['dart', 'run', 'dev/tools/embed_assets.dart'],
   ],
   'format': [
-    ['dart', 'format', '--line-length=120', '--output=none', '--set-exit-if-changed', '.'],
+    ['dart', 'dev/tools/check_format.dart'],
   ],
   'analyze': [
     ['dart', 'analyze', '--fatal-infos'],
@@ -465,7 +465,7 @@ class _ReleaseCheck {
         'bash',
         '-lc',
         'set -eu\ncd $checkout\n$temporary'
-            'sudo -E env "PATH=\$PATH" bash dev/testing/profiles/container/run.sh --ci',
+            'sudo -E env "PATH=\$PATH" bash dev/testing/profiles/container/run.sh --ci --built',
       ]);
     } finally {
       if (bundle.existsSync()) bundle.deleteSync();

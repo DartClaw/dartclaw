@@ -279,7 +279,7 @@ Content-Type: application/json
 }
 ```
 
-Tasks inherit the global `agent.model` by default. The `model` override in `configJson` takes precedence for that specific task only.
+Tasks on the default provider inherit the global `agent.model`; a task on another provider runs on that harness's own default model. The `model` override in `configJson` takes precedence for that specific task only.
 
 For the full task lifecycle, review workflow, and worktree behavior, see [Tasks](tasks.md).
 
@@ -423,14 +423,14 @@ every thread DartClaw opens. Leave `sandbox` unset to keep the profile; see
 
 Codex CLI exposes installed skills through a `<skills_instructions>` available-skills index in the initial model context. Codex 0.121+ loads only skill metadata (name, description, and path), not full skill bodies. Full `SKILL.md` instructions are read from disk only when a skill is invoked or opened. If you are running an older Codex release without this optimization, every workflow turn pays the full skill-body cost; upgrade to 0.121+ to restore the metadata-only behavior.
 
-DartClaw therefore uses Codex's native skill loading directly. DartClaw-native workflow skills are installed under `<dataDir>/.agents/skills/` with the `dartclaw-` prefix, and each configured project/worktree receives per-skill links into those data-dir payloads. AndThen is not provisioned by DartClaw; install it for Codex yourself ([AndThen Skills](andthen-skills.md)). DartClaw does not symlink Codex auth files and does not inline skill bodies into prompts.
+DartClaw therefore uses Codex's native skill loading directly. Workflow skills come from the `dartclaw` and `andthen` plugins, which you install for Codex yourself ([AndThen Skills](andthen-skills.md)). DartClaw does not symlink Codex auth files and does not inline skill bodies into prompts.
 
 Which Codex home a host turn runs against depends on the credential the host presents:
 
 - **API key** (`providers.codex.auth: api_key`, or `auto` with no subscription credential stored): unchanged. Host harness workers use the normal Codex profile and OAuth state unless `providers.codex.use_system_codex_home: false` establishes an isolated home seeded from `~/.codex/auth.json`.
 - **ChatGPT subscription** (`providers.codex.auth: subscription`, with a credential stored in DartClaw's own store): every host harness worker runs with `CODEX_HOME` pointed at the DartClaw-dedicated store under `<dataDir>/credentials/codex`. That store is the one you log into with `codex login`; its capability mirror reads plugins, skills and the Codex permission profile (`default_permissions` and its `[permissions.*]` tables) from the operator `CODEX_HOME` (or `~/.codex`) without copying source authentication, and `use_system_codex_home` does not apply.
 
-This keeps authentication and provider behavior aligned with ordinary `codex` CLI usage while keeping DartClaw-managed skill payloads scoped to the configured data directory.
+This keeps authentication and provider behavior aligned with ordinary `codex` CLI usage.
 
 ### Provider Capability Differences
 

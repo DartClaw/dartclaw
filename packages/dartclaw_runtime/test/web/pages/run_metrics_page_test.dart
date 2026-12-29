@@ -69,14 +69,14 @@ void main() {
     final html = (await fixture.render('/runs/metrics')).body;
     final rows = _rowsByHref(html);
     expect(rows.keys, [
-      '/workflows/run-prd',
+      '/workflows/run-plan',
       '/tasks/task-retry',
       '/tasks/task-notes',
       '/scheduling',
       '/workflows/run-review',
     ]);
-    expect(rows['/workflows/run-prd'], [
-      'Workflow run implement-prd Started 19 Nov 2026',
+    expect(rows['/workflows/run-plan'], [
+      'Workflow run implement-plan Started 19 Nov 2026',
       'Cookbook',
       '3',
       'n/a (running)',

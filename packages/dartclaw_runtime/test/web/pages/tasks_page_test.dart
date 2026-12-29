@@ -352,7 +352,7 @@ void main() {
     test('create dialog is the single-task form, even with workflow definitions loaded', () async {
       final definitions = InMemoryDefinitionSource([
         WorkflowDefinition(
-          name: 'implement-story',
+          name: 'approval-demo',
           description: 'Feature pipeline',
           variables: const {'FEATURE': WorkflowVariable(description: 'Feature name', required: true)},
           steps: const [
@@ -377,7 +377,7 @@ void main() {
       expect(body, contains('hx-post="/tasks/create"'));
       expect(body, isNot(contains('role="tablist"')));
       expect(body, isNot(contains('role="tab"')));
-      expect(body, isNot(contains('implement-story')));
+      expect(body, isNot(contains('approval-demo')));
       expect(body, isNot(contains('/api/workflows/run-form')));
       for (final name in const ['title', 'description']) {
         final control = RegExp('<(?:input|textarea)[^>]*name="$name"[^>]*>').firstMatch(body)?.group(0);

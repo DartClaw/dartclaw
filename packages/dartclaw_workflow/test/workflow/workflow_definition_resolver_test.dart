@@ -1,7 +1,7 @@
-import 'dart:io';
-
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:test/test.dart';
+
+import '_support/workflow_test_paths.dart';
 
 void main() {
   group('WorkflowDefinitionResolver', () {
@@ -16,11 +16,11 @@ void main() {
     });
 
     test('applies stepDefaults pattern to steps without explicit provider/model', () async {
-      final def = await parser.parseFile(builtInWorkflowPath('implement-prd.yaml'));
+      final def = await parser.parseFile(shippedWorkflowPath('implement-plan.yaml'));
       final resolved = resolver.resolve(def);
-      final plan = resolved.steps.firstWhere((s) => s.id == 'plan');
-      expect(plan.provider, '@planner');
-      expect(plan.model, '@planner');
+      final implement = resolved.steps.firstWhere((s) => s.id == 'implement');
+      expect(implement.provider, '@executor');
+      expect(implement.model, '@executor');
       // Explicit role aliases are preserved — the resolver applies `stepDefaults`
       // patterns but leaves role aliases to runtime resolution.
       expect(
@@ -75,14 +75,9 @@ steps:
       expect(reparsed.stepDefaults!.single.turnTimeoutSeconds, 5400);
     });
 
-    test('round-trips the four built-in workflows through emitYaml → parser', () async {
-      for (final name in [
-        'implement-prd.yaml',
-        'implement-story.yaml',
-        'code-review.yaml',
-        'propose-improvements.yaml',
-      ]) {
-        final def = await parser.parseFile(builtInWorkflowPath(name));
+    test('round-trips the shipped workflows through emitYaml → parser', () async {
+      for (final name in ['implement-plan.yaml', 'code-review.yaml', 'propose-improvements.yaml']) {
+        final def = await parser.parseFile(shippedWorkflowPath(name));
         final resolved = resolver.resolve(def);
         final yaml = resolver.emitYaml(resolved);
         // Parse the resolved YAML and assert step ids, count, and provider merges match.
@@ -100,16 +95,16 @@ steps:
     });
 
     test('emitYaml preserves each path output\'s declared selector through reparse', () async {
-      final def = await parser.parseFile(builtInWorkflowPath('implement-prd.yaml'));
+      final def = await parser.parseFile(shippedWorkflowPath('implement-plan.yaml'));
       final resolved = resolver.resolve(def);
-      final reparsed = parser.parse(resolver.emitYaml(resolved), sourcePath: 'resolved:implement-prd.yaml');
+      final reparsed = parser.parse(resolver.emitYaml(resolved), sourcePath: 'resolved:implement-plan.yaml');
 
       // Three `format: path` outputs on one step whose only discriminator is the
       // declared selector: dropping it from the emit would collapse them onto the
       // same file while every structural round-trip assertion still passed.
       final emitted = reparsed.steps.firstWhere((s) => s.id == 'discover-plan-state').outputs!;
       final declared = resolved.steps.firstWhere((s) => s.id == 'discover-plan-state').outputs!;
-      expect(declared.keys, containsAll(['prd', 'plan', 'technical_research']));
+      expect(declared.keys, containsAll(['prd', 'plan', 'review_target']));
       for (final key in declared.keys) {
         final source = declared[key]!.resolverOverride;
         if (source is! FileSystemOutput) continue;
@@ -121,14 +116,14 @@ steps:
     });
 
     test('sliceStep emits a single-step document that parses cleanly', () async {
-      final def = await parser.parseFile(builtInWorkflowPath('implement-prd.yaml'));
+      final def = await parser.parseFile(shippedWorkflowPath('implement-plan.yaml'));
       final resolved = resolver.resolve(def);
-      final slice = resolver.sliceStep(resolved, 'plan');
+      final slice = resolver.sliceStep(resolved, 'discover-plan-state');
       expect(slice, isNotNull);
       final yaml = resolver.emitYaml(slice!);
-      final reparsed = parser.parse(yaml, sourcePath: 'slice:plan');
+      final reparsed = parser.parse(yaml, sourcePath: 'slice:discover-plan-state');
       expect(reparsed.steps.length, 1);
-      expect(reparsed.steps.first.id, 'plan');
+      expect(reparsed.steps.first.id, 'discover-plan-state');
     });
 
     test('preserves entryGate through resolution and round-trip emission', () {
@@ -296,7 +291,13 @@ steps:
           WorkflowStep(id: 'review', name: 'Review', prompts: ['Review']),
         ],
         loops: [
-          WorkflowLoop(id: 'review-loop', steps: ['review'], exitGate: 'review.status == done', maxIterations: 3),
+          WorkflowLoop(
+            id: 'review-loop',
+            steps: ['review'],
+            exitGate: 'review.status == done',
+            maxIterations: 3,
+            onMaxIterations: WorkflowLoop.onMaxIterationsFailAndPush,
+          ),
         ],
       );
 
@@ -307,6 +308,7 @@ steps:
       final reparsed = parser.parse(yaml, sourcePath: 'resolved:loop-demo');
       expect(reparsed.loops.single.id, 'review-loop');
       expect(reparsed.loops.single.exitGate, 'review.status == done');
+      expect(reparsed.loops.single.onMaxIterations, WorkflowLoop.onMaxIterationsFailAndPush);
       expect(validator.validate(reparsed).errors, isEmpty);
     });
 
@@ -402,16 +404,4 @@ steps:
       );
     });
   });
-}
-
-String builtInWorkflowPath(String fileName) {
-  // Tests may run with either the package root or the workspace root as CWD.
-  // Probe both so the test is portable across `dart test packages/...` and
-  // package-local invocations.
-  const relative = 'lib/src/workflow/definitions';
-  const packaged = 'packages/dartclaw_workflow/$relative';
-  for (final candidate in ['$relative/$fileName', '$packaged/$fileName']) {
-    if (File(candidate).existsSync()) return candidate;
-  }
-  return '$relative/$fileName';
 }

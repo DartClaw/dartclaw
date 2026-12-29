@@ -136,6 +136,23 @@ void main() {
     expect(environment['CODEX_HOME'], store.codexHome);
   });
 
+  test('a stored subscription reads plugins from the operator home its dedicated home mirrors', () async {
+    storeCodexSubscription();
+    final customHome = p.join(tempDir.path, 'operator-codex');
+
+    for (final base in [
+      {'PATH': '/usr/bin', 'CODEX_HOME': customHome},
+      const {'PATH': '/usr/bin'},
+    ]) {
+      final probe = await probeEnvironment(credentials: registry(), baseEnvironment: base);
+      addTearDown(probe.dispose);
+
+      expect(probe.environment['CODEX_HOME'], store.codexHome);
+      expect(probe.pluginEnvironment['CODEX_HOME'], base['CODEX_HOME']);
+      expect(probe.pluginEnvironment['PATH'], '/usr/bin');
+    }
+  });
+
   test('an API-key Codex deployment overlays no dedicated home', () async {
     final probe = await probeEnvironment(credentials: registry(env: const {'OPENAI_API_KEY': 'sk-openai-test'}));
     addTearDown(probe.dispose);

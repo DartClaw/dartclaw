@@ -296,7 +296,8 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
         await nested.persist();
       }
 
-      final entryGate = loop.entryGate?.trim();
+      // A settled round passed its entry gate when it began, and its steps may have changed what that gate reads.
+      final entryGate = resumeStepId == '' ? null : loop.entryGate?.trim();
       if (entryGate != null && entryGate.isNotEmpty && !_gateEvaluator.evaluate(entryGate, context)) {
         gatePassed = true;
         WorkflowExecutor._log.info("Loop '${loop.id}' skipped: entry gate failed before iteration $iteration");
@@ -713,7 +714,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
 
         final baseMsg = workflowLoopExhaustionMessage(loop);
         if (escalateOnExhaustion) {
-          final residual = _loopResidualFindingsDetail(context);
+          final residual = _loopResidualFindingsDetail(context, const [_gatingFindingsCount]);
           final msg = residual == null ? baseMsg : '$baseMsg $residual';
           WorkflowExecutor._log.info(
             "Workflow '${run.id}': $msg; onMaxIterations=escalate – recording needsInput for review.",
@@ -721,7 +722,10 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
           return loopResult(needsReviewReason: msg);
         }
         WorkflowExecutor._log.info("Workflow '${run.id}': $baseMsg");
-        return failLoop(nested == null ? '$baseMsg. Correct the failure and start a new run.' : baseMsg);
+        if (nested != null) return failLoop(baseMsg);
+        final outcome = await _settleLoopCap(run, definition, loop, context);
+        run = run.copyWith(contextJson: {...run.contextJson, ...context.toJson()});
+        return failLoop('$baseMsg. $outcome');
       };
     }
 
@@ -747,6 +751,53 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
     }
 
     return loopResult(converged: true);
+  }
+
+  /// Pushes the work of a run failing at [loop]'s cap when its policy and publish choice ask for it, and says what the
+  /// run leaves behind: the gating findings, the branch and what became of the push.
+  Future<String> _settleLoopCap(
+    WorkflowRun run,
+    WorkflowDefinition definition,
+    WorkflowLoop loop,
+    WorkflowContext context,
+  ) async {
+    final countKeys = GateEvaluator.leafConditions(loop.exitGate)
+        .map(GateEvaluator.referencedKey)
+        .nonNulls
+        .where((key) => key == _gatingFindingsCount || key.endsWith('.$_gatingFindingsCount'))
+        .toSet();
+    final findings = _loopResidualFindingsDetail(context, countKeys);
+    final branch = await _workBranch(run, context);
+    final work = 'The work is on branch "$branch"';
+
+    String leftBehind = branch.isEmpty ? '' : '$work.';
+    if (loop.onMaxIterations == WorkflowLoop.onMaxIterationsFailAndPush &&
+        WorkflowPublishChoice.of(context) == WorkflowPublishChoice.publish) {
+      await _requireRunning(run);
+      final result = await workflow_git_lifecycle.publishWorkBranch(
+        run: run,
+        definition: definition,
+        context: context,
+        turnAdapter: _turnAdapter,
+        workflowProjectId: _workflowProjectId,
+        branch: branch,
+        pushOnly: true,
+      );
+      // A held push stays unpushed: a person who finishes the branch by hand reviews it, so the run waits for no one.
+      leftBehind = switch (result.status) {
+        WorkflowPublishStatus.success ||
+        WorkflowPublishStatus.manual => '$work, pushed to "${result.remote}" without a pull request.',
+        WorkflowPublishStatus.held =>
+          '$work. Its push was held for review and the branch stays local: it changes ${result.heldPaths.join(', ')}.',
+        WorkflowPublishStatus.failed =>
+          '$work. Its push failed and the branch stays local: ${result.error ?? 'unknown error'}',
+      };
+    }
+    return [
+      if (findings != null) workflow_git_lifecycle.asSentence(findings),
+      if (leftBehind.isNotEmpty) workflow_git_lifecycle.asSentence(leftBehind),
+      'Correct the failure ${branch.isEmpty ? '' : 'on that branch '}and start a new run.',
+    ].join(' ');
   }
 
   Future<WorkflowRun> _persistLoopStepCheckpoint(
@@ -797,7 +848,8 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
         : loopStepIndex + 1 < loop.steps.length
         ? loop.steps[loopStepIndex + 1]
         : null;
-    final resumeStepId = outcome.accountingReadError && nextStepId == null ? '' : nextStepId;
+    // Null starts a round, so a settled round needs a value that names no step: a resume then goes to its exit gate.
+    final resumeStepId = nextStepId ?? '';
     if (nested != null) {
       _writeNestedLoopCheckpoint(
         nested,
@@ -851,19 +903,25 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
   }
 }
 
-/// Builds the residual-findings sentence for an escalated loop's pause reason.
+const _gatingFindingsCount = 'gating_findings_count';
+
+/// Builds the residual-findings sentence for a loop that ran out of iterations.
 ///
-/// `gating_findings_count` carries the residual measure; `review_report_path` is
-/// a review-report *path* (key-per-concept convention), so it is labeled as a
-/// report pointer, never as findings prose. Both live in the loop's
-/// iteration context for the built-in remediation loops; custom loops
-/// without these keys get the bare exhaustion message.
-String? _loopResidualFindingsDetail(WorkflowContext context) {
-  final rawCount = context['gating_findings_count'];
-  final count = rawCount is int ? rawCount : int.tryParse('$rawCount');
-  final rawPath = context['review_report_path'];
+/// [countKeys] name the counts to report, by convention [_gatingFindingsCount] alone or behind a step prefix; several
+/// are listed with their total. `review_report_path` is a review-report *path* (key-per-concept convention), so a
+/// single count's is labeled as a report pointer, never as findings prose. A loop without these keys gets the bare
+/// exhaustion message.
+String? _loopResidualFindingsDetail(WorkflowContext context, Iterable<String> countKeys) {
+  final counts = {for (final key in countKeys) key: ?int.tryParse('${context[key]}')};
+  final total = counts.values.fold(0, (sum, count) => sum + count);
+  final perKey = counts.length > 1
+      ? ' (${counts.entries.map((entry) => '${entry.key}: ${entry.value}').join(', ')})'
+      : '';
+  final countText = total > 0 ? '$total gating finding${total == 1 ? ' remains' : 's remain'}$perKey' : null;
+  final rawPath = countKeys.length == 1
+      ? context[countKeys.single.replaceFirst(RegExp('$_gatingFindingsCount\$'), 'review_report_path')]
+      : null;
   final path = rawPath is String && rawPath.trim().isNotEmpty ? scrubAgentReportedText(rawPath) : null;
-  final countText = count != null && count > 0 ? '$count gating finding${count == 1 ? ' remains' : 's remain'}' : null;
   if (countText == null && path == null) return null;
   if (countText == null) return 'Residual findings report: $path';
   if (path == null) return '$countText.';

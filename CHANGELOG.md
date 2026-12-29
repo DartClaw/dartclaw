@@ -12,6 +12,108 @@ forward from release to release: a deprecation is recorded once, under the versi
 loader *currently* tolerates is a live inventory, not history, and lives in *Deprecated Keys* in
 `docs/guide/configuration.md`.
 
+## [0.32.0] - 2026-12-25
+
+### Upgrade
+
+**Breaking** — `implement-plan` replaces the built-in workflows `implement-prd` and `implement-story`. There is no
+alias: a start by either old name fails as an unknown workflow. `implement-plan` runs a plan that already exists, so
+write the plan and its specs with `andthen:plan` first, then rename the workflow in your scripts and scheduled jobs.
+`FEATURE` is now the directory of an AndThen plan, or the spec file of one story in it.
+
+**Breaking** — An instance custom definition in `<data_dir>/workflows/custom/` now replaces a built-in of the same
+name; before, the built-in won. Rename or remove a custom definition that should not take over the built-in's runs.
+
+**Breaking** — An edit kept in `<data_dir>/workflows/built-in/` stops applying: built-in workflows are read from the
+binary and that directory is no longer read. The first command that loads definitions says so once and leaves your files
+in place. Move an edited definition to a project's `workflows/` or to `<data_dir>/workflows/custom/`.
+
+**Breaking** — `workflow list --json` reports `source` as `builtIn` for a built-in where it reported `materialized`, and
+as `instance` or `project` for your own definitions where it reported `custom`. Update scripts that match the old values.
+
+**Breaking** — `implement-plan` is the only built-in workflow. `code-review` and `propose-improvements` are starting
+points under `plugin/workflows/`: a start by either name fails as an unknown workflow until you copy the file to the
+project's `workflows/` directory or to `<data_dir>/workflows/custom/`. See
+[Starting points](docs/guide/workflows.md#starting-points).
+
+**Breaking** — A `github.triggers` entry must name its `workflow`, which no longer defaults to `code-review`, and
+`github.enabled: true` needs at least one trigger. DartClaw refuses to start on a configuration that leaves either out,
+naming the key, and the config API and the settings page refuse to save one.
+
+**Breaking** — DartClaw's skills come from the `dartclaw` plugin, no longer from the binary. Install it in each harness
+that runs workflows, at DartClaw's version, before you run `implement-plan`:
+
+- Claude Code: `claude plugin marketplace add DartClaw/dartclaw@v0.32.0 && claude plugin install dartclaw@dartclaw`
+- Codex: `codex plugin marketplace add DartClaw/dartclaw@v0.32.0 && codex plugin add dartclaw@dartclaw`
+
+Update the plugin after every later DartClaw upgrade. In your own definitions, rename `dartclaw-discover-andthen-plan`,
+`dartclaw-merge-resolve` and `dartclaw-propose-improvements` to `dartclaw:discover-andthen-plan`,
+`dartclaw:merge-resolve` and `dartclaw:propose-improvements`. `dartclaw-validate-workflow` is removed; run
+`dartclaw workflow validate`. Container steps no longer carry any skill, so a workflow that uses one, `merge_resolve`
+included, needs `tasks.execution: host`. See [The DartClaw Plugin](docs/guide/andthen-skills.md#the-dartclaw-plugin).
+
+**Breaking** — Workflow roles without their own setting follow `agent.provider`, `agent.model` and `agent.effort`. Before,
+the `workflow` role ran on `claude` and the `reviewer` role on `claude-opus-5` whatever provider you had configured, so a
+Codex-only setup sent every `implement-plan` step to Claude. On a Claude setup the reviewer model changes too: reviews now
+run on `agent.model`, or on the harness default when that is unset. To keep the old values, set
+`workflow.defaults.workflow.provider: claude` and `workflow.defaults.reviewer.model: claude-opus-5`. See
+[Choosing Defaults](docs/guide/workflows.md#choosing-defaults).
+
+**Breaking** — `agent.model` and role models no longer cross providers. `agent.model` reaches only workers on
+`agent.provider`, and a workflow role's model only steps and roles on its provider. A task, logical agent or workflow
+role on another provider without its own model now runs on that harness's default model, where it was launched with a
+model of the first provider. Set the model beside the provider if you want another one.
+
+**Breaking** — `workflow run --no-skill-bootstrap` is removed and fails as a usage error, because no run copies skills any
+more. Remove it from your scripts.
+
+### Workflows
+
+- Claude and Codex now report a missing subagent result when provider status confirms work has ended and the expected completion is absent. A status check alone cannot release a partial answer.
+- The task budget now gates the final formatting request and its retry. Step receipts preserve fresh input tokens even when cache reads outnumber them.
+- Codex reports rejected starts immediately and treats interrupted turns as cancelled. A successful turn waits for its subagents, including resumed ones, so their usage counts against the originating budget. Late guard decisions cannot authorize tools for the next turn.
+- A tool call still holds the stall clock when more than 64 calls overlap and its details drop out of history.
+- Claude steps no longer wait for a second notification when `SendMessage` returns a resumed agent’s report directly or when Claude delivers a background report mid-turn. If Claude starts a notification turn before returning the launch result, DartClaw waits for the reply.
+- `implement-plan` runs a plan's open stories in dependency order, or one story of it, and refuses any other input at its first step. It also refuses a plan in which a story to run depends on a `skipped` one, naming both. Gone with the old workflows are plan and spec authoring, `PLAN_REVIEW` with its plan approval, the per-story review with its remediation loop, and the `dartclaw-discover-andthen-spec` skill. [Built-in workflows](docs/guide/workflows.md#shipped-workflows-as-worked-examples)
+- A project can keep its own workflow definitions in its `workflows/` directory. They apply to that project's runs only and win over an instance custom or built-in definition of the same name. A standalone run that names no project works in the current checkout and uses no project's own definition. `workflow list`, `show` and `run`, the workflow API, the MCP workflow tools, the GitHub webhook and the Workflows page all resolve them per project. [Where definitions come from](docs/guide/workflows.md#where-definitions-come-from)
+- A project's own definition that fails to load stops every start and `workflow show` of that name for that project, naming the file and its errors, instead of running the instance's definition or the built-in. Fix or remove the file and start again, with no restart. [Where definitions come from](docs/guide/workflows.md#where-definitions-come-from)
+- The new `dartclaw:workflow` skill in the `dartclaw` plugin writes, adapts, validates and updates a project's own workflow definition in Claude Code or Codex, and starts no run. `dartclaw workflow schema` prints the installed version's workflow JSON Schema, and `workflow validate` reads the current directory's `.dartclaw/dartclaw.yaml` as `workflow run --standalone` does. [Write and update your own workflow with the skill](docs/guide/workflows.md#write-and-update-your-own-workflow-with-the-skill)
+- Built-in workflows are read from the binary, or in place from a DartClaw source checkout, and no copy is written to the data directory. `workflow show` prints the shipped definition as authored, and `init --workflow` no longer writes a `workflows/built-in/` ignore line. [Where definitions come from](docs/guide/workflows.md#where-definitions-come-from)
+- `workflow show` prints the definition `workflow run` starts with the same project and variables, takes `--var`, and names the definition's source under `--json`. `--resolved` shows the configured provider, model and effort of every agent step instead of role aliases, and `--json` adds where each value comes from. `GET /api/workflows/definitions/<name>` takes `var` and `format=json` for the same document. [Inspecting Resolved Workflows](docs/guide/workflows.md#inspecting-resolved-workflows)
+- `GET /api/workflows/runs/<id>` and connected `workflow status --json` report the provider, model and effort recorded for each executed step.
+- `dartclaw_client` sends a list query value as one repeated parameter per item, as `var` needs, instead of the list's string form.
+- `dartclaw workflow runs --standalone` and `dartclaw-workflow runs` list the runs of the standalone data directory without a server, newest first, with the `--status` and `--definition` filters. Under `--json` each entry carries the run record and its `project`.
+- `dartclaw init` on the workflow track ends by naming `implement-plan` with a `FEATURE` placeholder as the workflow to run.
+- Standalone runs recover with one command. `workflow status <run-id> --standalone --json` reports the owning process and run in `owner`, `workflow resume <run-id> --standalone` continues a run whose process was killed and first ends the agent processes it left running, and a refused `run`, `resume` or `retry` names the owning process and run.
+- A run interrupted during [parallel steps](docs/guide/workflows.md#parallel-steps) keeps each saved result and counts its tokens once against the run budget. If one of the two `implement-plan` reviews has a saved result, `resume` runs only the unfinished review.
+- A run can end without publishing. `PUBLISH` on `implement-plan` (`true`, `false`, default `auto`) decides: by default a plan publishes and one story ends locally, with the work committed on the branch the run started from and nothing pushed. When that branch cannot move forward, the work stays on the integration branch and `publish.local_reason` says why. A project with a `remote` only publishes, and an `--inline` run always ends locally. A `localPath` project without an `origin` can start a run that is sure to end locally (`PUBLISH=false` or `--inline`), where every start used to be refused. A standalone run with no registered project follows the same rule: without an `origin`, a start that may publish is refused instead of failing at the push. A custom workflow declares the same choice with `gitStrategy.publish.when`. [Publish choice and local ending](docs/guide/workflows.md#publish-choice-and-local-ending)
+- A run can name the branch its pull request targets: `BASE_BRANCH` on `implement-plan`, or on any publishing workflow that declares it, default the project's default branch. `ship` is told the same base, and the execution-surface check compares against it. A base the remote does not have now fails the run before anything is pushed. So does a pull request handoff that names another base, also in a custom workflow, where it used to be a warning and the pull request opened against the default branch. [Pull request handoff](docs/guide/workflows.md#pull-request-handoff)
+- Work a run ended locally can be published by a later run: start `implement-plan` again on the same plan with `PUBLISH=true` and `BRANCH` set to the `publish.branch` the first run recorded. It implements no `done` story, reviews and checks again, and opens one pull request on a project with a `localPath` under `pr.strategy: github-pr`. [`implement-plan`](docs/guide/workflows.md#implement-plan--run-a-plan-or-one-story)
+- A workflow run on a project with a `localPath` under `pr.strategy: github-pr` opens its pull request, on the GitHub repository its checkout's `origin` push URL names and with the project's `github-token` credential. Without a `branch:`, such a project's default base is the default branch `origin` names, so a finished plan branch targets it and not itself; when nothing names one, the start asks for `BASE_BRANCH`. Before, it opened none, and a workflow that hands off a pull request failed. [Workflow-owned promotion and publish](docs/guide/projects-and-git.md#workflow-owned-promotion-and-publish)
+- A step that should hand off the pull request and ends `needsInput`, such as a blocked `ship`, fails the run with its own reason under every approval policy, where it used to wait for an approval or be approved automatically. A publish that finds no handoff names that step and its reason, and pushes nothing. [Pull request handoff](docs/guide/workflows.md#pull-request-handoff)
+- A failed step's error keeps the reason the step reported beside an output validation failure, which used to replace it.
+- `--inline` on a project with a `remote` is refused for a workflow that publishes, because DartClaw works in its own clone there.
+- The end of a run no longer deletes a local branch that holds commits found neither on the base branch nor on the branch a completed run pushed. Failed and cancelled runs keep their `dartclaw/…` branches; delete them when you no longer need them.
+- A run without an integration branch, such as `code-review`, no longer loses its commits when your checkout is on `BRANCH`. Its shared worktree then works on a branch of its own, `dartclaw/task-wf-<token>`, where it used to be on a detached `HEAD` that cleanup discarded. That branch stays after the run while `BRANCH` lacks its commits, a publish pushes it instead of the untouched `BRANCH`, and the `code-review` re-review reads it. [Workflow-owned Git lifecycle](docs/guide/workflows.md#workflow-owned-git-lifecycle)
+- `workflow retry` of a failed run whose shared worktree was cleaned up creates it again on its branch. Before, the next step failed because the directory was gone.
+- A run stopped between two rounds of a loop resumes at the loop's exit gate, where it used to run the finished round's steps again.
+- A run resumed after it opened its pull request completes with that pull request instead of publishing again and failing.
+- `workflow status`, and the summary a standalone run ends with, name the branch that holds a completed or failed run's work and, when that work stayed local, why. For a run that publishes nothing, such as `code-review`, they do so when the work is not on `BRANCH`, and `git.final_branch` records it. The `workflow_run_digest` object carries them as `publishBranch` and `publishLocalReason`. [Publish choice and local ending](docs/guide/workflows.md#publish-choice-and-local-ending)
+- `workflow list`, `show --standalone` and `validate` judge a definition by the same role defaults and providers as a start. `list` and `show` no longer accept a definition a start refuses, and `validate` no longer refuses `continueSession` on a provider the config does not list. [`workflow validate`](docs/guide/cli-reference.md#workflow-validate)
+- A malformed `BRANCH` or `BASE_BRANCH` is refused as the caller's error, naming the variable and the value: `400 INVALID_INPUT` from the workflow API and the GitHub webhook, and a tool error from `workflow_run`. A malformed `BRANCH` used to answer a server error.
+- The GitHub webhook answers `409 WORKFLOW_PRECONDITION_FAILED` with the reason when a start's preconditions do not hold, such as on a checkout with uncommitted changes, where it answered a server error. [GitHub pull-request webhook](docs/guide/workflows.md#github-pull-request-webhook)
+- With `merge_resolve` enabled, the skill check before the first step asks the provider each `foreach` step's merge resolution runs on. It used to miss one that a `stepDefaults` entry sets by matching that `foreach` step's ID, so a missing skill showed only at a merge conflict.
+- A refused `workflow run --standalone`, such as one on a dirty checkout or without a required variable, prints the reason and exits 1 instead of a stack trace and exit 255.
+- An API error with status 404 reaches the client as JSON with its own message. The server used to replace it with its "Page Not Found" page, so `workflow run` and `show` of an unknown name reported a missing endpoint and a version mismatch.
+- `workflow.cleanup.delete_remote_branch_on_failure` deletes only branches the run created, never a `BRANCH` of yours that the run pushed.
+- A run that uses a `dartclaw:` skill checks the `dartclaw` plugin before its first step. If the plugin is not installed, does not load, is disabled, hidden by a provider setting or at another version than DartClaw, the run fails with the reason and what to run or change. A step that names a `dartclaw:` skill the plugin does not have fails the run there too, naming the step and the skills it has. `workflow validate --skills` reports the same as a warning. [The plugin check](docs/guide/andthen-skills.md#the-plugin-check)
+- DartClaw no longer writes skills, skill links or Git exclude lines into the data directory, projects or worktrees. `workflow cleanup-skills` removes the ones 0.31 and earlier left, now in the data directory and the named agents' workspaces as well as in projects, and keeps your own skills. Run it once after upgrading. [`workflow cleanup-skills`](docs/guide/cli-reference.md#workflow-cleanup-skills)
+- When `implement-plan`'s reviews still have gating findings after the third remediation pass, the run's error names the loop, the finding counts and the branch that holds the work. A run that chose publishing pushes that branch, after the same checks as any publish and without a pull request. `workflow status --json` shows the latest report paths and counts, the commit the last review read (`review.reviewed_revision`) and the branch's final commit (`git.final_revision`). [`implement-plan`](docs/guide/workflows.md#implement-plan--run-a-plan-or-one-story)
+- A custom workflow gets the same outcome with `onMaxIterations: fail-and-push` on a top-level loop, and records the commit a step's checkout pointed at with the output source `worktree.head`. [Inline Loops](docs/guide/workflows.md#inline-loops)
+- A failed run keeps every worktree that holds uncommitted changes, whatever made it fail, and its error names the paths. Before, cleanup removed them, for example when Git could not commit a story or when a run that ends locally reached its review limit. Commit or copy what you need, then run `git worktree remove --force <path>`. Startup reaping also leaves the worktrees of a run that has not ended, such as one that waited for approval longer than `tasks.worktree.stale_timeout_hours`, and one with uncommitted changes that no task in the data directory owns. A merge-resolve attempt whose resolved branch cannot be promoted keeps its changes and ends the item, and cleaning up an attempt never resets the project checkout. [Workflow-owned Git lifecycle](docs/guide/workflows.md#workflow-owned-git-lifecycle)
+
+---
+
 ## [0.31.0] - 2026-12-19
 
 ### Upgrade

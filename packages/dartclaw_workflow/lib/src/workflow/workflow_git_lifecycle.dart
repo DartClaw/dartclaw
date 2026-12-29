@@ -10,6 +10,7 @@ import 'workflow_context.dart';
 import 'workflow_execution_surface_hold.dart';
 import 'workflow_gate_feedback.dart' show workflowRunProjectId;
 import 'workflow_git_port.dart' show WorkflowGitException;
+import 'workflow_publish_choice.dart';
 import 'workflow_pull_request.dart';
 import 'workflow_turn_adapter.dart';
 
@@ -62,7 +63,67 @@ Future<String?> initializeWorkflowGit({
   }
 }
 
-/// Runs deterministic publish for completed workflow git branches.
+/// Asks the host to publish [branch], which holds the run's work, and records the outcome under the `publish.*` keys of [context].
+///
+/// A host that cannot be asked, or that throws, is a failed publish. The caller persists [context] and decides what a
+/// held one means for the run.
+Future<WorkflowGitPublishResult> publishWorkBranch({
+  required WorkflowRun run,
+  required WorkflowDefinition definition,
+  required WorkflowContext context,
+  required WorkflowTurnAdapter? turnAdapter,
+  required String? Function(WorkflowRun run, WorkflowContext context) workflowProjectId,
+  required String branch,
+  required bool pushOnly,
+  WorkflowPullRequest? pullRequest,
+}) async {
+  final projectId = workflowProjectId(run, context) ?? '';
+  WorkflowGitPublishResult failed(String error) => WorkflowGitPublishResult(
+    status: WorkflowPublishStatus.failed,
+    branch: branch,
+    remote: '',
+    prUrl: '',
+    error: error,
+  );
+
+  WorkflowGitPublishResult result;
+  final publish = turnAdapter?.publishWorkflowBranch;
+  if (publish == null) {
+    result = failed('workflow publish is enabled but host publish callback is not configured');
+  } else if (projectId.isEmpty) {
+    result = failed('workflow publish requires PROJECT to be set');
+  } else if (branch.isEmpty) {
+    result = failed('workflow publish could not resolve a branch to publish');
+  } else {
+    _log.info("Workflow '${run.id}': ${pushOnly ? 'pushing' : 'publishing'} branch '$branch' for project '$projectId'");
+    try {
+      result = await publish(
+        runId: run.id,
+        projectId: projectId,
+        branch: branch,
+        pullRequestBase: definition.variables.containsKey('BASE_BRANCH') ? context.variables['BASE_BRANCH'] : null,
+        pushOnly: pushOnly,
+        pullRequest: pullRequest,
+      );
+    } catch (e, st) {
+      _log.severe("Workflow '${run.id}': publish threw exception for branch '$branch'", e, st);
+      result = failed('$e');
+    }
+  }
+  context['publish.status'] = result.status.toJson();
+  context['publish.branch'] = result.branch;
+  context['publish.remote'] = result.remote;
+  if (!pushOnly) context['publish.pr_url'] = result.prUrl;
+  final error = result.error;
+  if (error == null || error.isEmpty) {
+    context.remove('publish.error');
+  } else {
+    context['publish.error'] = error;
+  }
+  return result;
+}
+
+/// Runs deterministic publish of [branch], which holds the completed run's work.
 Future<String?> runDeterministicPublish({
   required WorkflowRun run,
   required WorkflowDefinition definition,
@@ -71,29 +132,17 @@ Future<String?> runDeterministicPublish({
   required WorkflowRunRepository repository,
   required Future<void> Function(String runId, WorkflowContext context) persistContext,
   required String? Function(WorkflowRun run, WorkflowContext context) workflowProjectId,
+  required String branch,
 }) async {
-  final publish = turnAdapter?.publishWorkflowBranch;
-  if (publish == null) {
-    return 'workflow publish is enabled but host publish callback is not configured';
-  }
-
-  final projectId = workflowProjectId(run, context);
-  if (projectId == null || projectId.isEmpty) {
-    return 'workflow publish requires PROJECT to be set';
-  }
-
-  final branch = (context['_workflow.git.integration_branch'] as String?)?.trim().isNotEmpty == true
-      ? (context['_workflow.git.integration_branch'] as String).trim()
-      : ((context.variables['BRANCH']?.trim().isNotEmpty ?? false) ? context.variables['BRANCH']!.trim() : '');
-  if (branch.isEmpty) {
-    return 'workflow publish could not resolve a branch to publish';
-  }
-
   WorkflowPullRequest? pullRequest;
   final pullRequestKey = definition.gitStrategy?.publishPullRequest;
   if (pullRequestKey != null) {
+    final handoff = context[pullRequestKey];
+    if (handoff == null || handoff is String && handoff.trim().isEmpty) {
+      return _missingHandoffError(definition, context, pullRequestKey);
+    }
     try {
-      pullRequest = await workflowPullRequestFrom(context[pullRequestKey]);
+      pullRequest = await workflowPullRequestFrom(handoff);
     } on FormatException catch (error) {
       return 'workflow publish could not read the pull request in context "$pullRequestKey": ${error.message}';
     } on FileSystemException catch (error) {
@@ -102,9 +151,17 @@ Future<String?> runDeterministicPublish({
     }
   }
 
-  _log.info("Workflow '${run.id}': publishing branch '$branch' for project '$projectId'");
   try {
-    final result = await publish(runId: run.id, projectId: projectId, branch: branch, pullRequest: pullRequest);
+    final result = await publishWorkBranch(
+      run: run,
+      definition: definition,
+      context: context,
+      turnAdapter: turnAdapter,
+      workflowProjectId: workflowProjectId,
+      branch: branch,
+      pushOnly: false,
+      pullRequest: pullRequest,
+    );
     if (result.status == WorkflowPublishStatus.held) {
       final candidate = result.heldCandidate;
       if (candidate == null || candidate.isEmpty) return 'publish hold is missing its Git candidate';
@@ -118,27 +175,13 @@ Future<String?> runDeterministicPublish({
         attachments: [...?pullRequest?.handoff?.attachments.map((attachment) => attachment.path)],
       );
     }
-    context['publish.status'] = result.status.toJson();
-    context['publish.branch'] = result.branch;
-    context['publish.remote'] = result.remote;
-    context['publish.pr_url'] = result.prUrl;
-    if (result.error != null && result.error!.isNotEmpty) {
-      context['publish.error'] = result.error!;
-    }
     if (result.warnings.isNotEmpty) {
       context['publish.warnings'] = result.warnings;
       for (final warning in result.warnings) {
         _log.warning("Workflow '${run.id}': publish of '$branch': $warning");
       }
     }
-    await persistContext(run.id, context);
-    final refreshedRun = (await repository.getById(run.id)) ?? run;
-    await repository.updateOwned(
-      refreshedRun.copyWith(
-        contextJson: {...privateContextEntries(refreshedRun.contextJson), ...context.toJson()},
-        updatedAt: DateTime.now(),
-      ),
-    );
+    await _persistPublishOutcome(run, context, repository: repository, persistContext: persistContext);
     if (result.status == WorkflowPublishStatus.held) return null;
     if (result.status == WorkflowPublishStatus.failed) {
       _log.warning("Workflow '${run.id}': publish failed for branch '$branch': ${result.error ?? 'unknown error'}");
@@ -152,9 +195,91 @@ Future<String?> runDeterministicPublish({
   } on WorkflowRunOwnershipLost {
     rethrow;
   } catch (e, st) {
-    _log.severe("Workflow '${run.id}': publish threw exception for branch '$branch'", e, st);
+    _log.severe("Workflow '${run.id}': could not record the publish of branch '$branch'", e, st);
     return 'publish failed: $e';
   }
+}
+
+String _missingHandoffError(WorkflowDefinition definition, WorkflowContext context, String pullRequestKey) {
+  final producers = definition.publishHandoffProducers
+      .map((step) {
+        final reason = context['step.${step.id}.outcome.reason']?.toString() ?? '';
+        return reason.isEmpty ? 'step "${step.id}"' : 'step "${step.id}" ($reason)';
+      })
+      .join(', ');
+  return 'workflow publish has no pull request to open: "$pullRequestKey" is empty after $producers';
+}
+
+Future<void> _persistPublishOutcome(
+  WorkflowRun run,
+  WorkflowContext context, {
+  required WorkflowRunRepository repository,
+  required Future<void> Function(String runId, WorkflowContext context) persistContext,
+}) async {
+  await persistContext(run.id, context);
+  final refreshedRun = (await repository.getById(run.id)) ?? run;
+  await repository.updateOwned(
+    refreshedRun.copyWith(
+      contextJson: {...privateContextEntries(refreshedRun.contextJson), ...context.toJson()},
+      updatedAt: DateTime.now(),
+    ),
+  );
+}
+
+/// Ends a run whose publish choice is `local`: lands its integration branch on the Project Base Branch and records
+/// where the work is.
+///
+/// [workBranch] holds the work and is empty when an inline run's checkout stands on no branch. Work the host cannot
+/// land stays there with a recorded reason, as does the work of a run without an integration branch whose worktree got
+/// a branch of its own: the user has `BRANCH` checked out, and such a run never moves it. Returns an error only when
+/// the host could not even commit the work, so the caller must keep the run's worktrees.
+Future<String?> runLocalEnding({
+  required WorkflowRun run,
+  required WorkflowContext context,
+  required WorkflowTurnAdapter? turnAdapter,
+  required WorkflowRunRepository repository,
+  required Future<void> Function(String runId, WorkflowContext context) persistContext,
+  required String? Function(WorkflowRun run, WorkflowContext context) workflowProjectId,
+  required String workBranch,
+}) async {
+  final baseRef = context.variables['BRANCH']?.trim() ?? '';
+  final integrationBranch = (context['_workflow.git.integration_branch'] as String?)?.trim() ?? '';
+  final inline = integrationBranch.isEmpty && isInlineWorkflowRun(run);
+  var branch = workBranch;
+  if (inline && branch.isEmpty) context[workflowPublishLocalReasonKey] = workflowDetachedLocalReason;
+  if (!inline && branch != baseRef) {
+    final land = turnAdapter?.landWorkflowBranch;
+    final String? keptReason;
+    try {
+      keptReason = land == null
+          ? 'this runtime cannot move "$baseRef" forward to the result'
+          : (await land(
+              runId: run.id,
+              projectId: workflowProjectId(run, context) ?? '',
+              branch: branch,
+              baseRef: baseRef,
+              moveBase: integrationBranch.isNotEmpty,
+            )).keptReason;
+    } catch (e, st) {
+      _log.severe("Workflow '${run.id}': local ending threw for branch '$branch'", e, st);
+      return 'local ending failed: $e';
+    }
+    if (keptReason == null) {
+      branch = baseRef;
+    } else {
+      context[workflowPublishLocalReasonKey] = keptReason;
+    }
+  }
+  context['publish.status'] = WorkflowPublishChoice.local.name;
+  if (branch.isEmpty) {
+    context.remove('publish.branch');
+  } else {
+    context['publish.branch'] = branch;
+  }
+  await _persistPublishOutcome(run, context, repository: repository, persistContext: persistContext);
+  final reason = context[workflowPublishLocalReasonKey];
+  _log.info("Workflow '${run.id}': ended locally on '$branch'${reason == null ? '' : ' – $reason'}");
+  return null;
 }
 
 /// Cleans up workflow-owned git worktrees through the host adapter.
@@ -175,3 +300,22 @@ Future<void> cleanupWorkflowGit({
     _log.warning("Workflow '${run.id}' cleanup callback failed: $e", e, st);
   }
 }
+
+/// [error], the failure of [run], followed by the worktrees its cleanup leaves in place because they hold uncommitted
+/// changes.
+Future<String> withKeptWorktrees(WorkflowRun run, String error, {required WorkflowTurnAdapter? turnAdapter}) async {
+  final uncommittedWorktrees = turnAdapter?.uncommittedWorktrees;
+  if (uncommittedWorktrees == null) return error;
+  final List<String> paths;
+  try {
+    paths = await uncommittedWorktrees(runId: run.id, projectId: workflowRunProjectId(run) ?? '');
+  } catch (lookupError) {
+    _log.warning("Workflow '${run.id}': could not look for uncommitted changes in its worktrees: $lookupError");
+    return error;
+  }
+  if (paths.isEmpty) return error;
+  return '${asSentence(error)} Uncommitted changes are kept in ${paths.map((path) => '"$path"').join(', ')}.';
+}
+
+/// [text] with the full stop a following sentence needs.
+String asSentence(String text) => text.endsWith('.') ? text : '$text.';

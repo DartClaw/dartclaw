@@ -34,7 +34,6 @@ abstract class WorkflowRunIdCommand extends StandaloneWorkflowLifecycleCommand {
     super.environment,
     super.stderrLine,
     super.interrupts,
-    super.runWorkflowSkillsBootstrap,
     super.skillIntrospector,
     super.providerAuthPreflight,
   });

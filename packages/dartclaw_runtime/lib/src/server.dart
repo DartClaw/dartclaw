@@ -738,7 +738,15 @@ class DartclawServer {
     final ds = _web.workflowDefinitionSource;
     final control = _web.workflowRunControl;
     if (wf != null && ts != null && ds != null && control != null) {
-      final workflowRouter = workflowRoutes(wf, ts, ds, runControl: control, eventBus: _observability.eventBus);
+      final workflowRouter = workflowRoutes(
+        wf,
+        ts,
+        ds,
+        runControl: control,
+        projects: _tasks.projectService,
+        eventBus: _observability.eventBus,
+        config: _core.config ?? const DartclawConfig.defaults(),
+      );
       router.mount('/', workflowRouter.call);
     }
   }

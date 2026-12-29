@@ -50,10 +50,14 @@ void main() {
       expect(command.subcommands.containsKey('validate'), isTrue);
     });
 
+    test('has schema subcommand', () {
+      expect(command.subcommands.containsKey('schema'), isTrue);
+    });
+
     test('workflow --help shows all workflow subcommands', () {
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
       expect(runner.commands.containsKey('workflow'), isTrue);
-      expect(command.subcommands.length, 11);
+      expect(command.subcommands.length, 12);
     });
   });
 }

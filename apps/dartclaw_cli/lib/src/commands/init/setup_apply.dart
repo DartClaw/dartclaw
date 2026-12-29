@@ -26,10 +26,8 @@ class SetupApply {
       '# Drop custom workflow YAMLs in ./.dartclaw/workflows/custom/ to run them by name.\n';
 
   // Commit the config, project checks, and any custom workflow YAMLs; ignore runtime state
-  // (execution checkpoints, sessions, logs, worktrees) and materialized built-in workflows.
-  // built-in/ is regenerated on every run and runs/ holds per-run execution
-  // state, so both stay ignored even though the surrounding workflows/ tree is
-  // allowlisted.
+  // (execution checkpoints, sessions, logs, worktrees). runs/ holds per-run execution state,
+  // so it stays ignored even though the surrounding workflows/ tree is allowlisted.
   static const _workflowGitignore =
       '*\n'
       '!.gitignore\n'
@@ -39,7 +37,6 @@ class SetupApply {
       '!workflows/\n'
       '!workflows/**\n'
       'workflows/**/.DS_Store\n'
-      'workflows/built-in/\n'
       'workflows/runs/\n';
 
   static const canonicalUserSections = [

@@ -1,32 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_list_command.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show AssetResolver;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show embeddedWorkflowAssets;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 void main() {
   late Directory tempDir;
-  late String templatesDir;
-  late String staticDir;
-  const sharedAssetResolver = AssetResolver();
-
-  // Absolute: the `ServerConfig` defaults are repo-root-relative, and sibling
-  // suites in this package set the process-wide `Directory.current`, which would
-  // otherwise flip `AssetResolver` between source-tree and embedded assets.
-  setUpAll(() async {
-    final uri = await Isolate.resolvePackageUri(Uri.parse('package:dartclaw_runtime/dartclaw_runtime.dart'));
-    if (uri == null) {
-      throw StateError('Could not resolve package:dartclaw_runtime.');
-    }
-    final srcDir = p.join(File.fromUri(uri).parent.path, 'src');
-    templatesDir = p.join(srcDir, 'templates');
-    staticDir = p.join(srcDir, 'static');
-  });
 
   group('WorkflowListCommand', () {
     late List<String> output;
@@ -36,10 +19,8 @@ void main() {
     setUp(() {
       tempDir = Directory.systemTemp.createTempSync('workflow_list_command_test_');
       output = <String>[];
-      final config = DartclawConfig(
-        server: ServerConfig(dataDir: tempDir.path, templatesDir: templatesDir, staticDir: staticDir),
-      );
-      command = WorkflowListCommand(config: config, assetResolver: sharedAssetResolver, writeLine: output.add);
+      final config = DartclawConfig(server: ServerConfig(dataDir: tempDir.path));
+      command = WorkflowListCommand(config: config, writeLine: output.add);
       runner = CommandRunner<void>('dartclaw', 'DartClaw CLI')..addCommand(command);
     });
 
@@ -57,7 +38,7 @@ void main() {
       expect(command.argParser.options.containsKey('standalone'), isTrue);
     });
 
-    test('default output is tabular with materialized workflows', () async {
+    test('default output is tabular with the built-in workflow', () async {
       await runner.run(['list']);
 
       expect(output, isNotEmpty);
@@ -69,16 +50,15 @@ void main() {
       expect(joined, contains('SOURCE'));
       expect(joined, contains('DESCRIPTION'));
       expect(joined, contains('Total:'));
-      expect(joined, contains('materialized'));
+      expect(joined, contains('builtIn'));
     });
 
     test('human output names each workflow\'s required variables', () async {
       await runner.run(['list']);
 
-      final joined = output.join('\n');
-      expect(joined, contains('VARIABLES'));
-      // implement-prd declares FEATURE as required.
-      expect(joined, contains('FEATURE'));
+      expect(output.join('\n'), contains('VARIABLES'));
+      final plan = output.singleWhere((line) => line.trimLeft().startsWith('implement-plan '));
+      expect(plan.trim().split(RegExp(r'\s{2,}'))[3], 'FEATURE');
     });
 
     test('--json output is unchanged by the human variables column', () async {
@@ -86,12 +66,17 @@ void main() {
 
       // The human-only column must not leak into the machine output.
       expect(output.first, isNot(contains('VARIABLES')));
-      final decoded = jsonDecode(output.first) as List<dynamic>;
-      final planEntry = decoded.cast<Map<String, dynamic>>().firstWhere(
-        (e) => e['name'] == 'implement-prd',
-        orElse: () => <String, dynamic>{},
+      final entries = (jsonDecode(output.first) as List<dynamic>).cast<Map<String, dynamic>>();
+      final plan = entries.single;
+      expect(plan['name'], 'implement-plan');
+      final variables = plan['variables'] as Map<String, dynamic>;
+      expect(
+        [
+          for (final MapEntry(:key, :value) in variables.entries)
+            if ((value as Map)['required'] == true) key,
+        ],
+        ['FEATURE'],
       );
-      expect((planEntry['variables'] as Map?)?.containsKey('FEATURE'), isTrue);
     });
 
     test('json output is valid JSON array', () async {
@@ -103,7 +88,7 @@ void main() {
       expect(decoded.trim(), startsWith('['));
       expect(decoded.trim(), endsWith(']'));
       final list = jsonDecode(decoded) as List<dynamic>;
-      expect(list.first['source'], 'materialized');
+      expect(list.first['source'], 'builtIn');
     });
 
     test('json output contains workflow fields', () async {
@@ -116,11 +101,134 @@ void main() {
       expect(output.first, contains('"source"'));
     });
 
-    test('summary line shows materialized count', () async {
+    test('a custom definition replaces the built-in of its name, and a project lists its own', () async {
+      String planYaml(String description) =>
+          'name: implement-plan\ndescription: $description\nsteps:\n  - id: work\n    name: Work\n    prompt: Do the work.\n';
+      final customDir = Directory(p.join(tempDir.path, 'workflows', 'custom'))..createSync(recursive: true);
+      File(p.join(customDir.path, 'implement-plan.yaml')).writeAsStringSync(planYaml('Our plan run'));
+      final projectDir = Directory(p.join(tempDir.path, 'alpha-repo'));
+      Directory(p.join(projectDir.path, 'workflows')).createSync(recursive: true);
+      File(p.join(projectDir.path, 'workflows', 'implement-plan.yaml')).writeAsStringSync(planYaml('Alpha plan run'));
+      final config = DartclawConfig(
+        server: ServerConfig(dataDir: tempDir.path),
+        projects: ProjectConfig(
+          definitions: {'alpha': ProjectDefinition(id: 'alpha', localPath: projectDir.path)},
+        ),
+      );
+      CommandRunner<void> listRunner() =>
+          CommandRunner<void>('dartclaw', 'DartClaw CLI')
+            ..addCommand(WorkflowListCommand(config: config, writeLine: output.add));
+
+      await listRunner().run(['list', '--json']);
+      final entries = (jsonDecode(output.single) as List<dynamic>).cast<Map<String, dynamic>>();
+
+      expect(
+        [for (final e in entries) (e['name'], e['source'], e['project'], e['description'])],
+        [
+          ('implement-plan', 'instance', null, 'Our plan run'),
+          ('implement-plan', 'project', 'alpha', 'Alpha plan run'),
+        ],
+      );
+
+      output.clear();
+      await listRunner().run(['list']);
+      expect(output.where((line) => line.contains('implement-plan')).last, contains('project:alpha'));
+    });
+
+    test('the built-in row reports the builtIn source and nothing is written', () async {
+      String yaml(String name) =>
+          'name: $name\ndescription: Our own\nsteps:\n  - id: work\n    name: Work\n    prompt: Do the work.\n';
+      final customDir = Directory(p.join(tempDir.path, 'workflows', 'custom'))..createSync(recursive: true);
+      File(p.join(customDir.path, 'ours.yaml')).writeAsStringSync(yaml('ours'));
+      final projectWorkflows = Directory(p.join(tempDir.path, 'alpha-repo', 'workflows'))..createSync(recursive: true);
+      File(p.join(projectWorkflows.path, 'alpha-flow.yaml')).writeAsStringSync(yaml('alpha-flow'));
+      final config = DartclawConfig(
+        server: ServerConfig(dataDir: tempDir.path),
+        projects: ProjectConfig(
+          definitions: {'alpha': ProjectDefinition(id: 'alpha', localPath: projectWorkflows.parent.path)},
+        ),
+      );
+      final filesBefore = _listing(tempDir);
+      final errors = <String>[];
+      CommandRunner<void> binaryRunner() => CommandRunner<void>('dartclaw', 'DartClaw CLI')
+        ..addCommand(
+          WorkflowListCommand(
+            config: config,
+            writeLine: output.add,
+            stderrLine: errors.add,
+            candidateRootsForTesting: const [],
+          ),
+        );
+
+      await binaryRunner().run(['list', '--standalone']);
+
+      final sourceColumn = output.firstWhere((line) => line.contains('SOURCE')).indexOf('SOURCE');
+      String sourceOf(String name) =>
+          output.singleWhere((line) => line.startsWith('  $name ')).substring(sourceColumn).split(' ').first;
+      expect(sourceOf('implement-plan'), 'builtIn');
+      expect(sourceOf('ours'), 'instance');
+      expect(sourceOf('alpha-flow'), 'project:alpha');
+      expect(output, contains('Total: 3 workflows (1 builtIn, 1 instance, 1 project)'));
+
+      output.clear();
+      await binaryRunner().run(['list', '--standalone', '--json']);
+
+      final entries = (jsonDecode(output.single) as List<dynamic>).cast<Map<String, dynamic>>();
+      expect(
+        {for (final entry in entries) entry['name']: (entry['source'], entry['project'])},
+        {'implement-plan': ('builtIn', null), 'ours': ('instance', null), 'alpha-flow': ('project', 'alpha')},
+      );
+      expect(errors, isEmpty);
+      expect(_listing(tempDir), filesBefore);
+    });
+
+    test('a retired built-in directory is reported on stderr and --json stays parseable', () async {
+      final retiredDir = Directory(p.join(tempDir.path, 'workflows', 'built-in'))..createSync(recursive: true);
+      final shipped = embeddedWorkflowAssets['workflows/implement-plan.yaml']!;
+      final edited = shipped.replaceFirst('Implement an existing AndThen plan', 'Hand-edited copy');
+      expect(edited, isNot(shipped));
+      final editedFile = File(p.join(retiredDir.path, 'implement-plan.yaml'))..writeAsStringSync(edited);
+      final markerFile = File(p.join(retiredDir.path, '.dartclaw-managed.json'))..writeAsStringSync('{}');
+      final errors = <String>[];
+      CommandRunner<void> listRunner() => CommandRunner<void>('dartclaw', 'DartClaw CLI')
+        ..addCommand(
+          WorkflowListCommand(
+            config: DartclawConfig(server: ServerConfig(dataDir: tempDir.path)),
+            writeLine: output.add,
+            stderrLine: errors.add,
+            candidateRootsForTesting: const [],
+          ),
+        );
+
+      await listRunner().run(['list', '--json']);
+
+      final entries = (jsonDecode(output.single) as List<dynamic>).cast<Map<String, dynamic>>();
+      final plan = entries.singleWhere((entry) => entry['name'] == 'implement-plan');
+      expect(plan['source'], 'builtIn');
+      expect(plan['description'], startsWith('Implement an existing AndThen plan'));
+      expect(
+        errors.single,
+        allOf(
+          contains(retiredDir.path),
+          contains('no longer read'),
+          contains("project's workflows/"),
+          contains(p.join(tempDir.path, 'workflows', 'custom')),
+        ),
+      );
+      expect(editedFile.readAsStringSync(), edited);
+      expect(markerFile.readAsStringSync(), '{}');
+
+      errors.clear();
+      await listRunner().run(['list', '--json']);
+
+      expect(errors, isEmpty);
+    });
+
+    test('summary line shows built-in count', () async {
       await runner.run(['list']);
 
       final totalLine = output.lastWhere((l) => l.contains('Total:'));
-      expect(totalLine, contains('materialized'));
+      expect(totalLine, contains('builtIn'));
     });
 
     test('lists custom workflows from the canonical data-dir workflows custom folder', () async {
@@ -159,20 +267,23 @@ steps:
       expect(output.join('\n'), contains('my-review'));
     });
 
-    test('uses embedded workflows when no installed assets exist', () async {
+    test('uses embedded workflows when no source checkout exists', () async {
       final installedOutput = <String>[];
       final installedCommand = WorkflowListCommand(
         config: DartclawConfig(server: ServerConfig(dataDir: tempDir.path)),
-        assetResolver: sharedAssetResolver,
         writeLine: installedOutput.add,
+        candidateRootsForTesting: const [],
       );
       final installedRunner = CommandRunner<void>('dartclaw', 'DartClaw CLI')..addCommand(installedCommand);
 
       await installedRunner.run(['list']);
 
       final joined = installedOutput.join('\n');
-      expect(joined, contains('code-review'));
-      expect(joined, contains('materialized'));
+      expect(joined, contains('implement-plan'));
+      expect(joined, contains('builtIn'));
     });
   });
 }
+
+List<String> _listing(Directory directory) =>
+    [for (final entity in directory.listSync(recursive: true)) entity.path]..sort();

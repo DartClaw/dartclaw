@@ -83,10 +83,10 @@ void main() {
       expect(workflow['workspaceDir'], isNull);
       expect(workflow['approvals'], 'manual');
       expect(workflow['defaults'], {
-        'workflow': {'provider': 'claude', 'model': null},
+        'workflow': {'provider': null, 'model': null},
         'planner': {'provider': null, 'model': null},
         'executor': {'provider': null, 'model': null},
-        'reviewer': {'provider': null, 'model': 'claude-opus-5'},
+        'reviewer': {'provider': null, 'model': null},
       });
     });
 

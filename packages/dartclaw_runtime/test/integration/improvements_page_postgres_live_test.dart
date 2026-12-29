@@ -186,7 +186,7 @@ ImprovementProposal _proposal(
   pattern: 'pattern $id',
   problem: 'Problem $id',
   fix: 'Fix $id',
-  target: const ProposalTarget(kind: ProposalTargetKind.projectFile, value: 'workflows/implement-story.yaml'),
+  target: const ProposalTarget(kind: ProposalTargetKind.projectFile, value: 'workflows/implement-plan.yaml'),
   citedRuns: [
     for (final run in ['task-1', 'task-2', 'task-3']) CitedRun(id: run, kind: CitedRunKind.task, signalAt: createdAt),
   ],
@@ -257,7 +257,6 @@ Future<DartclawRuntime> _build(String namespace, Directory dataDir, Uri github) 
     messageRedactor: MessageRedactor(),
     resolvedAssets: const ResolvedAssets.embedded(),
     postgresInterlockFactory: () => PostgresInterlock(key: 1000000 + Random.secure().nextInt(1000000000)),
-    runWorkflowSkillsBootstrap: false,
     providerAuthPreflight: FakeProviderAuthPreflight(),
     prCreator: PrCreator(credentials: credentials, apiBaseUri: github),
   );

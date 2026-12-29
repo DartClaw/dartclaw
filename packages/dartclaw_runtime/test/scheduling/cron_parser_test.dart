@@ -64,7 +64,7 @@ void main() {
       final repoRoot = _findRepoRoot();
       final result = await Process.run(
         Platform.resolvedExecutable,
-        ['run', 'packages/dartclaw_runtime/test/scheduling/fixtures/cron_parser_dst_fallback.dart'],
+        ['packages/dartclaw_runtime/test/scheduling/fixtures/cron_parser_dst_fallback.dart'],
         environment: {...Platform.environment, 'TZ': 'America/New_York'},
         workingDirectory: repoRoot,
       );

@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "2",
+  "prd": null,
+  "overview": {
+    "summary": "Replace the stubbed `total` with a working sum."
+  },
+  "sharedDecisions": [],
+  "bindingConstraints": [],
+  "stories": [
+    {
+      "id": "S01",
+      "name": "Total sums all integers",
+      "dependsOn": [],
+      "status": "pending",
+      "fis": "s01-total-sums-all-integers.md",
+      "completedTaskIds": [],
+      "scope": "Implement `total` in `total.py` to sum all integers, including negative values and an empty list.",
+      "sourceRefs": [],
+      "provenance": "Container qualification fixture without a requirements document.",
+      "assetRefs": [],
+      "sequencing": null
+    }
+  ]
+}

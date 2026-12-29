@@ -63,7 +63,6 @@ void main() {
       resolvedConfigPath: configFile.path,
       messageRedactor: MessageRedactor(),
       resolvedAssets: const ResolvedAssets.embedded(),
-      runWorkflowSkillsBootstrap: false,
       providerAuthPreflight: FakeProviderAuthPreflight(),
     );
     await runtime.shutdown();

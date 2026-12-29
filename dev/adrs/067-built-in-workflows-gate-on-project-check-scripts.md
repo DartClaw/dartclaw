@@ -104,6 +104,7 @@ The only project-specific part of such a copy is two commands: a fast check per 
 - **`dartclaw_workflow`:** add the gates and fix loops to all three built-ins, with probes for the two implementation workflows. Contract tests pin the timeouts, the triage `onFailure: fail` and the `-1` path. `docs/guide/workflows.md` documents the D2 contract.
 - **`apps/dartclaw_cli`:** add the two gitignore lines `init --workflow` writes. This is the cross-package seam.
 - **DartClaw's own adoption:** commit `.dartclaw/checks/{fast,full}` and the `.dartclaw/.gitignore` lines, keep the four inline copies for their non-gate differences, remove `verify-gate.sh`, and update `dev/tools/dartclaw-workflows/README.md`.
+  - **2026-12-25 (0.32):** `code-review` is a starting point in `plugin/workflows/` and carries the same gates. The two review definitions left in `.dartclaw/workflows/custom/` are plain project definitions, no longer contract-tested against it.
 - **CHANGELOG:** one entry.
 
 ## Project Compliance

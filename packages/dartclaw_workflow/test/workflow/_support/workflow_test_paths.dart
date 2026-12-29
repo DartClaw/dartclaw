@@ -26,6 +26,16 @@ String workflowDefinitionsDir() =>
 /// Resolves the workspace repository root.
 String workflowRepositoryRoot() => p.dirname(p.dirname(findAncestorDir(['packages/dartclaw_workflow'])));
 
+/// The starting-point definitions a project copies into its own `workflows/`.
+String startingPointsDir() => p.join(workflowRepositoryRoot(), 'plugin', 'workflows');
+
+/// The skills of the DartClaw plugin.
+String pluginSkillsDir() => p.join(workflowRepositoryRoot(), 'plugin', 'skills');
+
+/// The shipped definition [fileName]: the built-in, or a starting point.
+String shippedWorkflowPath(String fileName) =>
+    p.join(fileName == 'implement-plan.yaml' ? workflowDefinitionsDir() : startingPointsDir(), fileName);
+
 /// Returns `true` when the `codex` binary is on PATH and exits cleanly.
 Future<bool> codexAvailable() => _binaryAvailable('codex');
 

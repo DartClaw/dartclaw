@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Start DartClaw with the channels testing profile (WhatsApp, Signal, Google Chat
-# and Slack; the Slack block is off until the owner enables it).
+# and Slack; the Slack block is off until the owner enables it). Installs the
+# approval-gated workflow the run-loop scenarios start.
 # See dev/testing/channel-e2e-manual.md for the hardware
 # pairing flow and the Slack setup this profile is designed to drive.
 #
@@ -40,6 +41,8 @@ fi
 
 CONFIG="${DATA_DIR}/dartclaw.yaml"
 chmod 600 "${DATA_DIR}/gateway_token" 2>/dev/null || true
+mkdir -p "${DATA_DIR}/workflows/custom"
+cp "${SCRIPT_DIR}/../shared-workflows/approval-demo.yaml" "${DATA_DIR}/workflows/custom/"
 profile_postgres_start
 
 cd "${DATA_DIR}"

@@ -71,6 +71,7 @@ DartclawRuntime _assembleRuntime(
     taskExecutor: task.hasExecutionStack ? task.taskExecutor : null,
     workflowRegistry: workflowRegistry,
     workflowService: workflowService,
+    standaloneLease: standaloneExecutionLease,
     providerProbeEnvironment: providerProbeEnvironment,
     contentScan: security?.contentScan,
     prepareExecutionShutdown: task.prepareExecutionShutdown,

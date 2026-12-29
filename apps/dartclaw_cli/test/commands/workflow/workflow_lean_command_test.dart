@@ -40,7 +40,6 @@ void main() {
     <String>[],
     ['--standalone'],
     ['--force'],
-    ['--no-skill-bootstrap'],
   ]) {
     test('S02 lean run enters the standalone lane with $flags', () async {
       final config = DartclawConfig(server: const ServerConfig(port: 0));

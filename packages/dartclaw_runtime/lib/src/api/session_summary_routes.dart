@@ -93,8 +93,4 @@ int _memoryReviewStatusCode(MemoryReviewStatus status) => switch (status) {
   _ => 200,
 };
 
-Response _unavailable() => errorResponse(
-  404,
-  'SUMMARY_UNAVAILABLE',
-  'That summary or source is no longer available',
-).change(context: const {handledNotFoundContextKey: true});
+Response _unavailable() => errorResponse(404, 'SUMMARY_UNAVAILABLE', 'That summary or source is no longer available');

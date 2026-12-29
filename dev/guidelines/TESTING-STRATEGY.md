@@ -194,7 +194,7 @@ The fixture default provider is `codex`: all four roles run on `gpt-5.6-luna` (p
 Set the provider and any role overrides when invoking the affected workflow canary. The profile uses the provider
 preset for unspecified roles. [Canary commands](KEY_DEVELOPMENT_COMMANDS.md#testing-unit-integration-e2e)
 
-**Hermetic provider setup.** `workflow-live/run.sh` runs a fail-fast provider preflight before any `dart test` — a `--version` probe, a run of each codex bundled tool (`--version`), and Codex round-trips on the pinned workflow, planner, executor, and reviewer configurations (deduplicated when identical; Claude retains its executor-only probe; skip with `--skip-preflight`). Codex runs require the AndThen plugin under `~/.codex/plugins/cache/andthen`; the script copies and enables it in a profile-owned hermetic `CODEX_HOME` with seeded `auth.json` and a pinned executor model. Operator config cannot override fixture models in spawns that omit `--model` (skill-introspection probes, direct `executeTurn` calls). The step-isolation suite additionally pins `--model` explicitly on its direct harness spawns.
+**Hermetic provider setup.** `workflow-live/run.sh` runs a fail-fast provider preflight before any `dart test` — a `--version` probe, a run of each codex bundled tool (`--version`), and Codex round-trips on the pinned workflow, planner, executor, and reviewer configurations (deduplicated when identical; Claude retains its executor-only probe; skip with `--skip-preflight`). Codex runs require the AndThen plugin under `~/.codex/plugins/cache/andthen`; the script copies and enables it in a profile-owned hermetic `CODEX_HOME`, installs the `dartclaw` plugin there from the checkout, with seeded `auth.json` and a pinned executor model. Operator config cannot override fixture models in spawns that omit `--model` (skill-introspection probes, direct `executeTurn` calls). The step-isolation suite additionally pins `--model` explicitly on its direct harness spawns.
 
 ### Visual / UI Smoke Tests (Manual)
 
@@ -373,15 +373,21 @@ Use the selectors and tier commands in [Key Development Commands](KEY_DEVELOPMEN
 
 During a story, run the fixed fast smoke plus the story's own proofs. During iteration, rerun the failed case or file.
 Run the full tier and the required CI-equivalent checks at the integration points listed in Key Development Commands.
-Keep each member in its own test process and isolate mutable fixtures with per-test temp roots and ephemeral ports.
+Keep each default workspace member in its own test process and isolate mutable fixtures with per-test temp roots and
+ephemeral ports. Compile repeatedly spawned Dart helpers once per suite and keep a fresh child per case. For a
+single dependency-free probe, invoke the script directly. Keep real process startup when startup itself is the claim.
 
 ### PostgreSQL contract
 
 The PostgreSQL gate runs first against plain PostgreSQL 14 without `public.vector`, then against a pgvector-capable
 database for explicit hybrid behavior. [CI-equivalent gate](KEY_DEVELOPMENT_COMMANDS.md#ci-equivalent-gate)
 
-It removes disposable resources on success, failure or interruption. A
-container may provision test resources for the local gates, but that does not make a container engine the operator setup default.
+Each database has one serial test process. Keep these files independent of the package working directory
+and never change `Directory.current`. For plain PostgreSQL, Docker runs core tests and application tests on
+two independent clusters in parallel. A supplied endpoint runs both sets serially. The pgvector phase starts
+only after both pass and the manifest matches. Each disposable Docker cluster uses at most 1 GiB of tmpfs
+for its data. Tests can restart the application against the same database. The runner removes disposable
+resources on success, failure or interruption.
 
 Alternatively, supply the runner's documented disposable PostgreSQL URLs. Fixtures create/drop schemas, roles and
 databases and terminate test connections, so never point them at a retained deployment. The vector lane creates its

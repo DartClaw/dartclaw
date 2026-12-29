@@ -210,10 +210,10 @@ extension _WorkflowStepTypeRules on WorkflowDefinitionValidator {
       final provider = step.provider;
       if (provider == null) continue; // No explicit provider — skip (default may support it).
       // Role aliases resolve at runtime to a concrete provider; the alias itself is never in the
-      // `continuityProviders` set (which is built from `config.providers.entries.keys`).
-      // The runtime fallback in `WorkflowExecutor._resolveContinueSessionProvider`
-      // emits a warning and re-routes to the root provider when the resolved
-      // alias differs from the root step's family, so we keep the safety net
+      // `continuityProviders` set (which names provider IDs).
+      // `resolveEffectiveStepConfig` routes a continued step to its root's
+      // provider, and the dispatcher warns when the resolved alias differs from
+      // the root step's family, so we keep the safety net
       // without false-positiving aliased steps at validation time.
       if (provider.startsWith('@')) continue;
       if (!continuityProviders.contains(provider)) {
@@ -422,12 +422,8 @@ extension _WorkflowStepTypeRules on WorkflowDefinitionValidator {
           );
         }
 
-        final stepProvider = resolveStepConfig(step, definition.stepDefaults, roleDefaults: roleDefaults).provider;
-        final targetProvider = resolveStepConfig(
-          targetStep,
-          definition.stepDefaults,
-          roleDefaults: roleDefaults,
-        ).provider;
+        final stepProvider = _resolvedConfig(definition, step).provider;
+        final targetProvider = _resolvedConfig(definition, targetStep).provider;
         if (stepProvider != null && targetProvider != null && stepProvider != targetProvider) {
           errors.add(
             _err(

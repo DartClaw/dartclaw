@@ -19,7 +19,6 @@ class WorkflowRetryCommand extends WorkflowRunIdCommand {
     super.environment,
     super.stderrLine,
     super.interrupts,
-    super.runWorkflowSkillsBootstrap,
     super.skillIntrospector,
     super.providerAuthPreflight,
   });

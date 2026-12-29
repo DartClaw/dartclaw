@@ -7,7 +7,7 @@ TEST_ROOT="$(mktemp -d "$ROOT_DIR/.agent_temp/config-reference-test.XXXXXX")"
 trap 'rm -rf -- "$TEST_ROOT"' EXIT
 
 mkdir -p "$TEST_ROOT/dev/tools" "$TEST_ROOT/docs/guide" "$TEST_ROOT/schemas"
-cp "$ROOT_DIR/dev/tools/render_config_reference.dart" "$TEST_ROOT/dev/tools/"
+dart compile kernel "$ROOT_DIR/dev/tools/render_config_reference.dart" -o "$TEST_ROOT/dev/tools/render.dill"
 cp "$ROOT_DIR/dev/tools/config_reference_core_keys.txt" "$TEST_ROOT/dev/tools/"
 cp "$ROOT_DIR/docs/guide/configuration.md" "$TEST_ROOT/docs/guide/"
 cp "$ROOT_DIR/schemas/dartclaw.schema.json" "$TEST_ROOT/schemas/"
@@ -15,7 +15,7 @@ cp "$TEST_ROOT/dev/tools/config_reference_core_keys.txt" "$TEST_ROOT/core.base"
 cp "$TEST_ROOT/docs/guide/configuration.md" "$TEST_ROOT/guide.base"
 
 run_renderer() {
-  (cd "$TEST_ROOT" && dart run dev/tools/render_config_reference.dart "$@")
+  (cd "$TEST_ROOT" && dart dev/tools/render.dill "$@")
 }
 
 expect_failure() {

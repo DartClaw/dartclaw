@@ -13,6 +13,8 @@ library;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowTaskType;
 
@@ -27,7 +29,11 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         TaskStatusChangedEvent,
         WorkflowApprovalRequestedEvent,
         WorkflowContext,
+        WorkflowDefinition,
+        WorkflowDefinitionParser,
+        WorkflowRun,
         WorkflowStep;
+import 'package:dartclaw_workflow/testing.dart' show InMemoryWorkflowRunRepository;
 import 'package:test/test.dart';
 
 import 'workflow_executor_test_support.dart';
@@ -291,4 +297,171 @@ void main() {
       expect(finalRun?.contextJson['_approval.pending.stepId'], isNull);
     });
   });
+
+  group('loop cursor between rounds', () {
+    late _RecordingRunRepository recording;
+    late File log;
+
+    setUp(() {
+      recording = _RecordingRunRepository();
+      h.repository = recording;
+      h.executor = h.makeExecutor();
+      log = File('${h.tempDir.path}/log')..writeAsStringSync('');
+    });
+
+    List<String> ran() => log.readAsLinesSync();
+
+    /// A loop of two bash steps that log their names; `review` ends the loop in the round [passesInRound], and fails
+    /// while [broken] exists. Top-level, or with [nested] in a foreach over one item.
+    WorkflowDefinition definition({required bool nested, int passesInRound = 9, String broken = '/nonexistent'}) {
+      final loop =
+          """
+  - id: rounds
+    name: Rounds
+    type: loop
+    maxIterations: 2
+    entryGate: "ENTER == true"
+    exitGate: "review.verdict == passed"
+    steps:
+      - id: fix
+        name: Fix
+        type: bash
+        script: echo fix >> '${log.path}'
+      - id: review
+        name: Review
+        type: bash
+        script: |
+          echo review >> '${log.path}'
+          test ! -e '$broken' || exit 1
+          if [ \$(grep -c review '${log.path}') -ge $passesInRound ]; then printf passed; else printf open; fi
+        outputs:
+          review.verdict:
+            format: text
+""";
+      final steps = nested
+          ? '  - id: items\n    name: Items\n    type: foreach\n    map_over: items\n    onFailure: fail\n    steps:\n'
+                '${loop.split('\n').map((line) => '    $line').join('\n')}'
+          : loop;
+      return WorkflowDefinitionParser().parse("""
+name: rounds
+description: fixes and reviews in rounds
+variables:
+  ENTER:
+    required: false
+    default: "true"
+steps:
+$steps
+  - id: after
+    name: After
+    type: bash
+    script: echo after >> '${log.path}'
+""");
+    }
+
+    const variables = {'ENTER': 'true'};
+
+    Future<WorkflowRun> runToEnd(WorkflowDefinition definition) async {
+      final context = WorkflowContext(
+        data: {
+          'items': ['A'],
+        },
+        variables: variables,
+      );
+      final run = h.makeRun(definition).copyWith(contextJson: context.toJson(), variablesJson: variables);
+      await recording.insert(run);
+      await h.executor.execute(run, definition, context);
+      return (await recording.getById(run.id))!;
+    }
+
+    /// Resumes from [snapshot] as a process started after a kill does; the entry gate is met only when [enters].
+    Future<WorkflowRun> resume(WorkflowRun snapshot, WorkflowDefinition definition, {bool enters = true}) async {
+      log.writeAsStringSync('');
+      await recording.update(snapshot.copyWith(status: WorkflowRunStatus.running));
+      final context = WorkflowContext.fromJson({
+        ...jsonDecode(jsonEncode(snapshot.contextJson)) as Map<String, dynamic>,
+        'variables': {'ENTER': '$enters'},
+      });
+      await h.executor.execute(snapshot, definition, context, startCursor: snapshot.executionCursor);
+      return (await recording.getById(snapshot.id))!;
+    }
+
+    for (final nested in [false, true]) {
+      final where = nested ? 'nested in a foreach' : 'top-level';
+
+      /// The last state the run persisted while its loop stood in [round].
+      WorkflowRun lastIn(int round) => recording.running.lastWhere((run) {
+        final context = run.contextJson;
+        final data = context['data'] as Map;
+        return nested
+            ? data['_loop.rounds.foreach.items[0].iteration'] == round
+            : context['_loop.current.iteration'] == round && run.executionCursor?.nodeId == 'rounds';
+      });
+
+      test('a resume after the last round runs no step of the loop again, $where', () async {
+        final loop = definition(nested: nested);
+        expect((await runToEnd(loop)).status, WorkflowRunStatus.failed);
+        expect(ran(), ['fix', 'review', 'fix', 'review']);
+
+        final resumed = await resume(lastIn(2), loop);
+
+        expect(ran(), isEmpty);
+        expect(resumed.status, WorkflowRunStatus.failed);
+        expect(resumed.errorMessage, contains(nested ? '1 iteration(s) failed' : 'max iterations'));
+      });
+
+      test('a resume after the last round does not leave the loop through its entry gate, $where', () async {
+        final loop = definition(nested: nested);
+        await runToEnd(loop);
+
+        final resumed = await resume(lastIn(2), loop, enters: false);
+
+        expect(ran(), isEmpty);
+        expect(resumed.status, WorkflowRunStatus.failed);
+      });
+
+      test('a resume after a round that met the exit gate leaves the loop, $where', () async {
+        final loop = definition(nested: nested, passesInRound: 1);
+        final done = await runToEnd(loop);
+        expect(done.status, WorkflowRunStatus.completed, reason: done.errorMessage);
+        expect(ran(), ['fix', 'review', 'after']);
+
+        final resumed = await resume(lastIn(1), loop);
+
+        expect(ran(), ['after']);
+        expect(resumed.status, WorkflowRunStatus.completed, reason: resumed.errorMessage);
+      });
+    }
+
+    test('a last step that failed is run again', () async {
+      final broken = File('${h.tempDir.path}/broken')..createSync();
+      final loop = definition(nested: false, passesInRound: 1, broken: broken.path);
+      final failed = await runToEnd(loop);
+      expect(failed.status, WorkflowRunStatus.failed);
+      expect(failed.executionCursor?.stepId, 'review');
+
+      broken.deleteSync();
+      await recording.update(failed.copyWith(status: WorkflowRunStatus.running));
+      log.writeAsStringSync('');
+      await h.executor.execute(
+        failed,
+        loop,
+        WorkflowContext.fromJson({...failed.contextJson, 'variables': variables}),
+        startCursor: failed.executionCursor,
+      );
+
+      expect(ran(), ['review', 'after']);
+    });
+  });
+}
+
+/// Keeps every state written while a run was running, for a test that resumes from one a killed process left behind.
+final class _RecordingRunRepository extends InMemoryWorkflowRunRepository {
+  final running = <WorkflowRun>[];
+
+  @override
+  Future<bool> update(WorkflowRun run, {WorkflowRunStatus? expectedStatus, DateTime? expectedUpdatedAt}) async {
+    final written = await super.update(run, expectedStatus: expectedStatus, expectedUpdatedAt: expectedUpdatedAt);
+    if (written && run.status == WorkflowRunStatus.running) running.add(run);
+    return written;
+  }
 }

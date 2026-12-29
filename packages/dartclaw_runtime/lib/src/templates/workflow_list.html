@@ -15,11 +15,12 @@
             <div class="workflow-definition-header">
               <span class="workflow-definition-icon" data-icon="workflow" aria-hidden="true"></span>
               <div class="workflow-definition-heading">
-                <h3 class="workflow-definition-name t-heading" tl:text="${def.name}">implement-story</h3>
+                <h3 class="workflow-definition-name t-heading" tl:text="${def.name}">implement-plan</h3>
                 <div class="workflow-definition-meta">
                   <span class="workflow-definition-step-count t-caption"
                         tl:text="${def.stepCount} + ' steps'">6 steps</span>
                   <span tl:if="${def.hasLoops}" class="workflow-loop-badge">Loop</span>
+                  <span tl:if="${def.scoped}" class="chip" tl:text="${def.projectLabel}">project</span>
                 </div>
               </div>
             </div>
@@ -41,6 +42,8 @@
                   <input class="form-input" type="text"
                          tl:attr="id=${field.id},name=${field.inputName},placeholder=${field.placeholder},value=${field.defaultValue},aria-required=${field.required}">
                 </div>
+                <input tl:if="${def.scoped}" type="hidden" name="project" tl:attr="value=${def.projectId}">
+                <tl:block tl:unless="${def.scoped}">
                 <div tl:if="${hasProjects}" class="form-field">
                   <label class="form-label t-caption tracking-caps" tl:attr="for=${def.projectSelectId}">Project</label>
                   <select class="form-select" tl:attr="id=${def.projectSelectId},name='project'">
@@ -50,6 +53,7 @@
                             tl:text="${project.label}">project</option>
                   </select>
                 </div>
+                </tl:block>
                 <div class="form-error t-caption" tl:attr="id=${def.errorId}"></div>
                 <div class="form-actions">
                   <button type="submit" class="btn btn-secondary btn-sm">Launch</button>

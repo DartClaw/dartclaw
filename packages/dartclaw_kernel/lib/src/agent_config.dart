@@ -3,6 +3,7 @@ import 'package:collection/collection.dart';
 import 'agent_definition.dart';
 import 'execution_policy.dart';
 import 'history_config.dart';
+import 'provider_identity.dart';
 
 /// Configuration for the agent subsystem.
 class AgentConfig {
@@ -45,6 +46,11 @@ class AgentConfig {
 
   /// Default configuration.
   const new defaults() : this();
+
+  /// The [model] a worker on [providerId] launches with, or null for the
+  /// harness's own: [model] is set for [provider] and no other provider.
+  String? modelFor(String providerId) =>
+      ProviderIdentity.normalize(providerId) == ProviderIdentity.normalize(provider) ? model : null;
 
   @override
   bool operator ==(Object other) =>

@@ -10,11 +10,14 @@ DartclawConfig _load(String yaml, {Map<String, String>? env}) {
 
 void main() {
   group('WorkflowConfig', () {
-    test('defaults leave workspaceDir unset', () {
+    test('defaults leave workspaceDir and every role unset', () {
       const config = WorkflowConfig.defaults();
       expect(config.workspaceDir, isNull);
-      expect(config.defaults.workflow.provider, 'claude');
-      expect(config.defaults.reviewer.model, 'claude-opus-5');
+      for (final defaults in [config.defaults, _load('workflow: {defaults: {executor: }}').workflow.defaults]) {
+        for (final role in [defaults.workflow, defaults.planner, defaults.executor, defaults.reviewer]) {
+          expect(role, const WorkflowRoleModelConfig());
+        }
+      }
       expect(config.cleanup.deleteRemoteBranchOnFailure, isFalse);
       expect(config.approvals, WorkflowApprovalPolicy.manual);
     });

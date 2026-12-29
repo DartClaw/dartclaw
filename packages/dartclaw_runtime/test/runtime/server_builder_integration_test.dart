@@ -16,6 +16,7 @@ import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
 import '../test_utils.dart';
+import 'headless_runtime_test_support.dart' show skillDirectoriesIn;
 
 late String _staticDirPath;
 late String _templatesDirPath;
@@ -30,20 +31,6 @@ void _runGit(String workingDirectory, List<String> args) {
   final result = Process.runSync('git', args, workingDirectory: workingDirectory);
   if (result.exitCode != 0) {
     fail('git ${args.join(' ')} failed in $workingDirectory: ${result.stderr}');
-  }
-}
-
-/// Stages skeletal provider-owned AndThen skills under [searchRoot] so
-/// provider-native skill roots exist for tests that exercise invocation paths.
-void _stageProviderAndThenSkillStubs(String searchRoot) {
-  const refs = ['andthen:plan', 'andthen:exec-plan', 'andthen:review', 'andthen:implement-fix'];
-  for (final ref in refs) {
-    final codexAlias = ref.replaceFirst('andthen:', 'andthen-');
-    for (final entry in [(tier: '.claude/skills', name: ref), (tier: '.agents/skills', name: codexAlias)]) {
-      File(p.join(searchRoot, entry.tier, entry.name, 'SKILL.md'))
-        ..createSync(recursive: true)
-        ..writeAsStringSync('---\nname: "${entry.name}"\n---\nbody\n');
-    }
   }
 }
 
@@ -271,8 +258,6 @@ void main() {
     ServerFactory? serverFactory,
     OutboundMcpTransportFactory? outboundMcpTransportFactory,
     PostMcpStartupHook? postMcpStartupHook,
-    bool runWorkflowSkillsBootstrap = false,
-    Map<String, String>? skillProvisionerEnvironment,
   }) =>
       () => DartclawRuntime.build(
         config,
@@ -289,8 +274,6 @@ void main() {
         resolvedAssets: _resolvedAssetsForConfig(config),
         outboundMcpTransportFactory: outboundMcpTransportFactory,
         postMcpStartupHook: postMcpStartupHook,
-        runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap,
-        skillProvisionerEnvironment: skillProvisionerEnvironment,
       );
 
   test('DartclawRuntime builds a server that serves / and /health', () async {
@@ -829,38 +812,6 @@ mcp_servers:
     expect(channel.sent.single.$2.text, contains('Guard Block'));
   });
 
-  test('DartclawRuntime loads built-in skills from source tree without materializing project copies', () async {
-    for (final projectId in ['alpha', 'beta']) {
-      Directory(p.join(tempDir.path, 'projects', projectId)).createSync(recursive: true);
-    }
-
-    final config = _baseConfig(tempDir).copyWith(
-      projects: const ProjectConfig(
-        definitions: {
-          'alpha': ProjectDefinition(id: 'alpha', remote: 'file:///tmp/alpha.git'),
-          'beta': ProjectDefinition(id: 'beta', remote: 'file:///tmp/beta.git'),
-        },
-      ),
-    );
-
-    final wiring = buildWiring(config);
-
-    final result = await wiring();
-    addTearDown(() => _disposeRuntime(result, logService));
-
-    for (final projectId in ['alpha', 'beta']) {
-      final projectSkillDir = p.join(
-        tempDir.path,
-        'projects',
-        projectId,
-        '.claude',
-        'skills',
-        'dartclaw-discover-andthen-spec',
-      );
-      expect(Directory(projectSkillDir).existsSync(), isFalse);
-    }
-  });
-
   test('DartclawRuntime rejects missing local refs for local-path workflow starts', () async {
     final projectDir = Directory(p.join(tempDir.path, 'live-project'))..createSync(recursive: true);
     _runGit(projectDir.path, ['init', '-b', 'main']);
@@ -869,9 +820,6 @@ mcp_servers:
     File(p.join(projectDir.path, 'README.md')).writeAsStringSync('hello\n');
     _runGit(projectDir.path, ['add', 'README.md']);
     _runGit(projectDir.path, ['commit', '-m', 'initial']);
-
-    _stageProviderAndThenSkillStubs(tempDir.path);
-    _stageProviderAndThenSkillStubs(projectDir.path);
 
     final config = _baseConfig(tempDir).copyWith(
       projects: ProjectConfig(
@@ -889,8 +837,8 @@ mcp_servers:
         'POST',
         Uri.parse('http://localhost/api/workflows/run'),
         body: jsonEncode({
-          'definition': 'implement-story',
-          'variables': {'FEATURE': 'Missing ref regression', 'PROJECT': 'alpha', 'BRANCH': 'missing/ref'},
+          'definition': 'implement-plan',
+          'variables': {'FEATURE': 'dev/specs/demo', 'PROJECT': 'alpha', 'BRANCH': 'missing/ref'},
         }),
         headers: {'content-type': 'application/json', 'host': 'localhost'},
       ),
@@ -953,59 +901,36 @@ mcp_servers:
     );
   });
 
-  test('DartclawRuntime runs the AndThen skills bootstrap before wire() returns', () async {
-    final provisionHome = Directory(p.join(tempDir.path, 'provision-home'))..createSync(recursive: true);
-    _stageProviderAndThenSkillStubs(provisionHome.path);
-
-    final config = _baseConfig(tempDir);
-
-    final wiring = buildWiring(
-      config,
-      runWorkflowSkillsBootstrap: true,
-      skillProvisionerEnvironment: {'HOME': provisionHome.path},
+  test('serve composition writes no skill into the data directory or a configured project', () async {
+    final project = Directory(p.join(tempDir.path, 'live-project'))..createSync();
+    _runGit(project.path, ['init', '-b', 'main']);
+    final exclude = File(p.join(project.path, '.git', 'info', 'exclude'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('# mine\n\noperator-owned');
+    final before = exclude.readAsBytesSync();
+    final agentWorkspace = AgentWorkspace.managed(
+      agentId: 'scribe',
+      dataDir: tempDir.path,
+      ownerWorkspaceDir: p.join(tempDir.path, 'workspace'),
+    );
+    await WorkspaceService(dataDir: tempDir.path).prepareManagedAgents([agentWorkspace]);
+    final config = _baseConfig(tempDir).copyWith(
+      agent: AgentConfig(
+        provider: 'claude',
+        definitions: [AgentDefinition(id: 'scribe', description: 'Writes', prompt: '', workspace: agentWorkspace)],
+      ),
+      projects: ProjectConfig(
+        definitions: {'alpha': ProjectDefinition(id: 'alpha', localPath: project.path, branch: 'main')},
+      ),
     );
 
-    final result = await wiring();
+    final result = await buildWiring(config)();
     addTearDown(() => _disposeRuntime(result, logService));
 
-    // DC-native skills copied into both data-dir native trees by SkillProvisioner.
-    for (final name in const [
-      'dartclaw-discover-andthen-spec',
-      'dartclaw-discover-andthen-plan',
-      'dartclaw-validate-workflow',
-      'dartclaw-merge-resolve',
-      'dartclaw-propose-improvements',
-    ]) {
-      expect(
-        File(p.join(tempDir.path, '.agents', 'skills', name, 'SKILL.md')).existsSync(),
-        isTrue,
-        reason: '$name in data-dir native Codex tree',
-      );
-      expect(
-        File(p.join(tempDir.path, '.claude', 'skills', name, 'SKILL.md')).existsSync(),
-        isTrue,
-        reason: '$name in data-dir native Claude tree',
-      );
+    for (final root in [tempDir.path, project.path, agentWorkspace.directory]) {
+      expect(skillDirectoriesIn(root), isEmpty, reason: root);
     }
-    // Marker written for the data-dir native destination.
-    expect(File(p.join(tempDir.path, '.dartclaw-native-skills')).existsSync(), isTrue);
-    expect(_unexpectedDataDirSkillEntries(tempDir.path), isEmpty);
+    expect(File(p.join(tempDir.path, '.dartclaw-native-skills')).existsSync(), isFalse);
+    expect(exclude.readAsBytesSync(), before);
   });
-}
-
-List<String> _unexpectedDataDirSkillEntries(String dataDir) {
-  final allowed = {
-    'dartclaw-discover-andthen-spec',
-    'dartclaw-discover-andthen-plan',
-    'dartclaw-validate-workflow',
-    'dartclaw-merge-resolve',
-    'dartclaw-propose-improvements',
-  };
-  final roots = [Directory(p.join(dataDir, '.agents', 'skills')), Directory(p.join(dataDir, '.claude', 'skills'))];
-  return [
-    for (final root in roots)
-      if (root.existsSync())
-        for (final entity in root.listSync(followLinks: false))
-          if (entity is Directory && !allowed.contains(p.basename(entity.path))) entity.path,
-  ];
 }

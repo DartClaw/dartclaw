@@ -58,35 +58,21 @@ extension WorkflowExecutorSessionHelpers on WorkflowExecutor {
 
   // ── Session continuity ──────────────────────────────────────────────────────
 
-  /// Resolves the effective provider for a continued session step.
-  ///
-  /// Session continuity requires the same provider family (e.g. both `codex`).
-  /// If the families differ, the root's provider is used with a warning – the
-  /// step cannot resume a thread from a different provider. The current step's
-  /// **model** is preserved regardless.
-  String? _resolveContinueSessionProvider(
-    WorkflowDefinition definition,
-    WorkflowStep step,
-    WorkflowStep rootStep,
-    ResolvedStepConfig resolved,
-  ) {
-    final rootResolved = resolveStepConfig(rootStep, definition.stepDefaults, roleDefaults: _roleDefaults);
-    final rootProvider = rootResolved.provider;
-    final stepProvider = resolved.provider;
-
-    if (stepProvider != null && rootProvider != null) {
-      final rootFamily = ProviderIdentity.family(rootProvider);
-      final stepFamily = ProviderIdentity.family(stepProvider);
-      if (rootFamily != stepFamily) {
-        WorkflowExecutor._log.warning(
-          'Step "${step.id}" uses continueSession but its resolved provider "$stepProvider" '
-          '(family: $stepFamily) differs from root step "${rootStep.id}" provider "$rootProvider" '
-          '(family: $rootFamily). Falling back to root provider "$rootProvider" for session continuity.',
-        );
-      }
-    }
-
-    return rootProvider;
+  /// Warns when a continued session overrides the provider [step] is configured
+  /// with: a step cannot resume a session of another provider family. The
+  /// step's own model is kept regardless; a role's only on the root's provider.
+  void _warnOnContinuedProviderMismatch(WorkflowStep step, EffectiveStepConfig effective) {
+    final stepProvider = effective.settings.provider;
+    final StepValue(value: rootProvider, fromStep: rootStepId) = effective.provider;
+    if (stepProvider == null || rootProvider == null || rootStepId == null) return;
+    final rootFamily = ProviderIdentity.family(rootProvider);
+    final stepFamily = ProviderIdentity.family(stepProvider);
+    if (rootFamily == stepFamily) return;
+    WorkflowExecutor._log.warning(
+      'Step "${step.id}" uses continueSession but its resolved provider "$stepProvider" '
+      '(family: $stepFamily) differs from root step "$rootStepId" provider "$rootProvider" '
+      '(family: $rootFamily). Falling back to root provider "$rootProvider" for session continuity.',
+    );
   }
 
   String? _resolveContinueSessionRootProviderSessionId(
@@ -94,28 +80,10 @@ extension WorkflowExecutorSessionHelpers on WorkflowExecutor {
     WorkflowStep step,
     WorkflowContext context,
   ) {
-    final rootStep = _resolveContinueSessionRootStep(definition, step);
+    final rootStep = continuedSessionRootStep(definition, step);
     if (rootStep == null) return null;
     final raw = context['${rootStep.id}.providerSessionId'];
     return raw is String && raw.isNotEmpty ? raw : null;
-  }
-
-  WorkflowStep? _resolveContinueSessionRootStep(WorkflowDefinition definition, WorkflowStep step) {
-    final visited = <String>{step.id};
-    var current = step;
-
-    while (current.continueSession != null) {
-      final targetStepId = _resolveContinueSessionTargetStepId(definition, current);
-      if (targetStepId == null || !visited.add(targetStepId)) {
-        return null;
-      }
-      final targetStep = definition.steps.where((candidate) => candidate.id == targetStepId).firstOrNull;
-      if (targetStep == null) return null;
-      if (targetStep.continueSession == null) return targetStep;
-      current = targetStep;
-    }
-
-    return null;
   }
 
   String? _resolveContinueSessionRootSessionId(
@@ -123,20 +91,10 @@ extension WorkflowExecutorSessionHelpers on WorkflowExecutor {
     WorkflowStep step,
     WorkflowContext context,
   ) {
-    final rootStep = _resolveContinueSessionRootStep(definition, step);
+    final rootStep = continuedSessionRootStep(definition, step);
     if (rootStep == null) return null;
     final raw = context['${rootStep.id}.sessionId'];
     return raw is String && raw.isNotEmpty ? raw : null;
-  }
-
-  String? _resolveContinueSessionTargetStepId(WorkflowDefinition definition, WorkflowStep step) {
-    final ref = step.continueSession;
-    if (ref == null) return null;
-    if (ref == '@previous') {
-      final idx = definition.steps.indexWhere((candidate) => candidate.id == step.id);
-      return idx > 0 ? definition.steps[idx - 1].id : null;
-    }
-    return ref;
   }
 
   // ── One-shot follow-up + structured output helpers ──────────────────────────

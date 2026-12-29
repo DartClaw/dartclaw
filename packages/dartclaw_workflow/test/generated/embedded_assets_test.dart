@@ -10,7 +10,6 @@ void main() {
     final packageRoot = await _packageRoot();
     final expected = <String, List<int>>{};
 
-    _collectAssets(Directory('$packageRoot/skills'), 'skills', expected);
     _collectAssets(Directory('$packageRoot/lib/src/workflow/definitions'), 'workflows', expected);
 
     expect(embeddedWorkflowAssets.keys.toSet(), expected.keys.toSet());

@@ -1,5 +1,6 @@
 import unittest
 import pathlib
+import re
 import subprocess
 import tempfile
 import json
@@ -65,7 +66,6 @@ class AcceptanceCommandEvidenceTest(unittest.TestCase):
     def test_codex_rollouts_are_checked_after_an_early_collection_failure(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
-            (root / 'story.md').write_text('Fixture story')
             args = ['coding_results.py', 'codex', 'node', str(root), str(root), str(root), str(root), '1']
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
                  patch('sys.argv', args), \
@@ -82,7 +82,6 @@ class AcceptanceCommandEvidenceTest(unittest.TestCase):
     def test_foreign_server_is_rejected_before_launching_a_workflow(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
-            (root / 'story.md').write_text('Fixture story')
             args = ['coding_results.py', 'claude', 'node', str(root), str(root), str(root), str(root), '1']
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
                  patch('sys.argv', args), \
@@ -127,7 +126,6 @@ class AcceptanceCommandEvidenceTest(unittest.TestCase):
         for baseline in ('1', '0'):
             with self.subTest(baseline=baseline), tempfile.TemporaryDirectory() as temporary:
                 root = pathlib.Path(temporary)
-                (root / 'story.md').write_text('Fixture story')
                 exit_code = int(baseline)
                 status = 'failed' if exit_code else 'completed'
                 run = {'id': 'run', 'status': status, 'currentStepIndex': 0, 'childTaskIds': ['task'],
@@ -179,7 +177,6 @@ class AcceptanceCommandEvidenceTest(unittest.TestCase):
         ]:
             with self.subTest(fixture=fixture, served=served), tempfile.TemporaryDirectory() as temporary:
                 root = pathlib.Path(temporary)
-                (root / 'story.md').write_text('Fixture story')
                 commands, ecosystem, _ = coding_results.FIXTURES[fixture]
                 run = {'id': 'run', 'status': 'completed', 'currentStepIndex': 0, 'childTaskIds': ['task'],
                        'steps': [{'id': 'step', 'index': 0, 'taskId': 'task'}], 'contextJson': {'data': {}}}
@@ -212,6 +209,46 @@ class AcceptanceCommandEvidenceTest(unittest.TestCase):
                     self.assertIn(error, row['error'])
                 else:
                     self.assertNotIn('error', row, row.get('error'))
+
+    def test_each_fixture_story_starts_implement_plan_on_a_spec_its_plan_names(self):
+        fixtures = pathlib.Path(__file__).parent / 'fixtures'
+        for fixture, (commands, _, _) in coding_results.FIXTURES.items():
+            with self.subTest(fixture=fixture), tempfile.TemporaryDirectory() as temporary:
+                root = pathlib.Path(temporary)
+                args = ['coding_results.py', 'claude', fixture, str(root), str(fixtures / fixture), str(root), str(root), '0']
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                     patch('sys.argv', args), \
+                     patch.object(coding_results, 'api', return_value={'_meta': {'configPath': str(root / 'dartclaw.yaml')}}), \
+                     patch.object(coding_results.subprocess, 'run', side_effect=OSError('CLI unavailable')) as run:
+                    self.assertEqual(coding_results.main(), 1)
+                argv = run.call_args.args[0]
+                self.assertEqual(argv[argv.index('workflow'):argv.index('workflow') + 3], ['workflow', 'run', 'implement-plan'])
+                [feature] = [value.removeprefix('FEATURE=') for value in argv if value.startswith('FEATURE=')]
+                spec = fixtures / fixture / feature
+                text = spec.read_text()
+                header = text.split('\n## ', 1)[0]
+                plan = re.search(r'(?m)^\*\*Plan\*\*: (\S+)$', header)[1]
+                story_id = re.search(r'(?m)^\*\*Story-ID\*\*: (\S+)$', header)[1]
+                self.assertEqual(fixtures / fixture / plan, spec.parent / 'plan.json')
+                [story] = json.loads((fixtures / fixture / plan).read_text())['stories']
+                self.assertEqual((story['id'], story['status'], story['fis']), (story_id, 'pending', spec.name))
+                scenarios, tasks = [re.search(rf'(?ms)^## {name}\n(.*?)(?=^## |\Z)', text)[1]
+                                    for name in ('Acceptance Scenarios', 'Implementation Plan')]
+                for marker in ('**S01 ', '**Given**', '**When**', '**Then**'):
+                    self.assertIn(marker, scenarios)
+                self.assertIn('**TI01**', tasks)
+                for command in commands:
+                    self.assertIn(f'`cmd: {command}; result=$?; echo "DARTCLAW_ACCEPTANCE_EXIT=$result"; exit "$result"`', tasks)
+
+    def test_story_failure_is_linked_to_the_task_of_its_failed_step(self):
+        steps = [{'id': 'story-pipeline', 'index': 0, 'taskId': None}, {'id': 'implement', 'index': 1, 'taskId': 'task'},
+                 {'id': 'ship', 'index': 2, 'taskId': None}]
+        failed = {'currentStepIndex': 0, 'steps': steps, 'contextJson': {'data': {
+            'implement[0].status': 'failed', 'step.implement[0].outcome': 'failed'}}}
+        self.assertEqual(coding_results.failure_task_id(failed), 'task')
+        self.assertEqual(coding_results.step_outcome(failed, 'implement'), 'failed')
+        promotion = {**failed, 'contextJson': {'data': {'implement[0].status': 'accepted'}}}
+        self.assertIsNone(coding_results.failure_task_id(promotion))
 
     def test_baseline_ignores_only_recorded_acceptance_failures(self):
         row = {'status': 'completed', 'failureTaskId': 'step', 'tasks': [{'taskId': 'step', 'status': 'accepted'}],

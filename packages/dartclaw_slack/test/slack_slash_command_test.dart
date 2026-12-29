@@ -70,9 +70,10 @@ void main() {
   });
 
   test('the envelope is acknowledged at once with no body', () async {
-    final id = await sendSlash(_slash('/stop'));
+    final id = harness.server.sendSlashCommand(_slash('/stop'));
+    await harness.server.waitForAcknowledgements(1);
 
-    expect(harness.server.acknowledgementFrames.first, {'envelope_id': id});
+    expect(harness.server.acknowledgementFrames.single, {'envelope_id': id});
   });
 
   test('the handler reply is the ephemeral response through response_url, not a channel post', () async {
@@ -106,6 +107,7 @@ void main() {
 
   test('a channel outside the allowlist is acknowledged but its command is not executed', () async {
     final id = await sendSlash(_slash('/stop', channel: 'C9'));
+    await harness.server.waitForAcknowledgements(1);
 
     expect(harness.server.acknowledgements, contains(id));
     expect(handler.handled, isEmpty);
@@ -114,6 +116,7 @@ void main() {
 
   test('a DM sender that dm_access refuses is acknowledged but not executed', () async {
     final id = await sendSlash(_slash('/stop', user: 'U9', channel: 'D9'));
+    await harness.server.waitForAcknowledgements(1);
 
     expect(harness.server.acknowledgements, contains(id));
     expect(handler.handled, isEmpty);

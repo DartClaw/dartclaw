@@ -372,7 +372,6 @@ final class _RecallRuntime {
       ),
       resolvedConfigPath: p.join(root, 'dartclaw.yaml'),
       messageRedactor: MessageRedactor(),
-      runWorkflowSkillsBootstrap: false,
       stderrLine: (_) {},
       exitFn: (code) => fail('Unexpected startup exit $code'),
     );

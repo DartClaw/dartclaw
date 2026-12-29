@@ -1,6 +1,6 @@
 # ADR-047: Embedded Binary Assets — Generated Dart Source Replaces the Sidecar/Download Model
 
-**Status:** Accepted — 2026-07-10. Implemented in 0.20.1 (before 0.21 Windows, whose release-artifact story it simplifies). The 0.20.1 PRD records both stories and their outcomes. Amended by [ADR-048](048-release-builds-dart-build-bundled-sqlite.md) (2026-07-10): release artifacts are no longer single-file — `dart build cli` bundles the SQLite native library in a sibling `lib/` on every platform. Built-in text and binary assets remain embedded per this ADR. Corrected 2026-07-27 to document the implemented text-map plus binary-byte-map shape and source-tree development precedence; the accepted data-as-code decision is unchanged. **Amended 2026-08-06**: the generated libraries are no longer committed — see [Amendment: generated at build time](#amendment-2026-08-06--generated-at-build-time-not-committed). The data-as-code decision itself is unchanged.
+**Status:** Accepted — 2026-07-10. Implemented in 0.20.1 (before 0.21 Windows, whose release-artifact story it simplifies). The 0.20.1 PRD records both stories and their outcomes. Amended by [ADR-048](048-release-builds-dart-build-bundled-sqlite.md) (2026-07-10): release artifacts are no longer single-file — `dart build cli` bundles the SQLite native library in a sibling `lib/` on every platform. Built-in text and binary assets remain embedded per this ADR. Corrected 2026-07-27 to document the implemented text-map plus binary-byte-map shape and source-tree development precedence; the accepted data-as-code decision is unchanged. **Amended 2026-08-06**: the generated libraries are no longer committed — see [Amendment: generated at build time](#amendment-2026-08-06--generated-at-build-time-not-committed). The data-as-code decision itself is unchanged. **Amended 2026-12-25**: built-in workflow YAML loads from the binary and is no longer copied to disk — see [Amendment: workflow definitions are read from the binary](#amendment-2026-12-25--workflow-definitions-are-read-from-the-binary). **Amended 2026-12-25**: the binary embeds no skill – see [Amendment: the binary embeds no skill](#amendment-2026-12-25--the-binary-embeds-no-skill).
 **Deciders:** DartClaw team
 
 **Related:** [ADR-018](018-cli-onboarding-architecture.md) (CLI onboarding — introduced the asset download path), [ADR-038](038-homebrew-formula-publication.md) (Homebrew formula — consumes the platform archive this ADR simplifies)
@@ -9,7 +9,7 @@
 
 ## Context
 
-The AOT-compiled `dartclaw` binary needs 93 built-in text files (~1.2 MB) at runtime: server Trellis templates (448 K), vendored static web assets (692 K), workflow skills (32 K), and built-in workflow YAML definitions (36 K). Before this decision, these files shipped outside the binary through:
+The AOT-compiled `dartclaw` binary needs 93 built-in text files (~1.2 MB) at runtime: server Trellis templates (448 K), vendored static web assets (692 K), ~~workflow skills (32 K),~~ and built-in workflow YAML definitions (36 K). (Skills **superseded 2026-12-25** – they come from a plugin. See the [amendment](#amendment-2026-12-25--the-binary-embeds-no-skill).) Before this decision, these files shipped outside the binary through:
 
 - a sidecar tree inside the platform release archive, and
 - a runtime-downloaded asset archive with checksum and version-skew handling.
@@ -28,14 +28,14 @@ Runtime resolution walks a five-way provenance chain (`asset_resolver.dart`: exp
 
 **Embed all built-in assets as data-as-code: a build-time generator emits generated Dart libraries, so assets compile into the binary.** (Originally "checked-in"; superseded 2026-08-06 — see the amendment.)
 
-- **Generator**: a plain Dart script (`dev/tools/embed_assets.dart`, no build_runner) walks the four asset directories and emits one generated library per *owning* package — `dartclaw_server` (templates + static), `dartclaw_workflow` (skills + workflow definitions). Each library exposes a read-only text map (`embeddedServerAssets` / `embeddedWorkflowAssets`, `Map<String, String>`) and a separate binary byte map (`embeddedServerBinaryAssets` / `embeddedWorkflowBinaryAssets`, `Map<String, List<int>>`). Both are base64-backed and lazily decoded with caching; binary values are immutable byte lists, so consumers never UTF-8 re-encode binary assets. Only runtime-read files are embedded: the paired `.dart` template companions (30 files, ~220 K) are compiled into the binary as code and are excluded from the maps — embedded payload is therefore ~63 files / ~1.0 MB.
+- **Generator**: a plain Dart script (`dev/tools/embed_assets.dart`, no build_runner) walks the four asset directories and emits one generated library per *owning* package — `dartclaw_server` (templates + static), `dartclaw_workflow` (~~skills +~~ workflow definitions; skills **superseded 2026-12-25**, see the [amendment](#amendment-2026-12-25--the-binary-embeds-no-skill)). Each library exposes a read-only text map (`embeddedServerAssets` / `embeddedWorkflowAssets`, `Map<String, String>`) and a separate binary byte map (`embeddedServerBinaryAssets` / `embeddedWorkflowBinaryAssets`, `Map<String, List<int>>`). Both are base64-backed and lazily decoded with caching; binary values are immutable byte lists, so consumers never UTF-8 re-encode binary assets. Only runtime-read files are embedded: the paired `.dart` template companions (30 files, ~220 K) are compiled into the binary as code and are excluded from the maps — embedded payload is therefore ~63 files / ~1.0 MB.
 - ~~**Checked in + drift-gated**: generated files are committed (pub.dev doesn't run generators; SDK consumers need them present). A CI gate reruns the generator and fails on `git diff`, same discipline as the format gate.~~ **Superseded 2026-08-06** — generated at build time, not committed. See the amendment below.
 - **Resolution collapses** to: explicit config → development source tree → discovered source-tree default → embedded. The `installedAlongsideBinary`, `downloadedCache`, and `VERSION`-skew paths are deleted. Dev workflows (`--dev`, maintainer `preferSourceTree`, `examples/run.sh`) keep reading files directly from the checkout — the embedded maps are the compiled-binary default, not a dev-path replacement.
 - **Consumers**:
   - Template `loader.dart` reads text from `embeddedServerAssets` only for the embedded fallback; explicit, `--dev`, and discovered source-tree assets retain filesystem precedence.
   - `createEmbeddedStaticHandler` reads `embeddedServerBinaryAssets` first and writes those bytes directly to the response, then falls back to text from `embeddedServerAssets`; the filesystem static handler remains active for source-tree modes.
-  - Built-in workflow YAML keeps `WorkflowMaterializer` disk-materialization — its supplied or discovered source tree wins, otherwise it reads text from `embeddedWorkflowAssets`.
-  - DartClaw-native skills are provisioned by `bootstrapWorkflowSkills` through `SkillProvisioner`: a discovered skills source directory wins, otherwise `SkillProvisioner` materializes the `skills/` entries from `embeddedWorkflowAssets` into provider-native roots for harness access.
+  - ~~Built-in workflow YAML keeps `WorkflowMaterializer` disk-materialization — its supplied or discovered source tree wins, otherwise it reads text from `embeddedWorkflowAssets`.~~ **Superseded 2026-12-25** — the registry reads the definitions from the binary. See the amendment below.
+  - ~~DartClaw-native skills are provisioned by `bootstrapWorkflowSkills` through `SkillProvisioner`: a discovered skills source directory wins, otherwise `SkillProvisioner` materializes the `skills/` entries from `embeddedWorkflowAssets` into provider-native roots for harness access.~~ **Superseded 2026-12-25** – the operator installs the `dartclaw` plugin ([ADR-076](076-dartclaw-skills-from-its-plugin-marketplace.md)). See the [amendment](#amendment-2026-12-25--the-binary-embeds-no-skill) below.
 - **Deleted**: `AssetDownloader`, the `dartclaw assets` CLI command, the assets tarball + checksum from `dev/tools/build.sh` and the release workflow, and the cache/skew logic in `asset_resolver.dart`.
 - **Fitness gates**: `arch_check` LOC/structural ceilings exclude generated asset libraries (they are data, not code).
 
@@ -44,7 +44,7 @@ Runtime resolution walks a five-way provenance chain (`asset_resolver.dart`: exp
 **Positive**
 - Built-in text and binary assets need no asset sidecar or runtime download. Release bundles still carry the sibling SQLite library required by ADR-048, but Homebrew and Windows/Scoop need no separate asset staging.
 - No runtime download, checksum, or version-skew failure modes; the former asset-management subcommand disappears.
-- pub packages become self-contained — SDK consumers' own compiled binaries get working templates/static/skills.
+- pub packages become self-contained — SDK consumers' own compiled binaries get working templates/static~~/skills~~ (skills **superseded 2026-12-25**, see the [amendment](#amendment-2026-12-25--the-binary-embeds-no-skill)).
 - Net code deletion: downloader + CLI command + two resolver provenance paths + release-pipeline steps.
 
 **Negative / accepted**
@@ -93,6 +93,33 @@ Weighed against that: the committed `dartclaw_server` library is 1.7 MB of base6
 **Cost accepted**: `lib/` imports the generated libraries, so a fresh checkout reports ~32 analyzer errors until the generator is run once. That bootstrap step is documented in `dev/guidelines/KEY_DEVELOPMENT_COMMANDS.md` and both package `CLAUDE.md` files.
 
 **Publishing requirement (unresolved until first publish)**: a published package must physically contain its generated library — there is no consumer-side mechanism to produce importable Dart source. Build hooks (`hook/build.dart`) emit only `CodeAsset` native libraries consumed via `dart:ffi`, not importable source; `build_runner` does not run for consumers of a published package. `dart pub publish` selects files by walking the filesystem and filtering by ignore rules, and a `.pubignore` *replaces* a directory's `.gitignore` — so a package-local `.pubignore` that does not list the generated file should publish it even though git ignores it. **That path is inferred from the packaging rules, not verified.** Before the first publish of either owning package: run the generator, then `dart pub publish --dry-run` and confirm every generated file appears in the file listing — `lib/src/generated/embedded_assets.g.dart` for both packages, plus `lib/src/static/{tokens,design-system,icons}.css` for `dartclaw_server`. If any is missing, add the package-local `.pubignore` or unignore those files for that package. Do not assume it works.
+
+## Amendment (2026-12-25) — workflow definitions are read from the binary
+
+**Built-in workflow YAML loads from `embeddedWorkflowAssets` into the registry, and no definition is written to the data directory.** Implemented in 0.32.
+
+The copy in `<dataDir>/workflows/built-in/` was a second source of each definition. It needed fingerprints, a rule that kept hand-edited copies, and cleanup of stale ones, and an edit left there either stayed in force across upgrades or stopped applying without a word. Unlike skills, which a harness reads from its own directories, a workflow definition is read only by DartClaw, so nothing needs the file.
+
+**What changed**
+- `WorkflowMaterializer` and its `.dartclaw-managed.json` markers are deleted. The registry's `builtIn` tier replaces `materialized` and keeps each entry's authored text.
+- A source checkout is read in place, so an edited definition applies on the next read without a rebuild or a copy. `WorkflowAssetSourceResolver` picks the directory with the precedence the copying path had: supplied assets, then a discovered checkout, reversed when prefer-source is set. `serve` never discovers one.
+- A `<dataDir>/workflows/built-in/` left by an earlier version is not read and not deleted. The first command that loads definitions says so once, and records it with a `NO-LONGER-READ.txt` note in that directory.
+- Skill provisioning is unchanged by this amendment.
+
+An edit to a built-in belongs in a project's `workflows/` directory or in `<dataDir>/workflows/custom/`, where it replaces the built-in of the same name.
+
+## Amendment (2026-12-25) — the binary embeds no skill
+
+**DartClaw's skills come from its `dartclaw` plugin, so the binary neither embeds a skill nor writes one to disk.** Implemented in 0.32. [ADR-076](076-dartclaw-skills-from-its-plugin-marketplace.md) records why the skills moved.
+
+Only a harness reads a skill, and it reads it from a file, so the binary had to write its skills to disk at every start. An installed plugin gives the harness those files.
+
+**What changed**
+- `embeddedWorkflowAssets` holds workflow definitions only. `packages/dartclaw_workflow/skills/` and its root in `embed_assets.dart` are deleted.
+- `SkillProvisioner`, `WorkspaceSkillLinker`, the startup step that ran them and `workflow run --no-skill-bootstrap` are deleted. Nothing writes a skill, a link or a Git exclude line into the data directory, a project or a worktree.
+- `dartclaw workflow cleanup-skills` removes what 0.31 and earlier wrote there.
+- An SDK consumer's own binary carries no skills either. Its operator installs the plugin.
+- The generator writes the names of the plugin's skills to `plugin_skills.g.dart` in `dartclaw_runtime`, which preflight needs to refuse an unknown one (ADR-076 D3).
 
 ## References
 

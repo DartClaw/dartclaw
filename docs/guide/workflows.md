@@ -4,7 +4,7 @@ DartClaw workflows are multi-step agent pipelines defined in YAML. Each step run
 
 Every workflow step runs as an `AgentExecution`, DartClaw's shared runtime record for provider, model, session, workspace, and token-budget state. The task and workflow surfaces look the same to operators.
 
-This guide walks through a progressive refinement process – from a single rough step to a production-ready pipeline. The built-in workflows (`implement-story`, `implement-prd`, `code-review`, and `propose-improvements`) are worked examples of the fully matured end state.
+This guide walks through a progressive refinement process – from a single rough step to a production-ready pipeline. The built-in `implement-plan` and the [starting points](#starting-points) `code-review` and `propose-improvements` are worked examples of the fully matured end state.
 
 ## Schema-Aware Editing
 
@@ -13,6 +13,9 @@ the editor's YAML schema mapping for workflow files to use that repository-relat
 value types, invalid enum members and fields used on the wrong step type before a run starts. The schema accepts the
 same aliases and shorthand forms as the workflow parser. Rules that depend on a whole definition, including unique
 IDs, reference resolution and gate expressions, are checked by `dartclaw workflow validate <path>`.
+
+The repository file belongs to the version you have checked out. For the schema of the DartClaw you have installed, run
+[`dartclaw workflow schema`](cli-reference.md#workflow-schema) and save its output.
 
 ---
 
@@ -157,26 +160,22 @@ The common pattern is:
 steps:
   - id: discover-plan-state
     name: Discover Plan State
-    skill: dartclaw-discover-andthen-plan
+    skill: dartclaw:discover-andthen-plan
     workflowVariables: [FEATURE]
     # prompt omitted – the skill activation line plus auto-framed variables forms the body.
     outputs:
-      prd:
-        format: path
       plan:
         format: path
       story_specs:
         format: json
         schema: story_specs
 
-  - id: spec
-    name: Write Spec
-    inputs: [prd]
-    prompt: Write the feature spec using the discovered PRD.
+  - id: summarize
+    name: Summarize Plan
+    inputs: [plan, story_specs]
+    prompt: Read the plan and summarize the stories still to run.
     outputs:
-      spec_path:
-        format: path
-      spec_source:
+      plan_summary:
         format: text
 ```
 
@@ -206,9 +205,9 @@ Only steps that set `emitsOwnOutcome: true` use the inline step-outcome tag as t
 <step-outcome>{"outcome":"succeeded|failed|needsInput","reason":"..."}</step-outcome>
 ```
 
-This is separate from declared domain outputs: `step_outcome` (or the inline tag for an `emitsOwnOutcome` step) tells the engine what the step *meant*, while the envelope's `outputs` object carries domain data. `failed` can trigger `onFailure` handling (`fail`, `continue`, `retry`, `pause`). `needsInput` normally moves the run into an approval-style hold; `onFailure: continue` is the explicit opt-in for best-effort advisory steps that should record the hold reason and advance.
+This is separate from declared domain outputs: `step_outcome` (or the inline tag for an `emitsOwnOutcome` step) tells the engine what the step *meant*, while the envelope's `outputs` object carries domain data. `failed` can trigger `onFailure` handling (`fail`, `continue`, `retry`, `pause`). `needsInput` normally moves the run into an approval-style hold; `onFailure: continue` is the explicit opt-in for best-effort advisory steps that should record the hold reason and advance. When a step's declared outputs fail validation too, its error carries both the reason the step reported and the validation failure.
 
-Workflow runs also have an approval-resolution policy. `workflow.approvals: manual` is the default and preserves the hold behavior. `auto-on-stall` auto-resolves `needsInput` stalls but still pauses at explicit `type: approval` steps. `auto` auto-resolves both. Auto-resolved gates are recorded in private context under `_approval.auto_resolved.<stepId>` with the policy and reason. This policy is separate from `headless`: standalone runs set task review to auto-accept, but they do not skip approval gates unless `workflow.approvals` or `--approvals` says so.
+Workflow runs also have an approval-resolution policy. `workflow.approvals: manual` is the default and preserves the hold behavior. `auto-on-stall` auto-resolves `needsInput` stalls but still pauses at explicit `type: approval` steps. `auto` auto-resolves both. No policy applies to the step that produces the [pull request handoff](#pull-request-handoff): its `needsInput` fails the run. Auto-resolved gates are recorded in private context under `_approval.auto_resolved.<stepId>` with the policy and reason. This policy is separate from `headless`: standalone runs set task review to auto-accept, but they do not skip approval gates unless `workflow.approvals` or `--approvals` says so.
 
 ### Reference Forms at a Glance
 
@@ -256,15 +255,15 @@ Review steps emit several distinct datum types, and the canonical key name encod
 
 The counts a review reports (`findings_count`, `gating_findings_count`) are the integers it emitted under their schema. The host never recomputes one by counting a `verdict`'s findings; a declared count key that carries no integer fails schema validation.
 
-Parallel source review steps prefix every key with their step id (`<source-step-id>.review_report_path`, etc.); the `aggregate-reviews` step's own outputs and single-review workflows keep the bare canonical names. Prefixing is **enforced**, not just conventional: a source step feeding an `aggregate-reviews` step that declares a bare (or mis-prefixed) review key fails validation, with a message naming the step and the required `<stepId>.`-prefixed form. Reviews that each feed their own fix step need no aggregator, as in the built-in `implement-story` and `implement-prd`: each review keeps its prefixed keys, its re-review inside the loop writes the same keys, each fix step's `entryGate` reads its own review's count, and the loop enters on `a.gating_findings_count > 0 || b.gating_findings_count > 0` and exits on `a.gating_findings_count == 0 && b.gating_findings_count == 0`. The built-in remediation loops gate exclusively on `gating_findings_count` keys — never on a `verdict` field. This convention is contract-locked in `built_in_workflow_contracts_test.dart`.
+Parallel source review steps prefix every key with their step id (`<source-step-id>.review_report_path`, etc.); the `aggregate-reviews` step's own outputs and single-review workflows keep the bare canonical names. Prefixing is **enforced**, not just conventional: a source step feeding an `aggregate-reviews` step that declares a bare (or mis-prefixed) review key fails validation, with a message naming the step and the required `<stepId>.`-prefixed form. Reviews that each feed their own fix step need no aggregator, as in the built-in `implement-plan`: each review keeps its prefixed keys, its re-review inside the loop writes the same keys, each fix step's `entryGate` reads its own review's count, and the loop enters on `a.gating_findings_count > 0 || b.gating_findings_count > 0` and exits on `a.gating_findings_count == 0 && b.gating_findings_count == 0`. The built-in remediation loops gate exclusively on `gating_findings_count` keys — never on a `verdict` field. This convention is contract-locked in `built_in_workflow_contracts_test.dart`.
 
 > **Migration:** the review-report-path key was previously named `review_findings`. That name is retired — a workflow declaring a `review_findings` output is rejected at parse time, naming `review_report_path` as the replacement. Rename `review_findings` → `review_report_path` (and `<stepId>.review_findings` → `<stepId>.review_report_path`).
 
 #### Follow-Up Draft from Review Findings
 
-Findings below the gating severity (`medium`, `low`) never trigger remediation, so they would otherwise stay in a report file. When an `implement-story`, `implement-prd` or `code-review` run **completes** with such findings, the host creates one task in `draft` that lists them (severity, location, description), with the run page path and the run's `TARGET` / `FEATURE` / `BRANCH` / `PR_NUMBER` inputs. It is an ordinary task: nothing runs until you start it from its task page, and it is not tied to the run's review or merge flow. The run page shows "N follow-ups" linking to it, `GET /api/workflows/runs/<id>` returns `followUpTaskId`, and the "finished" chat post carries one line, "N follow-ups → <task page link>".
+Findings below the gating severity (`medium`, `low`) never trigger remediation, so they would otherwise stay in a report file. When an `implement-plan` run, or a run of a copied [`code-review`](#starting-points), **completes** with such findings, the host creates one task in `draft` that lists them (severity, location, description), with the run page path and the run's `TARGET` / `FEATURE` / `BRANCH` / `PR_NUMBER` inputs. It is an ordinary task: nothing runs until you start it from its task page, and it is not tied to the run's review or merge flow. The run page shows "N follow-ups" linking to it, `GET /api/workflows/runs/<id>` returns `followUpTaskId`, and the "finished" chat post carries one line, "N follow-ups → <task page link>".
 
-- Only a review's final verdict counts: a review whose own `gating_findings_count` is above 0 was remediated, and the re-review's verdict replaces it. In `implement-prd`, a story whose review needed its remediation loop contributes nothing; story reviews and the plan review otherwise merge into the same draft, and a finding both report is listed twice. The built-in architecture reviews declare no `verdict`, so their non-gating findings stay in their reports.
+- Only a review's final verdict counts: a review whose own `gating_findings_count` is above 0 was remediated, and the re-review's verdict replaces it. In a custom workflow that also reviews each `foreach` item, an item whose review needed a remediation loop contributes nothing; item reviews and a later review otherwise merge into the same draft, and a finding both report is listed twice. The built-in architecture reviews declare no `verdict`, so their non-gating findings stay in their reports.
 - A run with nothing to list, and a run that fails or is cancelled, creates no draft. If creating the draft fails, the run still completes and the failure is logged with the run id.
 - A custom review step takes part by declaring a `verdict` output next to its `gating_findings_count` (the same step-prefix rule applies), as a top-level step, inside a loop, or as a direct child of a foreach. `critical` and `high` findings gate, the same rule the review prompt states; there is no switch to turn the draft off.
 
@@ -477,7 +476,7 @@ This is only for sibling steps with no ordering edges between them. If work item
 
 - Keep the group contiguous.
 - Keep the inputs independent.
-- Expect the engine to merge results back into context only after all parallel steps finish.
+- DartClaw saves each step's result and counts its tokens as it finishes. The results enter the workflow context in definition order once the whole group finishes.
 - Do not use `parallel: true` to model prerequisite chains or staged waves.
 
 This pattern is ideal for review fan-out, independent research, and summary generation.
@@ -609,7 +608,7 @@ Key runtime behavior:
 - Workflow-owned steps use task `reviewMode: auto-accept`; model human checkpoints with dedicated review or `approval` steps.
 - `worktree: auto` resolves to `per-map-item` for parallel map/foreach scopes, to `shared` for every other scope (serial map/foreach included) when `integrationBranch: true`, and otherwise to `inline`.
 - Omitted `gitStrategy.promotion` is inferred from the resolved worktree mode: `merge` for per-map-item isolation, `none` for inline/shared execution.
-- `worktree: shared` reuses one workflow-owned worktree across serial phases.
+- `worktree: shared` reuses one workflow-owned worktree across serial phases. Without an integration branch it works on `BRANCH` itself. Git checks a branch out once, so while another checkout holds `BRANCH`, yours included, or when `BRANCH` is no local branch, the worktree gets a branch of its own from there, `dartclaw/task-wf-<token>`. `{{context.<stepId>.branch}}` names the branch a step ran on.
 - `worktree: per-map-item` isolates mapped story implementation branches while enabling promotion into the integration branch.
 - Dependency-aware `mapOver` / `foreach` collections validate ids and dependency metadata before dispatch; unknown IDs fail fast.
 - In promotion-aware `per-map-item` runs, dependents wait on the promoted set, not just the completed set. Promotion conflicts keep downstream items undispatched until retry / resume.
@@ -625,14 +624,15 @@ Key runtime behavior:
 - Workflow publish requires one push URL for the displayed remote. To inspect the configured destination before
   approving, run `git remote get-url --push --all <remote>` in the source checkout. GitHub token credentials use HTTPS.
 - If Git review reports a split index, run `git update-index --no-split-index` in the named worktree and retry.
-- For GitHub-backed projects, deterministic publish uses the project's configured `github-token` credential for both branch push and PR creation. It does not depend on `gh auth login` or ambient SSH state. Under `pr.strategy: github-pr`, a publish that hands off a pull request and ends without a pull request URL fails the run, in connected and standalone runs alike.
+- For a project with a GitHub `remote`, deterministic publish uses the project's configured `github-token` credential for both branch push and PR creation. It does not depend on `gh auth login` or ambient SSH state. A project with a `localPath` pushes and opens its pull request [through its checkout's `origin`](projects-and-git.md#workflow-owned-promotion-and-publish). Under `pr.strategy: github-pr`, a publish that hands off a pull request and ends without a pull request URL fails the run, in connected and standalone runs alike.
 - A step's own pull request: `gitStrategy.publish.pullRequest` names the step output publish opens the pull request from, in place of the last task's title and prompt. See [Pull request handoff](#pull-request-handoff).
 - When a run completes with blocked (recoverable) stories – e.g. an ordinary (unmarked) `needsInput` story with no open dependent – the PR body lists them under an **Unresolved items** heading, naming the blocked story ids, so a green-looking PR never silently omits a story. The settle digest reports the same blocked rows. (An *escalated* remediation exhaustion never reaches this completed-with-blocked state: it always pauses the run for review first, regardless of dependents.)
-- `cleanup.enabled` (default `true`) removes workflow-owned worktrees and deletes the workflow's local branches – the workflow-root branch (`dartclaw/workflow/<runToken>`), the integration branch (`.../integration`), and any per-task story branches – when the run reaches a terminal status (completed, cancelled, or failed). An inline run's project checkout, and the branch it had checked out unless that is the integration branch, are never touched. Set `false` to retain them for post-mortem inspection; operators are then responsible for manual cleanup. A publish failure or an unconfirmed connected stop preserves worktrees regardless of this flag.
+- `cleanup.enabled` (default `true`) removes workflow-owned worktrees and deletes the workflow's local branches – the workflow-root branch (`dartclaw/workflow/<runToken>`), the integration branch (`.../integration`), any per-task story branches, and the branch a shared worktree got for itself – when the run reaches a terminal status (completed, cancelled, or failed). It deletes a branch only when nothing would be lost: every commit on it is on `BRANCH`, on `origin`'s copy of it, or on the branch a completed run's publish pushed. Any other branch stays, whatever the outcome, and the log names it and the reason. So a failed or cancelled run keeps the commits it made. `workflow retry` of a failed run creates a removed worktree again on the branch it had. A run with `promotion: rebase` keeps its story branches, because the integration branch holds their changes in new commits. Uncommitted changes of a completed or cancelled run go with the worktree; a failed run keeps them (below). An inline run's project checkout, and the branch it had checked out unless that is the integration branch, are never touched. Set `false` to retain them for post-mortem inspection; operators are then responsible for manual cleanup. An unconfirmed connected stop preserves worktrees regardless of this flag.
+- A failed run keeps every worktree that holds uncommitted changes, untracked files included, whatever made it fail: a step, a loop limit, or a commit Git could not make, for example with a signing key that cannot prompt. The run's error names the paths, and `workflow retry`, where the run allows it, continues in them. Otherwise commit or copy what you need there, then remove each with `git worktree remove --force <path>`. Until then no cleanup removes them, [startup reaping](projects-and-git.md#stale-worktree-reaping) included. Cancelling a run you retried removes them, unless its last landing or publish failed. Files Git ignores do not count, and a worktree with nothing uncommitted is removed.
 
 #### Pull Request Handoff
 
-The built-in `implement-story` and `implement-prd` end on a `ship` step that runs
+The built-in `implement-plan` ends on a `ship` step that runs
 `andthen:ship --auto --no-push --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"` (AndThen 1.5.0 or later). Ship commits the
 close-out, pushes nothing and opens no pull request. It writes a handoff into the step's artifacts dir:
 `pull-request.json` (`schemaVersion`, `base`, `head`, `headSha`, `title`, `body`, `attachments`) and each screenshot,
@@ -651,9 +651,38 @@ field when it is invalid:
 Publish requires the branch and its pending changes to match the prepared commit on every attempt. A mismatch stops
 before push. Review the current branch, regenerate the handoff at the retained `pull-request.json` path and retry the
 workflow, or start a fresh run. Publish pushes the exact commit and opens the pull request with DartClaw's header
-and any **Unresolved items** first, then ship's body with its `![alt](path)` references intact. The pull request's base is the
-project's default branch and its head the branch publish pushed; when the handoff's `base` or `head` names another
-branch, DartClaw's choice stands and the difference is a warning.
+and any **Unresolved items** first, then ship's body with its `![alt](path)` references intact. The pull request's head is
+the branch publish pushed; a handoff whose `head` names another branch is a warning.
+
+**When the handoff is missing.** No approval can supply it. So when the step whose output `publish.pullRequest` names
+ends `needsInput`, the step and the run fail, whatever the step's `onFailure` and the run's approval policy. A `failed`
+outcome follows `onFailure` as in any other step. The run's error carries the step's own reason, so a `ship` that stops
+says why. A run that still reaches publish with an empty handoff fails before anything is pushed, and the error names
+the step and the reason it recorded.
+
+**Pull request base.** The pull request targets the branch the run's `BASE_BRANCH` variable names. When the start leaves
+it empty, or the workflow does not declare it, the base is the project's default branch: `branch:` in the project's
+config or, for a `localPath` project that sets none, the default branch its `origin` names, never the branch the checkout
+is on. DartClaw reads that from the checkout's recorded `origin/HEAD`, else asks the remote. When neither names a branch,
+or the remote does not answer within 30 seconds, a run that may publish is refused at the start and asks for
+`BASE_BRANCH`, or for `git remote set-head origin <branch>` in a workflow that does not declare the variable. A run with no registered project uses
+`tasks.worktree.base_ref`. For a workflow that declares `BASE_BRANCH`, DartClaw writes the resolved base to it at start,
+so the ship step's prompt can pass it on as `PR base: {{BASE_BRANCH}}`. A start with a malformed branch name is refused, naming `BASE_BRANCH` and the value.
+
+Before anything is pushed or held for review, publish fails the run when:
+
+- the handoff's `base` is not the run's base; the message names both
+- the remote does not have the base, checked on every push, with or without a handoff; the message names the base and
+  the remote
+
+When the base is missing, push it and retry the workflow. Publish fetches the base from the remote and checks the
+run's changes against it for [execution surfaces](tasks.md#review-workflow). When the base gains commits while a publish
+is held, an approval of the earlier state no longer applies and the run holds again. A run that ends locally never
+checks the base, and one whose start already decides that never looks one up: `BASE_BRANCH` stays as the start gave it.
+
+A project cloned with the default `clone.strategy: shallow` may lack the commit where the start branch and the base
+parted; publish then fails with `no merge base`, with nothing pushed. Use `clone.strategy: full` to publish against a
+base that has diverged from the start branch.
 
 Once the pull request exists, publish stages the final body and digest-matched copies of the attachments in a fresh
 host temp directory. There it runs
@@ -673,11 +702,65 @@ DartClaw does not set it.
 
 A custom workflow may instead name an output holding a `{title, body}` object, which publish opens with no attachments.
 
+#### Publish Choice and Local Ending
+
+A workflow with `gitStrategy.publish.when` lets each run either publish or end locally. DartClaw evaluates the
+condition once and records the answer as `publish.choice`, which steps can read, so a step that only prepares the
+delivery is skipped by the same decision:
+
+```yaml
+variables:
+  PUBLISH:
+    required: false
+    description: Publish the result
+    default: "true"
+gitStrategy:
+  integrationBranch: true
+  publish:
+    enabled: true
+    when: PUBLISH == true
+steps:
+  # ...
+  - id: ship
+    entryGate: publish.choice == publish
+```
+
+A **local ending** commits the work, moves `BRANCH` forward to it in the local repository and completes the run with
+`publish.status` `local`. Nothing is pushed and no pull request is opened. `BRANCH` only ever moves forward, and
+uncommitted changes in the checkout stay as they are. When it cannot move, the run still completes, the work stays
+committed on the branch that `publish.branch` names, and `publish.local_reason` says why. `dartclaw workflow status`
+and the summary of a standalone run print both, as `Branch:` and `Kept local:`. The work stays there when:
+
+- `BRANCH` gained commits during the run, or is not a local branch
+- uncommitted or ignored files in the checkout conflict with the result
+- the result changes an [execution surface](tasks.md#review-workflow), which a person must review first
+- the run has no integration branch, and its [shared worktree](#workflow-owned-git-lifecycle) got a branch of its own
+
+Review that branch and merge it yourself, or publish it in a later run, as
+[`implement-plan`](#implement-plan--run-a-plan-or-one-story) shows. When Git cannot commit the work at all, the run
+fails and [keeps its worktree](#workflow-owned-git-lifecycle).
+
+**Projects with a `remote`** only publish, under `serve` and standalone alike. DartClaw works in its own clone of them,
+where a local ending would leave the work out of sight. The host states this at start as `publish.local_ending`
+(`available` or `unavailable`), which the condition can read. A run there that still chooses a local ending fails as
+soon as the choice is made. A project with a `localPath`, and a standalone run in the current directory, can end
+locally, also when the checkout has an `origin`.
+
+A `localPath` project without an `origin` can only end locally, and so can a standalone run with no registered
+project in a checkout without one. An `--inline` start, and one whose values already make the condition false, such as
+`PUBLISH=false` on `implement-plan`, need no `origin`. Any other start of a workflow that publishes is refused there
+before a run exists, `PUBLISH=auto` included.
+
+**Inline runs** (`--inline`) of a workflow that publishes always end locally, whatever the condition says, because they
+have no branch of their own to publish. The work is on the branch the checkout stands on when the run ends, which
+`publish.branch` names, and `publish.local_reason` records the reason. On a detached `HEAD` no branch holds the work:
+`publish.branch` is absent and `publish.local_reason` says so. On a project with a `remote` the start is refused.
+
 #### File-Based Artifact Contract
 
-Artifact-producing skills write artifacts to disk and emit workspace-relative paths under their `outputs:` block, never inline content. The built-in `implement-prd` authoring step uses `andthen:plan` for plan and story-spec artifacts. Workflow steps downstream read the paths via `file_read`. This lets parallel agent steps see each other's files through the filesystem rather than inline serialization.
+Artifact-producing skills write artifacts to disk and emit workspace-relative paths under their `outputs:` block, never inline content. Workflow steps downstream read the paths via `file_read`. This lets parallel agent steps see each other's files through the filesystem rather than inline serialization.
 
-Built-in `implement-prd` reuses existing committed inputs through `dartclaw-discover-andthen-plan`: discovery emits flat `prd`, `plan`, and `story_specs` values. Missing `prd` is a fail-fast error. A missing `plan` (or missing `story_specs.items` key) causes the `plan` step, using `andthen:plan`, to author or republish the plan bundle. Discovery excludes `done` and `skipped` stories and omits direct and transitive dependents of `skipped` stories from runnable output. It prunes dependencies only when the referenced story is `done`. An empty `story_specs.items: []` means no story is left to run, so the foreach iterates zero times and the workflow proceeds to plan-level review.
+The built-in `implement-plan` reads artifacts that already exist: its discovery step emits the paths of the plan, the PRD and the story specs, and an empty `story_specs.items: []` makes the `foreach` iterate zero times (see [`implement-plan`](#implement-plan--run-a-plan-or-one-story)).
 
 #### Artifact Auto-Commit
 
@@ -719,7 +802,9 @@ gitStrategy:
 | `token_ceiling` | int | `100000` | `10000`–`500000` | Per-attempt token budget; enforced by the harness |
 | `escalation` | enum | `serialize-remaining` | `serialize-remaining`, `fail` | Action when `max_attempts` is exhausted |
 
-The previous `verification:` sub-block (`format` / `analyze` / `test`) was removed in 0.16.4; a stale YAML carrying it now fails validation as an unknown field under `gitStrategy.merge_resolve`. Verification is resolved by `dartclaw-merge-resolve` from project conventions (`CLAUDE.md`, `AGENTS.md`, contributor docs, `pubspec.yaml`, `pyproject.toml`, `package.json`, etc.) plus unconditional no-conflict-marker and `git diff --check` checks. When the project declares no verification commands, the skill records that limitation in its output surface and falls back to the marker / `git diff --check` checks alone.
+Each attempt runs the `dartclaw:merge-resolve` skill, so the provider that runs it needs the [`dartclaw` plugin](andthen-skills.md#the-dartclaw-plugin), and the steps must run on the host. Otherwise the run fails before its first step.
+
+The previous `verification:` sub-block (`format` / `analyze` / `test`) was removed in 0.16.4; a stale YAML carrying it now fails validation as an unknown field under `gitStrategy.merge_resolve`. Verification is resolved by `dartclaw:merge-resolve` from project conventions (`CLAUDE.md`, `AGENTS.md`, contributor docs, `pubspec.yaml`, `pyproject.toml`, `package.json`, etc.) plus unconditional no-conflict-marker and `git diff --check` checks. When the project declares no verification commands, the skill records that limitation in its output surface and falls back to the marker / `git diff --check` checks alone.
 
 **Escalation modes**
 
@@ -779,9 +864,17 @@ Execution follows authored order: `analyze -> remediation-loop`.
 
 `onMaxIterations` controls what happens when the loop reaches its hard cap before `exitGate` passes:
 
-- `fail` (default): fail the loop. For a top-level loop, correct the failure and start a fresh run. For a nested `foreach` loop this fails that item.
+- `fail` (default): fail the loop. For a top-level loop the run fails, and its error names the loop, any gating-finding counts its `exitGate` reads and the branch that holds the work. Correct the failure on that branch and start a fresh run; `retry` and `resume` are refused. For a nested `foreach` loop this fails that item.
+- `fail-and-push`: top-level loops only. As `fail`, but a run that chose [publishing](#publish-choice-and-local-ending) first pushes its branch, without a pull request.
 - `continue`: top-level loops only. The workflow advances to the next step, commonly a deterministic verification gate.
 - `escalate`: `foreach`/`map`-nested loops only. The item records `needsInput`/blocked and the foreach controller **always** pauses the run for review – both when a still-open dependent needs the blocked item and, topology-independently, when the blocked story is a leaf or the plan has a single story (no dependent anywhere). An escalated exhaustion is an explicit "a human must look" signal, so it never advances-and-digests. The pause reason names the blocked story and reports the residual gating-finding count and the review report path when the loop context carries them.
+
+The push of `fail-and-push` passes the same checks as any publish: [execution surfaces](tasks.md#review-workflow), a
+single push URL, and a [pull request base](#pull-request-handoff) that exists on the remote. The run is `failed` whatever
+the push does; it never waits for approval. When the push is held for review or refused, the error gives the held paths
+or the cause, and the branch stays local. A run that ends locally, an `--inline` run included, pushes nothing.
+`workflow.cleanup.delete_remote_branch_on_failure: true` deletes the branch pushed here from the remote again, while the
+local branch stays. It only deletes branches the run created (`dartclaw/…`), never a `BRANCH` of yours that it pushed.
 
 A task that ends `cancelled` (run teardown) is treated as interrupted, not failed, at every scope while the run is still running: a plain step or top-level loop body pauses the run at its checkpoint, a `foreach`-nested loop or direct foreach child leaves its iteration unsettled and pauses after in-flight siblings drain, a `map` item settles in no index set, and a parallel-group member pauses the run even when sibling branches genuinely failed (their restart state is kept). The run does not transition to `failed` and worktrees are not cleaned up for a teardown. `dartclaw workflow resume` re-runs the interrupted step from its persisted checkpoint (loop cursor, completed-sub-step set, or unsettled item). `onFailure: retry|continue` and `onError: continue` never act on a teardown-cancelled task – retrying or continuing would dispatch new work mid-teardown.
 
@@ -790,9 +883,9 @@ before recovery can repeat the step. A workflow also pauses if an ordinary step 
 saved its outcome. Check for external changes and surviving workers before resuming. Queued attempts that
 never started are cancelled before the workflow schedules replacements from its saved checkpoint.
 
-Connected `workflow pause` holds the checkpoint and cancels this run's queued and running agent tasks. Pause success
-confirms those executions have stopped, so you can edit the inline checkout or shared worktree. A failed pause names
-the tasks whose stops DartClaw could not confirm. This includes host providers whose helpers can outlive the managed
+Connected `workflow pause` holds the checkpoint, cancels this run's queued and running agent tasks and waits for a
+running `bash` step to finish. Pause success confirms those executions have stopped, so you can edit the inline
+checkout or shared worktree. A failed pause names the tasks whose stops DartClaw could not confirm. This includes host providers whose helpers can outlive the managed
 process. Send a fresh resume request after pause succeeds or the same server confirms a later container teardown.
 Restarting the server leaves an unconfirmed hold blocked. A recovered run with task history cannot establish a
 connected checkout handoff. Resume preserves the checkout, completed steps
@@ -805,8 +898,8 @@ Add `skill:` when a step should lean on a provider-visible native skill.
 
 - If the step also has a prompt, the skill instruction is prefixed before the prompt.
 - If the step has no prompt, the skill activation line is still a valid body; declared inputs and workflow variables are rendered through the normal auto-framing path.
-- Skill references are validated at workflow-run preflight against the selected provider's visible skill list. The YAML can load before a provider is installed; a missing skill fails the run before any step dispatches.
-- To catch an unresolvable skill ref (e.g. a typo) *before* running, use `dartclaw workflow validate <file> --skills`. It probes each step's provider for the referenced skill and reports unresolvable refs as warnings (step id + skill + provider). The probe is opt-in and best-effort: it never changes the structural verdict or exit code, and it degrades to an informational note when the provider CLI is missing or the probe fails. See the [CLI reference](cli-reference.md#workflow-validate).
+- Skill references are validated at workflow-run preflight against the selected provider's visible skill list. The YAML can load before a provider is installed; a missing skill fails the run before any step dispatches. For a `dartclaw:<skill>` reference preflight checks the `dartclaw` plugin instead: installed, enabled, at DartClaw's version and with a skill of that name ([The plugin check](andthen-skills.md#the-plugin-check)).
+- To catch an unresolvable skill ref (e.g. a typo) *before* running, use `dartclaw workflow validate <file> --skills`. It probes each step's provider for the referenced skill and reports unresolvable refs as warnings (step id + skill + provider). For a `dartclaw:` skill the warning is the failed plugin check, with the commands that fix it, or the skills the plugin has when it has none of that name. The probe is opt-in and best-effort: it never changes the structural verdict or exit code, and it degrades to an informational note when the provider CLI is missing or the probe fails. See the [CLI reference](cli-reference.md#workflow-validate).
 
 `SKILL.md` frontmatter is not a workflow configuration surface. DartClaw does not read third-party skill metadata, and built-in workflow prompts and output schemas are authored directly in workflow YAML:
 
@@ -825,7 +918,7 @@ Add `skill:` when a step should lean on a provider-visible native skill.
 
 At runtime the provider loads the skill body through its own native skill mechanism. DartClaw only adds the provider-specific activation line and passes the authored prompt, inputs, variables, and output contract to the step.
 
-For DartClaw's built-in workflows, per-step prompts and output schemas are now inlined explicitly in the workflow YAML rather than relying on skill frontmatter defaults, so the resolved behavior is visible without inspecting each skill's `SKILL.md`.
+For the workflows DartClaw ships, per-step prompts and output schemas are now inlined explicitly in the workflow YAML rather than relying on skill frontmatter defaults, so the resolved behavior is visible without inspecting each skill's `SKILL.md`.
 
 #### Auto-Framed Context Inputs
 
@@ -928,18 +1021,50 @@ The first match wins. Explicit per-step values still override defaults.
 
 ### Inspecting Resolved Workflows
 
-`dartclaw workflow show <name>` prints the raw authored YAML. Add `--resolved` to emit the fully merged form – `stepDefaults` already applied to each step and any workflow-level `variables:` defaults substituted. The emitted YAML round-trips through the parser, so it is itself a valid workflow definition:
+`dartclaw workflow show <name>` prints the authored YAML of the definition that `workflow run` starts with the same `--project` and `--var` values. `--var PROJECT=<id>` selects the project just as it does for `run`. With neither, a server uses the default project, and `--standalone` uses no project's own definition, because such a run works in the current checkout: `{{PROJECT}}` then shows `_local`. In or inside the data directory there is no local repository to work in, so a standalone run uses the default project too. A project that does not exist is refused with the message `run` gives.
+
+Add `--resolved` to emit the merged form: `stepDefaults` applied, each `--var` value substituted in the prompts, and every agent step's provider, model and effort filled in, for steps inside a `foreach`, loop or parallel group too. Role aliases such as `@executor` are replaced by what the config sets for the role. `{{PROJECT}}` takes the run's project; any other `{{VAR}}` without a `--var` value stays as written. The emitted YAML round-trips through the parser, so it is itself a valid workflow definition:
 
 ```bash
-dartclaw workflow show implement-prd --resolved
-dartclaw workflow show implement-prd --resolved --step plan-review
-dartclaw workflow show implement-prd --resolved --json        # JSON wrapper for scripting
-dartclaw workflow show implement-prd --standalone              # bypass the server
+dartclaw workflow show implement-plan --resolved
+dartclaw workflow show implement-plan --resolved --step plan-review
+dartclaw workflow show implement-plan --resolved --var FEATURE=dev/specs/checkout
+dartclaw workflow show implement-plan --resolved --json        # each value with its source
+dartclaw workflow show implement-plan --standalone              # bypass the server
+dartclaw workflow show implement-plan --project my-app          # the definition that project's runs use
 ```
 
-`show` is an authoring-inspection command; it does not probe provider skill availability. Install AndThen or any other referenced skill provider-side before running workflows that reference those skills. Missing refs are reported by the run preflight before step dispatch.
+`--json` prints the YAML under `yaml` and the definition's origin under `definition`: `source` is `project`, `instance` or `builtIn`, and `path` is the file, or `null` for a built-in read from the binary. With `--resolved` it adds `steps`, one entry per agent step:
 
-Use this whenever a step behaves differently than the authored YAML suggests: the resolved form is the source of truth for what the engine actually runs after step defaults and variable substitution are applied.
+```json
+{
+  "yaml": "...",
+  "definition": { "name": "implement-plan", "source": "project", "project": "my-app", "path": "/src/my-app/workflows/implement-plan.yaml" },
+  "stepValues": "configured",
+  "steps": [
+    {
+      "id": "implement",
+      "name": "Implement Story",
+      "provider": { "value": "codex", "source": "roleDefault", "role": "executor" },
+      "model": { "value": "gpt-5.6-sol", "source": "roleDefault", "role": "executor" },
+      "effort": { "value": null, "source": "providerDefault" }
+    }
+  ]
+}
+```
+
+| `source` | The value comes from |
+|---|---|
+| `step` | The step's own field |
+| `stepDefault` | The first matching `stepDefaults` entry |
+| `roleDefault` | `workflow.defaults.<role>`. `role` names the role that supplied it, which is `workflow` when the role the step asks for leaves the value unset |
+| `providerDefault` | `agent.provider`, `agent.model` or `agent.effort`. `agent.model` applies only to a step on `agent.provider`. A `null` value leaves the choice to the harness |
+
+A step with `continueSession` runs on the provider set for the step that opened the session, whatever its own fields say. Its `provider` then carries `fromStep` with that step's id, and `source` says where that step got the value.
+
+Provider, model and effort are the configured values, not what a harness reported using; `stepValues: "configured"` and the comment at the top of the resolved YAML say so. A server reads `workflow.defaults.*` at startup and keeps them until restart, so a connected `show` reports the values its next run uses, not a later config edit. `--standalone` reads the config on every call. For the values recorded on an executed step's task, read its entry in `dartclaw workflow status <run-id> --json`, where `model` or `effort` is `null` when the step left it to `agent.model`, `agent.effort` or the harness.
+
+`show` spawns no provider process, takes no standalone lease and does not probe provider skill availability. Install AndThen or any other referenced skill provider-side before running workflows that reference those skills. Missing refs are reported by the run preflight before step dispatch.
 
 ---
 
@@ -949,6 +1074,69 @@ A workflow run is an authored definition plus a set of variable values. DartClaw
 start one: the agent-facing `workflow_run` tool, the web UI launch forms, and the GitHub pull-request webhook. All three
 converge on the same workflow service. A fourth, server-free path – the [standalone CLI](#standalone-cli-zero-server) –
 runs the engine in-process for local and CI use.
+
+### Where definitions come from
+
+A workflow name resolves in this order, for every trigger:
+
+1. **The run's project** – a YAML in `<project directory>/workflows/` of a project configured under `projects:`. It applies only to runs bound to that project: the project named at start (`--project`, the API's `project`, the form's project picker), else the `PROJECT` variable, else the default project. A standalone run that names no project works in the current checkout, so it uses no project's own definition, whichever checkout that is.
+2. **The instance** – a YAML in `<data_dir>/workflows/custom/`. It applies to every run and replaces a built-in of the same name.
+3. **Built-in** – `implement-plan`, the one definition built into DartClaw, read from the binary, or from the checkout when DartClaw runs from one. Nothing is copied to the data directory.
+
+Versions before 0.32 kept copies of the built-ins in `<data_dir>/workflows/built-in/`. That directory is no longer read, and the first command that loads definitions says so once. To keep an edit you made there, move the file to a project's `workflows/` or to `<data_dir>/workflows/custom/`. The directory can then be deleted.
+
+So a project that keeps its own `implement-plan.yaml` gets that file for its runs while other projects keep the built-in. A name only one project declares cannot be started for another project. `dartclaw workflow list` and the Workflows page show a project's own definition as a separate entry labelled with the project.
+
+A project's own definition that fails to load stops every start and `workflow show` of that name for that project. The error names the file and what is wrong with it, and neither the instance's definition nor the built-in runs in its place. The same holds when an edit breaks a definition that loaded before. A file whose YAML cannot be parsed declares no name, so its file name stands in for it: name the file after its workflow. Fix or remove the file and try again; no restart is needed. Other projects are unaffected. An instance definition that fails to load does not stop a start: a server keeps the version it loaded before a bad edit, and otherwise the built-in of the same name is used.
+
+#### Starting points
+
+`code-review` and `propose-improvements` are starting points: definitions you copy and own, not built-ins. Until you copy one, starting it fails as an unknown workflow. The files are in the DartClaw repository under [`plugin/workflows/`](../../plugin/workflows/). Copy one from a checkout of the version you run, then commit it:
+
+```bash
+mkdir -p <project directory>/workflows
+cp <dartclaw checkout>/plugin/workflows/code-review.yaml <project directory>/workflows/
+```
+
+The copy applies to that project's runs. For a run without a project configured under `projects:`, such as a standalone run in the current checkout, copy the file to `<data_dir>/workflows/custom/` instead. A running server finds a new file at its next restart.
+
+The directory of a `remote:` project is DartClaw's clone, `<data_dir>/projects/<id>/`. DartClaw fetches there without updating the checked-out files, so once the definition is pushed, run `git pull` in the clone and restart.
+
+The [`dartclaw:workflow` skill](#write-and-update-your-own-workflow-with-the-skill) can write the copy for you, with the changes you ask for.
+
+### Write and update your own workflow with the skill
+
+The `dartclaw:workflow` skill writes the definition file for you. It comes with the `dartclaw` plugin, so [install the plugin](andthen-skills.md#install) in Claude Code or Codex first. The skill also needs `dartclaw` or `dartclaw-workflow` on your `PATH`, because it takes the schema and the validation from the DartClaw you have installed. Call it in the checkout the workflow is for, as `/dartclaw:workflow <request>` in Claude Code or `$dartclaw:workflow <request>` in Codex:
+
+```text
+/dartclaw:workflow run dart test and have an agent fix failures, at most three rounds
+```
+
+The request can be:
+
+- a description of the workflow you want
+- a [starting point](#starting-points) to copy, with or without changes; ask what you can start from to see the list
+- a variation of `implement-plan`, such as an extra check before the pull request
+- an existing definition to change, or to bring up to the current schema; the skill rewrites that file and shows the diff
+- a definition to validate only; nothing is written
+
+It writes one file and never starts a run. Its reply names the file and the command that runs it. It asks about what the request leaves open; with `--auto` in the request it takes its own recommendation and says which.
+
+Where the file goes depends on the checkout:
+
+| Checkout | File | Takes effect |
+|---|---|---|
+| Set up by `dartclaw init --workflow` (`.dartclaw/dartclaw.yaml` with `data_dir: .`) | `.dartclaw/workflows/custom/<name>.yaml` | With the next `--standalone` command |
+| No `.dartclaw/dartclaw.yaml` | `<checkout>/workflows/<name>.yaml` | Only for a project configured under `projects:`. A server finds a new file when it starts |
+
+In any other layout the skill asks where to write. `propose-improvements` runs only on a server, so move it to `workflows/` in a configured project if the skill wrote it to `.dartclaw/workflows/custom/`. For a `remote:` project, get the file into DartClaw's clone as described in [Starting points](#starting-points).
+
+A variation that keeps the name `implement-plan` replaces the built-in for the runs that find your file ([Where definitions come from](#where-definitions-come-from)), and your file does not follow the built-in when you upgrade DartClaw. Under a new name, both stay available.
+
+**Validation.** The skill runs `dartclaw workflow validate` on the file and corrects it, at most three times. If the last run still reports errors, the reply quotes them and says the definition is not usable. The file stays where it is, so fix or remove it: a start of that name fails, except that the built-in of the same name runs when the file is in `workflows/custom/`. Validation has two limits:
+
+- It does not check that the skills the definition names are installed. The run does that before its first step, and [`workflow validate --skills`](cli-reference.md#workflow-validate) does it on request.
+- It does not make a `bash` step safe. A [`bash` step](workflows-reference.md#bash-steps) is trusted code: it runs on the host with the permissions of the user that runs DartClaw. The reply shows the full script of each `bash` step the skill wrote or changed. Read it before you start the workflow.
 
 ### Standalone CLI (zero-server)
 
@@ -960,35 +1148,48 @@ Standalone execution requires no PostgreSQL service, SQLite library, or database
 execution changes commit together through a locked, atomic checkpoint replacement. Invalid checkpoints refuse to
 open and are never replaced with empty state.
 
-Run, status, pause, resume, retry and cancel use that same file store. A running standalone owner observes persisted
-pause/cancel status from a separate CLI process every 250 ms and stops as soon as it sees it. A pause does not wait for
-the step in flight: the owner process exits, ending that step's agent turn, and its result is not recorded. `resume`
-re-runs the step from its start; steps that already settled, and finished `foreach` items and child steps, are kept.
-Connected commands continue to use the server's PostgreSQL state; they do not list standalone runs. Existing SQLite or PostgreSQL histories are left untouched and are not imported.
+Run, status, runs, pause, resume, retry and cancel use that same file store. A running standalone owner observes persisted
+pause/cancel status from a separate CLI process every 250 ms. It then ends an agent step's turn and exits. A running
+`bash` step finishes first, or reaches its `timeout`, and only then does the owner exit. In both cases the step's result
+is not recorded. `resume` starts the interrupted step over and keeps completed `foreach` items and child steps.
+In a [parallel group](#parallel-steps), each step with a saved result keeps its outputs and counts once toward the
+token budget. For example, if the owner dies after saving `plan-review` while `architecture-review` is running,
+only `architecture-review` starts over. A step that wrote a file or called an external service before the owner
+saved its result can repeat that action. Make those actions safe to repeat.
+
+Connected commands continue to use the server's PostgreSQL state, so the two stores stay separate: `workflow runs --standalone` lists the file store without a server, and connected `workflow runs` never lists standalone runs. Existing SQLite or PostgreSQL histories are left untouched and are not imported.
 Workflow definitions and run artifacts keep their existing `<data_dir>/workflows/` locations. Back up the whole
 data directory with the standalone processes stopped.
 
 Only one standalone execution process may own a data directory at a time. Parallel steps within its workflow remain
 supported, and separate CLI processes can still inspect, pause or cancel it. A second execution command refuses
-while the owner is active. Standalone startup never recovers other runs automatically. After a killed process,
-confirm it has stopped, then pause the stale run and resume it explicitly.
+while the owner is active, naming its process and run. Standalone startup never recovers other runs automatically.
+
+`workflow status <run-id> --standalone --json` reports the owner: `owner.active` says whether a process holds the data
+directory, `owner.pid` and `owner.runId` say which one and what it runs. A run that is `running` with `owner.active`
+`false` lost its owner. One `workflow resume <run-id> --standalone` continues it at the interrupted step and keeps the
+steps and `foreach` items that had settled. The command first ends the agent processes the dead owner left running on
+Linux and macOS, so they stop writing to the checkout. It does not end a `bash` step's processes, or an agent in a
+container. The interrupted step starts over, and edits it had already made stay in its checkout.
 
 ```bash
 dartclaw init --workflow      # write a minimal standalone config (data dir: ./.dartclaw)
-dartclaw workflow run --standalone implement-story --var FEATURE="Add search"
+dartclaw workflow run --standalone implement-plan --var FEATURE=dev/specs/checkout
 ```
+
+`dev/specs/checkout` is a plan directory: write it with `andthen:plan` and commit it first (see [`implement-plan`](#implement-plan--run-a-plan-or-one-story)).
 
 `dartclaw init --workflow` asks for the provider, auth method, agent model and config folder. When the enabled content guard uses Codex, the wizard asks for a guard model unless one is already saved. To script setup, pass `--non-interactive`, `--provider`, `--auth-claude`/`--auth-codex`, and `--model-claude`/`--model-codex`. For an enabled Codex guard without a saved model, also pass `--content-guard-model`. Use `--no-content-guard` to disable the guard. On completion, setup prints the `workflow run --standalone` command for your config location.
 
-`--standalone` builds the workflow engine in the current process — on the same composition root `dartclaw serve` uses, assembled headlessly — and bypasses any running server, without starting the HTTP server. Execution capacity is provisioned only for the providers the definition actually references, so an unreferenced logged-out provider does not block the run. It still uses the same `WorkflowService.start(...)` lifecycle as connected runs, so the resolved approval policy is persisted on the run and honored after resume. Without `--config`, standalone workflow commands first look for `.dartclaw/dartclaw.yaml` in the current directory, which is the path written by `dartclaw init --workflow`; pass `--config <path>/dartclaw.yaml` or set `DARTCLAW_CONFIG` only for custom locations. Put instance custom definitions in `<data_dir>/workflows/custom/` and run them by name. Files directly under the legacy `<data_dir>/workflows/` drop path still load for one release with a deprecation warning that names `workflows/custom/`. Built-in definitions referencing `andthen:*` skills still require AndThen installed for the selected provider; a missing skill is reported by the run preflight before any step dispatches.
+`--standalone` builds the workflow engine in the current process — on the same composition root `dartclaw serve` uses, assembled headlessly — and bypasses any running server, without starting the HTTP server. Execution capacity is provisioned only for the providers the definition actually references, so an unreferenced logged-out provider does not block the run. It still uses the same `WorkflowService.start(...)` lifecycle as connected runs, so the resolved approval policy is persisted on the run and honored after resume. Without `--config`, standalone workflow commands first look for `.dartclaw/dartclaw.yaml` in the current directory, which is the path written by `dartclaw init --workflow`; pass `--config <path>/dartclaw.yaml` or set `DARTCLAW_CONFIG` only for custom locations. Put instance custom definitions in `<data_dir>/workflows/custom/` and run them by name. Files directly under the legacy `<data_dir>/workflows/` drop path still load for one release with a deprecation warning that names `workflows/custom/`. Built-in definitions referencing `andthen:*` skills still require AndThen installed for the selected provider, and `dartclaw:*` skills the `dartclaw` plugin; a missing skill or plugin is reported by the run preflight before any step dispatches.
 
 Standalone runtime commands append diagnostics, including warnings, to `logging.file` or `<data_dir>/logs/workflow.log` when unset. The file receives records at `logging.level`, which defaults to `INFO`. The terminal shows workflow progress, command errors, and runtime records at `SEVERE` or above.
 
 Standalone mode composes workflow infrastructure only: task, session and turn persistence, provider execution, skills, guards and repository operations. Its executor leaves unrelated queued tasks untouched. It does not initialize DartClaw personal-memory services, run memory preflight or indexing, expose memory tools, or add memory retrieval hints to prompts. Existing personal-memory data is left untouched, even when invalid. Provider-native tools, installed plugins and project instructions remain available.
 
-A standalone run publishes like a connected one: a project-backed run pushes with the project's credentials and, under `pr.strategy: github-pr`, opens the pull request through the GitHub REST API with the project's `github-token` credential. A publish whose workflow hands off a pull request (`gitStrategy.publish.pullRequest`) under `github-pr` fails when it ends without one, as a `github-pr` project with no remote does, so an unattended run never exits 0 with its pull request missing.
+A standalone run publishes like a connected one: it pushes the branch and, under `pr.strategy: github-pr`, opens the pull request through the GitHub REST API with the project's `github-token` credential. A publish whose workflow hands off a pull request (`gitStrategy.publish.pullRequest`) under `github-pr` fails when it ends without one, as it does for a project whose checkout's `origin` is not a `github.com` repository, so an unattended run never exits 0 with its pull request missing.
 
-`resume`, `cancel`, `pause`, and `retry` accept the same `--standalone` (with `--force`), reaching the engine through the same headless composition and the same `WorkflowService` the server uses. `cancel` and `pause` only transition persisted run state, so they provision no skills, configure no provider capacity, and start no provider process. This closes the zero-server loop: when a `workflow run --standalone` pauses at an `approval` step, `dartclaw workflow resume <run-id> --standalone` drives it forward to completion without ever starting `dartclaw serve`, and `dartclaw workflow cancel <run-id> --standalone --feedback "…"` records a rejection. Invalid-state attempts (resuming a `running` run, retrying a non-`failed` one) surface the engine guard as a clean message + non-zero exit; a stale `running` run left by a killed process is not auto-reconciled. See the [CLI reference](cli-reference.md#workflow-resume) for the full command surface.
+`resume`, `cancel`, `pause`, and `retry` accept the same `--standalone` (with `--force`), reaching the engine through the same headless composition and the same `WorkflowService` the server uses. `cancel` and `pause` only transition persisted run state, so they configure no provider capacity and start no provider process. This closes the zero-server loop: when a `workflow run --standalone` pauses at an `approval` step, `dartclaw workflow resume <run-id> --standalone` drives it forward to completion without ever starting `dartclaw serve`, and `dartclaw workflow cancel <run-id> --standalone --feedback "…"` records a rejection. Invalid-state attempts (retrying a non-`failed` run, resuming a finished one) surface the engine guard as a clean message + non-zero exit. A `running` run left by a killed process waits until you resume it. See the [CLI reference](cli-reference.md#workflow-resume) for the full command surface.
 
 An [execution-surface hold](#workflow-owned-git-lifecycle) during promotion or publish requires connected mode for in-run approval.
 Standalone prints the held operation, branch and paths and exits 2 when it reaches the hold. `workflow status --standalone`
@@ -997,7 +1198,7 @@ using `git worktree list` to find its checkout. Save your commits and pending ch
 cleanup can remove workflow branches and worktrees. You can finish the reviewed Git operation manually or start a fresh
 connected run. The server uses a separate run store and cannot resume the standalone run.
 
-`--inline` runs any definition on the **current branch** with no workflow-owned integration branch, worktree, or merge-back – it overrides the definition's git strategy (`integrationBranch: false` + `worktree: inline`) at run time. It applies identically in standalone and connected mode through the single `WorkflowService.start(...)` seam, so you no longer need a duplicate `*-inline` definition just to flip git behavior. Multi-story inline runs (e.g. `implement-prd --inline`) execute stories one at a time in the shared checkout – concurrency is clamped to 1 automatically. `--inline` is orthogonal to `--allow-dirty-localpath`: it changes git strategy only and does not relax the dirty-tree guard. See [CLI operations](cli-operations.md#inline-runs---inline) for examples.
+`--inline` runs any definition on the **current branch** with no workflow-owned integration branch, worktree, or merge-back – it overrides the definition's git strategy (`integrationBranch: false` + `worktree: inline`) at run time, and [ends locally](#publish-choice-and-local-ending): it pushes nothing, and a project with a `remote` refuses it. It applies identically in standalone and connected mode through the single `WorkflowService.start(...)` seam, so you no longer need a duplicate `*-inline` definition just to flip git behavior. Multi-story inline runs (e.g. `implement-plan --inline` on a plan directory) execute stories one at a time in the shared checkout – concurrency is clamped to 1 automatically. `--inline` is orthogonal to `--allow-dirty-localpath`: it changes git strategy only and does not relax the dirty-tree guard. See [CLI operations](cli-operations.md#inline-runs---inline) for examples.
 
 ### Agent workflow tools
 
@@ -1045,7 +1246,7 @@ Every resolution from a button, a tool or the web is written to the audit log (g
 
 ### Request changes
 
-Where a gate names a `revise` step, a reviewer who finds the plan weak can ask for changes instead of rejecting the run: the run goes back to that step with the feedback, runs the steps after it, and pauses at the same gate again, up to the gate's `maxRevisions` (default 3). Every step completed before the `revise` step is kept. The run page shows one feedback field beside Approve and Reject: Request changes requires it, and Reject records it as the optional reason; Slack opens a modal and Google Chat a dialog from the post's **Request changes** button; WhatsApp and Signal use the `workflow_request_changes` tool; `POST /api/workflows/runs/<id>/request-changes` takes `{"feedback": "..."}`. At the limit the post and the page say so and offer only Approve and Reject. To review the built-in plan before any story starts, run `implement-prd` with `PLAN_REVIEW=true` (see [`approval` Steps](workflows-reference.md#approval-steps) for the YAML).
+Where a gate names a `revise` step, a reviewer who finds the plan weak can ask for changes instead of rejecting the run: the run goes back to that step with the feedback, runs the steps after it, and pauses at the same gate again, up to the gate's `maxRevisions` (default 3). Every step completed before the `revise` step is kept. The run page shows one feedback field beside Approve and Reject: Request changes requires it, and Reject records it as the optional reason; Slack opens a modal and Google Chat a dialog from the post's **Request changes** button; WhatsApp and Signal use the `workflow_request_changes` tool; `POST /api/workflows/runs/<id>/request-changes` takes `{"feedback": "..."}`. At the limit the post and the page say so and offer only Approve and Reject. No built-in workflow has a gate; add one to a custom workflow (see [`approval` Steps](workflows-reference.md#approval-steps) for the YAML).
 
 Every round of a gate is kept. Each approve, reject and request for changes is stored as one
 [review feedback](tasks.md#review-feedback) row with who resolved it, the run, the step, the gate's revision round and
@@ -1091,11 +1292,13 @@ github:
       workflow: code-review
 ```
 
+Every trigger must name its `workflow`. When the section is enabled and a trigger lacks it, or there is no trigger, startup stops with an error naming the key. The example starts `code-review`, so the repository's project needs its copy of that [starting point](#starting-points) first; a delivery whose workflow neither the project nor the instance has is answered `404 DEFINITION_NOT_FOUND`.
+
 See the [configuration reference](configuration.md#full-config-reference) for the full field list (the `github:` block).
 
 **HMAC verification:** every inbound request must carry an `x-hub-signature-256: sha256=<digest>` header signed with `github.webhook_secret`. Requests with a missing, malformed, or mismatched signature are rejected with HTTP 403 and emit a failed-auth event for audit.
 
-**Event matching:** only `x-github-event: pull_request` is currently processed; other event types are rejected at the boundary. The handler checks each entry in `triggers:` in order and dispatches the first trigger whose `event`, `actions`, and `labels` all match the inbound payload. A trigger with an empty `labels:` list matches any label set; otherwise the PR must carry at least one of the listed labels.
+**Event matching:** only `x-github-event: pull_request` is currently processed; other event types are ignored. The handler checks each entry in `triggers:` in order and dispatches the first trigger whose `event`, `actions`, and `labels` all match the inbound payload. A trigger with an empty `labels:` list matches any label set; otherwise the PR must carry every listed label.
 
 **Variables injected into the workflow run:**
 
@@ -1108,7 +1311,7 @@ See the [configuration reference](configuration.md#full-config-reference) for th
 | `PROJECT` | Resolved project ID (when the repo maps to a configured project) |
 | `REPO` | `owner/name` (set when the workflow does not declare `PROJECT`) |
 
-If the matched workflow declares a `PROJECT` variable and the inbound repository cannot be uniquely mapped to a configured project, the webhook returns HTTP 400 `PROJECT_RESOLUTION_FAILED` without starting a run.
+If the matched workflow declares a `PROJECT` variable and the inbound repository cannot be uniquely mapped to a configured project, the webhook returns HTTP 400 `PROJECT_RESOLUTION_FAILED` without starting a run. If that project's own definition of the workflow [fails to load](#where-definitions-come-from), it returns HTTP 422 and starts no run. If the workflow declares `BRANCH`, or publishes and declares `BASE_BRANCH`, a PR branch name DartClaw does not accept there, for example one with a `#`, returns HTTP 400 `INVALID_INPUT` naming the variable. A start whose preconditions do not hold, for example on a checkout with uncommitted changes, returns HTTP 409 `WORKFLOW_PRECONDITION_FAILED` with the reason. A delivery refused with either can be redelivered once the cause is fixed.
 
 **Duplicate suppression:** the handler refuses to start a second run for the same `(PR number, workflow)` pair while an earlier run is still active. This prevents back-to-back `synchronize` events on a busy PR from stacking parallel runs.
 
@@ -1116,25 +1319,26 @@ To wire it up end-to-end, expose the server publicly (or via a tunnel for local 
 
 ---
 
-## Built-In Workflows as Worked Examples
+## Shipped Workflows as Worked Examples
+
+`implement-plan` is built in. `code-review` and `propose-improvements` are [starting points](#starting-points): their sections describe the file as shipped, and your copy may differ.
 
 ### Project Check Gates
 
-Commit executable scripts at `.dartclaw/checks/fast` and `.dartclaw/checks/full` to opt in to either tier. The built-ins run each script from the step's workspace root, which is the project checkout or a workflow worktree. Exit 0 passes. A missing script records a skip unless the implementation workflow has already taken over the full tier. A script without execute permission fails with its path in the error.
+Commit executable scripts at `.dartclaw/checks/fast` and `.dartclaw/checks/full` to opt in to either tier. `implement-plan` and `code-review` run each script from the step's workspace root, which is the project checkout or a workflow worktree. Exit 0 passes. A missing script records a skip unless the implementation workflow has already taken over the full tier. A script without execute permission fails with its path in the error.
 
-Have scripts print failures only. The Bash runner keeps the first 64 KB of stdout and of stderr. Scripts must set any variables they need beyond `security.bash_step.env_allowlist`. The built-ins allow 30 minutes for `fast` and 120 minutes for `full`.
+Have scripts print failures only. The Bash runner keeps the first 64 KB of stdout and of stderr. Scripts must set any variables they need beyond `security.bash_step.env_allowlist`. The workflows allow 30 minutes for `fast` and 120 minutes for `full`.
 
-| Built-in | Gate placement |
+| Workflow | Gate placement |
 |----------|----------------|
-| `implement-prd` | `fast` after each story's remediation loop and before promotion. `full` on the merged branch after plan-level remediation and before `ship`. |
-| `implement-story` | `full` after remediation and before `ship`. |
+| `implement-plan` | `fast` after each story is implemented and before promotion. `full` on the merged branch after remediation and before `ship`. |
 | `code-review` | `full` after remediation. |
 
 On failure, `andthen:triage --auto` receives stdout and stderr as untrusted data and the workflow reruns the script. Each rerun requires an executable script and exit 0. The workflow attempts up to three repairs. A story check that still fails holds for approval. A failing end check stops the run before publishing. A timeout or runner error (`exitCode: -1`) goes directly to the applicable hold or failure.
 
-These built-ins require host task execution. When tasks resolve to container execution, skill preflight rejects their AndThen skill references before any step runs. To run these workflows on a deployment with isolation enabled, set `tasks.execution: host`. See [AndThen skill availability](andthen-skills.md#user-scope-plugins).
+These workflows require host task execution. When tasks resolve to container execution, skill preflight rejects every skill reference before any step runs, because container steps carry no skills. To run these workflows on a deployment with isolation enabled, set `tasks.execution: host`. See [AndThen skill availability](andthen-skills.md#user-scope-plugins).
 
-`implement-story` and `implement-prd` pass `--no-full-tier` to `andthen:exec-plan` only when the Bash probe sees an executable full check. If the script the probe found is missing at the end gate, the gate fails and triage can restore it. These runs require a successful full check before shipping. A probe that cannot run fails the workflow.
+`implement-plan` passes `--no-full-tier` to `andthen:exec-plan` only when the Bash probe sees an executable full check. If the script the probe found is missing at the end gate, the gate fails and triage can restore it. These runs require a successful full check before shipping. A probe that cannot run fails the workflow.
 
 Each run keeps the workflow definition it started with. If an older run skipped verification unexpectedly, start a fresh run to use the current check-gate definition.
 
@@ -1145,67 +1349,135 @@ Each run keeps the workflow definition it started with. If an older run skipped 
 !checks/**
 ```
 
-### `implement-story` – Feature Pipeline
+### `implement-plan` – Run a Plan or One Story
 
-Pipeline that first classifies `FEATURE` with `dartclaw-discover-andthen-spec`. It accepts an inline feature description or an existing FIS path; an existing written source that is not a FIS fails with a pointer to `implement-prd`. Inline descriptions produce a FIS with `andthen:plan`; existing FIS files are reused. The workflow then implements via `andthen:exec-plan`, runs two reviews side by side – an integrated `andthen:review` with no `--mode`, so it resolves its full lens set (code, gap, security when its trigger fires, and outcome when a PRD governs the FIS), and `andthen:architecture --mode review` on the code the branch changed – and enters the remediation loop only when either review reports gating findings. Inside the loop, `remediate` fixes the integrated review's report and `remediate-architecture` the architecture review's, each only while its own review gates; `re-review` and `re-architecture-review` then overwrite their review's keys, and the loop exits when both counts are 0. If implementation completes every story in its plan, `andthen:exec-plan` runs one simplification pass inside that step. The full project check runs after remediation. A final `ship` step runs `andthen:ship --auto --no-push --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"`, which commits the close-out, pushes nothing, and writes the pull request's title, body, screenshots and recordings as a [handoff](#pull-request-handoff); `gitStrategy.publish.pullRequest` makes that the PR publish opens, so its body ends with AndThen's `## Ship summary` section.
+Implements an AndThen plan that already exists, or one story of it, then reviews and checks the result, and publishes it or leaves it on your branch. `andthen:plan` writes the plan: run it on a PRD, a requirements file or a description, and it leaves a directory holding `plan.json` and one spec per story. Commit that directory to the branch the run starts from, because the steps work in worktrees cut from it. That is `BRANCH`, else the project's `branch:`, or the checked-out branch for a `localPath` project that sets none and a standalone run with no registered project. A server run on a project with a remote starts from `origin/<branch>`, so push the commit too.
+
+`FEATURE` selects what runs:
+
+```bash
+dartclaw workflow run implement-plan --var FEATURE=dev/specs/checkout                 # every open story of the plan
+dartclaw workflow run implement-plan --var FEATURE=dev/specs/checkout/s02-payment.md  # one story
+```
+
+`PROJECT`, `BRANCH` and `BASE_BRANCH` are optional. `BRANCH` is where the work starts from, and `BASE_BRANCH` the branch the pull request targets (default: the project's default branch, see [Pull request base](#pull-request-handoff)). `MAX_PARALLEL` caps how many stories run at once (default 2). `PUBLISH` decides whether the run publishes (default `auto`, see below).
+
+**Input.** The first step, `discover-plan-state`, runs `dartclaw:discover-andthen-plan`. It is the only step that judges the input, and it emits five values:
+
+| Output | Plan directory | Story spec |
+|---|---|---|
+| `plan` | the plan's `plan.json` | the `plan.json` the spec's `**Plan**:` header names |
+| `prd` | the document the plan's `prd` names, empty when it names none | the same |
+| `story_specs` | the stories to run, each with its `id`, `spec_path` and `dependencies` | that one story, with no dependencies |
+| `run_scope` | `plan` | `story` |
+| `review_target` | the `plan.json` | the story's spec |
+
+A plan start leaves out `done` and `skipped` stories. A `done` dependency counts as satisfied. When no story is left to run, `story_specs` is empty, no story step runs, and the run continues with the plan-level steps. A story start on a `done` story does the same.
+
+Discovery refuses anything else, which fails the run before any story starts. The reason names the path or story and ends "implement-plan accepts the directory of an AndThen plan or the spec file of one story in it." It refuses:
+
+- free text, a PRD or another document that is not a story's spec, a `plan.json` file (pass its directory), and a path that does not exist or lies outside the project
+- a directory without a readable `plan.json`, or a plan whose `prd` names a missing file
+- a plan with a story to run that has no spec yet; `andthen:plan` writes it
+- a plan with a story to run that depends on a `skipped` one, directly or through others: edit its `dependsOn`, or reopen the skipped story
+- a story's spec that no story of its plan names, a `skipped` story, and a story with a dependency that is not `done`
+
+**Steps.**
+
+1. `discover-plan-state` checks `FEATURE` as above.
+2. `check-gate-probe` looks for an executable `.dartclaw/checks/full`, so each story can leave the full checks to the end of the run (see [Project Check Gates](#project-check-gates)).
+3. `story-pipeline` runs `implement` (`andthen:exec-plan`), `fast-check` and `fast-check-fix-loop` for each story, in dependency order.
+4. `plan-review` and `architecture-review` run side by side on everything the branch changed, judged against `review_target`. `plan-review` calls `andthen:review` with no `--mode`, so the review picks its own lenses: code, gap, security when its trigger fires, and outcome when a PRD governs the target.
+5. `remediation-loop` runs only when a review reports gating findings, up to 3 times. `remediate` fixes the `plan-review` report and `remediate-architecture` the `architecture-review` report, each only while its own review gates. Then `re-review` and `re-architecture-review` review again. The loop ends when both report 0 gating findings; findings still open after the third pass fail the run (see below).
+6. `full-check` and `full-check-fix-loop` run the project's full check on the finished branch.
+7. `ship` runs `andthen:ship --auto --no-push` on the plan with `BASE_BRANCH` as the pull request's base, only when the run publishes. It commits the close-out, removes the plan's files once every story is `done` or `skipped`, and writes the [pull request handoff](#pull-request-handoff).
+
+**Publish or end locally.** `PUBLISH` decides how the run ends, and the run context records the result as `publish.choice`:
+
+| `PUBLISH` | Plan directory | Story spec |
+|---|---|---|
+| `auto` (default) | publishes | ends locally; publishes on a project with a `remote` |
+| `true` | publishes | publishes |
+| `false` | ends locally | ends locally |
+
+```bash
+dartclaw workflow run implement-plan --var FEATURE=dev/specs/checkout --var PUBLISH=false
+```
+
+A run that publishes pushes its branch after `ship` and, under `pr.strategy: github-pr`, opens the pull request `ship` prepared against `BASE_BRANCH`. A base the remote does not have, or a handoff `ship` wrote for another base, [fails the run before the push](#pull-request-handoff). A [local ending](#publish-choice-and-local-ending) skips `ship`, so the plan's files stay, and moves the branch the run started from forward to the finished work. A project with a `remote` only publishes: `PUBLISH=false` fails the run there right after `discover-plan-state`, before any story starts. An `--inline` run always ends locally, whatever `PUBLISH` says, and is refused on such a project.
+
+`ship` stops the run while a story the pull request covers is open. When the pull request's base branch does not hold the plan yet, that is every story of the plan. So to publish a single story of a plan that lives on a feature branch and has other open stories, name that branch in `BASE_BRANCH`:
+
+```bash
+dartclaw workflow run implement-plan --var FEATURE=dev/specs/checkout/s02-payment.md \
+  --var BRANCH=feat/checkout --var BASE_BRANCH=feat/checkout --var PUBLISH=true
+```
+
+Against the default branch, that run does the story's work and then fails at `ship`. The feature branch must be on the remote.
+
+**Publish finished work in a later run.** To publish work that a run ended locally, start `implement-plan` again on the same plan with `PUBLISH=true` and `BRANCH` set to the `publish.branch` that run recorded. `dartclaw workflow status <run-id>` prints it as `Branch:`.
+
+```bash
+dartclaw workflow run implement-plan --var FEATURE=dev/specs/checkout --var BRANCH=main --var PUBLISH=true
+```
+
+When every story is `done`, the run implements nothing. Both plan-level reviews, the remediation loop and the full check run again as in a first run, because no run reuses an earlier review. Then `ship` hands off, and one pull request opens with the finished work when the run's project has a `localPath` and `pr.strategy: github-pr` ([example](projects-and-git.md#workflow-owned-promotion-and-publish)). A run with no registered project only pushes the branch.
+
+**When a story fails**, the run stops before `plan-review`. With `MAX_PARALLEL` 1 the stories share one checkout, so no further story starts and the run fails. With a higher value, the default included, each story has its own worktree and stories that do not depend on the failed one still run. Then a story waiting on it holds the run for approval, and with none the run fails. Resume does not clear that hold: cancel the run, resolve the failure and start a fresh one.
+
+**When the reviews do not converge**, gating findings are still open after the third pass and the run fails before `full-check` and `ship`. Its error names `remediation-loop`, the gating findings per review and in total, and the branch that holds the work, which stays in the local repository. A run that publishes also pushes that branch, without a pull request, and the error says whether it was pushed, held for review or refused ([`fail-and-push`](#inline-loops)).
+
+`dartclaw workflow status <run-id> --json`, with `--standalone` for a standalone run, holds what you need to finish by hand under `contextJson.data`:
+
+| Key | Value |
+|---|---|
+| `plan-review.review_report_path`, `architecture-review.review_report_path` | the latest report of each review |
+| `<review>.findings_count`, `<review>.gating_findings_count` | the latest counts, for both reviews |
+| `review.reviewed_revision` | the commit the last review read; empty when its checkout held uncommitted changes or Git could not read it, and absent in an `--inline` run |
+| `git.final_revision` | the commit the branch pointed at when the run ended, after any push |
+| `publish.branch`, else `git.final_branch` | the branch that holds the work; both absent when all of it is on `BRANCH` and nothing was published |
+
+A completed run records the same keys. When the two revisions differ, the branch gained commits after the last review.
+
+`retry` and `resume` are refused. Correct the findings on the branch, then start a new run with that branch as `BRANCH`. It reviews the result again, also when every story is `done`.
 
 Notable patterns:
-- **Narrow input guard**: FIS-path reuse is decided by `dartclaw-discover-andthen-spec`, not by relying on `andthen:plan` inference.
-- **Inline prompts and schemas**: shipped built-ins carry per-step `prompts:` and `outputs:` explicitly in the workflow YAML – no reliance on skill frontmatter defaults for load-bearing behavior.
-- **Dedicated workflow workspace**: execution steps use the workflow workspace behavior files rather than the main interactive workspace.
-- **Runtime review reports**: `andthen:review` invocations use `--output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"`. The engine exports that host-owned per-step directory into each task's environment and captures the report from it when the step emits no usable path, so transient reports stay out of the project worktree.
-- **Review artifact convention**: a review report path a step emits is used as written when it exists inside the workspace; otherwise DartClaw captures the report from that step's artifacts directory. A clean review still produces a durable report path; if a zero-finding review leaves no report, DartClaw materializes a diagnostic clean-review stub in that step's directory, while a review that reports findings without a report fails loudly.
+- **Judge input once**: discovery classifies `FEATURE` and later steps read its outputs, so no other step reads the raw value.
+- **File-backed story specs**: `implement` receives `{{map.item.spec_path}}` and reads the spec from its checkout. Every path in `story_specs` must exist on disk, or the discovery step fails.
+- **Dependency-aware stories**: `id` and `dependencies` let the `foreach` start ready stories side by side and hold back a story until the stories it depends on are promoted.
+- **Inline prompts and schemas**: the definition spells out each step's `prompt:` and `outputs:` in the workflow YAML instead of relying on skill frontmatter.
+- **Dedicated workflow workspace**: steps use the workflow workspace's behavior files, not the main interactive workspace.
+- **Runtime review reports**: reviews write to `--output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"`, so reports stay out of the project worktree. [Review Output-Key Convention](#review-output-key-convention) covers how the host finds them.
+- **Follow-up draft**: the plan review's non-gating findings become one draft task (see [Follow-Up Draft from Review Findings](#follow-up-draft-from-review-findings)).
 
 Role usage:
-- `@planner`: `spec`
-- `@reviewer`: `integrated-review`, `architecture-review`, `re-review`, `re-architecture-review`
+- `@workflow`: `discover-plan-state`, `fast-check-triage`, `full-check-triage`, `ship`
 - `@executor`: `implement`, `remediate`, `remediate-architecture`
-
-### `implement-prd` – Story Fan-Out
-
-Multi-story pipeline organized around PRD-as-input, a merged plan step (`andthen:plan`) that produces the story plan and per-story specs in one pass when needed, and the per-story exec layer. A per-story `foreach` pipeline then runs `implement -> review-story -> story-remediation -> fast-check` under `worktree: auto`, which shares a worktree for serial runs and gives concurrent stories their own worktrees. Built-in step sequence: `discover-plan-state -> check-gate-probe -> plan -> plan-approval -> story-pipeline -> plan-review + architecture-review (parallel) -> remediation-loop -> full-check -> ship`. A story that fails stops the run before `plan-review`. With `MAX_PARALLEL: 1` the stories share one checkout, so no further story starts and the run fails once the story in flight settles. In a fan-out run (`MAX_PARALLEL` above 1, the default 2, a worktree per story) stories that do not depend on it still run, then a story waiting on it holds the run for approval, and with none the run fails. `plan-review` and `re-review` pass no `--mode`, so the review resolves its full lens set; the per-story reviews keep `--mode gap,code,security`, because the outcome lens judges the whole PRD. `ship` runs `andthen:ship --auto --no-push --output-dir "$DARTCLAW_STEP_ARTIFACTS_DIR"`: it deletes the shipped plan bundle, commits, and hands off the pull request publish opens, as in `implement-story`.
-
-Notable patterns:
-- **PRD / Plan / Exec altitudes**: `discover-plan-state` requires an existing PRD, excludes `done` and `skipped` stories and direct or transitive dependents of `skipped` stories, and prunes only `done` dependencies; `plan` is the only step allowed to produce `stories` and `story_specs`; the foreach pipeline is the exec layer. An empty discovery catalog means no story remains runnable.
-- **Single-step artifact producers**: `andthen:plan` in the `plan` step authors the plan and story specs, and the `spec` step authors a feature FIS. Downstream steps consume emitted paths (`prd`, `plan`, `spec_path`) via `file_read` instead of inserting separate document-review or revision steps.
-- **Merged plan + specs**: `plan` emits the plan path and `story_specs` together in a single pass; downstream steps consume both directly.
-- **File-backed story specs**: every `story_specs.items[].spec_path` emitted by `plan` must exist on disk. Post-extraction validation checks the producing task worktree when one exists, falls back to the active workflow root otherwise, rejects missing FIS files, and sends that validation failure into the retry prompt.
-- **Cross-map binding**: implementation reads per-iteration data directly via `{{map.item.spec_path}}` (the FIS body is already on disk in the story's worktree, carried there by the artifact auto-commit on the workflow branch), while later plan-level review and remediation steps consume the aggregated `story_results` list exported by the `story-pipeline` controller. The `story_specs` records also carry `id` and `dependencies`, so the foreach runtime can gate later stories on prerequisite promotions without consulting a second graph output. The `{{context.key[map.index]}}` form is still available when a prior step produced a parallel list and you want to correlate by position.
-- **Per-item sub-pipeline overlay**: later child steps read sibling outputs such as `{{context.story_result}}` within the same story iteration, via the bare keys each child declares under `outputs:`.
-- **Dependency-aware story slices**: `story_specs` is the executable fan-out contract. Every item should carry `id`, `spec_path`, and `dependencies` (`[]` for roots). The foreach pipeline may run multiple ready stories concurrently, but stories with prerequisites remain undispatched until their dependencies are promoted successfully.
-- **Runtime-owned git lifecycle**: authored YAML focuses on planning/spec/remediation handoffs while `gitStrategy` handles quick review, promotion, publish, and cleanup.
-- **Step defaults**: planner, executor, reviewer, and workflow-general roles are resolved once for the whole workflow.
-- **Bounded remediation**: the plan-level loop has one fix step per review (`remediate` for `plan-review`, `remediate-architecture` for `architecture-review`), each gated on its own review's count, and stops when both re-reviews report 0 gating findings or after `maxIterations: 3`.
-- **Follow-up draft**: non-gating findings from the story reviews and the plan review merge into one draft task when the run completes (see [Follow-Up Draft from Review Findings](#follow-up-draft-from-review-findings)).
-
-Role usage:
-- `@workflow`: `discover-plan-state`
-- `@planner`: `plan`
-- `@executor`: `implement`, `remediate-story`, `remediate`, `remediate-architecture`
-- `@reviewer`: `review-story`, `plan-review`, `architecture-review`, `re-review`, `re-architecture-review`
+- `@reviewer`: `plan-review`, `architecture-review`, `re-review`, `re-architecture-review`
 
 ### `code-review` – Review And Remediate Loop
 
-A review workflow that routes the initial review and re-review directly through `andthen:review`, and loops through remediate → re-review up to 3 iterations only when the initial review reports findings. The full project check runs after the remediation loop.
+A review workflow that routes the initial review and re-review directly through `andthen:review`, and loops through remediate → re-review up to 3 iterations only when the initial review reports gating findings. The full project check runs after the remediation loop.
 
 Notable patterns:
 - **Inputs-only review prompts**: the workflow passes target identifiers and prior outputs; diff discovery and review method stay inside the review skill.
 - **Runtime review reports**: review and re-review reports are written to `$DARTCLAW_STEP_ARTIFACTS_DIR` via AndThen's `--output-dir` flag, and captured by the host from each step's own directory — keeping transient reports out of the worktree and out of the model's path claims.
-- **Role-based model defaults**: built-ins can reference `@workflow`, `@planner`, `@executor`, and `@reviewer` instead of hardcoding provider/model pairs in YAML.
-- **Review routing**: built-ins use `andthen:review` for code and gap review.
+- **Role-based model defaults**: `stepDefaults` references `@workflow`, `@executor`, and `@reviewer` instead of hardcoding provider/model pairs in YAML.
+- **Review routing**: both reviews call `andthen:review` with no `--mode`, so the review picks its own lenses.
 - **Bounded remediation**: the remediation loop stops on success or after `maxIterations: 3`.
+- **Fixes on `BRANCH`, or beside it**: the fixes are committed to `BRANCH`, or to a branch of the run's own while your checkout is on `BRANCH` ([shared worktree](#workflow-owned-git-lifecycle)). The re-review reads that branch, and `workflow status` and the summary of a standalone run name it as `Branch:`. Merge it yourself.
 - **Follow-up draft**: the final review's non-gating findings become one draft task, linked from the run page (see [Follow-Up Draft from Review Findings](#follow-up-draft-from-review-findings)).
 
 Role usage:
 - `@reviewer`: `review-code`, `re-review`
-- `@executor`: `remediate`
+- `@executor`: `remediate`, `full-check-triage`
 
 ### `propose-improvements` – Improvement Proposals
 
 A propose-only workflow that turns a project's recurring review corrections and failures into one reviewable change per pattern. It is a serve workflow: it needs the hosted PostgreSQL store, so `--standalone` refuses it. See [Improvement Proposals](#improvement-proposals).
 
 Notable patterns:
-- **Propose-only by construction**: its one agent step, `propose`, runs `dartclaw-propose-improvements` with `allowedTools: [file_read, improvement_signals]` and `gitStrategy.publish.enabled: false`. The host, not the step, writes every branch, pull request and draft.
+- **Propose-only by construction**: its one agent step, `propose`, runs `dartclaw:propose-improvements` with `allowedTools: [file_read, improvement_signals]` and `gitStrategy.publish.enabled: false`. The host, not the step, writes every branch, pull request and draft.
 - **Read-only project binding**: the `improvement_proposals` output binds the step read-only to `PROJECT`'s checkout (`worktree: inline`), so the model reads the files it proposes to rewrite.
 
 Role usage:
@@ -1228,7 +1500,7 @@ dartclaw metrics --project acme --since 2026-10-01T00:00:00Z --until 2026-11-01T
 dartclaw metrics --project acme --since 2026-11-01T00:00:00Z
 ```
 
-Start one run per project by hand, optionally over a time range; nothing in DartClaw starts it for you:
+Once the project has its copy of the `propose-improvements` [starting point](#starting-points), start one run per project by hand, optionally over a time range; nothing in DartClaw starts it for you:
 
 ```bash
 dartclaw workflow run propose-improvements --var PROJECT=acme
@@ -1240,7 +1512,7 @@ The web launch form, `POST /api/workflows/run` and the `workflow_run` MCP tool s
 - **Inputs**: `PROJECT` (required), and `SINCE` / `UNTIL` (optional ISO-8601). With no `SINCE`, the window starts after the project's last completed improvement run (its watermark); with no `UNTIL`, it ends now.
 - **Signals**: the step reads them only through the `improvement_signals` tool: `admin` review feedback and host-recorded failures (failed runs and steps, task errors, task retries) for the project. It is never granted `feedback_list`, and a step's `allowedTools` bound DartClaw's own MCP tools on every provider.
 - **Evidence bar**: the host decides, not the model. A proposal stands only on at least 3 distinct runs, all among the signals the run was supplied. A pattern with fewer is held back and gains runs across later runs; an open proposal for the same pattern and target blocks a duplicate; a rejected pattern needs 3 runs newer than the rejection.
-- **Targets**: a project file is `workflows/<name>.yaml` (directly in `workflows/`) or a file under `.claude/skills/<skill>/` or `.agents/skills/<skill>/` other than a `dartclaw-*` skill; any other path is refused as `path_not_allowed` before the intake. An AndThen skill is `andthen:<name>`. Only config-declared projects load their `workflows/*.yaml`, and only at startup, so a merged workflow change takes effect after a restart.
+- **Targets**: a project file is `workflows/<name>.yaml` (directly in `workflows/`) or a file under `.claude/skills/<skill>/` or `.agents/skills/<skill>/` other than a `dartclaw-*` skill; any other path is refused as `path_not_allowed` before the intake. An AndThen skill is `andthen:<name>`. Only config-declared projects load their `workflows/*.yaml`. A merged change takes effect once the project directory holds it, so pull there after merging; a new file also needs a restart.
 
 When the run completes, each accepted proposal is published once:
 
@@ -1258,14 +1530,16 @@ A second start on a project whose improvement run is still `pending`, `running`,
 
 ### Choosing Defaults
 
-The four shipped built-ins draw on these four workflow roles (`propose-improvements` uses `@planner` only):
+`implement-plan` and the two [starting points](#starting-points) draw on these four workflow roles (only `propose-improvements` uses `@planner`, and it uses no other):
 
 | Role | Typical work |
 | --- | --- |
 | `@workflow` | discovery and general coordination |
-| `@planner` | planning and specification authoring |
+| `@planner` | improvement proposals, and planning steps in custom workflows |
 | `@executor` | implementation, remediation, and state updates |
 | `@reviewer` | document, code, and gap review |
+
+A role without its own setting inherits the `workflow` role's, and that role inherits `agent.provider`, `agent.model` and `agent.effort`. With no `workflow.defaults`, every role therefore runs on your configured provider and model. A model is inherited only on the provider it was set for: a role that names only another provider runs on that harness's own default model until you give it one. The same holds for a step: `model: "@executor"` on a step that runs on another provider than the `executor` role does not take that role's model.
 
 Recommended presets:
 
@@ -1281,25 +1555,27 @@ correctness for speed, which is a test-fixture trade rather than a production on
 
 ### Built-In Skill Library
 
-DartClaw ships five DC-native skills and resolves all other workflow steps through canonical AndThen references:
+The built-in and the starting points use skills from two plugins that you install in the provider that runs them.
 
-**DC-native (shipped with DartClaw)**:
-- `dartclaw-discover-andthen-spec` – existing FIS path guard for `implement-story`
-- `dartclaw-discover-andthen-plan` – AndThen PRD/plan/story-spec discovery for `implement-prd`
-- `dartclaw-validate-workflow` – workflow YAML validation helper
-- `dartclaw-merge-resolve` – agent-assisted workflow promotion conflict resolution
-- `dartclaw-propose-improvements` – recurring-pattern proposals for `propose-improvements`
+**`dartclaw` plugin**:
 
-**AndThen provider skills**:
+- `dartclaw:discover-andthen-plan` – input check and story list for `implement-plan`
+- `dartclaw:merge-resolve` – agent-assisted workflow promotion conflict resolution
+- `dartclaw:propose-improvements` – recurring-pattern proposals for `propose-improvements`
+- `dartclaw:workflow` – [writes and updates your own workflows](#write-and-update-your-own-workflow-with-the-skill); you call it yourself, no workflow names it
 
-- `andthen:plan` – feature specifications, plans, and per-story specifications
+**`andthen` plugin**:
+
 - `andthen:exec-plan` – spec execution / implementation driver
 - `andthen:review` – implementation, code, security, and outcome review
-- `andthen:architecture` – architecture review in `implement-story` and `implement-prd`
+- `andthen:architecture` – architecture review in `implement-plan`
 - `andthen:implement-fix` – remediation loop driver
 - `andthen:triage` – failure investigation
+- `andthen:ship` – close-out and pull request handoff in `implement-plan`
 
-Install AndThen for the provider you run – the built-in workflows reference only core `andthen` plugin skills. DartClaw uses the exact authored name when visible, with a `<plugin>-<name>` fallback for legacy Codex skill installations. User-scope plugins are supported on host execution; see [AndThen Skills](andthen-skills.md#user-scope-plugins) for settings inheritance and isolation.
+No shipped workflow runs `andthen:plan`; you run it to write the plan `implement-plan` takes.
+
+Install both for the provider you run. `code-review` needs only `andthen`, and `propose-improvements` only `dartclaw`. The `dartclaw` plugin must be at DartClaw's version, which each run checks before its first step; see [The DartClaw Plugin](andthen-skills.md#the-dartclaw-plugin) for the install and update commands. For AndThen skills DartClaw uses the exact authored name when visible, with a `<plugin>-<name>` fallback for legacy Codex skill installations. User-scope plugins are supported on host execution; see [AndThen Skills](andthen-skills.md#user-scope-plugins) for settings inheritance and isolation.
 
 ### Resolving improvement proposals
 

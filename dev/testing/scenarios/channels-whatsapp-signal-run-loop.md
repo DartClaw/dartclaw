@@ -10,9 +10,9 @@ Proves on paired WhatsApp and Signal devices that a workflow run started from a 
 
 Mark each step as the file convention says. A step where the model chooses the tool allows one retry and records it. `$DATA` is `DARTCLAW_CHANNELS_DATA_DIR`; the Runner reads `$DATA/audit-<UTC date>.ndjson` for audit entries.
 
-Preparation (Owner, once): pair both devices as the private channel manual describes; list your own WhatsApp ID and Signal number under `governance.admin_senders`; open a test group on each channel (`group_access: allowlist` and the group in its allowlist, as the manual describes); register the workflow fixture project. None of these values is written into the repository.
+Preparation (Owner, once): pair both devices as the private channel manual describes; list your own WhatsApp ID and Signal number under `governance.admin_senders`; open a test group on each channel (`group_access: allowlist` and the group in its allowlist, as the manual describes). None of these values is written into the repository.
 
-The approval-gated run is `implement-prd` with `PLAN_REVIEW=true`, on the fixture project and the smallest scope `workflow-implement-prd-publish` S2 uses.
+The approval-gated run is `approval-demo`, which the profile's `run.sh` installs from `dev/testing/profiles/shared-workflows/approval-demo.yaml` as an instance custom workflow. It writes a short plan about its optional `FEATURE`, pauses for the plan's approval and, once approved, only records it. It needs no project and publishes nothing.
 
 ## S1: WhatsApp, Run Started From A DM And A Group
 

@@ -22,7 +22,7 @@ final class PrCreated extends PrCreationResult {
   final String url;
 
   /// What the creation left undone without failing, one line each with its reason: an attachment not uploaded, or
-  /// a handoff branch that differs from the one the PR uses.
+  /// a handoff `head` that differs from the branch the PR is from.
   final List<String> warnings;
 
   const new(this.url, {this.warnings = const []});
@@ -97,7 +97,7 @@ class PrCreator {
        _apiBaseUri = apiBaseUri ?? Uri.parse('https://api.github.com'),
        _readTimeout = readTimeout;
 
-  /// Creates a GitHub PR for the given [branch].
+  /// Creates a GitHub PR for the given [branch] against [base].
   ///
   /// [notes] is an optional operator-facing addendum (e.g. unresolved workflow
   /// items) added to the PR body under its own heading.
@@ -106,12 +106,13 @@ class PrCreator {
   /// [task]'s. Its body stays last, so a section it ends with still ends the
   /// PR; the host-written parts go above it. Its handoff's attachments are
   /// uploaded once the PR exists (see [uploadPullRequestAttachments]); an
-  /// attachment that does not upload, and a handoff `base` or `head` other than
-  /// the PR's, is a warning on [PrCreated], never a failure.
+  /// attachment that does not upload, and a handoff `head` other than the PR's,
+  /// is a warning on [PrCreated], never a failure.
   Future<PrCreationResult> create({
     required Project project,
     required Task task,
     required String branch,
+    required String base,
     String? notes,
     WorkflowPullRequest? pullRequest,
   }) async {
@@ -139,7 +140,7 @@ class PrCreator {
           'title': pullRequest == null ? task.title : _scrubTitle(pullRequest.title),
           'body': body,
           'head': branch,
-          'base': project.defaultBranch,
+          'base': base,
           if (project.pr.draft) 'draft': true,
         }),
       );
@@ -180,7 +181,6 @@ class PrCreator {
       final warnings = switch (pullRequest?.handoff) {
         final handoff? => await _completeHandoff(
           handoff,
-          project: project,
           branch: branch,
           body: body,
           repo: repo,
@@ -206,7 +206,6 @@ class PrCreator {
   // (linearscan.cc "unreachable code" in ResolveControlFlow). Inline it again only once a release build passes.
   Future<List<String>> _completeHandoff(
     WorkflowPullRequestHandoff handoff, {
-    required Project project,
     required String branch,
     required String body,
     required GitHubRepositoryRef repo,
@@ -215,9 +214,6 @@ class PrCreator {
     required Map<String, String> headers,
   }) async {
     final warnings = <String>[
-      if (handoff.base != project.defaultBranch)
-        'pull-request.json names base "${handoff.base}"; the pull request targets "${project.defaultBranch}", '
-            'the project\'s default branch',
       if (handoff.head != branch)
         'pull-request.json names head "${handoff.head}"; the pull request is from "$branch", the branch publish '
             'pushed',

@@ -120,7 +120,6 @@ scheduling:
         staticDir: config.server.staticDir,
         source: AssetSource.sourceTreeDefault,
       ),
-      runWorkflowSkillsBootstrap: false,
       environment: {'HOME': tempDir.path},
     );
     addTearDown(() async {

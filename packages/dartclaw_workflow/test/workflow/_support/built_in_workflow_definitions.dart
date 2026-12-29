@@ -1,19 +1,12 @@
-// Loaders and step helpers shared by the built-in workflow contract suites.
+// Loaders and step helpers shared by the shipped workflow contract suites.
 import 'dart:io';
 
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
-import 'package:path/path.dart' as p;
 
 import 'workflow_test_paths.dart';
 
 WorkflowDefinition loadBuiltInWorkflow(String fileName) {
-  final yaml = File(p.join(workflowDefinitionsDir(), fileName)).readAsStringSync();
-  return WorkflowDefinitionParser().parse(yaml);
-}
-
-WorkflowDefinition loadInlineWorkflow(String fileName) {
-  final dir = findAncestorDir(['.dartclaw/workflows/custom']);
-  final yaml = File(p.join(dir, fileName)).readAsStringSync();
+  final yaml = File(shippedWorkflowPath(fileName)).readAsStringSync();
   return WorkflowDefinitionParser().parse(yaml);
 }
 
@@ -36,7 +29,6 @@ String allPromptText(WorkflowStep step) {
 String? effectiveDescription(OutputConfig? config) =>
     config == null ? null : PromptAugmenter.effectiveDescription(config);
 
-/// The built-ins that review and remediate; propose-improvements reviews nothing.
-const reviewingWorkflows = ['implement-story.yaml', 'implement-prd.yaml', 'code-review.yaml'];
-const builtInWorkflows = [...reviewingWorkflows, 'propose-improvements.yaml'];
-const inlineWorkflows = ['implement-story-inline.yaml', 'implement-prd-inline.yaml'];
+/// The shipped definitions that review and remediate; propose-improvements reviews nothing.
+const reviewingWorkflows = ['implement-plan.yaml', 'code-review.yaml'];
+const shippedWorkflows = [...reviewingWorkflows, 'propose-improvements.yaml'];

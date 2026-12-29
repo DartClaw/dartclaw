@@ -251,13 +251,20 @@ class ConfigValidator {
         errors: errors,
         requiredByField: 'github.enabled',
       );
+      // The loader refuses these, so saving one would leave a config the server
+      // cannot start on. A submitted entry is judged against its declared shape
+      // before this; the workflow check here reaches the stored ones.
+      final triggers = _mergedValue<List<Object?>>('github.triggers', updates, currentValues) ?? const [];
+      final missing = [
+        if (triggers.isEmpty) 'github.triggers',
+        for (final (index, trigger) in triggers.indexed)
+          if (trigger case {'workflow': final String workflow} when workflow.trim().isEmpty)
+            'github.triggers[$index].workflow',
+      ];
+      for (final field in missing.where((field) => !errors.any((error) => error.field == field))) {
+        errors.add(ValidationError(field: field, message: "Field '$field' is required when github.enabled is true"));
+      }
     }
-
-    // The per-trigger field checks that used to live here are gone: the
-    // registry declares `github.triggers`' entry shape, and the single
-    // validation pass now judges every entry against it. Keeping both meant two
-    // answers — and the local one refused a config the loader accepts, since
-    // `event` and `workflow` default when omitted.
   }
 
   void _validateSpaceEventsRequirements(

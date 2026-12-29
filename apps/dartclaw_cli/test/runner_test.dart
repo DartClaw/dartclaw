@@ -10,6 +10,7 @@ import 'package:dartclaw_cli/src/commands/init/init_command.dart';
 import 'package:dartclaw_cli/src/commands/workflow/standalone_lifecycle_support.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_list_command.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_run_command.dart';
+import 'package:dartclaw_cli/src/commands/workflow/workflow_runs_command.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_show_command.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_status_command.dart';
 import 'package:dartclaw_cli/src/runner.dart';
@@ -110,6 +111,8 @@ void main() {
         'resume',
         'retry',
         'run',
+        'runs',
+        'schema',
         'show',
         'status',
         'validate',
@@ -118,7 +121,7 @@ void main() {
       expect(lean.executableName, 'dartclaw-workflow');
       expect(lean.usage, isNot(contains('--server')));
       expect(lean.usage, isNot(contains('--token')));
-      for (final name in ['serve', 'workflow', 'runs']) {
+      for (final name in ['serve', 'workflow']) {
         await expectLater(
           lean.run([name]),
           throwsA(
@@ -149,11 +152,12 @@ void main() {
       );
     });
 
-    test('S02 S05 real builders select their respective workflow lanes', () {
+    test('real builders select their respective workflow lanes', () {
       for (final standalone in [true, false]) {
         final shipped = standalone ? buildDartclawWorkflowRunner() : buildDartclawRunner();
         final commands = standalone ? shipped.commands : shipped.commands['workflow']!.subcommands;
         expect((commands['run'] as WorkflowRunCommand).standaloneOnly, standalone);
+        expect((commands['runs'] as WorkflowRunsCommand).standaloneOnly, standalone);
         expect((commands['list'] as WorkflowListCommand).standaloneOnly, standalone);
         expect((commands['show'] as WorkflowShowCommand).standaloneOnly, standalone);
         expect((commands['status'] as WorkflowStatusCommand).standaloneOnly, standalone);

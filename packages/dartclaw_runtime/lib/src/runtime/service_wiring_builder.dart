@@ -11,7 +11,6 @@ final class _WiringContext {
   final String dataDir;
   final int port;
   final ResolvedAssets resolvedAssets;
-  final String? builtInSkillsSourceDir;
   final MessageRedactor messageRedactor;
   final GuardAuditLogger auditLogger;
 
@@ -50,7 +49,6 @@ final class _WiringContext {
     required this.dataDir,
     required this.port,
     required this.resolvedAssets,
-    required this.builtInSkillsSourceDir,
     required this.messageRedactor,
     required this.subscriptions,
     required this.codexRefresh,
@@ -141,7 +139,7 @@ DartclawServer _composeRuntimeServer(
 ) {
   final commandCatalog = HumanCommandCatalog(
     harnessFactory: harnessFactory,
-    nativeSkills: _nativeSkillResolver(dataDir: ctx.dataDir, introspector: skillIntrospector),
+    nativeSkills: _nativeSkillResolver(skillIntrospector),
   );
 
   // Interventions are review feedback rows, which only hosted storage keeps.
@@ -276,12 +274,11 @@ DartclawServer _composeRuntimeServer(
   );
 }
 
-NativeSkillCatalogResolver? _nativeSkillResolver({required String dataDir, required SkillIntrospector? introspector}) {
+NativeSkillCatalogResolver? _nativeSkillResolver(SkillIntrospector? introspector) {
   if (introspector == null) return null;
   return ({required String provider, required String? workspaceDir}) async {
-    final provisioned = WorkspaceSkillInventory.fromDataDir(dataDir);
-    final workspace = workspaceDir == null ? null : WorkspaceSkillInventory.fromWorkspace(workspaceDir);
-    final authorized = <String, String>{...provisioned.skillDescriptions, ...?workspace?.skillDescriptions};
+    if (workspaceDir == null) return const [];
+    final authorized = WorkspaceSkillInventory.fromWorkspace(workspaceDir).skillDescriptions;
     final discovered = await introspector.listAvailable(provider: provider);
     return [
       for (final entry in authorized.entries)

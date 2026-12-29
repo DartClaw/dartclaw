@@ -29,6 +29,14 @@ jobs:
       - name: Setup
         run: mise run setup
 
+      # The analyzer invalidates changed sources. Cache its inputs to analysis,
+      # never the verdict, and always run the full fatal-infos check.
+      - name: Restore Dart analysis cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.dartServer/.analysis-driver
+          key: analysis-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'pubspec.lock', 'dev/tools/mascot_favicon/pubspec.lock', 'analysis_options.yaml') }}
+
       # Format check, analyzer and architecture check. Tests stay in the local gates.
       - name: Lint
         run: mise run lint
@@ -41,6 +49,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          # Keep the full index for the script's git ls-files coverage check.
+          sparse-checkout: '*.ps1'
+          sparse-checkout-cone-mode: false
 
       - name: Check PowerShell scripts
         shell: pwsh

@@ -678,6 +678,26 @@ void main() {
         expect(outputs[testCase.outputKey], equals(testCase.expected));
       });
     }
+
+    test('source: worktree.head is left to the executor, whatever the envelope claims', () async {
+      final warnings = <LogRecord>[];
+      final sub = Logger('ContextExtractor').onRecord.listen(warnings.add);
+      addTearDown(sub.cancel);
+      final task = await harness.buildTaskWithContext('task-wt-head', {'summary': 'ok', 'revision': 'claimed'});
+
+      final outputs = await extractor.extract(
+        harness.makeStep(
+          outputs: const {
+            'summary': OutputConfig(),
+            'revision': OutputConfig(source: OutputConfig.sourceWorktreeHead),
+          },
+        ),
+        task,
+      );
+
+      expect(outputs, {'summary': 'ok'});
+      expect(warnings, isEmpty);
+    });
   });
 
   group('execution envelope outputs', () {

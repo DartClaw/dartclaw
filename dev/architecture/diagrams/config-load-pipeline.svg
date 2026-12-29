@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 908" width="1000" height="908" role="img" aria-labelledby="title desc">
   <title id="title">Config load pipeline</title>
-  <desc id="desc">Every production config load runs loadCliConfig, which calls loadDartclawConfig and DartclawConfig.load: locate the file, parse the YAML, reject retired keys, sweep for undescribed paths, parse the sections, parse extensions and check the container selection, resolve the four channel configs, and prime harness sections. Malformed YAML, retired keys, undescribed paths and unusable channel or harness sections throw a FormatException; bad values warn and take their default.</desc>
+  <desc id="desc">Every production config load runs loadCliConfig, which calls loadDartclawConfig and DartclawConfig.load: locate the file, parse the YAML, reject retired keys, sweep for undescribed paths, parse the sections, parse extensions and check the container selection, resolve the four channel configs, and prime harness sections. Malformed YAML, retired keys, undescribed paths and unusable channel, GitHub or harness sections throw a FormatException; bad values warn and take their default.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -205,7 +205,7 @@
     <g class="step"><circle cx="296" cy="594.0" r="10"/><text x="296" y="598.0">8</text></g>
     <text class="name mono-name" x="314" y="591">resolveChannelConfig ×4</text>
     <text class="sub" x="314" y="607">parses the four channel types; refuses undeclared-agent rows</text>
-    <g class="d"><text class="p1" x="36" y="860"><tspan class="b">resolveChannelConfig ×4</tspan> · dartclaw_runtime config_load.dart; channel types live outside the kernel, so they parse here</text><text class="p2" x="36" y="880">It also refuses an unusable Slack config; warnings reach config.warnings through parseWithLoadWarnings.</text></g>
+    <g class="d"><text class="p1" x="36" y="860"><tspan class="b">resolveChannelConfig ×4</tspan> · dartclaw_runtime config_load.dart; channel types live outside the kernel, so they parse here</text><text class="p2" x="36" y="880">It also refuses an unusable Slack or GitHub config; warnings reach config.warnings through parseWithLoadWarnings.</text></g>
   </g></a>
   <a href="../configuration-architecture.md#3-config-loading-pipeline"><g class="n tint k-host" id="p9">
     <rect class="box" x="276" y="648" width="422" height="44" rx="9"/>

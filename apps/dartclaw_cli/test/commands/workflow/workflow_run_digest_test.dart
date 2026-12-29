@@ -119,6 +119,35 @@ void main() {
       expect(lines.any((l) => l.contains('1. s01: pending')), isFalse);
     });
 
+    test('names the branch that holds the work and why it stayed local, each only when recorded', () {
+      const branch = 'dartclaw/workflow/run-1/integration';
+      const reason = '"main" has commits the result lacks';
+      WorkflowRunDigest digestOf(Map<String, dynamic> data) => buildWorkflowRunDigest(
+        commandPrefix: 'dartclaw workflow',
+        run: _run(WorkflowRunStatus.completed, data),
+        definition: _definition(),
+        childTasks: const [],
+      );
+      List<String> placeLines(WorkflowRunDigest digest) => [
+        for (final line in renderWorkflowRunDigestLines(digest))
+          if (line.startsWith('  Branch:') || line.startsWith('  Kept local:')) line,
+      ];
+
+      final kept = digestOf({'publish.branch': branch, 'publish.local_reason': '$reason\x1b[2J'});
+      expect(placeLines(kept), ['  Branch: $branch', '  Kept local: $reason']);
+      expect(kept.toJson(), allOf(containsPair('publishBranch', branch), containsPair('publishLocalReason', reason)));
+
+      expect(placeLines(digestOf({'publish.branch': 'main'})), ['  Branch: main']);
+      expect(placeLines(digestOf({'publish.branch': '', 'publish.local_reason': reason})), ['  Kept local: $reason']);
+
+      expect(placeLines(digestOf({'git.final_branch': branch})), ['  Branch: $branch']);
+      expect(placeLines(digestOf({'publish.branch': 'main', 'git.final_branch': branch})), ['  Branch: main']);
+
+      final unpublished = digestOf(const {});
+      expect(placeLines(unpublished), isEmpty);
+      expect(unpublished.toJson().keys, isNot(anyOf(contains('publishBranch'), contains('publishLocalReason'))));
+    });
+
     test('scrubs ANSI/CSI and control characters from persisted reasons at the builder', () {
       final run = _run(WorkflowRunStatus.paused, {
         'step.s01.outcome': 'failed',

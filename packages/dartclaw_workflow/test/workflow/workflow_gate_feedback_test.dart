@@ -13,7 +13,7 @@ WorkflowRun _run({Map<String, String> variables = const {}, Map<String, dynamic>
   final now = DateTime.now();
   return WorkflowRun(
     id: 'run-1',
-    definitionName: 'implement-prd',
+    definitionName: 'implement-plan',
     status: WorkflowRunStatus.awaitingApproval,
     startedAt: now,
     updatedAt: now,

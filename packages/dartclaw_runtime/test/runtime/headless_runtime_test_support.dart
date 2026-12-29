@@ -3,14 +3,14 @@ import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime, HeadlessRuntimeStaging;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime, HeadlessRuntimeStaging, ResolvedAssets;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
-        ProcessRunner,
         ProviderAuthPreflight,
         SkillIntrospector,
         WorkflowDefinition,
+        WorkflowRunRepository,
         WorkflowStep,
         WorkflowTaskType,
         WorkflowVariable;
@@ -58,6 +58,64 @@ class ThrowOnStartHarness extends FakeAgentHarness {
   }
 }
 
+/// The publish condition of the built-in `implement-plan`.
+const builtInPublishWhen =
+    'PUBLISH == true || PUBLISH == auto && run_scope == plan || '
+    'PUBLISH == auto && publish.local_ending == unavailable';
+
+/// An agent that finishes every turn at once and reports [runScope] when asked for its structured output.
+final class DiscoveryHarness extends FakeAgentHarness {
+  new(this.runScope)
+    : super(supportsStructuredOutput: true, supportsOutputSchemaConstraint: true, supportsProviderSessionResume: true);
+
+  final String runScope;
+
+  @override
+  Future<TurnResult> turn({
+    required String sessionId,
+    required List<Map<String, dynamic>> messages,
+    required String systemPrompt,
+    String? agentId,
+    Map<String, dynamic>? mcpServers,
+    String? providerSessionId,
+    bool requestProviderSessionResume = false,
+    String? directory,
+    String? model,
+    String? effort,
+    int? maxTurns,
+    Map<String, dynamic>? outputSchema,
+  }) {
+    final result = super.turn(
+      sessionId: sessionId,
+      messages: messages,
+      systemPrompt: systemPrompt,
+      agentId: agentId,
+      mcpServers: mcpServers,
+      providerSessionId: providerSessionId,
+      requestProviderSessionResume: requestProviderSessionResume,
+      directory: directory,
+      model: model,
+      effort: effort,
+      maxTurns: maxTurns,
+      outputSchema: outputSchema,
+    );
+    completeSuccess(
+      TurnResult(
+        finalText: 'Discovered.',
+        providerSessionId: 'discovery-session',
+        providerInput: ProviderTurnInput.fresh,
+        structuredOutput: outputSchema == null
+            ? null
+            : {
+                'outputs': {'run_scope': runScope},
+                'step_outcome': {'outcome': 'succeeded', 'reason': 'ok'},
+              },
+      ),
+    );
+    return result;
+  }
+}
+
 /// A factory registering [ThrowOnStartHarness] for every id in [providerIds].
 HarnessFactory throwOnStartHarnessFactory(Iterable<String> providerIds) {
   final factory = HarnessFactory();
@@ -74,6 +132,9 @@ ProcessResult runGitSync(String workingDirectory, List<String> args) {
   }
   return result;
 }
+
+/// What `git` prints in [directory], trimmed.
+String git(String directory, List<String> args) => (runGitSync(directory, args).stdout as String).trim();
 
 Future<void> waitFor(bool Function() predicate, {Duration timeout = const Duration(seconds: 5)}) async {
   final deadline = DateTime.now().add(timeout);
@@ -130,35 +191,34 @@ final class HeadlessRuntimeFixture {
     SkillIntrospector? skillIntrospector,
     ProviderAuthPreflight? providerAuthPreflight,
     String? runtimeCwd,
-    bool runWorkflowSkillsBootstrap = false,
     bool autoDispose = true,
-    Map<String, String>? environment,
-    ProcessRunner? skillProvisionerProcessRunner,
     TaskRepository? taskRepository,
+    WorkflowRunRepository? workflowRunRepository,
+    ResolvedAssets? resolvedAssets,
+    bool preferSourceTreeAssets = false,
+    void Function(String)? stderrLine,
   }) async {
-    final resolvedEnvironment = environment ?? {'HOME': p.join(tempDir.path, 'fake-home')};
     final staging = await DartclawRuntime.stageHeadless(
       config,
       dataDir: tempDir.path,
-      runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap,
-      environment: resolvedEnvironment,
-      skillProvisionerEnvironment: resolvedEnvironment,
+      environment: {'HOME': p.join(tempDir.path, 'fake-home')},
       runtimeCwd: runtimeCwd,
       harnessFactory: harnessFactory ?? harnessFactoryFor(() => FakeAgentHarness()),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
       taskBackendIsPrepared: true,
       taskRepositoryFactory: (_) => taskRepository ?? InMemoryTaskRepository(),
-      workflowRunRepositoryFactory: (_) => InMemoryWorkflowRunRepository(),
+      workflowRunRepositoryFactory: (_) => workflowRunRepository ?? InMemoryWorkflowRunRepository(),
       agentExecutionRepositoryFactory: (_) => InMemoryAgentExecutionRepository(),
       workflowStepExecutionRepositoryFactory: (_) => InMemoryWorkflowStepExecutionRepository(),
       executionRepositoryTransactorFactory: (_) => const InMemoryExecutionRepositoryTransactor(),
-      stderrLine: (_) {},
+      stderrLine: stderrLine ?? (_) {},
       exitFn: unexpectedExit,
       skillIntrospector: skillIntrospector,
       // Default to an authenticated auth preflight so wiring tests never spawn a
       // real provider CLI; tests that exercise the gate inject their own.
       providerAuthPreflight: providerAuthPreflight ?? FakeProviderAuthPreflight(),
-      skillProvisionerProcessRunner: skillProvisionerProcessRunner,
+      resolvedAssets: resolvedAssets,
+      preferSourceTreeAssets: preferSourceTreeAssets,
     );
     if (autoDispose) {
       addTearDown(staging.dispose);
@@ -174,12 +234,10 @@ final class HeadlessRuntimeFixture {
     SkillIntrospector? skillIntrospector,
     ProviderAuthPreflight? providerAuthPreflight,
     String? runtimeCwd,
-    bool runWorkflowSkillsBootstrap = false,
     bool autoDispose = true,
-    Map<String, String>? environment,
-    ProcessRunner? skillProvisionerProcessRunner,
     Set<String>? providers,
     TaskRepository? taskRepository,
+    WorkflowRunRepository? workflowRunRepository,
   }) async {
     final staging = await stage(
       config,
@@ -187,11 +245,9 @@ final class HeadlessRuntimeFixture {
       skillIntrospector: skillIntrospector,
       providerAuthPreflight: providerAuthPreflight,
       runtimeCwd: runtimeCwd,
-      runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap,
       autoDispose: false,
-      environment: environment,
-      skillProvisionerProcessRunner: skillProvisionerProcessRunner,
       taskRepository: taskRepository,
+      workflowRunRepository: workflowRunRepository,
     );
     final wired = await staging.completeForExecution(providers ?? {config.agent.provider});
     if (autoDispose) {
@@ -233,6 +289,16 @@ final class HeadlessRuntimeFixture {
     runGitSync(repoDir.path, ['add', 'README.md']);
     runGitSync(repoDir.path, ['commit', '-m', 'initial']);
     return repoDir;
+  }
+
+  /// Makes every signed commit in [repository] and its worktrees fail, as a key that cannot be unlocked does. Host Git
+  /// disables hooks, so a failing hook would not stop it.
+  void breakCommitSigning(String repository) {
+    final signer = File(p.join(tempDir.path, 'failing-signer'))..writeAsStringSync('#!/bin/sh\nexit 1\n');
+    Process.runSync('chmod', ['+x', signer.path]);
+    runGitSync(repository, ['config', 'gpg.format', 'openpgp']);
+    runGitSync(repository, ['config', 'gpg.program', signer.path]);
+    runGitSync(repository, ['config', 'commit.gpgSign', 'true']);
   }
 }
 
@@ -292,68 +358,8 @@ WorkflowDefinition branchGuardDefinition({
   );
 }
 
-List<String> unexpectedDataDirSkillEntries(String dataDir) {
-  final allowed = {
-    'dartclaw-discover-andthen-spec',
-    'dartclaw-discover-andthen-plan',
-    'dartclaw-validate-workflow',
-    'dartclaw-merge-resolve',
-    'dartclaw-propose-improvements',
-  };
-  final roots = [Directory(p.join(dataDir, '.agents', 'skills')), Directory(p.join(dataDir, '.claude', 'skills'))];
-  return [
-    for (final root in roots)
-      if (root.existsSync())
-        for (final entity in root.listSync(followLinks: false))
-          if (entity is Directory && !allowed.contains(p.basename(entity.path))) entity.path,
-  ];
-}
-
-Directory seedDcNativeSkillsSource(String sourceDir) {
-  final dir = Directory(sourceDir)..createSync(recursive: true);
-  const skillNames = [
-    'dartclaw-discover-andthen-spec',
-    'dartclaw-discover-andthen-plan',
-    'dartclaw-validate-workflow',
-    'dartclaw-merge-resolve',
-    'dartclaw-propose-improvements',
-  ];
-  for (final name in skillNames) {
-    File(p.join(dir.path, name, 'SKILL.md'))
-      ..createSync(recursive: true)
-      ..writeAsStringSync('---\nname: $name\n---\n\n# $name\n');
-  }
-  File(p.join(dir.path, 'dartclaw-native-skills.txt')).writeAsStringSync('${skillNames.join('\n')}\n');
-  return dir;
-}
-
-/// Records every subprocess the skill provisioner starts; provisioning is a
-/// filesystem copy, so a suite expects no calls.
-class FakeProvisionerProcessRunner {
-  final List<({String executable, List<String> arguments, String? workingDirectory})> calls = [];
-
-  Future<ProcessResult> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) async {
-    calls.add((executable: executable, arguments: arguments, workingDirectory: workingDirectory));
-    return ProcessResult(0, 0, '', '');
-  }
-}
-
-const shippedDartclawSkillRefs = <String>[
-  'andthen:plan',
-  'andthen:exec-plan',
-  'andthen:review',
-  'andthen:implement-fix',
+/// The provider skill directories that exist in [root], empty ones included.
+List<String> skillDirectoriesIn(String root) => [
+  for (final provider in ['.agents', '.claude'])
+    if (Directory(p.join(root, provider, 'skills')) case final skills when skills.existsSync()) skills.path,
 ];
-
-void seedProviderAndThenSkills(String home) {
-  final claudeRoot = p.join(home, '.claude', 'skills');
-  for (final name in shippedDartclawSkillRefs) {
-    final dir = Directory(p.join(claudeRoot, name))..createSync(recursive: true);
-    File(p.join(dir.path, 'SKILL.md')).writeAsStringSync('---\nname: $name\ndescription: fake $name\n---\n# $name\n');
-  }
-}

@@ -408,6 +408,24 @@ void main() {
     });
   });
 
+  test('an unset role field shows the value its steps run with', () async {
+    File(configPath).writeAsStringSync('''
+agent: {provider: claude, model: opus}
+workflow:
+  defaults:
+    executor: {provider: codex}
+''');
+    final html = await renderPage(buildSurface());
+    String placeholder(String role, String field) =>
+        RegExp('placeholder="([^"]*)"').firstMatch(_fieldGroup(html, 'workflow.defaults.$role.$field'))!.group(1)!;
+
+    expect(placeholder('workflow', 'provider'), 'Inherits claude');
+    expect(placeholder('workflow', 'model'), 'Inherits opus');
+    expect(placeholder('reviewer', 'provider'), 'Inherits claude');
+    expect(placeholder('reviewer', 'model'), 'Inherits opus');
+    expect(placeholder('executor', 'model'), 'Unset (harness default)');
+  });
+
   group('saving a section', () {
     test('a restart-tier change writes YAML, marks the field and arms the shared banner', () async {
       final response = await post(buildSurface(), {

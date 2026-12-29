@@ -11,9 +11,17 @@ export 'provider_resolution.dart'
         resolveProviderTarget;
 export 'runtime_types.dart' show ExitFn, ServerFactory, WriteLine;
 export 'service_wiring.dart' show DartclawRuntime, DartclawRuntimeExecutionStack, HeadlessRuntimeStaging;
-export 'standalone_execution_lease.dart' show StandaloneExecutionLeaseException;
+export 'standalone_execution_lease.dart'
+    show StandaloneExecutionLease, StandaloneExecutionLeaseException, StandaloneExecutionOwner;
 export 'storage_wiring.dart' show resolveDatabaseDsn;
-export 'workflow_config_support.dart' show workflowRoleDefaultsFromConfig;
+export 'workflow_config_support.dart' show workflowRoleDefaultsFromConfig, workflowValidationFromConfig;
+export 'workflow_definition_lookup.dart'
+    show
+        LaunchProjectNotFoundError,
+        customWorkflowsDir,
+        loadWorkflowDefinitions,
+        localRepositoryDirOf,
+        resolveLaunchDefinition;
 export 'workflow_git_support.dart'
     show
         WorkflowGitCleanupPlan,
@@ -33,6 +41,6 @@ export 'workflow_git_support.dart'
         workflowGitFailureDetail,
         workflowLocalRefExists,
         workflowPushedBranches;
-export 'workflow_local_path_preflight.dart' show ensureWorkflowProjectReady;
-export 'workflow_skill_bootstrap.dart' show bootstrapWorkflowSkills;
+export 'workflow_local_path_preflight.dart' show ensureWorkflowOrigin, ensureWorkflowProjectReady;
+export 'workflow_preview.dart' show WorkflowPreview, WorkflowStepNotFoundException, previewWorkflow;
 export 'workflow_skill_preflight_config.dart' show buildWorkflowSkillPreflightConfig;

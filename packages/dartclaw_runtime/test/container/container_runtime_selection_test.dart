@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:test/test.dart';
 
 /// A runtime probe that answers only for the binaries in [available].
@@ -92,17 +93,26 @@ void main() {
       expect(selected.container.runtimeBinary, 'docker', reason: 'the refusal must name the runtime it looked for');
     });
 
-    // A wedged daemon never returns rather than erroring, and this probe runs
-    // before serve binds a port; the probe timeout is what turns it into a
-    // refusal instead of a hung startup.
-    test('a runtime that never answers does not hang selection', () async {
-      final selected = await selectContainerRuntime(
-        enabled,
-        platformCapabilities: posix,
-        runCommand: (_, _) => Completer<ProcessResult>().future,
-      ).timeout(const Duration(seconds: 30));
+    test('a runtime that never answers does not hang selection', () {
+      fakeAsync((clock) {
+        final probes = <String>[];
+        DartclawConfig? selected;
+        selectContainerRuntime(
+          enabled,
+          platformCapabilities: posix,
+          runCommand: (binary, _) {
+            probes.add(binary);
+            return Completer<ProcessResult>().future;
+          },
+        ).then((value) => selected = value);
 
-      expect(selected, same(enabled));
+        expect(probes, ['docker']);
+        clock.elapse(ContainerManager.runtimeProbeTimeout);
+        expect(probes, ['docker', 'podman']);
+        expect(selected, isNull);
+        clock.elapse(ContainerManager.runtimeProbeTimeout);
+        expect(selected, same(enabled));
+      });
     });
 
     test('native Windows is never probed', () async {

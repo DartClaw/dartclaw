@@ -12,7 +12,7 @@ cp "$ROOT_DIR/packages/dartclaw_runtime/lib/src/task/workflow_one_shot_runner_he
 cp "$ROOT_DIR/packages/dartclaw_runtime/lib/src/task/step_turn_runner.dart" "$TEMP_DIR/step_turn_runner.dart"
 
 run_check() {
-  dart run "$CHECK" \
+  dart "$CHECK" \
     --source "$TEMP_DIR/task_executor.dart" \
     --allowlist "$ROOT_DIR/dev/tools/fitness/task_executor_workflow_allowlist.txt" \
     --workflow-runner-source "$TEMP_DIR/workflow_one_shot_runner.dart" \

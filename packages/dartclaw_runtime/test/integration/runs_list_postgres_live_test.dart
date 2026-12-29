@@ -33,7 +33,7 @@ void main() {
         await DatabaseWorkflowRunRepository(backend).insert(
           WorkflowRun(
             id: 'run-live',
-            definitionName: 'implement-story',
+            definitionName: 'implement-plan',
             status: WorkflowRunStatus.completed,
             startedAt: now.subtract(const Duration(hours: 3)),
             updatedAt: now.subtract(const Duration(hours: 2)),
@@ -137,7 +137,6 @@ Future<DartclawRuntime> _build(String namespace, Directory dataDir) async {
     messageRedactor: MessageRedactor(),
     resolvedAssets: const ResolvedAssets.embedded(),
     postgresInterlockFactory: () => PostgresInterlock(key: 1000000 + Random.secure().nextInt(1000000000)),
-    runWorkflowSkillsBootstrap: false,
     providerAuthPreflight: FakeProviderAuthPreflight(),
   );
 }

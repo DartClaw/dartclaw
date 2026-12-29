@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowRunRepository, WorkflowTaskBindingCoordinator, WorkflowWorktreeBinding;
+    show WorkflowRunRepository, WorkflowTaskBindingCoordinator, WorkflowWorktreeBinding, resolveIntegrationBranchName;
+import 'package:path/path.dart' as p;
 
 import 'task_budget_policy.dart';
 import 'task_config_view.dart';
@@ -98,46 +100,80 @@ final class WorkflowWorktreeBinder implements WorkflowTaskBindingCoordinator {
     required Project? project,
     required bool createBranch,
     required String? baseRef,
-  }) async {
-    final existing = _workflowSharedWorktrees[workflowWorktreeKey];
-    if (existing != null) {
-      _assertWorkflowSharedBindingMatch(task, workflowWorktreeKey);
-      return existing;
-    }
+  }) => _resolve(
+    workflowWorktreeKey,
+    workflowRunId: task.workflowRunId,
+    worktreeTaskId: workflowWorktreeTaskId,
+    project: project,
+    createBranch: createBranch,
+    baseRef: baseRef,
+    existingWorktreeJson: task.worktreeJson,
+  );
 
-    final pending = _workflowSharedWorktreeWaiters[workflowWorktreeKey];
+  /// The path of [binding]'s worktree, created again when its directory is gone.
+  ///
+  /// For a step no task runs, so [resolveWorkflowSharedWorktree] cannot serve it.
+  Future<String> restore(WorkflowWorktreeBinding binding, {required Project? project, required String? baseRef}) async {
+    if (!_workflowSharedWorktrees.containsKey(binding.key)) hydrate(binding);
+    final info = await _resolve(
+      binding.key,
+      workflowRunId: binding.workflowRunId,
+      worktreeTaskId: p.basename(binding.path),
+      project: project,
+      createBranch: binding.key != WorkflowWorktreeBinding.keyFor(binding.workflowRunId),
+      baseRef: baseRef,
+    );
+    return info.path;
+  }
+
+  Future<WorktreeInfo> _resolve(
+    String key, {
+    required String? workflowRunId,
+    required String worktreeTaskId,
+    required Project? project,
+    required bool createBranch,
+    required String? baseRef,
+    Map<String, dynamic>? existingWorktreeJson,
+  }) async {
+    _assertWorkflowSharedBindingMatch(workflowRunId, key);
+    // Before the look at the path: Git makes the directory first and fills it after.
+    final pending = _workflowSharedWorktreeWaiters[key];
     if (pending != null) {
       final info = await pending.future;
-      _assertWorkflowSharedBindingMatch(task, workflowWorktreeKey);
+      _assertWorkflowSharedBindingMatch(workflowRunId, key);
       return info;
     }
+    final existing = _presentWorktree(key);
+    if (existing != null) return existing;
 
     final completer = Completer<WorktreeInfo>();
-    _workflowSharedWorktreeWaiters[workflowWorktreeKey] = completer;
+    _workflowSharedWorktreeWaiters[key] = completer;
     unawaited(completer.future.then<void>((_) {}, onError: (_, _) {}));
 
     try {
-      final alreadyCreated = _workflowSharedWorktrees[workflowWorktreeKey];
-      if (alreadyCreated != null) {
-        _assertWorkflowSharedBindingMatch(task, workflowWorktreeKey);
-        completer.complete(alreadyCreated);
-        return alreadyCreated;
-      }
-
       final worktreeManager = _worktreeManager;
       if (worktreeManager == null) {
         throw StateError('Workflow-owned worktree requested without a WorktreeManager');
       }
       final worktreeProject = (project != null && project.id != '_local') ? project : null;
+      final recordedBranch = _workflowSharedWorktrees[key]?.branch;
+      // Cleanup removes a failed run's worktree and keeps the branch that holds its commits, so the branch is where the
+      // work goes on. It deletes the branch only when nothing would be lost, and then the original base ref serves.
+      final continues =
+          recordedBranch != null &&
+          await _localBranchExists(recordedBranch, projectDir: worktreeManager.projectDirFor(worktreeProject));
+      final ref = continues ? recordedBranch : baseRef;
       final created = await worktreeManager.create(
-        workflowWorktreeTaskId,
+        worktreeTaskId,
         project: worktreeProject,
-        baseRef: baseRef,
-        createBranch: createBranch,
-        existingWorktreeJson: task.worktreeJson,
+        baseRef: ref,
+        createBranch: createBranch && !continues,
+        // Promotion and delivery read the integration branch, so its worktree must never stand on another one.
+        ownBranchWhenHeld: !_isIntegrationBranch(ref, workflowRunId),
+        existingWorktreeJson: existingWorktreeJson,
       );
-      await _persistWorkflowSharedWorktreeBinding(task, workflowWorktreeKey, created);
-      _workflowSharedWorktrees[workflowWorktreeKey] = created;
+      await _persistWorkflowSharedWorktreeBinding(workflowRunId, key, created);
+      _workflowSharedWorktrees[key] = created;
       completer.complete(created);
       return created;
     } catch (error, stackTrace) {
@@ -146,9 +182,32 @@ final class WorkflowWorktreeBinder implements WorkflowTaskBindingCoordinator {
       }
       rethrow;
     } finally {
-      _workflowSharedWorktreeWaiters.remove(workflowWorktreeKey);
+      _workflowSharedWorktreeWaiters.remove(key);
     }
   }
+
+  /// The known worktree of [key], unless nothing is left at its path. Whatever stands there counts, a directory an agent
+  /// tampered with included: host Git refuses that one, and recreating it would hide the tampering.
+  WorktreeInfo? _presentWorktree(String key) {
+    final known = _workflowSharedWorktrees[key];
+    if (known == null) return null;
+    final gone = FileSystemEntity.typeSync(known.path, followLinks: false) == FileSystemEntityType.notFound;
+    return gone ? null : known;
+  }
+
+  Future<bool> _localBranchExists(String branch, {required String projectDir}) async {
+    final result = await runGit([
+      'show-ref',
+      '--verify',
+      '--quiet',
+      'refs/heads/$branch',
+    ], workingDirectory: projectDir);
+    return result.exitCode == 0;
+  }
+
+  bool _isIntegrationBranch(String? ref, String? workflowRunId) =>
+      workflowRunId != null &&
+      [true, false].any((perMapItem) => resolveIntegrationBranchName(workflowRunId, perMapItem: perMapItem) == ref);
 
   Future<bool> ensureInlineWorkflowBranchCheckedOut(Task task, Project project, String branch) async {
     final key = '${project.id}:$branch';
@@ -228,27 +287,23 @@ final class WorkflowWorktreeBinder implements WorkflowTaskBindingCoordinator {
     }
   }
 
-  void _assertWorkflowSharedBindingMatch(Task task, String workflowWorktreeKey) {
+  void _assertWorkflowSharedBindingMatch(String? workflowRunId, String workflowWorktreeKey) {
     final binding = _workflowSharedWorktreeBindings[workflowWorktreeKey];
-    final taskWorkflowRunId = task.workflowRunId;
-    if (binding == null || taskWorkflowRunId == null || taskWorkflowRunId.isEmpty) {
-      return;
-    }
-    if (binding.workflowRunId != taskWorkflowRunId) {
+    if (binding == null || workflowRunId == null || workflowRunId.isEmpty) return;
+    if (binding.workflowRunId != workflowRunId) {
       throw StateError(
         'Workflow worktree binding run ID mismatch: '
-        'persisted ${binding.workflowRunId}, requested $taskWorkflowRunId',
+        'persisted ${binding.workflowRunId}, requested $workflowRunId',
       );
     }
   }
 
   Future<void> _persistWorkflowSharedWorktreeBinding(
-    Task task,
+    String? workflowRunId,
     String workflowWorktreeKey,
     WorktreeInfo worktreeInfo,
   ) async {
     final repository = _workflowRunRepository;
-    final workflowRunId = task.workflowRunId;
     if (repository == null || workflowRunId == null || workflowRunId.isEmpty) {
       return;
     }

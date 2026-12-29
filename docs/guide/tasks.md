@@ -48,7 +48,7 @@ Open **Runs** in the rail's **Work** group and use **New task**; the **New Task*
 
 `autoStart: true` queues the task immediately. Otherwise it remains in `draft` until started manually.
 
-A finished `implement-story`, `implement-prd` or `code-review` workflow run that left review findings below the gating severity also creates one `draft` task listing them. The run page and the "finished" chat post link to it as "N follow-ups"; open it from there and start it like any draft, or leave it. It is not attached to the run's review or merge flow. See [Follow-Up Draft from Review Findings](workflows.md#follow-up-draft-from-review-findings).
+A finished workflow run whose final review left findings below the gating severity also creates one `draft` task listing them. The run page and the "finished" chat post link to it as "N follow-ups"; open it from there and start it like any draft, or leave it. It is not attached to the run's review or merge flow. See [Follow-Up Draft from Review Findings](workflows.md#follow-up-draft-from-review-findings).
 
 ### API
 
@@ -101,7 +101,7 @@ When creating a task (via API or web UI), you can set per-task overrides in `con
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
-| `model` | `string` | global `agent.model` | Model override for this specific task |
+| `model` | `string` | global `agent.model` on `agent.provider`, else the harness default | Model override for this specific task |
 | `tokenBudget` | `int` | goal budget, else `tasks.budget.default_max_tokens` (unbudgeted by default) | Maximum total token spend; task auto-fails if exceeded (`budget` is a deprecated alias). Per-task budgets are independent of the server-wide [daily token budget](governance.md#daily-token-budget) |
 | `needsWorktree` | `bool` | `false` | Whether the task runs in an isolated git worktree |
 | `artifactExtensions` | `list<string>` | all modified files | Extensions to retain when collecting files from a non-worktree task, for example `['.md']` |

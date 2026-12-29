@@ -20,6 +20,7 @@ extension _ClaudeCodeHarnessControl on ClaudeCodeHarness {
     try {
       final chain = guardChain;
       if (chain != null) {
+        final owner = _turnCompleter;
         final verdict = await chain.evaluateBeforeToolCall(
           guardToolName,
           guardInput,
@@ -27,6 +28,10 @@ extension _ClaudeCodeHarnessControl on ClaudeCodeHarness {
           agentId: _activeAgentId,
           rawProviderToolName: rawToolName,
         );
+        if (owner != _turnCompleter || owner?.isCompleted == true) {
+          _denyHook(requestId);
+          return;
+        }
         if (verdict.isBlock) {
           final deny = _adapter.buildHookResponse(requestId, allow: false, reason: verdict.message);
           if (_tryWriteHookResponse(requestId, deny)) {
@@ -94,6 +99,7 @@ extension _ClaudeCodeHarnessControl on ClaudeCodeHarness {
         final skipNativePermissions = _nativePermissionsSkipped;
         final toolUseId = stringValue(data['tool_use_id']);
         if (skipNativePermissions || declaredCanonicalTools?.isEmpty == true) {
+          final owner = _turnCompleter;
           final name = stringValue(data['tool_name']);
           final allow =
               !skipNativePermissions &&
@@ -104,7 +110,9 @@ extension _ClaudeCodeHarnessControl on ClaudeCodeHarness {
                     sessionId: _activeTurnSessionId,
                     rawProviderToolName: name,
                   ))?.isBlock ==
-                  false;
+                  false &&
+              owner == _turnCompleter &&
+              owner?.isCompleted != true;
           _writeControlLine(_adapter.buildApprovalResponse(requestId, allow: allow, toolUseId: toolUseId));
           return;
         }

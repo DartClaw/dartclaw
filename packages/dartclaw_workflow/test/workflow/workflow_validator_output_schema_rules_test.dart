@@ -57,12 +57,15 @@ void main() {
     expect(report.warnings, isEmpty);
   });
 
-  test('rejects reserved execution-envelope key names as declared outputs', () {
+  test('rejects reserved host key names as declared outputs', () {
     for (final reserved in [
       'outputs',
       'step_outcome',
       '_workflow.git.execution_surface_hold',
       '_workflow.git.approved_candidate',
+      'publish.choice',
+      'publish.local_reason',
+      'publish.local_ending',
     ]) {
       final def = buildDef(
         steps: [
@@ -76,7 +79,11 @@ void main() {
       );
       final report = validator.validate(def);
       expect(
-        hasError(report.errors, messageContains: 'reserved host output key name'),
+        hasError(
+          report.errors,
+          stepId: 'a',
+          messageContains: 'Step "a" output "$reserved" uses a reserved host output key name',
+        ),
         isTrue,
         reason: 'reserved key "$reserved" must be rejected',
       );

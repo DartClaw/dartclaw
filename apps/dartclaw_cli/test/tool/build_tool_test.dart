@@ -63,15 +63,11 @@ List<String> _tarEntries(String archivePath) {
 void main() {
   final repoRoot = _repoRoot();
   final buildScript = p.join(repoRoot, 'dev', 'tools', 'build.sh');
-  final buildDir = Directory(p.join(repoRoot, 'build'));
   final version = dartclawVersion;
 
-  test('native archive failures preserve existing build output and precede asset generation', () {
-    final fixtureParent = Directory(p.join(repoRoot, '.agent_temp'))..createSync(recursive: true);
-    final fixture = fixtureParent.createTempSync('native-build-prerequisite-');
+  Directory buildFixture() {
+    final fixture = Directory.systemTemp.createTempSync('dartclaw-native-build-');
     addTearDown(() => fixture.deleteSync(recursive: true));
-    final fixtureBuildDir = Directory(p.join(fixture.path, 'build'))..createSync(recursive: true);
-    final sentinel = File(p.join(fixtureBuildDir.path, 'previous-build.txt'))..writeAsStringSync('preserve me');
     final fixtureBuildScript = File(p.join(fixture.path, 'dev', 'tools', 'build.sh'));
     fixtureBuildScript.parent.createSync(recursive: true);
     File(buildScript).copySync(fixtureBuildScript.path);
@@ -93,6 +89,36 @@ fi
 exec "\$DARTCLAW_TEST_REAL_DART" "\$@"
 ''');
     Process.runSync('chmod', ['755', dartWrapper.path]);
+    return fixture;
+  }
+
+  ProcessResult packageStubs(Directory fixture, String target, File manifest, String cache) => Process.runSync(
+    'bash',
+    ['dev/tools/build.sh'],
+    workingDirectory: fixture.path,
+    environment: {
+      'DARTCLAW_BUILD_SKIP_COMPILE': '1',
+      'DARTCLAW_NATIVE_ALLOW_DOWNLOAD': '',
+      'DARTCLAW_NATIVE_ARCHIVE_CACHE': cache,
+      'DARTCLAW_NATIVE_MANIFEST': manifest.path,
+      'DARTCLAW_RELEASE_TARGET': target,
+      'DARTCLAW_TEST_NATIVE_PREPARER': p.join(
+        repoRoot,
+        'apps',
+        'dartclaw_cli',
+        'tool',
+        'native_artifact_preparation.dart',
+      ),
+      'DARTCLAW_TEST_PACKAGE_CONFIG': p.join(repoRoot, '.dart_tool', 'package_config.json'),
+      'DARTCLAW_TEST_REAL_DART': Platform.resolvedExecutable,
+      'PATH': '${p.join(fixture.path, 'bin')}:${Platform.environment['PATH'] ?? ''}',
+    },
+  );
+
+  test('native archive failures preserve existing build output and precede asset generation', () {
+    final fixture = buildFixture();
+    final fixtureBuildDir = Directory(p.join(fixture.path, 'build'))..createSync(recursive: true);
+    final sentinel = File(p.join(fixtureBuildDir.path, 'previous-build.txt'))..writeAsStringSync('preserve me');
     final target = '${_hostOsName()}-${_hostArchName()}';
     final release = 'v999.$pid.${DateTime.now().microsecondsSinceEpoch}';
     final bundle = target == 'macos-x64' ? 'macos-x86_64' : target;
@@ -133,28 +159,7 @@ exec "\$DARTCLAW_TEST_REAL_DART" "\$@"
     File(p.join(cases.last.cache, archive)).writeAsStringSync('invalid');
 
     for (final testCase in cases) {
-      final result = Process.runSync(
-        'bash',
-        [fixtureBuildScript.path],
-        workingDirectory: fixture.path,
-        environment: {
-          'DARTCLAW_BUILD_SKIP_COMPILE': '1',
-          'DARTCLAW_NATIVE_ALLOW_DOWNLOAD': '',
-          'DARTCLAW_NATIVE_ARCHIVE_CACHE': testCase.cache,
-          'DARTCLAW_NATIVE_MANIFEST': manifest.path,
-          'DARTCLAW_RELEASE_TARGET': target,
-          'DARTCLAW_TEST_NATIVE_PREPARER': p.join(
-            repoRoot,
-            'apps',
-            'dartclaw_cli',
-            'tool',
-            'native_artifact_preparation.dart',
-          ),
-          'DARTCLAW_TEST_PACKAGE_CONFIG': p.join(repoRoot, '.dart_tool', 'package_config.json'),
-          'DARTCLAW_TEST_REAL_DART': Platform.resolvedExecutable,
-          'PATH': '${fixtureBin.path}:${Platform.environment['PATH'] ?? ''}',
-        },
-      );
+      final result = packageStubs(fixture, target, manifest, testCase.cache);
       expect(result.exitCode, isNot(0), reason: testCase.name);
       expect(result.stderr, contains(testCase.expectedFailure), reason: testCase.name);
       if (testCase.cache.isEmpty) {
@@ -169,6 +174,7 @@ exec "\$DARTCLAW_TEST_REAL_DART" "\$@"
   test(
     'workflow-only: produces both archives with the excluded libraries absent',
     () async {
+      final buildDir = Directory(p.join(repoRoot, 'build'));
       addTearDown(() {
         if (buildDir.existsSync()) buildDir.deleteSync(recursive: true);
       });
@@ -262,11 +268,20 @@ exec "\$DARTCLAW_TEST_REAL_DART" "\$@"
   );
 
   test('produces target-stamped stub archives without a bundled library', () {
-    addTearDown(() {
-      if (buildDir.existsSync()) buildDir.deleteSync(recursive: true);
-    });
-    final fixture = Directory.systemTemp.createTempSync('dartclaw-native-build-stub');
-    addTearDown(() => fixture.deleteSync(recursive: true));
+    final fixture = buildFixture();
+    final buildDir = Directory(p.join(fixture.path, 'build'));
+    // Each archive exercises the real verifier and packager. The native build above owns the compiled payload.
+    File(p.join(fixture.path, 'dev/tools/build_bridge.sh')).writeAsStringSync(r'''
+set -eu
+test "$1" = --embed
+touch build/bridge-ready
+''');
+    File(p.join(fixture.path, 'dev/tools/embed_assets.dart')).writeAsStringSync('''
+import 'dart:io';
+void main() {
+  File('build/bridge-ready').renameSync('build/assets-ready');
+}
+''');
     final cache = Directory(p.join(fixture.path, 'cache'))..createSync();
     final manifest = File(p.join(fixture.path, 'manifest.json'));
     final bytes = utf8.encode('tiny native archive for a compile-free packaging test');
@@ -296,20 +311,11 @@ exec "\$DARTCLAW_TEST_REAL_DART" "\$@"
         'artifacts': artifacts,
       }),
     );
-    for (final target in ['macos-arm64', 'linux-x64', 'linux-arm64']) {
-      final result = Process.runSync(
-        'bash',
-        [buildScript],
-        workingDirectory: repoRoot,
-        environment: {
-          'DARTCLAW_RELEASE_TARGET': target,
-          'DARTCLAW_BUILD_SKIP_COMPILE': '1',
-          'DARTCLAW_NATIVE_ARCHIVE_CACHE': cache.path,
-          'DARTCLAW_NATIVE_MANIFEST': manifest.path,
-        },
-      );
+    for (final target in artifacts.keys) {
+      final result = packageStubs(fixture, target, manifest, cache.path);
       expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
 
+      expect(File(p.join(buildDir.path, 'assets-ready')).existsSync(), isTrue);
       for (final binaryName in ['dartclaw', 'dartclaw-workflow']) {
         final archive = File(p.join(buildDir.path, '$binaryName-v$version-$target.tar.gz'));
         expect(archive.existsSync(), isTrue);

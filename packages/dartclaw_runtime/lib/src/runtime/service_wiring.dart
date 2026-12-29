@@ -1,8 +1,5 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
-import '../task/execution_surface.dart';
-import '../task/host_worktree_git.dart';
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -13,7 +10,6 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
-        ProcessRunner,
         CliProviderAuthPreflight,
         CliSkillIntrospector,
         ProviderAuthPreflight,
@@ -23,13 +19,10 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowPreflightException,
         WorkflowDefinitionParser,
         WorkflowDefinitionSource,
-        WorkflowDefinitionValidator,
-        WorkflowMaterializer,
         WorkspaceSkillInventory,
         WorkflowRegistry,
         WorkflowRoleDefaults,
         WorkflowStepExecutionRepository,
-        WorkflowSource,
         WorkflowService,
         WorkflowGitContext,
         WorkflowGitIntegrationBranchResult,
@@ -69,6 +62,7 @@ import '../mcp/conversation_lookup_tool.dart';
 import '../mcp/knowledge_write_gate.dart';
 import '../mcp/mcp_caller_origin.dart';
 import '../mcp/mcp_server.dart' show McpCallerContext, McpKnowledgeScope;
+import '../project/project_auth_support.dart' show GitHubRepositoryRef;
 import '../restart_service.dart' show consumeRestartPending;
 import '../task/channel_work_authority.dart';
 import '../task/channel_notification_delivery.dart';
@@ -85,9 +79,11 @@ import 'provider_resolution.dart' show collectRegisteredProviderEntries, context
 import 'scheduling_wiring.dart';
 import 'security_wiring.dart';
 import 'storage_wiring.dart';
-import 'standalone_execution_lease.dart';
 import 'task_wiring.dart';
 import 'project_wiring.dart';
+import 'workflow_definition_lookup.dart' show resolveLaunchProjectId;
+import 'workflow_git_support.dart'
+    show landWorkflowBranch, originDefaultBranch, workflowBranchHoldsOtherCommits, workflowProjectHasNoRemote;
 
 part 'service_wiring_workflow.dart';
 part 'service_wiring_notifications.dart';
@@ -173,8 +169,7 @@ class DartclawRuntime {
   final TaskExecutor? taskExecutor;
 
   /// Workflow registry populated by [build]. Exposed so tests can assert that
-  /// the shipped built-in workflow definitions (`implement-prd`,
-  /// `implement-story`, `code-review`) register against the runtime skill
+  /// the built-in workflow definition registers against the runtime skill
   /// registry.
   final WorkflowRegistry workflowRegistry;
 
@@ -182,6 +177,10 @@ class DartclawRuntime {
   /// so tests can assert on its provider-auth preflight; step execution itself
   /// leases a coordinator worker from [executions].
   final WorkflowService workflowService;
+
+  /// Ownership of the standalone directory, or `null` in a connected or
+  /// lifecycle-only composition. [closeStorage] releases it.
+  final StandaloneExecutionLease? standaloneLease;
 
   /// The environment the skill-introspection and auth probes spawn the vendor
   /// CLI with, for [providerId].
@@ -232,6 +231,7 @@ class DartclawRuntime {
     required this.taskExecutor,
     required this.workflowRegistry,
     required this.workflowService,
+    this.standaloneLease,
     required this.providerProbeEnvironment,
     this.contentScan,
   });
@@ -273,10 +273,7 @@ class DartclawRuntime {
     PlatformCapabilities? platformCapabilities,
     OutboundMcpTransportFactory? outboundMcpTransportFactory,
     PostMcpStartupHook? postMcpStartupHook,
-    bool runWorkflowSkillsBootstrap = true,
     bool preferSourceTreeAssets = false,
-    Map<String, String>? skillProvisionerEnvironment,
-    ProcessRunner? skillProvisionerProcessRunner,
     SkillIntrospector? skillIntrospector,
     ProviderAuthPreflight? providerAuthPreflight,
     RemotePushService? remotePushServiceOverride,
@@ -309,10 +306,7 @@ class DartclawRuntime {
     platformCapabilities: platformCapabilities,
     outboundMcpTransportFactory: outboundMcpTransportFactory,
     postMcpStartupHook: postMcpStartupHook,
-    runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap,
     preferSourceTreeAssets: preferSourceTreeAssets,
-    skillProvisionerEnvironment: skillProvisionerEnvironment,
-    skillProvisionerProcessRunner: skillProvisionerProcessRunner,
     skillIntrospector: skillIntrospector,
     providerAuthPreflight: providerAuthPreflight,
     remotePushServiceOverride: remotePushServiceOverride,
@@ -349,19 +343,15 @@ class DartclawRuntime {
     MessageRedactor? messageRedactor,
     List<HarnessRegistrar> harnessRegistrars = const [],
     PlatformCapabilities? platformCapabilities,
-    bool runWorkflowSkillsBootstrap = true,
     bool preferSourceTreeAssets = false,
-    Map<String, String>? skillProvisionerEnvironment,
-    ProcessRunner? skillProvisionerProcessRunner,
     SkillIntrospector? skillIntrospector,
     ProviderAuthPreflight? providerAuthPreflight,
     RemotePushService? remotePushServiceOverride,
     PrCreator? prCreator,
 
-    /// The environment the dedicated credential stores and the skill
-    /// provisioner resolve against. A production input here, unlike on [build]:
-    /// the zero-server lane is its own process and passes the one it was
-    /// invoked with.
+    /// The environment the dedicated credential stores resolve against. A
+    /// production input here, unlike on [build]: the zero-server lane is its own
+    /// process and passes the one it was invoked with.
     Map<String, String>? environment,
   }) async {
     final assembly = _assemblyFor(
@@ -387,10 +377,7 @@ class DartclawRuntime {
       localRepositoryPosture: true,
       harnessRegistrars: harnessRegistrars,
       platformCapabilities: platformCapabilities,
-      runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap,
       preferSourceTreeAssets: preferSourceTreeAssets,
-      skillProvisionerEnvironment: skillProvisionerEnvironment,
-      skillProvisionerProcessRunner: skillProvisionerProcessRunner,
       skillIntrospector: skillIntrospector,
       providerAuthPreflight: providerAuthPreflight,
       remotePushServiceOverride: remotePushServiceOverride,
@@ -428,10 +415,7 @@ class DartclawRuntime {
     PlatformCapabilities? platformCapabilities,
     OutboundMcpTransportFactory? outboundMcpTransportFactory,
     PostMcpStartupHook? postMcpStartupHook,
-    required bool runWorkflowSkillsBootstrap,
     required bool preferSourceTreeAssets,
-    Map<String, String>? skillProvisionerEnvironment,
-    ProcessRunner? skillProvisionerProcessRunner,
     SkillIntrospector? skillIntrospector,
     ProviderAuthPreflight? providerAuthPreflight,
     RemotePushService? remotePushServiceOverride,
@@ -464,10 +448,7 @@ class DartclawRuntime {
     platformCapabilities: platformCapabilities,
     outboundMcpTransportFactory: outboundMcpTransportFactory,
     postMcpStartupHook: postMcpStartupHook,
-    runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap,
     preferSourceTreeAssets: preferSourceTreeAssets,
-    skillProvisionerEnvironment: skillProvisionerEnvironment,
-    skillProvisionerProcessRunner: skillProvisionerProcessRunner,
     skillIntrospector: skillIntrospector,
     providerAuthPreflight: providerAuthPreflight,
     remotePushServiceOverride: remotePushServiceOverride,
@@ -619,9 +600,9 @@ class _RuntimeAssembly {
 
   final bool _localRepositoryPosture;
 
-  /// Inverts asset precedence so the live source tree wins over the embedded
-  /// built-ins, for skills and workflow YAML alike. The maintainer profile
-  /// depends on it; every other caller leaves it `false`.
+  /// Inverts asset precedence so the live source tree's workflow YAML wins over
+  /// the embedded built-ins. The maintainer profile depends on it; every other
+  /// caller leaves it `false`.
   final bool preferSourceTreeAssets;
 
   final SkillIntrospector? skillIntrospector;
@@ -631,20 +612,6 @@ class _RuntimeAssembly {
 
   final OutboundMcpTransportFactory? outboundMcpTransportFactory;
   final PostMcpStartupHook postMcpStartupHook;
-
-  /// When `false`, [wire] skips the [SkillProvisioner] bootstrap. Production
-  /// callers leave the default. Tests opt out when they do not need native
-  /// workflow skill materialization.
-  final bool runWorkflowSkillsBootstrap;
-
-  /// Environment passed to [SkillProvisioner] when [runWorkflowSkillsBootstrap]
-  /// is true. Defaults to [Platform.environment] in production. Tests inject a
-  /// controlled `HOME` here so optional user-tier discovery cannot read the
-  /// developer's real `~/.agents` or `~/.claude` trees.
-  final Map<String, String>? skillProvisionerEnvironment;
-
-  /// Child-process seam passed to [SkillProvisioner] for deterministic tests.
-  final ProcessRunner? skillProvisionerProcessRunner;
 
   /// Environment the dedicated credential stores resolve the operator's own
   /// login paths from, as [HarnessWiring] holds its own.
@@ -701,10 +668,7 @@ class _RuntimeAssembly {
     PlatformCapabilities? platformCapabilities,
     this.outboundMcpTransportFactory,
     PostMcpStartupHook? postMcpStartupHook,
-    this.runWorkflowSkillsBootstrap = true,
     this.preferSourceTreeAssets = false,
-    this.skillProvisionerEnvironment,
-    this.skillProvisionerProcessRunner,
     this.skillIntrospector,
     this.providerAuthPreflight,
     this.remotePushServiceOverride,
@@ -733,11 +697,8 @@ class _RuntimeAssembly {
     required String workspaceDir,
   }) {
     final resolved = p.normalize(p.absolute(requested));
-    final canonical = canonicalizePathWithExistingAncestors(resolved);
-    final canonicalDataDir = canonicalizePathWithExistingAncestors(dataDir);
-    if (!p.equals(canonicalDataDir, canonical) && !p.isWithin(canonicalDataDir, canonical)) {
-      return (runtimeCwd: resolved, localRepositoryDir: resolved);
-    }
+    final localRepositoryDir = localRepositoryDirOf(resolved, dataDir: dataDir);
+    if (localRepositoryDir != null) return (runtimeCwd: resolved, localRepositoryDir: localRepositoryDir);
     final workspace = p.normalize(p.absolute(workspaceDir));
     _log.info(
       'Runtime directory $resolved is or lies inside the data directory $dataDir, which is never mounted into a '
@@ -748,11 +709,6 @@ class _RuntimeAssembly {
   }
 
   Future<void> wireBase() async {
-    final builtInSkillsSourceDir = _builtInSkillsSourceDir(resolvedAssets);
-
-    // Native skills must exist before the registry decides whether a named
-    // skill is loadable.
-    await _wireWorkflowSkillsBootstrap(builtInSkillsSourceDir);
     // The collision guard must precede every credential read in this build.
     final subscriptions = _openSubscriptionStore();
     final ctx = _WiringContext(
@@ -767,7 +723,6 @@ class _RuntimeAssembly {
       dataDir: dataDir,
       port: port,
       resolvedAssets: resolvedAssets,
-      builtInSkillsSourceDir: builtInSkillsSourceDir,
       messageRedactor: messageRedactor,
       subscriptions: subscriptions,
       codexRefresh: CodexRefreshAuthority(
@@ -779,7 +734,7 @@ class _RuntimeAssembly {
     _project = await _wireProjects(ctx);
     _storage = await _wireStorage(ctx);
     // A zero-server caller resolves its definition before provider auth gates.
-    _workflowRegistry = await _wireWorkflowRegistry(ctx, workflowRoleDefaultsFromConfig(config));
+    _workflowRegistry = await _wireWorkflowRegistry(ctx);
     _baseWired = true;
   }
 
@@ -793,9 +748,9 @@ class _RuntimeAssembly {
     }
   }
 
-  Future<DartclawRuntime> completeWithExecution(Set<String>? workflowProviderScope) async {
+  Future<DartclawRuntime> completeWithExecution(Set<String>? workflowProviderScope, {String? runId}) async {
     _requireBaseWired();
-    await _prepareHeadlessExecution(this);
+    await _prepareHeadlessExecution(this, runId);
     final ctx = _ctx;
     final project = _project;
     final storage = _storage;
@@ -816,11 +771,10 @@ class _RuntimeAssembly {
     }
     final task = await _wirePreServerTasks(ctx, storage, project);
     late final ChannelWiring? channel;
-    // Injected before the channels are wired: it rebuilds the review handler
-    // ChannelWiring.wire captures by value, so a later injection would leave
-    // the chat review path on a delivery-less service.
+    // ChannelWiring.wire captures the review handler by value. Install delivery before it
+    // does, only when serving: the callback retains channel type metadata in a headless AOT build.
     task.setPushBackFeedbackDelivery(
-      _pushBackFeedbackDelivery(ctx, storage, harness.resetService, () => channel),
+      headless ? null : _pushBackFeedbackDelivery(ctx, storage, harness.resetService, () => channel),
       workAuthority: _workAuthority,
     );
     channel = _channelForWork = headless ? null : await _wireChannels(ctx, storage, task, harness);
@@ -928,6 +882,7 @@ class _RuntimeAssembly {
         runControl,
         configWriter,
         harnessFactory: harnessFactory,
+        projects: _project.projectService,
         allowlistRows: channel.allowlistRows,
         readerRowAllowed: channel.readerRowAllowed,
         workAuthority: _workAuthority,
@@ -1010,19 +965,6 @@ class _RuntimeAssembly {
     }
   }
 
-  /// Where the built-in DartClaw skills are provisioned from.
-  ///
-  /// `serve` takes what its resolved assets name. A zero-server run is started
-  /// from a checkout, so a source tree beside it is a legitimate source too —
-  /// and [preferSourceTreeAssets] makes it the preferred one, which is what
-  /// lets edits to checked-out skills take effect without a rebuild.
-  String? _builtInSkillsSourceDir(ResolvedAssets resolvedAssets) {
-    final assetSkillsDir = resolvedAssets.skillsDir;
-    if (localFallbackDir == null) return assetSkillsDir;
-    final sourceSkillsDir = WorkflowAssetSourceResolver.resolveBuiltInSkillsSourceDir();
-    return preferSourceTreeAssets ? (sourceSkillsDir ?? assetSkillsDir) : (assetSkillsDir ?? sourceSkillsDir);
-  }
-
   Future<ProjectWiring> _wireProjects(_WiringContext ctx) async {
     final project = ProjectWiring(
       config: config,
@@ -1032,18 +974,6 @@ class _RuntimeAssembly {
     );
     await project.wire(readOnly: headless);
     return project;
-  }
-
-  Future<void> _wireWorkflowSkillsBootstrap(String? builtInSkillsSourceDir) async {
-    if (!runWorkflowSkillsBootstrap) return;
-    await bootstrapWorkflowSkills(
-      config: config,
-      dataDir: dataDir,
-      builtInSkillsSourceDir: builtInSkillsSourceDir,
-      fallbackWorkspaceDir: localFallbackDir,
-      environment: skillProvisionerEnvironment,
-      processRunner: skillProvisionerProcessRunner,
-    );
   }
 
   Future<StorageWiring> _wireStorage(_WiringContext ctx) async {
@@ -1129,6 +1059,7 @@ class _RuntimeAssembly {
       harnessRegistrars: harnessRegistrars,
       environment: _environment,
       platformCapabilities: platformCapabilities,
+      agentProcessFactory: _ownedExecutionLease?.startProcess,
     );
     await harness.wire(turnManagerGetter: () => headless ? null : ctx._serverTurns);
     ctx.registeredProviderEntries = harness.registeredProviderEntries;
@@ -1348,7 +1279,8 @@ class _RuntimeAssembly {
               );
             },
         skillIntrospector:
-            skillIntrospector ?? _buildSkillIntrospector(ctx, (id) => _providerProbeEnvironment(ctx, id)),
+            skillIntrospector ??
+            CliSkillIntrospector(environmentForProvider: (id) => _providerProbeEnvironment(ctx, id)),
         // The in-engine backstop is inert without this, so an in-`serve`
         // workflow step assigned to a provider with no usable credential would
         // otherwise acquire its coordinator worker ungated. The standalone lane injects the
@@ -1358,10 +1290,7 @@ class _RuntimeAssembly {
         // creation behind this gate: a boot-time snapshot would refuse a step
         // whose newly stored credential the coordinator worker would use.
         providerAuthPreflight: _resolveProviderAuthPreflight(ctx),
-        skillPreflightConfig: buildWorkflowSkillPreflightConfig(
-          config,
-          bundledSkills: WorkspaceSkillInventory.fromDataDir(ctx.dataDir).skillNames.toSet(),
-        ),
+        skillPreflightConfig: buildWorkflowSkillPreflightConfig(config),
       ),
       turnAdapter: _buildWorkflowTurnAdapter(
         config,
@@ -1380,35 +1309,33 @@ class _RuntimeAssembly {
     return workflowService;
   }
 
-  Future<WorkflowRegistry> _wireWorkflowRegistry(_WiringContext ctx, WorkflowRoleDefaults workflowRoleDefaults) async {
+  Future<WorkflowRegistry> _wireWorkflowRegistry(_WiringContext ctx) async {
     // Capability probes only (`cwd: '/'`, no spawn), so the registry loads
     // before any execution capacity exists.
-    final continuityProviders = harnessFactory.probeContinuityProviders();
-    await WorkflowMaterializer.materialize(
-      dataDir: ctx.dataDir,
-      sourceDir: ctx.resolvedAssets.workflowsDir,
-      preferSourceTree: preferSourceTreeAssets,
-      // A zero-server run is started from the checkout it operates on, so a
-      // source tree beside it is a legitimate definition source; `serve` takes
-      // only what its resolved assets name.
-      discoverSourceTree: localFallbackDir != null,
-    );
+    final (:validator, :continuityProviders) = workflowValidationFromConfig(config, harnessFactory);
     final workflowRegistry = WorkflowRegistry(
       parser: WorkflowDefinitionParser(),
-      validator: WorkflowDefinitionValidator(roleDefaults: workflowRoleDefaults),
+      validator: validator,
       continuityProviders: continuityProviders,
     );
-    await workflowRegistry.loadFromDirectory(
-      WorkflowMaterializer.builtInDir(ctx.dataDir),
-      source: WorkflowSource.materialized,
+    final notice = await loadWorkflowDefinitions(
+      workflowRegistry,
+      config,
+      dataDir: ctx.dataDir,
+      builtInSourceDir: WorkflowAssetSourceResolver.resolveBuiltInWorkflowSourceDir(
+        suppliedDir: ctx.resolvedAssets.workflowsDir,
+        // A zero-server run is started from the checkout it operates on, so a
+        // source tree beside it is a legitimate definition source; `serve`
+        // takes only what its resolved assets name.
+        discoverSourceTree: localFallbackDir != null,
+        preferSourceTree: preferSourceTreeAssets,
+      ),
     );
-    await workflowRegistry.loadFromDirectory(WorkflowMaterializer.customDir(ctx.dataDir));
-    await workflowRegistry.loadFromDeprecatedLegacyDirectory(
-      p.join(ctx.dataDir, 'workflows'),
-      replacementDirectory: WorkflowMaterializer.customDir(ctx.dataDir),
-    );
-    for (final projectDef in config.projects.definitions.values) {
-      await workflowRegistry.loadFromDirectory(p.join(configuredProjectDirectory(config, projectDef), 'workflows'));
+    if (notice != null) {
+      _log.warning(notice);
+      // A standalone command's warnings reach only its log file, and the
+      // notice is given once.
+      if (headless) stderrLine(notice);
     }
     return workflowRegistry;
   }

@@ -160,7 +160,7 @@ final class TeamServe {
       security: const SecurityConfig(contentGuardEnabled: false),
     );
     final config = dreaming == null ? baseConfig : baseConfig.copyWith(memory: MemoryConfig(dreamingEnabled: dreaming));
-    final definitions = Directory(WorkflowMaterializer.customDir(directory.path));
+    final definitions = Directory(customWorkflowsDir(directory.path));
     await definitions.create(recursive: true);
     await File(p.join(definitions.path, 'decision-check.yaml')).writeAsString(_workflow);
     try {
@@ -186,7 +186,6 @@ final class TeamServe {
           resolvedConfigPath: configFile.path,
           messageRedactor: MessageRedactor(),
           resolvedAssets: const ResolvedAssets.embedded(),
-          runWorkflowSkillsBootstrap: false,
           postMcpStartupHook: (wiring) async => channels = wiring,
           providerAuthPreflight: FakeProviderAuthPreflight(),
         ),

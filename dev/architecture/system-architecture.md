@@ -5,7 +5,7 @@ topology, the deployment model and the service wiring that assembles it. It stay
 invariants and failure modes live in the document named for it in the [Subsystem Index](#subsystem-index), and this
 document owns only package topology, tier order, the composition root, service wiring and the deployment model.
 
-**Current through**: 0.31.0
+**Current through**: 0.32.0
 
 ---
 
@@ -372,7 +372,7 @@ entry is not a tier edge, which is how every package reaches `dartclaw_testing`.
 | `dartclaw_core` | `AgentHarness` contracts and the Claude and Codex harnesses, `HarnessRegistrar`, channel contracts and routing, `EventBus` and events, file persistence, `PostgresBackend` and repositories, PostgreSQL lexical and vector indexes, memory corpus, `McpTool` | Runtime and persistence authority. No server or workflow dependency |
 | `dartclaw_search` | `HybridSearch`, `VectorSynchronizer`, embedding providers over injected indexes | Owns no corpus and no database driver |
 | `dartclaw_acp` | ACP client and harness, reverse-call mediation, target validation, `harness.acp` config, `AcpHarnessRegistrar` | The CLI composes it. The runtime never imports it, and it sits beside the runtime at the same tier |
-| `dartclaw_workflow` | `WorkflowService`, `WorkflowExecutor`, parser and validator, registry, materialization, `SkillIntrospector`, workflow-run persistence | Framework-agnostic engine shared by server and CLI; kernel and core only |
+| `dartclaw_workflow` | `WorkflowService`, `WorkflowExecutor`, parser and validator, registry, `SkillIntrospector`, workflow-run persistence | Framework-agnostic engine shared by server and CLI; kernel and core only |
 | `dartclaw_whatsapp`, `_signal`, `_google_chat`, `_slack` | One channel adapter each, with its sidecar or transport client and config parsing | Heavy transitive dependencies stay out of core. Google Chat and Slack ship fakes behind an opt-in `lib/testing.dart` |
 | `dartclaw_bridge` | Framed bridge protocol and the executable delivered into `network:none` containers | Standing zero-dependency leaf: `dart compile exe` rejects build-hook graphs ([ADR-051](../adrs/051-container-bridge-binary-packaging.md)) |
 | `dartclaw_client` | HTTP and SSE client and transport DTOs | Zero dependencies, so the client tier stays free of the runtime |
@@ -439,7 +439,7 @@ constructs and wires every service and returns a `DartclawRuntime` carrying the 
 
 ```
 Base (wireBase)
- 1.  workflow-skill bootstrap, subscription credential store, EventBus, ConfigNotifier
+ 1.  subscription credential store, EventBus, ConfigNotifier
  2.  projects (ProjectService)
  3.  storage: file services, memory preflight, turn-state store, orphan-turn scan,
               PostgreSQL pool → serving interlock → schema gate → derived-index reconciliation

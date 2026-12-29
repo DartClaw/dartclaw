@@ -1,6 +1,6 @@
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-
 import 'dart:io';
+
+import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'package:dartclaw_runtime/src/task/worktree_manager.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
@@ -22,24 +22,13 @@ void main() {
       Directory(dataDir).createSync();
 
       // Initialize a real git repo with an initial commit
-      await Process.run('git', ['init'], workingDirectory: projectDir);
+      await Process.run('git', ['init', '-b', 'main'], workingDirectory: projectDir);
       // Tests commit in task worktrees, which read this config; the host may have no global Git identity.
       await Process.run('git', ['config', 'user.name', 'Test'], workingDirectory: projectDir);
       await Process.run('git', ['config', 'user.email', 'test@test.com'], workingDirectory: projectDir);
-      await Process.run('git', ['checkout', '-b', 'main'], workingDirectory: projectDir);
       File(p.join(projectDir, 'README.md')).writeAsStringSync('# Test');
       await Process.run('git', ['add', '.'], workingDirectory: projectDir);
-      await Process.run(
-        'git',
-        ['commit', '-m', 'initial', '--no-gpg-sign'],
-        workingDirectory: projectDir,
-        environment: {
-          'GIT_AUTHOR_NAME': 'Test',
-          'GIT_AUTHOR_EMAIL': 'test@test.com',
-          'GIT_COMMITTER_NAME': 'Test',
-          'GIT_COMMITTER_EMAIL': 'test@test.com',
-        },
-      );
+      await Process.run('git', ['commit', '-m', 'initial', '--no-gpg-sign'], workingDirectory: projectDir);
     });
 
     tearDown(() {
@@ -103,25 +92,36 @@ void main() {
       });
     });
 
-    test('attaches detached so a branch checked out elsewhere is not a conflict', () async {
-      // The operator path reviews the branch they are standing on:
-      // `run.sh workflow run code-review` injects BRANCH from the current
-      // checkout, and git refuses `worktree add <path> <branch>` when that
-      // branch is already checked out. Attaching only reads the ref, so it
-      // takes a detached worktree and keeps the branch name as metadata.
+    test('attaches on a branch of its own when the branch is checked out elsewhere', () async {
       final manager = WorktreeManager(dataDir: dataDir, projectDir: projectDir);
-      final current = (await Process.run('git', [
-        'rev-parse',
-        '--abbrev-ref',
-        'HEAD',
-      ], workingDirectory: projectDir)).stdout.toString().trim();
+      final base = (await runGit(['rev-parse', 'main'], workingDirectory: projectDir)).stdout;
 
-      final info = await manager.create('attach-current', baseRef: current, createBranch: false);
+      final info = await manager.create('attach-current', baseRef: 'main', createBranch: false);
 
-      expect(Directory(info.path).existsSync(), isTrue);
-      expect(info.branch, equals(current), reason: 'the branch travels as metadata');
-      final head = await Process.run('git', ['symbolic-ref', '-q', 'HEAD'], workingDirectory: info.path);
-      expect(head.exitCode, isNot(0), reason: 'the attached worktree is detached, not on the branch');
+      expect(info.branch, 'dartclaw/task-attach-current');
+      final head = await runGit(['symbolic-ref', '--short', 'HEAD'], workingDirectory: info.path);
+      expect((head.stdout as String).trim(), info.branch);
+      expect((await runGit(['rev-parse', 'HEAD'], workingDirectory: info.path)).stdout, base);
+    });
+
+    test('attaches on a branch of its own when the ref is no local branch', () async {
+      await runGit(['update-ref', 'refs/remotes/origin/main', 'main'], workingDirectory: projectDir);
+      final manager = WorktreeManager(dataDir: dataDir, projectDir: null);
+      final project = Project(
+        id: 'remote-project',
+        name: 'Remote',
+        remoteUrl: 'https://example.invalid/app.git',
+        localPath: projectDir,
+        defaultBranch: 'main',
+        status: ProjectStatus.ready,
+        createdAt: DateTime.now(),
+      );
+
+      final info = await manager.create('attach-remote', baseRef: 'main', project: project, createBranch: false);
+
+      expect(info.branch, 'dartclaw/task-attach-remote');
+      final head = await runGit(['symbolic-ref', '--short', 'HEAD'], workingDirectory: info.path);
+      expect((head.stdout as String).trim(), info.branch);
     });
 
     test('attaches on the branch when no other worktree holds it, so commits advance it', () async {
@@ -159,46 +159,6 @@ void main() {
         'dartclaw/task-abc123',
       ], workingDirectory: projectDir);
       expect((branchResult.stdout as String).trim(), isNotEmpty);
-    });
-
-    test('create() materializes workflow skills before returning', () async {
-      final sourceSkill = Directory(p.join(dataDir, '.claude', 'skills', 'dartclaw-test'))..createSync(recursive: true);
-      File(p.join(sourceSkill.path, 'SKILL.md')).writeAsStringSync('---\nname: dartclaw-test\n---\n');
-      final manager = WorktreeManager(
-        dataDir: dataDir,
-        projectDir: projectDir,
-        skillMaterializer: (worktreePath) async {
-          Link(p.join(worktreePath, '.claude', 'skills', 'dartclaw-test'))
-              .createSync(sourceSkill.path, recursive: true);
-        },
-      );
-
-      final info = await manager.create('skills-test');
-
-      expect(Link(p.join(info.path, '.claude', 'skills', 'dartclaw-test')).targetSync(), sourceSkill.path);
-    });
-
-    test('create() rolls back worktree and branch when skill materialization fails', () async {
-      final manager = WorktreeManager(
-        dataDir: dataDir,
-        projectDir: projectDir,
-        skillMaterializer: (_) async {
-          throw StateError('link failed');
-        },
-      );
-
-      await expectLater(
-        manager.create('rollback-skills'),
-        throwsA(isA<WorktreeException>().having((e) => e.message, 'message', contains('Failed to materialize'))),
-      );
-
-      expect(Directory(p.join(dataDir, 'worktrees', 'rollback-skills')).existsSync(), isFalse);
-      final branchResult = await Process.run('git', [
-        'branch',
-        '--list',
-        'dartclaw/task-rollback-skills',
-      ], workingDirectory: projectDir);
-      expect((branchResult.stdout as String).trim(), isEmpty);
     });
 
     test('create() appends -N suffix when branch already exists', () async {
@@ -319,19 +279,6 @@ void main() {
       expect(info!.branch, equals('dartclaw/task-info-test'));
     });
 
-    test('getWorktreeInfo() returns null for non-existent worktree', () {
-      final manager = WorktreeManager(dataDir: dataDir, projectDir: projectDir);
-
-      expect(manager.getWorktreeInfo('nonexistent'), isNull);
-    });
-
-    test('detectStaleWorktrees() does not throw for empty directory', () async {
-      final manager = WorktreeManager(dataDir: dataDir, projectDir: projectDir);
-
-      // Should not throw when worktrees dir doesn't exist
-      await manager.detectStaleWorktrees();
-    });
-
     test('detectStaleWorktrees() does not throw for fresh worktrees', () async {
       final manager = WorktreeManager(dataDir: dataDir, projectDir: projectDir);
 
@@ -339,43 +286,100 @@ void main() {
       await manager.detectStaleWorktrees();
     });
 
-    test('detectStaleWorktrees() logs and continues when stale reap fails', () async {
-      final staleDir = Directory(p.join(dataDir, 'worktrees', 'task-stale'))..createSync(recursive: true);
-      File(p.join(staleDir.path, 'README.md')).writeAsStringSync('stale');
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+    test('default runner propagates GIT_CONFIG_NOSYSTEM=1 to git child processes', () async {
+      // git worktree add triggers a post-checkout hook; the hook dumps the
+      // value of $GIT_CONFIG_NOSYSTEM seen by the child. If the default
+      // runner forgets to set the flag, the sentinel reads "unset".
+      final sentinel = File(p.join(tmpDir.path, 'git-config-nosystem.txt'));
+      final hookPath = p.join(projectDir, '.git', 'hooks', 'post-checkout');
+      File(hookPath)
+          .writeAsStringSync('#!/bin/sh\nprintf "%s" "\${GIT_CONFIG_NOSYSTEM:-unset}" > "${sentinel.path}"\n');
+      await Process.run('chmod', ['+x', hookPath]);
 
+      final manager = WorktreeManager(dataDir: dataDir, projectDir: projectDir);
+      await manager.create('nosystem-sentinel');
+
+      expect(sentinel.existsSync(), isTrue, reason: 'post-checkout hook did not run — git child may have failed');
+      expect(
+        sentinel.readAsStringSync(),
+        '1',
+        reason: 'workflow-owned worktree children must carry GIT_CONFIG_NOSYSTEM=1',
+      );
+    });
+  });
+
+  group('WorktreeManager (mocked git)', () {
+    String dataDirectory() {
+      final dir = Directory.systemTemp.createTempSync('worktree_test_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      return dir.path;
+    }
+
+    test('getWorktreeInfo() returns null for non-existent worktree', () {
+      final manager = WorktreeManager(dataDir: dataDirectory(), projectDir: null);
+
+      expect(manager.getWorktreeInfo('nonexistent'), isNull);
+    });
+
+    test('detectStaleWorktrees() does not throw for empty directory', () async {
+      final manager = WorktreeManager(dataDir: dataDirectory(), projectDir: null);
+
+      // Should not throw when worktrees dir doesn't exist
+      await manager.detectStaleWorktrees();
+    });
+
+    test('detectStaleWorktrees() logs and continues when stale reap fails', () async {
+      final dataDir = dataDirectory();
+      final paths = [
+        for (final id in ['task-stale', 'task-other']) p.join(dataDir, 'worktrees', id),
+      ];
+      for (final path in paths) {
+        Directory(path).createSync(recursive: true);
+        File(p.join(path, 'README.md')).writeAsStringSync('stale');
+      }
+      final records = <LogRecord>[];
+      final subscription = Logger('WorktreeManager').onRecord.listen(records.add);
+      addTearDown(subscription.cancel);
+      // Directory enumeration order is unspecified. Fail the first removal whichever path Git sees first.
+      final removed = <String>[];
       final manager = WorktreeManager(
         dataDir: dataDir,
-        projectDir: projectDir,
+        projectDir: dataDir,
         staleTimeoutHours: 0,
-        taskLookup: (_) async => Task(
-          id: 'task-stale',
-          title: 'stale',
-          description: 'stale',
-          createdAt: DateTime.now(),
-          status: TaskStatus.accepted,
-        ),
+        taskLookup: (id) async =>
+            Task(id: id, title: 'stale', description: 'stale', createdAt: DateTime.now(), status: TaskStatus.accepted),
         processRunner: RecordingGitRunner(
           responder: (call) {
-            final arguments = call.arguments;
-            if (arguments.contains('--version')) return ProcessResult(0, 0, 'git version 2', '');
-            if (arguments.length >= 3 && arguments[0] == 'worktree' && arguments[1] == 'list') {
-              return ProcessResult(0, 0, 'worktree ${staleDir.path}\nbranch refs/heads/main\n\n', '');
+            switch (call.arguments) {
+              case ['worktree', 'list', '--porcelain']:
+                return ProcessResult(
+                  0,
+                  0,
+                  paths.map((path) => 'worktree $path\nbranch refs/heads/main\n\n').join(),
+                  '',
+                );
+              case ['worktree', 'remove', '--force', final path]:
+                removed.add(path);
+                if (removed.length == 1) return ProcessResult(0, 1, '', 'fatal: worktree locked');
             }
-            if (arguments.length >= 3 && arguments[0] == 'worktree' && arguments[1] == 'remove') {
-              return ProcessResult(0, 1, '', 'fatal: worktree locked');
-            }
-            return ProcessResult(0, 0, '', '');
+            return null;
           },
         ).run,
       );
 
       await manager.detectStaleWorktrees();
 
-      expect(staleDir.existsSync(), isTrue, reason: 'failed reaps should leave the stale dir in place');
+      expect(removed, unorderedEquals(paths));
+      expect(Directory(removed.first).existsSync(), isTrue, reason: 'failed reaps should leave the stale dir in place');
+      expect(Directory(removed.last).existsSync(), isFalse, reason: 'a failed removal must not stop the next reap');
+      expect(
+        records.where((record) => record.level == Level.WARNING).map((record) => record.message),
+        anyElement(allOf(contains(removed.first), contains('fatal: worktree locked'))),
+      );
     });
 
     test('detectStaleWorktrees() routes reap to the owning project repo', () async {
+      final dataDir = dataDirectory();
       final reapCalls = <GitInvocation>[];
       final staleDir = Directory(p.join(dataDir, 'worktrees', 'task-project'))..createSync(recursive: true);
       File(p.join(staleDir.path, 'README.md')).writeAsStringSync('stale');
@@ -393,7 +397,7 @@ void main() {
 
       final manager = WorktreeManager(
         dataDir: dataDir,
-        projectDir: projectDir,
+        projectDir: dataDir,
         staleTimeoutHours: 0,
         taskLookup: (_) async => Task(
           id: 'task-project',
@@ -433,29 +437,6 @@ void main() {
       }
     });
 
-    test('default runner propagates GIT_CONFIG_NOSYSTEM=1 to git child processes', () async {
-      // git worktree add triggers a post-checkout hook; the hook dumps the
-      // value of $GIT_CONFIG_NOSYSTEM seen by the child. If the default
-      // runner forgets to set the flag, the sentinel reads "unset".
-      final sentinel = File(p.join(tmpDir.path, 'git-config-nosystem.txt'));
-      final hookPath = p.join(projectDir, '.git', 'hooks', 'post-checkout');
-      File(hookPath)
-          .writeAsStringSync('#!/bin/sh\nprintf "%s" "\${GIT_CONFIG_NOSYSTEM:-unset}" > "${sentinel.path}"\n');
-      await Process.run('chmod', ['+x', hookPath]);
-
-      final manager = WorktreeManager(dataDir: dataDir, projectDir: projectDir);
-      await manager.create('nosystem-sentinel');
-
-      expect(sentinel.existsSync(), isTrue, reason: 'post-checkout hook did not run — git child may have failed');
-      expect(
-        sentinel.readAsStringSync(),
-        '1',
-        reason: 'workflow-owned worktree children must carry GIT_CONFIG_NOSYSTEM=1',
-      );
-    });
-  });
-
-  group('WorktreeManager (mocked git)', () {
     test('create() throws GitNotFoundException when git not available', () async {
       final manager = WorktreeManager(
         dataDir: '/tmp/test-data',
@@ -1170,6 +1151,34 @@ void main() {
         records.where((record) => record.level == Level.INFO).map((record) => record.message),
         anyElement(contains(missingPath)),
       );
+    });
+
+    test('leaves a stale orphan a run keeps, or whose keeping it cannot decide, and reaps the others', () async {
+      final tempDir = Directory.systemTemp.createTempSync('worktree_stale_kept_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      String work(String name) => p.join(tempDir.path, 'worktrees', name, 'work.txt');
+      for (final name in ['wf-kept', 'wf-unknown', 'wf-other']) {
+        File(work(name))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(name);
+      }
+
+      await WorktreeManager(
+        dataDir: tempDir.path,
+        projectDir: tempDir.path,
+        staleTimeoutHours: 0,
+        taskLookup: (_) async => null,
+        keepsWorktree: (path) async => switch (p.basename(path)) {
+          'wf-kept' => true,
+          'wf-unknown' => throw StateError('run store unreadable'),
+          _ => false,
+        },
+        processRunner: RecordingGitRunner().run,
+      ).detectStaleWorktrees();
+
+      expect(File(work('wf-kept')).readAsStringSync(), 'wf-kept');
+      expect(File(work('wf-unknown')).readAsStringSync(), 'wf-unknown');
+      expect(Directory(p.dirname(work('wf-other'))).existsSync(), isFalse);
     });
   });
 

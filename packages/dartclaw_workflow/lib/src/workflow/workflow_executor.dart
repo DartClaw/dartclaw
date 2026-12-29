@@ -37,6 +37,7 @@ import 'step_outcome_normalizer.dart' as step_outcome_normalizer;
 import 'built_in_workflow_workspace.dart';
 import 'workflow_context.dart';
 import 'workflow_output_contract.dart';
+import 'workflow_publish_choice.dart';
 import 'workflow_execution_surface_hold.dart';
 import 'workflow_context_persistence.dart';
 import 'workflow_approval_interaction.dart' show workflowApprovalInteractionContextKey, workflowRevisionContextKey;
@@ -188,6 +189,10 @@ class WorkflowExecutor {
       await _failRun(run, refusal);
       return;
     }
+    // A retried run has no final revision until it ends again.
+    context
+      ..remove(workflowFinalRevisionKey)
+      ..remove(workflowFinalBranchKey);
     final runtimeArtifactsDir = await _initializeRuntimeArtifactsDir(run.id);
     context.mergeSystemVariables({'workflow.runtime_artifacts_dir': runtimeArtifactsDir});
     final hadPendingAccounting = run.contextJson['_accounting.pendingTaskId'] is String;
@@ -228,6 +233,8 @@ class WorkflowExecutor {
       await _failRun(run, gitInitError);
       return;
     }
+    // Git initialization persisted the run's integration branch; a failing write of the older [run] would drop it.
+    run = await _repository.getById(run.id) ?? run;
     try {
       _skillPreflightResult = WorkflowSkillPreflightResult.empty;
       _skillPreflightResult = await preflightWorkflowSkillRefs(
@@ -261,6 +268,14 @@ class WorkflowExecutor {
           _log.info("Workflow '${run.id}' cancelled before node ${node.type}");
           return;
         }
+        final settledRun = await _settlePublishChoice(
+          run,
+          definition,
+          context,
+          force: node.stepIds.any((id) => stepById[id]?.entryGate?.contains(workflowPublishChoiceKey) ?? false),
+        );
+        if (settledRun == null) return;
+        run = settledRun;
         switch (node) {
           case LoopNode(loopId: final loopId):
             final loop = loopById[loopId];
@@ -316,8 +331,14 @@ class WorkflowExecutor {
                 '${group.map((step) => step.id).join(', ')}',
               );
             }
+            run = await _recoverParallelUsage(run);
+            final settled = await _restoreParallelMembers(run, group);
             final filteredGroup = <WorkflowStep>[];
             for (final groupStep in group) {
+              if (settled.containsKey(groupStep.id)) {
+                filteredGroup.add(groupStep);
+                continue;
+              }
               final groupStepIndex = stepIndexById[groupStep.id];
               if (groupStepIndex == null) {
                 await _failRun(run, 'Normalized parallel group references missing step "${groupStep.id}".');
@@ -343,7 +364,7 @@ class WorkflowExecutor {
               nodeIndex++;
               continue;
             }
-            final budgetedRun = await _budgetPreflight(run, definition);
+            final budgetedRun = settled.length == group.length ? run : await _budgetPreflight(run, definition);
             if (budgetedRun == null) return;
             run = budgetedRun;
             run = run.copyWith(
@@ -356,6 +377,7 @@ class WorkflowExecutor {
               definition,
               group,
               context,
+              settled,
               activeWorkspaceRoot: activeWorkspaceRoot,
               isCancelled: isCancelled,
             );
@@ -365,7 +387,7 @@ class WorkflowExecutor {
             }
             run = postGroupRun;
             _mergeParallelResults(results, context);
-            run = _updateParallelBudget(run, results);
+
             final failedSteps = results.where((result) => !result.success).toList();
             final blockingFailures = failedSteps
                 .where(
@@ -415,10 +437,7 @@ class WorkflowExecutor {
                   refreshedRun.status == WorkflowRunStatus.cancelled) {
                 return;
               }
-              // Failure path keeps every refreshedRun.contextJson key (including any
-              // _parallel.* markers), then overwrites the two we set here. Symmetric
-              // with the success path's filtered spread is intentional: on failure-resume
-              // we want the merged-but-not-yet-cleaned context preserved.
+              // Once joined, only blocking failures are eligible for retry.
               final readFaults = results.where((result) => result.accountingReadError && result.task != null).toList();
               final pendingRead = readFaults.singleOrNull;
               run = refreshedRun.copyWith(
@@ -426,7 +445,7 @@ class WorkflowExecutor {
                 tokenUsageComplete: run.tokenUsageComplete,
                 currentStepIndex: groupStartStepIndex,
                 contextJson: {
-                  ...refreshedRun.contextJson,
+                  ...privateContextEntries(refreshedRun.contextJson, exclude: '_parallel.'),
                   ...context.toJson(),
                   '_parallel.current.stepIds': fullGroupStepIds,
                   '_parallel.failed.stepIds': blockingFailures.map((result) => result.step.id).toList(),
@@ -435,7 +454,8 @@ class WorkflowExecutor {
                     '_accounting.pendingStepId': pendingRead.step.id,
                     '_accounting.pendingKnownTokens': pendingRead.accountingKnownBeforeReadError,
                     '_accounting.baseComplete':
-                        postGroupRun.tokenUsageComplete &&
+                        (postGroupRun.contextJson['_accounting.baseComplete'] as bool? ??
+                            postGroupRun.tokenUsageComplete) &&
                         results.every((result) => result.accountingReadError || result.tokenUsageComplete),
                     '_accounting.pendingScope': 'parallel',
                     '_accounting.pendingNextStepIndex': groupStartStepIndex + fullGroup.length,
@@ -511,8 +531,7 @@ class WorkflowExecutor {
                 run = run.copyWith(
                   currentStepIndex: groupStartStepIndex,
                   contextJson: {
-                    for (final e in run.contextJson.entries)
-                      if (e.key != '_parallel.current.stepIds' && e.key != '_parallel.failed.stepIds') e.key: e.value,
+                    ...privateContextEntries(run.contextJson, exclude: '_parallel.'),
                     ...context.toJson(),
                   },
                   updatedAt: DateTime.now(),
@@ -546,8 +565,7 @@ class WorkflowExecutor {
             run = run.copyWith(
               currentStepIndex: groupStartStepIndex + fullGroup.length,
               contextJson: {
-                for (final e in run.contextJson.entries)
-                  if (e.key != '_parallel.current.stepIds' && e.key != '_parallel.failed.stepIds') e.key: e.value,
+                ...privateContextEntries(run.contextJson, exclude: '_parallel.'),
                 ...context.toJson(),
               },
               updatedAt: DateTime.now(),
@@ -937,6 +955,9 @@ class WorkflowExecutor {
             nodeIndex++;
         }
       }
+      final settledRun = await _settlePublishChoice(run, definition, context, force: true);
+      if (settledRun == null) return;
+      run = settledRun;
     } on ReservedWorkflowOutput catch (failure) {
       await _failRun(run, failure.toString());
       return;
@@ -987,6 +1008,8 @@ class WorkflowExecutor {
   }
 
   Future<void> _failRun(WorkflowRun run, String reason, {bool cleanupWorkflowGit = true}) async {
+    reason = await workflow_git_lifecycle.withKeptWorktrees(run, reason, turnAdapter: _turnAdapter);
+    run = await _withFinalRevision(run);
     final failed = run.copyWith(status: WorkflowRunStatus.failed, errorMessage: reason, updatedAt: DateTime.now());
     await _repository.updateOwned(failed);
     _fireRunStatusChangedEvent(run: run, newStatus: WorkflowRunStatus.failed, errorMessage: reason);
@@ -1001,6 +1024,8 @@ class WorkflowExecutor {
     required String taskCancelTrigger,
     bool cleanupWorkflowGit = true,
   }) async {
+    reason = await workflow_git_lifecycle.withKeptWorktrees(run, reason, turnAdapter: _turnAdapter);
+    run = await _withFinalRevision(run);
     final failed = run.copyWith(status: WorkflowRunStatus.failed, errorMessage: reason, updatedAt: DateTime.now());
     await _repository.updateOwned(failed);
     _fireRunStatusChangedEvent(run: run, newStatus: WorkflowRunStatus.failed, errorMessage: reason);
@@ -1010,15 +1035,104 @@ class WorkflowExecutor {
     }
   }
 
-  Future<void> _completeRun(WorkflowRun run, WorkflowDefinition definition, WorkflowContext context) async {
-    if (definition.gitStrategy?.publish == true) {
-      if ((await _repository.getById(run.id))?.status != WorkflowRunStatus.running) {
-        throw WorkflowRunOwnershipLost(run.id);
+  /// [run] with the commit its work branch points at recorded, and that branch where nothing else names it, for the run's
+  /// last write.
+  ///
+  /// Read it after a publish or push, which can commit pending changes. A branch that cannot be read is logged and leaves
+  /// the keys out; it never replaces the run's own outcome.
+  Future<WorkflowRun> _withFinalRevision(WorkflowRun run) async {
+    // The stored run of a retry that failed before its first step still has the keys of the attempt before.
+    final context = WorkflowContext.fromJson({'data': run.contextJson['data'], 'variables': run.variablesJson})
+      ..remove(workflowFinalRevisionKey)
+      ..remove(workflowFinalBranchKey);
+    WorkflowRun recorded() => run.copyWith(contextJson: {...run.contextJson, 'data': context.data});
+
+    final capture = _turnAdapter?.captureWorkflowBranchSha;
+    final published = (context['publish.branch'] as String?)?.trim() ?? '';
+    final branch = published.isNotEmpty ? published : await _workBranch(run, context);
+    if (capture == null || branch.isEmpty) return recorded();
+    final projectId = _workflowProjectId(run, context) ?? '';
+    String? revision;
+    Object? failure;
+    try {
+      revision = await capture(projectId: projectId, branch: 'refs/heads/$branch');
+      final holdsWork = _turnAdapter?.workflowBranchHoldsUndeliveredWork;
+      if (revision != null &&
+          published.isEmpty &&
+          holdsWork != null &&
+          branch != context.variables['BRANCH']?.trim() &&
+          await holdsWork(runId: run.id, projectId: projectId, branch: branch)) {
+        context[workflowFinalBranchKey] = branch;
       }
-      final publishError = await _runDeterministicPublish(run, definition, context);
+    } catch (error) {
+      failure = error;
+    }
+    if (revision == null) {
+      _log.warning(
+        "Workflow '${run.id}': could not read the final revision of branch '$branch'${failure == null ? '' : ': $failure'}",
+      );
+      return recorded();
+    }
+    context[workflowFinalRevisionKey] = revision;
+    return recorded();
+  }
+
+  /// Throws when another process has taken [run] over, so nothing leaves the machine for a run that was cancelled.
+  Future<void> _requireRunning(WorkflowRun run) async {
+    if ((await _repository.getById(run.id))?.status != WorkflowRunStatus.running) {
+      throw WorkflowRunOwnershipLost(run.id);
+    }
+  }
+
+  /// Fails [run] because its landing or publish did, recording that failure however it came about.
+  Future<void> _failDelivery(WorkflowRun run, WorkflowContext context, String error) async {
+    context['publish.status'] = WorkflowPublishStatus.failed.toJson();
+    context['publish.error'] ??= error;
+    final branch = await _workBranch(run, context);
+    if (branch.isNotEmpty) context['publish.branch'] ??= branch;
+    // Publish persisted its own keys; failing the stale [run] would write over them.
+    final current = (await _repository.getById(run.id)) ?? run;
+    await _failRun(
+      current.copyWith(contextJson: {...current.contextJson, ...context.toJson()}),
+      error,
+      cleanupWorkflowGit: false,
+    );
+  }
+
+  /// Records the publish choice once it can be decided and enforces the host's statement on it.
+  ///
+  /// The statement is checked on every call, not only when the choice is recorded, so a retried run that failed on it
+  /// fails again instead of running on. Returns the current run, or null after failing it.
+  Future<WorkflowRun?> _settlePublishChoice(
+    WorkflowRun run,
+    WorkflowDefinition definition,
+    WorkflowContext context, {
+    required bool force,
+  }) async {
+    if (recordPublishChoice(definition, context, _gateEvaluator, force: force)) {
+      run = run.copyWith(contextJson: {...run.contextJson, ...context.toJson()}, updatedAt: DateTime.now());
+      await _persistRunAndContext(run);
+    }
+    final refusal = localEndingRefusal(context, projectId: _workflowProjectId(run, context));
+    if (refusal == null) return run;
+    await _failRun(run, refusal);
+    return null;
+  }
+
+  Future<void> _completeRun(WorkflowRun run, WorkflowDefinition definition, WorkflowContext context) async {
+    final choice = WorkflowPublishChoice.of(context);
+    if (choice != null) {
+      await _requireRunning(run);
+      // A retry after a failed attempt records this attempt's error only.
+      context.remove('publish.error');
+      final publishError = switch (choice) {
+        // A resumed run whose pull request is open has delivered; asking for it again would fail on the open one.
+        WorkflowPublishChoice.publish when _recordsPullRequest(context) => null,
+        WorkflowPublishChoice.publish => await _runDeterministicPublish(run, definition, context),
+        WorkflowPublishChoice.local => await _runLocalEnding(run, context),
+      };
       if (publishError != null) {
-        // Publish persisted its `publish.*` keys; failing the stale [run] would write over them.
-        await _failRun((await _repository.getById(run.id)) ?? run, publishError, cleanupWorkflowGit: false);
+        await _failDelivery(run, context, publishError);
         return;
       }
       final hold = context.executionSurfaceHold;
@@ -1051,6 +1165,7 @@ class WorkflowExecutor {
       improvement = report;
     }
     final followUp = await _createFollowUpDraft(run, definition, context);
+    run = await _withFinalRevision(run);
     final completed = run.copyWith(
       status: WorkflowRunStatus.completed,
       executionCursor: null,
@@ -1078,9 +1193,7 @@ class WorkflowExecutor {
     WorkflowDefinition definition,
     WorkflowContext context,
   ) async {
-    if ((await _repository.getById(run.id))?.status != WorkflowRunStatus.running) {
-      throw WorkflowRunOwnershipLost(run.id);
-    }
+    await _requireRunning(run);
     final record = _turnAdapter?.recordImprovementProposals;
     if (record == null) {
       return (
@@ -1113,16 +1226,36 @@ class WorkflowExecutor {
     );
   }
 
-  Future<String?> _runDeterministicPublish(WorkflowRun run, WorkflowDefinition definition, WorkflowContext context) =>
-      workflow_git_lifecycle.runDeterministicPublish(
+  bool _recordsPullRequest(WorkflowContext context) =>
+      context['publish.status'] == WorkflowPublishStatus.success.toJson() &&
+      (context['publish.pr_url']?.toString().trim() ?? '').isNotEmpty;
+
+  Future<String?> _runDeterministicPublish(
+    WorkflowRun run,
+    WorkflowDefinition definition,
+    WorkflowContext context,
+  ) async => workflow_git_lifecycle.runDeterministicPublish(
+    run: run,
+    definition: definition,
+    context: context,
+    turnAdapter: _turnAdapter,
+    repository: _repository,
+    persistContext: _persistContext,
+    workflowProjectId: _workflowProjectId,
+    branch: await _workBranch(run, context),
+  );
+
+  Future<String?> _runLocalEnding(WorkflowRun run, WorkflowContext context) async =>
+      workflow_git_lifecycle.runLocalEnding(
         run: run,
-        definition: definition,
         context: context,
         turnAdapter: _turnAdapter,
         repository: _repository,
         persistContext: _persistContext,
         workflowProjectId: _workflowProjectId,
+        workBranch: await _workBranch(run, context),
       );
+
   Future<void> _cleanupWorkflowGit(WorkflowRun run, {required bool preserveWorktrees}) async {
     await workflow_git_lifecycle.cleanupWorkflowGit(
       run: run,

@@ -700,6 +700,9 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
 
     Future<void> failAndReturn(WorkflowFailure failure, String? taskId) {
       _clearCompletedForeachSubStepIds(context, controllerStep.id, iterIndex);
+      // A settled item has no merge-resolve attempt in flight. Left behind, the sha would make a retry take its own
+      // conflict for an interrupted attempt and reset the story past the work it committed since.
+      context.remove('_merge_resolve.${controllerStep.id}.$iterIndex.pre_attempt_sha');
       return recordIterationFailureAndDecrement(
         _eventBus,
         mapCtx: mapCtx,

@@ -25,20 +25,22 @@ The `plain` profile is intentionally minimal, but that means some major pages ar
 
 ## Seeded Coverage
 
-The launcher copies the committed fixtures to a writable data directory, then seeds PostgreSQL before starting the server.
+The launcher copies the committed fixtures to a writable data directory, installs
+`../shared-workflows/approval-demo.yaml` there as an instance custom workflow, then seeds PostgreSQL before starting
+the server. No built-in has an approval step, so the runs that show one use `approval-demo`.
 
 - committed chat sessions, message history, task artifacts and a canonical memory workspace
 - standalone tasks in `accepted`, `failed` and `review`, with detail pages and linked task sessions
 - a push-back round: the task `Add retry to sync` on `visual-demo`, in review after one push-back with the comment
   `Read the project's skills first`, which shows as a Push-back entry on its timeline and one intervention on the
   metrics page
-- workflow runs in `completed` (`implement-story`), `failed` (`code-review`) and `awaitingApproval` (`implement-prd`),
+- workflow runs in `completed` (`implement-plan`), `failed` (`code-review`) and `awaitingApproval` (`approval-demo`),
   with step tasks and a pending plan approval message
-- gate rounds: a completed `implement-prd` run on `visual-demo` whose plan approval was sent back once from the web and
+- gate rounds: a completed `approval-demo` run on `visual-demo` whose plan approval was sent back once from the web and
   then approved from Slack, with both review-feedback rows; the change request counts as its one intervention. Every
   seeded review-feedback row carries the `visual-demo` project
-- origins on the runs list: Slack (accepted task), MCP (failed task), Web (`implement-story`), GitHub
-  (`code-review`), CLI (awaiting-approval `implement-prd`) and Unknown (`E2E Test Task`, which predates origins)
+- origins on the runs list: Slack (accepted task), MCP (failed task), Web (`implement-plan`), GitHub
+  (`code-review`), CLI (awaiting-approval `approval-demo`) and Unknown (`E2E Test Task`, which predates origins)
 - prompt-job runs: two completed `daily-summary` runs and one failed `test-job` run, listed as background Scheduled
   run rows linking to `/scheduling`
 - turns: one per seeded task except `Draft task review`, which reads `n/a (no turns)`; status events that give each

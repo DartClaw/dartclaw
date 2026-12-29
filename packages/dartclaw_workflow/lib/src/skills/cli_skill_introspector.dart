@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show ClaudeSettingsBuilder;
+import 'package:dartclaw_core/dartclaw_core.dart' show ClaudeSettingsBuilder, CodexEnvironment;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import '../workflow/skill_introspector.dart';
@@ -28,18 +28,16 @@ final class CliSkillIntrospector implements SkillIntrospector {
   final SkillProbeRunner _runner;
   final Map<String, String> _environment;
   final SkillProbeEnvironmentBuilder? _environmentForProvider;
-  final Set<String> _provisionedSkills;
   final _cache = <_SkillProbeKey, Future<Set<String>>>{};
+  final _pluginReads = <_PluginReadKey, Future<PluginState>>{};
 
   new({
     SkillProbeRunner? runner,
     Map<String, String> environment = const <String, String>{},
     SkillProbeEnvironmentBuilder? environmentForProvider,
-    Set<String> provisionedSkills = const <String>{},
   }) : _runner = runner ?? _defaultRunner,
        _environment = Map.unmodifiable(environment),
-       _environmentForProvider = environmentForProvider,
-       _provisionedSkills = Set.unmodifiable(provisionedSkills);
+       _environmentForProvider = environmentForProvider;
 
   @override
   Future<Set<String>> listAvailable({
@@ -47,9 +45,7 @@ final class CliSkillIntrospector implements SkillIntrospector {
     String? executable,
     Map<String, dynamic> providerOptions = const <String, dynamic>{},
   }) {
-    final resolvedExecutable = executable?.trim().isNotEmpty == true
-        ? executable!.trim()
-        : _defaultExecutable(provider);
+    final resolvedExecutable = _resolvedExecutable(provider, executable);
     final inheritUserSettings = ClaudeProviderOptions.inheritUserSettings(providerOptions);
     final probeProvider = _probeProvider(provider, resolvedExecutable, providerOptions);
     final settings = probeProvider == 'claude'
@@ -66,17 +62,47 @@ final class CliSkillIntrospector implements SkillIntrospector {
       inheritUserSettings: inheritUserSettings,
       settings: settings,
     );
-    final cached = _cache[key];
+    return _coalesce(
+      _cache,
+      key,
+      () => _probe(
+        provider: probeProvider,
+        providerId: provider,
+        executable: resolvedExecutable,
+        inheritUserSettings: inheritUserSettings,
+        settings: settings,
+      ),
+    );
+  }
+
+  @override
+  Future<PluginState> pluginState({
+    required String provider,
+    required String pluginId,
+    String? executable,
+    Map<String, dynamic> providerOptions = const <String, dynamic>{},
+  }) async {
+    final resolvedExecutable = _resolvedExecutable(provider, executable);
+    final family = _probeProvider(provider, resolvedExecutable, providerOptions);
+    if (family == ProviderIdentity.claude && !ClaudeProviderOptions.inheritUserSettings(providerOptions)) {
+      return const PluginState.hiddenBySettings();
+    }
+    final key = (provider: provider, executable: resolvedExecutable, family: family, pluginId: pluginId);
+    final state = await _coalesce(_pluginReads, key, () => _readPluginState(key));
+    // With a stored subscription the option has no effect and the plugin is visible, so only an empty read is hidden.
+    final hidden =
+        state.visibility == .notInstalled &&
+        family == ProviderIdentity.codex &&
+        !CodexEnvironment.useSystemHome(providerOptions);
+    return hidden ? const PluginState.hiddenBySettings() : state;
+  }
+
+  static Future<T> _coalesce<K, T>(Map<K, Future<T>> inFlight, K key, Future<T> Function() start) {
+    final cached = inFlight[key];
     if (cached != null) return cached;
 
-    final probe = _probe(
-      provider: probeProvider,
-      providerId: provider,
-      executable: resolvedExecutable,
-      inheritUserSettings: inheritUserSettings,
-      settings: settings,
-    );
-    _cache[key] = probe;
+    final probe = start();
+    inFlight[key] = probe;
     // Drop the cache entry once the probe settles. Use statement bodies so the
     // callbacks return void — an arrow body would hand back the cached future
     // itself, and on a probe rejection that re-adopts the error into the
@@ -84,10 +110,10 @@ final class CliSkillIntrospector implements SkillIntrospector {
     unawaited(
       probe.then<void>(
         (_) {
-          _cache.remove(key);
+          inFlight.remove(key);
         },
         onError: (Object error, StackTrace stackTrace) {
-          _cache.remove(key);
+          inFlight.remove(key);
         },
       ),
     );
@@ -123,32 +149,105 @@ final class CliSkillIntrospector implements SkillIntrospector {
       ],
       _ => throw StateError('No skill introspection command is configured for provider "$provider".'),
     };
-    final scopedEnvironment = await _environmentForProvider?.call(providerId);
-    final environment = scopedEnvironment?.environment ?? _environment;
+    final stdout = await _run(
+      executable,
+      args,
+      provider: providerId,
+      environmentOf: (scoped) => scoped.environment,
+      failure: 'Skill introspection failed for provider "$provider"',
+    );
+    return _parseSkillNames(stdout);
+  }
+
+  Future<PluginState> _readPluginState(_PluginReadKey key) async {
+    final args = switch (key.family) {
+      ProviderIdentity.claude => const ['plugin', 'list', '--json'],
+      // Without `-m`, Codex also queries remote marketplaces, which can take minutes.
+      ProviderIdentity.codex => ['plugin', 'list', '-m', key.pluginId.split('@').last, '--json'],
+      _ => throw StateError('No plugin list command is configured for provider "${key.provider}".'),
+    };
+    final stdout = await _run(
+      key.executable,
+      args,
+      provider: key.provider,
+      environmentOf: (scoped) => scoped.pluginEnvironment,
+      failure: 'Plugin list failed for provider "${key.provider}"',
+    );
+    return _parsePluginState(stdout, family: key.family, pluginId: key.pluginId);
+  }
+
+  /// The stdout of one CLI read under [provider]'s probe environment; a
+  /// non-zero exit throws, led by [failure].
+  Future<String> _run(
+    String executable,
+    List<String> args, {
+    required String provider,
+    required Map<String, String> Function(ProviderProbeEnvironment scoped) environmentOf,
+    required String failure,
+  }) async {
+    final scoped = await _environmentForProvider?.call(provider);
+    final environment = scoped == null ? _environment : environmentOf(scoped);
     try {
       final result = await _runner(executable, args, environment: environment.isEmpty ? null : environment);
-      if (result.exitCode != 0) {
-        // The real failure (e.g. an auth error) is reported on stdout; stderr
-        // often carries only the benign CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
-        // hardening notice. Surface stdout first so a harmless warning never
-        // masks the actual cause.
-        final raw = (result.stdout ?? '').toString().trim();
-        final stdoutText = _extractPlainText(raw).trim();
-        // _extractPlainText can blank a JSON envelope whose `result` is empty;
-        // never let a non-empty stdout cause vanish behind the benign env-scrub
-        // stderr warning.
-        final cause = stdoutText.isNotEmpty ? stdoutText : raw;
-        final stderr = (result.stderr ?? '').toString().trim();
-        final detail = <String>[if (cause.isNotEmpty) cause, if (stderr.isNotEmpty) 'stderr: $stderr'].join('; ');
-        throw StateError(
-          'Skill introspection failed for provider "$provider" with exit code ${result.exitCode}'
-          '${detail.isEmpty ? '' : ': $detail'}',
-        );
-      }
-      return {..._parseSkillNames((result.stdout ?? '').toString()), ..._provisionedSkills};
+      if (result.exitCode != 0) throw _failedCommand(failure, result);
+      return (result.stdout ?? '').toString();
     } finally {
-      await scopedEnvironment?.dispose();
+      await scoped?.dispose();
     }
+  }
+
+  static PluginState _parsePluginState(String stdout, {required String family, required String pluginId}) {
+    Never unrecognised() => throw StateError('Unrecognised plugin list: ${stdout.trim()}');
+
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(stdout);
+    } on FormatException {
+      unrecognised();
+    }
+    final (entries, idKey) = switch (decoded) {
+      final List<dynamic> list when family == ProviderIdentity.claude => (list, 'id'),
+      {'installed': final List<dynamic> list} when family == ProviderIdentity.codex => (list, 'pluginId'),
+      _ => unrecognised(),
+    };
+    for (final entry in entries) {
+      if (entry is! Map || entry[idKey] is! String) unrecognised();
+      if (entry[idKey] != pluginId) continue;
+      switch (entry) {
+        // The read does not run in the run's project, so an install scoped to some project proves nothing for the run.
+        case {'scope': 'project' || 'local'} when family == ProviderIdentity.claude:
+        case {'installed': false} when family == ProviderIdentity.codex:
+          continue;
+        case {'errors': [_, ...] && final errors} when family == ProviderIdentity.claude:
+          return .broken(errors.join('; '));
+        // Claude Code runs a plugin added from a folder from that folder, and `version` stays at the first install.
+        case {'readFromFolder': String()} when family == ProviderIdentity.claude && entry['folderVersion'] is! String:
+          return .broken('no folderVersion in ${jsonEncode(entry)}');
+        case {'version': final String version, 'enabled': final bool enabled}
+            when family == ProviderIdentity.claude ? entry['scope'] is String : entry['installed'] == true:
+          final folderVersion = entry['readFromFolder'] is String ? entry['folderVersion'] as String : null;
+          return .installed(version: folderVersion ?? version, enabled: enabled);
+        default:
+          unrecognised();
+      }
+    }
+    return const .notInstalled();
+  }
+
+  static StateError _failedCommand(String what, ProcessResult result) {
+    // The real failure (e.g. an auth error) is reported on stdout; stderr
+    // often carries only the benign CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
+    // hardening notice. Surface stdout first so a harmless warning never
+    // masks the actual cause.
+    final raw = (result.stdout ?? '').toString().trim();
+    final stdoutText = _extractPlainText(raw).trim();
+    // _extractPlainText can blank a JSON envelope whose `result` is empty;
+    // never let a non-empty stdout cause vanish behind the benign env-scrub
+    // stderr warning.
+    final cause = stdoutText.isNotEmpty ? stdoutText : raw;
+    final stderr = (result.stderr ?? '').toString().trim();
+    final detail = <String>[if (cause.isNotEmpty) cause, if (stderr.isNotEmpty) 'stderr: $stderr'].join('; ');
+    return StateError('$what with exit code ${result.exitCode}${detail.isEmpty ? '' : ': $detail'}');
   }
 
   static Set<String> _parseSkillNames(String stdout) {
@@ -172,11 +271,10 @@ final class CliSkillIntrospector implements SkillIntrospector {
     return stdout;
   }
 
-  static String _defaultExecutable(String provider) => switch (provider) {
-    'claude' => 'claude',
-    'codex' => 'codex',
-    _ => provider,
-  };
+  static String _resolvedExecutable(String provider, String? executable) {
+    final trimmed = executable?.trim();
+    return trimmed == null || trimmed.isEmpty ? provider : trimmed;
+  }
 
   static String _probeProvider(String provider, String executable, Map<String, dynamic> providerOptions) {
     return ProviderIdentity.resolveFamily(provider, options: providerOptions, executable: executable);
@@ -194,6 +292,8 @@ final class CliSkillIntrospector implements SkillIntrospector {
     );
   }
 }
+
+typedef _PluginReadKey = ({String provider, String executable, String family, String pluginId});
 
 final class _SkillProbeKey {
   final String providerId;

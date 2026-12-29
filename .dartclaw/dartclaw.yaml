@@ -1,11 +1,9 @@
 # DartClaw — maintainer dogfood workflow config (committed).
 #
-# Runs the built-in + inline workflows against THIS checkout, server-less and
+# Runs the built-in + custom workflows against THIS checkout, server-less and
 # in-process:
-#   dartclaw workflow run --standalone <name> -v 'FEATURE=...'
-# or via the dev/tools/dartclaw-workflows/{run,spec,plan,review}.sh wrappers,
-# which AOT-compile this checkout by default so workflows exercise unpublished
-# host code. Set DARTCLAW_WORKFLOWS_HOST=system to run an installed dartclaw.
+#   bash dev/tools/dartclaw-workflows/run.sh implement-plan dev/specs/<version>
+# which builds this checkout, so workflows exercise unpublished host code.
 #
 # Discovery: a bare `dartclaw workflow run --standalone <name>` run from the
 # repo root auto-discovers this file (cwd-local .dartclaw/dartclaw.yaml).
@@ -15,7 +13,7 @@
 #
 # Maintainer-only, intentionally permissive (codex danger-full-access, no
 # approval gate). NOT a hardened operator profile — see
-# dev/tools/dartclaw-workflows/README.md § Safety Defaults. For a web-UI dev
+# dev/tools/dartclaw-workflows/README.md § Safety. For a web-UI dev
 # server use `bash examples/run.sh` instead.
 
 data_dir: .
@@ -23,12 +21,12 @@ dev_mode: true
 
 agent:
   provider: codex
-  model: gpt-5.5
+  model: gpt-6.2-sol
 
 guards:
   enabled: true
   content:
-    model: gpt-5.5
+    model: gpt-6.2-sol
 
 providers:
   claude:
@@ -43,16 +41,16 @@ providers:
 workflow:
   defaults:
     workflow:
-      model: codex/gpt-5.6-sol
+      model: codex/gpt-6.2-sol
       effort: medium
     planner:
-      model: codex/gpt-5.6-sol
+      model: codex/gpt-6.2-sol
       effort: xhigh
     executor:
-      model: codex/gpt-5.6-sol
+      model: codex/gpt-6.2-sol
       effort: medium
     reviewer:
-      model: codex/gpt-5.6-sol
+      model: codex/gpt-6.2-sol
       effort: xhigh
 
 workspace:

@@ -8,7 +8,7 @@ The behavior of the domains that use these stores belongs to their own documents
 [Security Architecture](security-architecture.md); package topology and composition are in
 [System Architecture](system-architecture.md).
 
-**Current through**: 0.31.0
+**Current through**: 0.32.0
 
 ---
 
@@ -93,7 +93,6 @@ Each badge in the figure names the recovery path from the table above: restore f
 ├── tasks/<taskId>/artifacts/       [C] Artifact files of a task (diff.json, conflict.json, PR instructions, ...)
 ├── worktrees/<taskId>/             [R] Git worktree of a task that declares one
 ├── workflows/
-│   ├── built-in/                   [R] Shipped definitions, materialized with .dartclaw-managed.json fingerprints
 │   ├── custom/                     [C] Operator-authored definitions
 │   └── runs/<runId>/               [C] context.json (full WorkflowContext) and runtime-artifacts/
 ├── workflow-workspace/             [R] Default workflow agent workspace (AGENTS.md managed unless edited)
@@ -102,8 +101,7 @@ Each badge in the figure names the recovery path from the table above: restore f
 │   ├── execution.owner.lock        [L] One standalone execution process per data directory
 │   ├── sessions/  kv.json  turn_state.json   Isolated copies of the server-side stores
 ├── containers/  bridge/  models/   [R] Per-container state, delivered bridge binary, downloaded embedding model
-├── feeds/  logs/                   [L] Shell-job output files, application logs
-└── .claude/  .agents/             [R] Provisioned DartClaw-native skills
+└── feeds/  logs/                   [L] Shell-job output files, application logs
 ```
 
 The PostgreSQL database is configured separately (`database.url` or `database.credential`); it is not under `<data_dir>`.
@@ -241,9 +239,13 @@ and `FileWorkflowRunRepository` implement the same contracts as the database rep
 - **Single owner.** `StandaloneExecutionLease` takes `standalone/execution.owner.lock` so one execution process owns the
   directory. This protects the per-process caches of the standalone session and KV services while allowing parallel steps
   inside the owner. Lifecycle-only control (`workflow status`, pause, cancel) reads and updates the checkpoint through its
-  file lock without taking the lease.
+  file lock without taking the lease. The lock file holds the owner's record: PID, run ID, start time and the agent
+  processes it started, each with its start identity. `status --json` reports it as `owner` from a non-blocking probe,
+  and a record without a held lock is stale. The format is internal; `status --json` is the contract.
 - **Recovery.** A standalone run starts only the requested run; automatic recovery of incomplete runs
-  (`recoverIncompleteRuns`) happens only in server startup.
+  (`recoverIncompleteRuns`) happens only in server startup. The process that takes the lease after a dead owner ends the
+  recorded agent processes whose identity still matches. `resume --standalone` then accepts the orphaned `running` run,
+  sets its `running` tasks to `interrupted` and its `queued` tasks to `cancelled`, and continues at the persisted cursor.
 - **Durability.** Atomic replacement and process-crash recovery, not a power-loss guarantee. Back up with every standalone
   process stopped.
 

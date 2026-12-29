@@ -58,7 +58,6 @@ export 'src/workflow/workflow_run.dart'
 export 'src/workflow/workflow_gate_feedback.dart' show workflowRunProjectId;
 export 'src/workflow/workflow_cleanup_policy.dart' show workflowCleanupEnabledForRun;
 export 'src/workflow/workflow_asset_source_resolver.dart' show WorkflowAssetSourceResolver;
-export 'src/workflow/workflow_materializer.dart' show WorkflowMaterializer;
 export 'src/workflow/workflow_run_repository.dart' show WorkflowRunRepository, WorkflowRunChangeSource;
 export 'src/storage/database_workflow_run_repository.dart' show DatabaseWorkflowRunRepository;
 export 'src/storage/file_workflow_run_repository.dart' show FileWorkflowRunRepository;
@@ -100,6 +99,7 @@ export 'src/workflow/schema_presets.dart'
         validationSummaryPreset,
         verdictPreset;
 export 'src/workflow/schema_validator.dart' show SchemaValidator;
+export 'src/workflow/workflow_schema_emitter.dart' show renderWorkflowJsonSchema;
 export 'src/workflow/path_safety_policy.dart' show validateArgumentSafePath;
 export 'src/skills/cli_skill_introspector.dart'
     show CliSkillIntrospector, SkillProbeEnvironmentBuilder, SkillProbeRunner;
@@ -112,25 +112,44 @@ export 'src/skills/provider_auth_preflight.dart'
         ProviderAuthPreflight,
         ProviderAuthResult;
 export 'src/workflow/skill_introspector.dart'
-    show SkillIntrospector, WorkflowPreflightException, WorkflowSkillPreflightConfig, skillIntrospectionPrompt;
+    show
+        PluginState,
+        PluginVisibility,
+        RequiredSkillPlugin,
+        SkillIntrospector,
+        SkillPluginRemedies,
+        WorkflowPreflightException,
+        WorkflowSkillPreflightConfig,
+        skillIntrospectionPrompt;
 export 'src/workflow/workflow_skill_preflight.dart'
     show WorkflowSkillCheckResult, WorkflowSkillCheckWarning, checkWorkflowSkillRefs;
 export 'src/workflow/skill_prompt_builder.dart' show SkillPromptBuilder;
+export 'src/workflow/agent_step_projection.dart' show AgentStepProjection, projectAgentSteps;
 export 'src/workflow/step_config_resolver.dart'
     show
+        EffectiveStepConfig,
         ResolvedStepConfig,
+        StepLaunchDefaults,
+        StepValue,
+        StepValueSource,
         WorkflowRoleDefault,
         WorkflowRoleDefaults,
         globMatchStepId,
+        resolveEffectiveStepConfig,
         resolveStepConfig,
         syntheticWorkflowSkillSteps; // retained: consumed by CLI validation/wiring and workflow barrel tests
 export 'src/workflow/workflow_execution_surface_hold.dart' show WorkflowExecutionSurfaceHold, workflowApprovedCandidate;
-export 'src/workflow/workflow_output_contract.dart' show workflowExecutionSurfaceHoldKey;
+export 'src/workflow/workflow_output_contract.dart' show workflowExecutionSurfaceHoldKey, workflowFinalBranchKey;
 export 'src/workflow/workflow_context.dart' show WorkflowContext, unproducedKeysSystemPrefix;
 export 'src/workflow/workflow_definition_parser.dart' show WorkflowDefinitionParser;
 export 'src/workflow/workflow_definition_resolver.dart' show WorkflowDefinitionResolver;
 export 'src/workflow/workflow_definition_source.dart'
-    show WorkflowDefinitionSource, WorkflowSummary; // retained: injected as host-facing definition lookup seam
+    show
+        WorkflowDefinitionLoadException,
+        WorkflowDefinitionOrigin,
+        WorkflowDefinitionSource,
+        WorkflowSource,
+        WorkflowSummary; // retained: injected as host-facing definition lookup seam
 export 'src/workflow/workflow_definition_validator.dart'
     show WorkflowValidationError, WorkflowValidationErrorType, ValidationReport, WorkflowDefinitionValidator;
 export 'src/workflow/merge_resolve_attempt_artifact.dart' show MergeResolveAttemptArtifact;
@@ -142,6 +161,7 @@ export 'src/workflow/workflow_git_port.dart'
         WorkflowGitException,
         WorkflowGitMergeStrategy,
         WorkflowGitPort,
+        isWorkflowOwnedBranch,
         resolveIntegrationBranchName;
 export 'src/workflow/workflow_output_contract.dart'
     show
@@ -165,7 +185,7 @@ export 'src/workflow/improvement_proposals.dart'
         definitionRecordsImprovementProposals,
         workflowImprovementContextKey,
         workflowImprovementReport;
-export 'src/workflow/workflow_registry.dart' show WorkflowExclusion, WorkflowRegistry, WorkflowSource;
+export 'src/workflow/workflow_registry.dart' show WorkflowExclusion, WorkflowRegistry;
 export 'src/workflow/bash_process_owner.dart' show BashProcessOwner;
 export 'src/workflow/workflow_failure.dart'
     show
@@ -210,6 +230,15 @@ export 'src/workflow/workflow_approval_interaction.dart'
         WorkflowApprovalSource,
         workflowApprovalInteractionContextKey,
         workflowRevisionContextKey;
+export 'src/workflow/workflow_publish_choice.dart'
+    show
+        WorkflowPublishChoice,
+        isInlineWorkflowRun,
+        workflowLocalEndingAvailable,
+        workflowLocalEndingUnavailable,
+        workflowPublishChoiceKey,
+        workflowPublishLocalEndingKey,
+        workflowPublishLocalReasonKey;
 export 'src/workflow/workflow_pull_request.dart'
     show
         WorkflowPullRequest,
@@ -229,6 +258,7 @@ export 'src/workflow/workflow_turn_adapter.dart'
     show
         WorkflowExecuteTurn,
         WorkflowGitIntegrationBranchResult,
+        WorkflowGitLandingResult,
         WorkflowGitPromotionConflict,
         WorkflowGitPromotionHeld,
         WorkflowGitPromotionError,
@@ -256,20 +286,12 @@ export 'src/workflow/workflow_view_helpers.dart'
         workflowStatusBadgeClass,
         workflowStatusLabel;
 
-export 'src/skills/skill_provisioner.dart'
-    show
-        DirectoryCopier,
-        ProcessRunner,
-        SkillProvisionConfigException,
-        SkillProvisionException,
-        SkillProvisioner,
-        skillProvisionerMarkerFile;
-export 'src/skills/workspace_skill_linker.dart'
-    show
-        WorkspaceDirectoryCopier,
-        WorkspaceGitDirResolver,
-        WorkspaceLinkFactory,
-        WorkspaceSkillInventory,
-        WorkspaceSkillLinker;
+export 'src/skills/workspace_skill_inventory.dart' show WorkspaceSkillInventory;
 
-export 'src/workflow/bash_step_runner.dart' show BashShellInvocation, selectBashShell;
+export 'src/workflow/bash_step_runner.dart'
+    show
+        BashShellInvocation,
+        PosixProcessInspectionException,
+        posixProcessIdentity,
+        selectBashShell,
+        terminateProcessIdentities;

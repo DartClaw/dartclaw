@@ -12,6 +12,7 @@ import 'package:test/test.dart';
 import 'package:yaml/yaml.dart';
 
 import '../fitness_support.dart';
+import '_support/workflow_test_paths.dart';
 import 'workflow_json_schema_test_support.dart';
 
 void main() {
@@ -20,16 +21,10 @@ void main() {
   final checker = WorkflowSchemaChecker(schema);
   final definitions = Map<String, Object?>.from(schema[r'$defs']! as Map);
 
-  test('all eight maintained workflows validate against the emitted schema', () {
+  test('all five maintained workflows validate against the emitted schema', () {
     final paths = [
-      for (final name in ['implement-prd', 'implement-story', 'code-review', 'propose-improvements'])
-        p.join(root, 'packages', 'dartclaw_workflow', 'lib', 'src', 'workflow', 'definitions', '$name.yaml'),
-      for (final name in [
-        'implement-prd-inline',
-        'implement-story-inline',
-        'review-and-remediate-inline',
-        'multi-agent-review-inline',
-      ])
+      for (final name in ['implement-plan', 'code-review', 'propose-improvements']) shippedWorkflowPath('$name.yaml'),
+      for (final name in ['implement-plan-multi-agent', 'multi-agent-review'])
         p.join(root, '.dartclaw', 'workflows', 'custom', '$name.yaml'),
     ];
     expect(paths.every((path) => File(path).existsSync()), isTrue, reason: paths.join('\n'));

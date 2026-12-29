@@ -69,7 +69,7 @@ void main() {
   // ADR-041 parity: the generic story_specs validators run for any
   // story_specs-emitting payload, independent of skill name. validateStorySpecOutputs
   // takes no step/skill argument, so these outcomes hold for a generically-named
-  // step exactly as for the (now un-wired) dartclaw-discover-andthen-plan step.
+  // step exactly as for the (now un-wired) dartclaw:discover-andthen-plan step.
   group('validateStorySpecOutputs runs generically (no skill-name gating)', () {
     late Directory tempDir;
 

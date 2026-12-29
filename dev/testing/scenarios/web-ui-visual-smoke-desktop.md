@@ -126,7 +126,7 @@ This sub-scenario checks the runs list over the seeded tasks, workflow runs and 
 - `/tasks` lands on the runs list (`/runs`) and remains fully authenticated; the header offers `New task` and `Run workflow`, and a `List` | `Metrics` tab bar marks `List`
 - The `Runs` entry in the rail's Work group is active on `/runs`; on `/runs?status=waiting` `Waiting on you` is active instead, and its badge equals the rows that filter lists
 - The status filter chips (`All`, `Running`, `Waiting on you` with its count, `Failed`, `Completed`), the background toggle and the run count sit above the table, with columns Status, Run, Origin, Started by, Started and Duration
-- Waiting rows come first; the rows carry kind chips (`Task`, `Workflow run`) and origin chips: `Slack` on `Review runtime output`, `MCP` on `Draft task review`, `Unknown` on `E2E Test Task`, `Web` on `implement-story`, `GitHub` on `code-review`, `CLI` on the awaiting-approval `implement-prd`
+- Waiting rows come first; the rows carry kind chips (`Task`, `Workflow run`) and origin chips: `Slack` on `Review runtime output`, `MCP` on `Draft task review`, `Unknown` on `E2E Test Task`, `Web` on `implement-plan`, `GitHub` on `code-review`, `CLI` on the awaiting-approval `approval-demo`
 - With the toggle off no `Scheduled run` row shows; with it on, two `daily-summary` rows read `Completed` and one `test-job` row reads `Failed`, each with the `Scheduled run` and `background` chips and a link to `/scheduling`, beside the workflow step tasks
 - `Failed` lists only failed rows; `Running` lists none and shows `Nothing is running.` with a `Clear filter` action
 - Accepted rows show a duration rather than `–`
@@ -145,14 +145,14 @@ This sub-scenario checks the remaining major dashboard pages that are often omit
 3. Navigate to `http://localhost:3338/workflows`
 4. Run `agent-browser snapshot -i` again to capture the workflows page
 5. Open one definition's `Run` disclosure, run `agent-browser snapshot -i` to capture its launch form, then close it without launching
-6. Open the seeded `implement-prd` run awaiting approval from `http://localhost:3338/runs?status=waiting` and inspect its pending plan review without resolving it
+6. Open the seeded `approval-demo` run awaiting approval from `http://localhost:3338/runs?status=waiting` and inspect its pending plan approval without resolving it
 
 ### Expected
 
 - The projects page renders at least one seeded project row or card so the page is not just an empty configuration placeholder
 - The `Projects` nav entry is visible and can be recognized as active on that page
-- The workflows page renders the built-in definitions, each with a `Run` disclosure opening a launch form with its variable inputs and a `Launch` button; it has no run list, status tabs or workflow filter, since runs are on the runs list (`/runs`)
-- The pending run links its completed plan step tasks and shows `Review the plan before any story is implemented: plan-summary.md`
+- The workflows page renders the built-in `implement-plan` and the custom `approval-demo`, each with a `Run` disclosure opening a launch form with its variable inputs and a `Launch` button; it has no run list, status tabs or workflow filter, since runs are on the runs list (`/runs`)
+- The pending run links its completed plan step task and shows `Review the plan before the run continues: 11 stories in 4 phases, starting with the setup checklist`
 - The `Workflows` entry in the rail's Work group is visible and can be recognized as active on that page
 
 
@@ -268,7 +268,7 @@ This sub-scenario checks the Metrics tab of Runs over the seeded runs: intervent
 
 - The tab bar marks `Metrics`, the rail marks `Runs`, and the filter bar shows the range chips (`Last 30 days` pressed by default), the `All projects` and `All kinds` selects and a `<n> runs · <span>` count line
 - Three totals cards (`Human interventions`, `Start → accepted`, `Tokens`) each carry their definition; the Tokens card's `Estimated USD:` line and every row's Est. USD cell read `not reported`, and no `$` value appears
-- `Add retry to sync` reads 1 intervention, and the completed `implement-prd` gate-rounds run reads 1 intervention
+- `Add retry to sync` reads 1 intervention, and the completed `approval-demo` gate-rounds run reads 1 intervention
 - `Draft task review` reads `n/a (no turns)` in its tokens cell; `Review runtime output` shows a `Start → accepted` time rather than n/a
 - The custom 7-day range lists the same seeded rows with the From and To inputs filled
 - The 2020 range shows `0 runs`, the empty state `No runs in this range` and a `Last 90 days` action
@@ -293,7 +293,7 @@ This sub-scenario checks the inbox over the seeded proposals and both card modes
 - The strip reads `50%` with `1 approved ÷ 2 resolved` on both tabs; the tabs read `Needs review (2)` and `Resolved (2)`
 - A warning banner reads `GitHub can't be reached. PR states are as of <time> and may be out of date.`, and the strip's note reads `PR state from GitHub · last refreshed <time>` (the profile's project has no GitHub credential)
 - Needs review holds the open issue draft: its problem, its fix, target `AndThen skill` `andthen:plan`, project `visual-demo`, a `3 runs` evidence chip that expands to the cited runs, a `View draft` disclosure, and `Mark as filed` and `Dismiss`
-- Needs review also holds the open pull request, badge `PR #43 open (as of <time>)`, target `Project file` `workflows/implement-story.yaml`, and `Open PR #43`
+- Needs review also holds the open pull request, badge `PR #43 open (as of <time>)`, target `Project file` `workflows/implement-plan.yaml`, and `Open PR #43`
 - `Mark as filed` swaps the card to an `Issue URL (optional)` form with `Mark as filed` and `Cancel`; `Dismiss` shows `Dismiss this proposal? It moves to Resolved as rejected.`; each Cancel restores the plain card and the proposal stays open
 - Resolved holds the approved pull request, badge `Approved`, with the line `PR #42 merged <date>`, and the rejected patch draft, badge `Rejected`, with the line `Patch draft dismissed <date>`
 - Each card's Raised line links the completed `propose-improvements` run rather than reading `deleted run`, and the link opens that run's detail page

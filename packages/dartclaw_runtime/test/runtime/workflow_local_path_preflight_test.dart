@@ -35,7 +35,6 @@ void main() {
         projectId: 'live-project',
         localPath: repoDir.path,
         configuredBranch: 'main',
-        publishEnabled: false,
         allowDirty: false,
       ),
       throwsA(
@@ -57,22 +56,15 @@ void main() {
         projectId: 'live-project',
         localPath: repoDir.path,
         configuredBranch: 'main',
-        publishEnabled: false,
         allowDirty: true,
       ),
       completes,
     );
   });
 
-  test('publish-enabled local paths require an origin remote', () async {
+  test('a checkout to publish through requires an origin remote', () async {
     await expectLater(
-      ensureWorkflowLocalPathProjectReady(
-        projectId: 'live-project',
-        localPath: repoDir.path,
-        configuredBranch: 'main',
-        publishEnabled: true,
-        allowDirty: false,
-      ),
+      ensureWorkflowOrigin(repoDir.path),
       throwsA(
         isA<WorkflowStartPreconditionException>().having(
           (error) => error.message,
@@ -83,21 +75,12 @@ void main() {
     );
   });
 
-  test('publish-enabled local paths pass when origin exists', () async {
+  test('a checkout to publish through passes when origin exists', () async {
     final originDir = Directory(p.join(tempDir.path, 'origin.git'))..createSync(recursive: true);
     _runGit(originDir.path, ['init', '--bare']);
     _runGit(repoDir.path, ['remote', 'add', 'origin', originDir.path]);
 
-    await expectLater(
-      ensureWorkflowLocalPathProjectReady(
-        projectId: 'live-project',
-        localPath: repoDir.path,
-        configuredBranch: 'main',
-        publishEnabled: true,
-        allowDirty: false,
-      ),
-      completes,
-    );
+    await expectLater(ensureWorkflowOrigin(repoDir.path), completes);
   });
 
   test('detached HEAD fails when configuredBranch is empty and no explicit branch was supplied', () async {
@@ -108,7 +91,6 @@ void main() {
         projectId: 'live-project',
         localPath: repoDir.path,
         configuredBranch: '',
-        publishEnabled: false,
         allowDirty: false,
       ),
       throwsA(
@@ -129,7 +111,6 @@ void main() {
         projectId: 'live-project',
         localPath: repoDir.path,
         configuredBranch: '',
-        publishEnabled: false,
         allowDirty: false,
         hasExplicitBranch: true,
       ),
@@ -154,7 +135,6 @@ void main() {
           projectId: 'live-project',
           localPath: repoDir.path,
           configuredBranch: 'main',
-          publishEnabled: false,
           allowDirty: false,
           hasExplicitBranch: true,
         ),
@@ -179,7 +159,6 @@ void main() {
         projectId: 'live-project',
         localPath: repoDir.path,
         configuredBranch: '',
-        publishEnabled: false,
         allowDirty: false,
         hasExplicitBranch: true,
       ),

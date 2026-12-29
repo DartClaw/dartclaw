@@ -1,5 +1,5 @@
 {
-  "$id": "https://raw.githubusercontent.com/DartClaw/dartclaw/v0.31.0/schemas/dartclaw.schema.json",
+  "$id": "https://raw.githubusercontent.com/DartClaw/dartclaw/v0.32.0/schemas/dartclaw.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -1720,7 +1720,7 @@
           "type": "boolean"
         },
         "triggers": {
-          "description": "Rules mapping an inbound event onto the workflow that should launch. (restart required)",
+          "description": "Rules mapping an inbound event onto the workflow that should launch. At least one is required once the handler is on. (restart required)",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -1743,11 +1743,14 @@
                 "type": "array"
               },
               "workflow": {
-                "description": "Name of the workflow definition launched on a match. Omitted defaults to code-review. (restart required)",
+                "description": "Name of the workflow definition launched on a match. (restart required)",
                 "type": "string"
               }
             },
-            "type": "object"
+            "type": "object",
+            "required": [
+              "workflow"
+            ]
           },
           "type": "array"
         },
@@ -3490,7 +3493,7 @@
                   ]
                 },
                 "model": {
-                  "description": "Model for executor-role steps. Accepts provider/model shorthand. (restart required)",
+                  "description": "Model for executor-role steps. Accepts provider/model shorthand. Null inherits the workflow-role model, else agent.model, where that is set for the provider the role runs on. (restart required)",
                   "type": [
                     "null",
                     "string"
@@ -3520,7 +3523,7 @@
                   ]
                 },
                 "model": {
-                  "description": "Model for planner-role steps. Accepts provider/model shorthand. (restart required)",
+                  "description": "Model for planner-role steps. Accepts provider/model shorthand. Null inherits the workflow-role model, else agent.model, where that is set for the provider the role runs on. (restart required)",
                   "type": [
                     "null",
                     "string"
@@ -3550,7 +3553,7 @@
                   ]
                 },
                 "model": {
-                  "description": "Model for reviewer-role steps. Accepts provider/model shorthand. (restart required)",
+                  "description": "Model for reviewer-role steps. Accepts provider/model shorthand. Null inherits the workflow-role model, else agent.model, where that is set for the provider the role runs on. (restart required)",
                   "type": [
                     "null",
                     "string"
@@ -3573,21 +3576,21 @@
               "additionalProperties": false,
               "properties": {
                 "effort": {
-                  "description": "Reasoning effort for workflow-level steps when a step names none. Null leaves the harness default. (restart required)",
+                  "description": "Reasoning effort for steps whose provider names the workflow role, and for roles without an effort of their own. Null inherits agent.effort. (restart required)",
                   "type": [
                     "null",
                     "string"
                   ]
                 },
                 "model": {
-                  "description": "Model for workflow-level turns when a step names none. Accepts provider/model shorthand. (restart required)",
+                  "description": "Model for steps that name the workflow role, and for roles on its provider without a model of their own. Accepts provider/model shorthand. Null inherits agent.model on agent.provider, and leaves the choice to the harness on another provider. (restart required)",
                   "type": [
                     "null",
                     "string"
                   ]
                 },
                 "provider": {
-                  "description": "Harness driving workflow-level turns when a step names none. Null inherits the primary lane setting. (restart required)",
+                  "description": "Harness driving steps that name the workflow role, and roles without a provider of their own. Null inherits agent.provider. (restart required)",
                   "type": [
                     "null",
                     "string"

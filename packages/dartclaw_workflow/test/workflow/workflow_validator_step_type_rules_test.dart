@@ -553,6 +553,31 @@ void main() {
       expect(hasError(report.errors, messageContains: 'requires the same provider'), isFalse);
     });
 
+    test('continueSession provider comparison gives an unset role the default provider', () {
+      final validator = WorkflowDefinitionValidator(
+        roleDefaults: const WorkflowRoleDefaults(executor: WorkflowRoleDefault(provider: 'codex')),
+        defaultProvider: 'claude',
+      );
+      WorkflowDefinition continuing(String provider) => WorkflowDefinition(
+        name: 'wf',
+        description: 'd',
+        steps: [
+          const WorkflowStep(id: 'review', name: 'Review', prompts: ['p'], provider: '@reviewer'),
+          WorkflowStep(id: 'fix', name: 'Fix', prompts: ['p'], continueSession: '@previous', provider: provider),
+        ],
+      );
+
+      final error = validator
+          .validate(continuing('@executor'))
+          .errors
+          .singleWhere((e) => e.message.contains('requires the same provider'));
+      expect(error.message, contains('"codex" and "claude"'));
+      expect(
+        hasError(validator.validate(continuing('claude')).errors, messageContains: 'requires the same provider'),
+        isFalse,
+      );
+    });
+
     test('continueSession with @-prefixed alias provider validates clean', () {
       final def = WorkflowDefinition(
         name: 'wf',
@@ -564,8 +589,7 @@ void main() {
       );
       // Concrete continuity providers do not include @executor; the alias
       // skip ensures the validator does not false-positive on it. The runtime
-      // alias-mismatch warning at WorkflowExecutor._resolveContinueSessionProvider
-      // remains the safety net.
+      // alias-mismatch warning in the step dispatcher remains the safety net.
       final report = validator.validate(def, continuityProviders: {'claude'});
       expect(
         hasError(report.errors, type: WorkflowValidationErrorType.unsupportedProviderCapability, stepId: 's2'),

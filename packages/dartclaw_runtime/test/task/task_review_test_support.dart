@@ -101,7 +101,7 @@ class FakePrCreator extends PrCreator {
   new({required this.result});
 
   final PrCreationResult result;
-  final calls = <({String branch, WorkflowPullRequest? pullRequest})>[];
+  final calls = <({String branch, String base, WorkflowPullRequest? pullRequest})>[];
 
   int get callCount => calls.length;
 
@@ -110,10 +110,11 @@ class FakePrCreator extends PrCreator {
     required Project project,
     required Task task,
     required String branch,
+    required String base,
     String? notes,
     WorkflowPullRequest? pullRequest,
   }) async {
-    calls.add((branch: branch, pullRequest: pullRequest));
+    calls.add((branch: branch, base: base, pullRequest: pullRequest));
     return result;
   }
 }

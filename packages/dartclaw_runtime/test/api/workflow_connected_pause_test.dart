@@ -634,7 +634,6 @@ final class _ConnectedFixture {
       messageRedactor: MessageRedactor(),
       resolvedAssets: const ResolvedAssets.embedded(),
       runtimeCwd: project.path,
-      runWorkflowSkillsBootstrap: false,
       providerAuthPreflight: FakeProviderAuthPreflight(),
     );
     runtime.taskExecutor!.stopPolling();

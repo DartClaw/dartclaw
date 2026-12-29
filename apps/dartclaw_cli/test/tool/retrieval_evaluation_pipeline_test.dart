@@ -171,13 +171,21 @@ void main() {
       final fixtureHash = sha256.convert(fixture.readAsBytesSync()).toString();
       final environment = Map<String, String>.of(Platform.environment)..remove('DARTCLAW_TEST_POSTGRES_URL');
 
+      final kernel = p.join(root.path, 'retrieval.dill');
+      final compiled = await Process.run(Platform.resolvedExecutable, [
+        'compile',
+        'kernel',
+        'apps/dartclaw_cli/tool/retrieval_evaluation.dart',
+        '-o',
+        kernel,
+      ], workingDirectory: repositoryRoot);
+      expect(compiled.exitCode, 0, reason: '${compiled.stdout} ${compiled.stderr}');
       for (final status in const ['exposed-regression', 'independent-evaluation']) {
         final output = p.join(root.path, status);
         final result = await Process.run(
           Platform.resolvedExecutable,
           [
-            'run',
-            'apps/dartclaw_cli/tool/retrieval_evaluation.dart',
+            kernel,
             '--model-path',
             p.join(root.path, 'missing-model.gguf'),
             '--output-dir',
@@ -211,7 +219,6 @@ void main() {
       }
     },
     tags: 'slow',
-    // Two cold `dart run` compiles of the tool: about 13 s on an idle host, past 30 s under a parallel suite.
     timeout: const Timeout(Duration(minutes: 2)),
   );
 

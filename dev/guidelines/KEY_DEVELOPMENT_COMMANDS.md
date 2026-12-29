@@ -66,7 +66,7 @@ dart run dartclaw_cli:dartclaw workflow validate <path>
 # (workspace root). REQUIRED after cloning or creating a git worktree.
 mise run setup
 
-# Rerun after editing built-in templates, static files, skills, or workflow
+# Rerun after editing built-in templates, static files, or workflow
 # definitions. The embedded asset libraries are generated, not committed, and
 # lib/ imports them — without this the analyzer reports ~32 errors and nothing
 # compiles. `mise run setup`, `mise check`, `mise check-full` and
@@ -155,7 +155,7 @@ below adds container posture. A test regression fails the local `tests` gate.
 dart pub get --enforce-lockfile
 dart pub get --directory dev/tools/mascot_favicon --enforce-lockfile
 dart run dev/tools/embed_assets.dart
-dart format --line-length=120 --output=none --set-exit-if-changed .
+dart dev/tools/check_format.dart
 dart analyze --fatal-infos
 bash dev/tools/test_workspace.sh --separate-fitness
 # Proves plain PostgreSQL 14 first, then explicit pgvector/hybrid behavior.
@@ -167,12 +167,18 @@ git diff --check
 git status --short
 ```
 
+The read-only format gate divides the full tree between up to six Dart formatters. Run
+`dart format --line-length=120 --output=none --set-exit-if-changed .` for the serial reference.
+GitHub restores the Dart analysis cache across runs with matching SDK configuration, lockfiles and
+analysis options. Every run still analyzes the whole workspace with fatal infos.
+
 The workspace, PostgreSQL and fitness runners give each run its own temporary directory. They remove it
 on success, failure and handled interrupts (INT, TERM, HUP). Keep `test_core` at 0.6.21 or newer so
 compiled suites are deleted as they finish. Earlier versions retained 23 GB during one runtime test run.
 
 `dart run dev/tools/embed_assets.dart` also copies `dev/design-system/{tokens,components,icons}.css`
 into the server's static assets, so canonical CSS edits need no separate sync step.
+It also lists the directories of `plugin/skills/`, so run it after adding, removing or renaming a plugin skill.
 
 For release preparation, reuse completed review evidence with the input comparisons required by
 [Release Preparation](RELEASE_PREPARATION.md), and run only missing or affected checks. Obtain `Check` and
@@ -264,7 +270,7 @@ On a fresh checkout, run `mise run setup` to install both locked dependency sets
 The runtime's controller tests execute the shipped JavaScript with Node.js (22.7+ or 20.19.x).
 The `andthen:exec-plan` tiers run from the workspace root. Both tiers run `mise run setup` to install the two locked
 dependency sets and regenerate embedded assets, then run `mise run lint` (format check, analyzer, architecture check).
-The fast tier exercises the assembled HTTP handlers. A story also runs its own behavior proofs. The full tier runs
+The fast tier runs the assembled HTTP handler tests alongside lint. A story also runs its own behavior proofs. The full tier runs
 developer-tool checks and each workspace member's default tests, including slow process tests and Dart fitness. The CI-equivalent gate above adds real
 PostgreSQL and the remaining fitness checks. A live proof needs its own file, prerequisites and explicit selector.
 
@@ -277,6 +283,10 @@ PostgreSQL and the remaining fitness checks. A live proof needs its own file, pr
 `{file}` and `{test}` come from the FIS proof. Use its literal test name, including punctuation. Check that the runner
 reports the intended case and a positive pass count. A default-skipped suite can exit successfully with zero tests run.
 For a named opt-in case, use its file and tag with `--run-skipped` after preparing its dependencies.
+
+On hosts with at least four logical CPUs the workspace runner overlaps runtime and CLI with the remaining
+packages. Their output is grouped by package when the runner joins them. Setting `DARTCLAW_NATIVE_ARCHIVE_CACHE`
+enables a real build in the CLI suite, so that package runs last, alone. Keep other builds out of the same checkout.
 
 ```bash
 # One behavior, including literal parentheses in its name
@@ -306,18 +316,17 @@ bash dev/testing/profiles/workflow-contract/run.sh
 
 # Targeted live workflow canaries (requires real provider binary + credentials)
 bash dev/testing/profiles/workflow-live/run.sh --canary step-isolation
-bash dev/testing/profiles/workflow-live/run.sh --canary implement-story
-bash dev/testing/profiles/workflow-live/run.sh --canary implement-prd
+bash dev/testing/profiles/workflow-live/run.sh --canary implement-plan
 bash dev/testing/profiles/workflow-live/run.sh --canary merge-resolve
 
 # Full live workflow sweep when affected coverage requires the whole matrix
 bash dev/testing/profiles/workflow-live/run.sh --full
 
 # Full live sweep WITHOUT the heavy multi-minute agent e2e (tag: live-e2e).
-# Fast iteration gate — keeps server/CLI/merge-resolve/fixture/step-isolation live tests.
+# Fast iteration gate — keeps server/CLI/fixture/step-isolation live tests.
 bash dev/testing/profiles/workflow-live/run.sh --full --skip-e2e
 
-# Only the heavy real-provider agent e2e (implement-story + implement-prd).
+# Only the heavy real-provider agent e2e (implement-plan + merge-resolve).
 # Long-running — launch detached (e.g. nohup … & disown) and poll the log.
 bash dev/testing/profiles/workflow-live/run.sh --e2e
 

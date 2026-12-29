@@ -17,5 +17,5 @@ Future<void> main(List<String> args) async {
       // The go record ships disabled; only the Go fixture's instance enables it.
       .replaceAll('__CONTAINER_REGISTRIES__\n', project == 'go' ? '  registries:\n    go:\n      enabled: true\n' : '');
   File('$dataDir/dartclaw.yaml').writeAsStringSync(rendered);
-  stdout.writeln(jsonEncode(await fixture.retainWorkflowForInspection(dataDir, 'implement-story')));
+  stdout.writeln(jsonEncode(await fixture.retainWorkflowForInspection(dataDir, 'implement-plan')));
 }

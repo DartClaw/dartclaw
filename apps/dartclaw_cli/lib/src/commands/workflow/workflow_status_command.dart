@@ -21,10 +21,12 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         workflowContextValue,
         workflowStatusLabel;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show FileWorkflowRunRepository, WorkflowRunRepository;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show StandaloneExecutionLease;
 
 import '../config_loader.dart';
 import '../connected_command_support.dart' hide truncate;
 import 'standalone_execution_surface_recovery.dart';
+import 'workflow_run_digest.dart' show recordedWorkLocation;
 
 /// Shows workflow run status from the server or the standalone file store.
 class WorkflowStatusCommand extends WorkflowConnectedCommand {
@@ -122,7 +124,7 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
       exitFn(1);
     }
     try {
-      await _printStoredRun(runId, FileWorkflowRunRepository(store), FileTaskRepository(store));
+      await _printStoredRun(runId, config, FileWorkflowRunRepository(store), FileTaskRepository(store));
     } finally {
       await store.close();
     }
@@ -136,6 +138,7 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
       }
       await _printStoredRun(
         runId,
+        config,
         _workflowRunRepositoryFactory?.call(backend) ?? DatabaseWorkflowRunRepository(backend),
         _taskRepositoryFactory?.call(backend) ?? DatabaseTaskRepository(backend),
       );
@@ -144,7 +147,14 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
     }
   }
 
-  Future<void> _printStoredRun(String runId, WorkflowRunRepository runs, TaskRepository tasks) async {
+  Future<void> _printStoredRun(
+    String runId,
+    DartclawConfig config,
+    WorkflowRunRepository runs,
+    TaskRepository tasks,
+  ) async {
+    // Read before the run: an owner that finishes in between must not make its run look orphaned.
+    final owner = await StandaloneExecutionLease.probe(config.standaloneDir);
     final run = await runs.getById(runId);
     if (run == null) {
       writeLine('Standalone workflow run not found: $runId');
@@ -156,8 +166,11 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
 
     if (argResults!['json'] as bool) {
       writeLine(
-        const JsonEncoder.withIndent('  ')
-            .convert({...run.toJson(), 'steps': childTasks.map((t) => t.toJson()).toList()}),
+        const JsonEncoder.withIndent('  ').convert({
+          ...run.toJson(),
+          'owner': owner == null ? {'active': false} : {'active': true, 'pid': owner.pid, 'runId': owner.runId},
+          'steps': childTasks.map((t) => t.toJson()).toList(),
+        }),
       );
     } else {
       _printStandaloneTable(run, childTasks);
@@ -181,6 +194,7 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
     writeLine(
       '  Tokens:      ${formatNumber((run['totalTokens'] as num?)?.toInt() ?? 0)}${run['tokenUsageComplete'] == true ? '' : ' (incomplete lower bound)'}',
     );
+    _printWorkLocation(Map<String, dynamic>.from((run['contextJson'] as Map?) ?? const {}));
     _printApiWhyPaused(run);
     if (run['errorMessage'] != null) {
       writeLine('  Error:       ${scrubAgentReportedText('${run['errorMessage']}')}');
@@ -256,6 +270,12 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
     }
   }
 
+  void _printWorkLocation(Map<String, dynamic> contextJson) {
+    final (:branch, :localReason) = recordedWorkLocation(contextJson);
+    if (branch != null) writeLine('  Branch:      $branch');
+    if (localReason != null) writeLine('  Kept local:  $localReason');
+  }
+
   void _printFailedActions(WorkflowRun run, {required bool standalone}) {
     if (!workflowCanRetry(run)) {
       writeLine('  Actions:     Correct the failure and start a new run.');
@@ -284,6 +304,7 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
     writeLine(
       '  Tokens:      ${formatNumber(run.totalTokens)}${run.tokenUsageComplete ? '' : ' (incomplete lower bound)'}',
     );
+    _printWorkLocation(run.contextJson);
     final executionSurfaceHold = standaloneExecutionSurfaceHold(run);
     if (executionSurfaceHold != null) {
       for (final line in standaloneExecutionSurfaceRecoveryLines(executionSurfaceHold)) {

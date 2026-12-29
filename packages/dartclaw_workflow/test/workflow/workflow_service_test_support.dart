@@ -81,7 +81,8 @@ final class WorkflowServiceTestHarness {
 
   /// A service that records gate rows in [feedback], as hosted mode wires one, inside a transactor that restores the
   /// runs a failed transaction wrote, as a database rollback does.
-  WorkflowService feedbackService() => WorkflowService(
+  WorkflowService feedbackService({WorkflowTurnAdapter? turnAdapter}) => WorkflowService(
+    turnAdapter: turnAdapter,
     repository: repository,
     taskService: taskService,
     messageService: messageService,

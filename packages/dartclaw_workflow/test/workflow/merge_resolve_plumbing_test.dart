@@ -27,6 +27,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowContext,
         WorkflowDefinition,
         WorkflowGitPromotionConflict,
+        WorkflowGitPromotionError,
         WorkflowGitPromotionSuccess,
         WorkflowRun,
         WorkflowStep;
@@ -164,6 +165,23 @@ Future<MergeResolveAttemptArtifact> _runSingleAttempt(
   return MergeResolveAttemptArtifact.fromJson(decoded);
 }
 
+/// Completes every queued task until the test ends: a merge-resolve attempt with [resolver] as its outputs, any other
+/// with a worktree of its own.
+void _completeTasks(WorkflowExecutorHarness h, {required Map<String, dynamic> resolver, void Function()? onResolver}) {
+  final sub = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((e) async {
+    await Future<void>.delayed(Duration.zero);
+    final task = await h.taskService.get(e.taskId);
+    if (task != null && task.configJson.containsKey('_workflowMergeResolveEnv')) {
+      onResolver?.call();
+      await h.completeTaskWithOutcome(e.taskId, outputs: resolver);
+      return;
+    }
+    await _bindWorktree(h, e.taskId, h.tempDir.path);
+    await h.completeTask(e.taskId);
+  });
+  addTearDown(sub.cancel);
+}
+
 /// Sets worktreeJson on [taskId] to simulate a per-map-item worktree binding.
 Future<void> _bindWorktree(WorkflowExecutorHarness h, String taskId, String tempDirPath) async {
   await h.taskService.updateFields(
@@ -293,6 +311,7 @@ void main() {
 
     var taskCount = 0;
     String? firstTaskId;
+    String? resolverPrompt;
     final sub = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
       e,
     ) async {
@@ -301,6 +320,7 @@ void main() {
       final task = await h.taskService.get(e.taskId);
       if (task != null && task.configJson.containsKey('_workflowMergeResolveEnv')) {
         // Merge-resolve skill task — inject resolved outcome.
+        resolverPrompt = task.description;
         await h.completeTaskWithOutcome(e.taskId, outputs: _mergeResolveOutputs(outcome: 'resolved'));
         return;
       }
@@ -341,6 +361,10 @@ void main() {
 
     // 1 story task + 1 merge-resolve skill task.
     expect(taskCount, equals(2));
+    expect(
+      resolverPrompt,
+      allOf(startsWith("Use the 'dartclaw:merge-resolve' skill."), contains('Run dartclaw:merge-resolve')),
+    );
     final finalRun = await h.repository.getById(run.id);
     expect(finalRun?.status, equals(WorkflowRunStatus.completed));
 
@@ -590,6 +614,113 @@ void main() {
     for (final a in mrArtifacts) {
       expect(a.name, matches(RegExp(r'merge_resolve_iter_\d+_attempt_\d+\.json')));
     }
+  });
+
+  test('a resolved attempt whose promotion fails keeps its worktree and starts no other attempt', () async {
+    final def = _mergeResolveDef(maxAttempts: 2);
+    const variables = {'PROJECT': 'proj1', 'BRANCH': 'main'};
+    final run = h.makeRun(def).copyWith(variablesJson: variables);
+    await h.repository.insert(run);
+    var resolverTasks = 0;
+    _completeTasks(h, resolver: _mergeResolveOutputs(), onResolver: () => resolverTasks++);
+    var promotions = 0;
+    final resets = <String>[];
+
+    await h
+        .makeExecutor(
+          turnAdapter: standardTurnAdapter(
+            integrationBranch: 'dartclaw/integration',
+            promoteWorkflowBranch:
+                ({
+                  required runId,
+                  required projectId,
+                  required branch,
+                  required integrationBranch,
+                  required strategy,
+                  String? storyId,
+                }) async => promotions++ == 0
+                ? const WorkflowGitPromotionConflict(conflictingFiles: ['lib/foo.dart'], details: 'conflict')
+                : const WorkflowGitPromotionError('Failed to commit workflow worktree changes'),
+            captureAndCleanWorktreeForRetry: ({required projectId, required branch, preAttemptSha}) async =>
+                (sha: 'sha-1', isDirty: false, cleanupError: null),
+            cleanupWorktreeForRetry: ({required projectId, required branch, required preAttemptSha}) async {
+              resets.add(preAttemptSha);
+              return null;
+            },
+          ),
+        )
+        .execute(
+          run,
+          def,
+          WorkflowContext(
+            data: {
+              'stories': [
+                {'id': 'S01'},
+              ],
+            },
+            variables: variables,
+          ),
+        );
+
+    expect(resets, isEmpty, reason: 'the resolution may be uncommitted, and a reset would discard it');
+    expect(resolverTasks, 1);
+    final failed = (await h.repository.getById(run.id))!;
+    expect(failed.status, WorkflowRunStatus.failed);
+    expect(
+      (failed.contextJson['data'] as Map).keys.where((key) => '$key'.startsWith('_merge_resolve.')),
+      isEmpty,
+      reason: 'a retry must not take this attempt for one a restart interrupted',
+    );
+  });
+
+  test('a retry after a failed attempt cleanup never resets the story to that attempt', () async {
+    final def = _mergeResolveDef(maxAttempts: 2);
+    const variables = {'PROJECT': 'proj1', 'BRANCH': 'main'};
+    final run = h.makeRun(def).copyWith(variablesJson: variables);
+    await h.repository.insert(run);
+    _completeTasks(
+      h,
+      resolver: _mergeResolveOutputs(outcome: 'failed', errorMessage: 'no'),
+    );
+    var head = 'sha-first';
+    final resets = <String>[];
+    final executor = h.makeExecutor(
+      turnAdapter: standardTurnAdapter(
+        integrationBranch: 'dartclaw/integration',
+        promoteWorkflowBranch: ({
+          required runId,
+          required projectId,
+          required branch,
+          required integrationBranch,
+          required strategy,
+          String? storyId,
+        }) async => const WorkflowGitPromotionConflict(conflictingFiles: ['lib/foo.dart'], details: 'conflict'),
+        captureAndCleanWorktreeForRetry: ({required projectId, required branch, preAttemptSha}) async =>
+            (sha: head, isDirty: false, cleanupError: null),
+        cleanupWorktreeForRetry: ({required projectId, required branch, required preAttemptSha}) async {
+          resets.add(preAttemptSha);
+          return 'reset failed: index.lock exists';
+        },
+      ),
+    );
+    final stories = {
+      'stories': [
+        {'id': 'S01'},
+      ],
+    };
+    await executor.execute(run, def, WorkflowContext(data: {...stories}, variables: variables));
+    expect(resets, ['sha-first']);
+
+    // The promotion of the retried story commits the work the failed run kept.
+    head = 'sha-retry';
+    final failed = (await h.repository.getById(run.id))!;
+    final retried = failed.copyWith(status: WorkflowRunStatus.running);
+    await h.repository.update(retried);
+    final data = {...stories, ...failed.contextJson['data'] as Map<String, dynamic>}
+      ..removeWhere((key, _) => key != 'stories' && !key.startsWith('_merge_resolve.'));
+    await executor.execute(retried, def, WorkflowContext(data: data, variables: variables));
+
+    expect(resets, ['sha-first', 'sha-retry']);
   });
 
   // ---------------------------------------------------------------------------

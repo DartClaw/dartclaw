@@ -37,7 +37,7 @@ An agent asked to decide in line with this document applies the rules below in o
 One runtime serves several use cases, alone or combined:
 
 - **Personal assistant:** conversations through the web UI and messaging channels, web research, memory across sessions, and scheduled jobs.
-- **Automated work:** background tasks, code changes, and validated workflows. Agent-composed, schema-validated workflow definitions are planned.
+- **Automated work:** background tasks, code changes, and validated workflows. The `dartclaw:workflow` skill writes and updates a project's own workflow definitions, which DartClaw validates.
 - **Inspectable knowledge:** memory, a wiki, and a temporal knowledge graph, with read-only access for trusted clients over MCP. A broader knowledge steward loop is planned.
 - **Team assistant:** one shared session per thread in allowlisted Slack and Google Chat channels, chat-started workflow runs, and shared knowledge filtered by domain labels for each reader. Team sources can enter as attributed evidence.
 

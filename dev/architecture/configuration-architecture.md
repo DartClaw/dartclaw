@@ -2,7 +2,7 @@
 
 How `dartclaw.yaml` becomes an immutable `DartclawConfig`, how a key is described, validated and written back, and how a change reaches a running server: the composed model, the load pipeline, the field registry, persistence, hot reload, the extension seam, credential configuration and the settings form. Per-key defaults and meanings live in the generated reference in [`docs/guide/configuration.md`](../../docs/guide/configuration.md#full-config-reference) and the published `schemas/dartclaw.schema.json`, not here. What the guards, the credential stores and container isolation do with configuration is [Security Architecture](security-architecture.md); the HTTP surface as a whole is [CLI & API Architecture](cli-api-architecture.md).
 
-**Current through**: 0.31.0
+**Current through**: 0.32.0
 
 ---
 
@@ -87,6 +87,7 @@ The file is the first of: `--config`; `DARTCLAW_CONFIG`; `$DARTCLAW_HOME/dartcla
 | A known top-level key set to null | Warning, default used |
 | A bad value in a described key | Warning, default used (`blocking`, below) |
 | `agent.execution`, `agent.agents.<id>.execution` or `tasks.execution` selecting `container` while containers are disabled | `FormatException` (containers are disabled unless `container.enabled: true`) |
+| An enabled `channels.slack` section that cannot run, or an enabled `github` section with no trigger or a trigger without a `workflow` | One `FormatException` naming each key (`refuseUnusableSlackConfig`, `refuseUnusableGitHubConfig`) |
 
 A fatal load is a startup gate, not a runtime one. `ReloadTriggerService` catches it and keeps the running config; `ConfigApplyService` reports it as a read failure and writes nothing. `dartclaw doctor` reports it as `config.valid: fail` ([ADR-059](../adrs/059-doctor-preserves-config-load-refusals.md)).
 
@@ -160,7 +161,7 @@ A list or map of operator-named entries declares what one entry may contain. The
 
 Rules, in order: nullability first (so `null` on a non-nullable field is never a type error); type, with `alsoAccepts` tried when the primary type mismatches and `int_` accepting a whole-number finite `double` (JSON decoders emit `3000.0`); `min`/`max` applied independently; a non-nullable string may not be blank; `allowedValues` honored **only for `enum_`**; element typing for lists.
 
-`ConfigValidator.validate` gates on known field (exact path), then writable, then the field declaration, then the entry shape. Cross-field rules are the only path-keyed logic left: Google Chat `service_account` and `audience` when enabled, GitHub `webhook_secret` when enabled, Pub/Sub triple for space events, `search.embedding.*` coherence (local takes only the managed model and no endpoint or credential; http needs endpoint and model, a credential only over HTTPS or loopback), `agent.execution: container` while `container.enabled` is false, and the stall/turn timeout ordering.
+`ConfigValidator.validate` gates on known field (exact path), then writable, then the field declaration, then the entry shape. Cross-field rules are the only path-keyed logic left: Google Chat `service_account` and `audience` when enabled, GitHub `webhook_secret` and at least one `triggers` entry, each naming its `workflow`, when enabled, Pub/Sub triple for space events, `search.embedding.*` coherence (local takes only the managed model and no endpoint or credential; http needs endpoint and model, a credential only over HTTPS or loopback), `agent.execution: container` while `container.enabled` is false, and the stall/turn timeout ordering.
 
 `ConfigWriter.updateFields` additionally pre-validates `memory.max_bytes` and `memory.pruning.archive_after_days` by name, because their loaders throw where every other integer reader warns, and narrows a whole-number `double` to `int` for any `int_` field so a validated `3000.0` is not persisted as YAML the loader rejects.
 

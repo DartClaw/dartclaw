@@ -70,7 +70,12 @@ class OutputConfig {
   /// context text. Supported values:
   /// - `"worktree.branch"` – reads the coding-task branch from persisted worktree metadata
   /// - `"worktree.path"` – reads the worktree filesystem path from persisted worktree metadata
+  /// - [sourceWorktreeHead] – the commit the step's checkout pointed at when the step settled
   final String? source;
+
+  /// [source] the executor reads from Git: the full SHA of the step checkout's `HEAD`, empty when that checkout held
+  /// uncommitted changes or could not be read. An inline run records nothing, since its reviews judge the working tree.
+  static const String sourceWorktreeHead = 'worktree.head';
 
   /// Explicit resolver policy for this output.
   final OutputResolver? resolverOverride;
@@ -300,7 +305,8 @@ class WorkflowLoop {
 
   /// Behavior when the loop exhausts [maxIterations] without satisfying
   /// [exitGate]: `fail` (default) fails the run; `continue` lets a top-level
-  /// loop fall through to the next workflow step; `escalate` lets a
+  /// loop fall through to the next workflow step; `fail-and-push` fails a
+  /// top-level loop's run after pushing its branch; `escalate` lets a
   /// foreach-nested loop settle blocked for human review.
   ///
   /// Stored as a raw string so definition validation – not enum parsing – owns
@@ -312,6 +318,10 @@ class WorkflowLoop {
 
   /// [onMaxIterations] opt-in policy: advance to the next step on exhaustion.
   static const String onMaxIterationsContinue = 'continue';
+
+  /// [onMaxIterations] opt-in policy: fail the run like [onMaxIterationsFail], after pushing the branch of a run that
+  /// chose publishing, without a pull request.
+  static const String onMaxIterationsFailAndPush = 'fail-and-push';
 
   /// [onMaxIterations] opt-in policy: settle a nested loop as needing review.
   static const String onMaxIterationsEscalate = 'escalate';
@@ -1095,6 +1105,10 @@ class WorkflowGitStrategy {
   /// from the run's last task.
   final String? publishPullRequest;
 
+  /// Gate expression from `publish.when`: a run publishes when it holds and ends locally when it does not. Null means
+  /// every run publishes.
+  final String? publishWhen;
+
   /// End-of-run worktree/branch cleanup setting. `null` means default
   /// (cleanup enabled); see [cleanupEnabled] for the resolved boolean.
   final bool? cleanup;
@@ -1154,6 +1168,7 @@ class WorkflowGitStrategy {
     this.promotion,
     this.publish,
     this.publishPullRequest,
+    this.publishWhen,
     this.cleanup,
     this.artifacts,
     MergeResolveConfig? mergeResolve,
@@ -1164,8 +1179,8 @@ class WorkflowGitStrategy {
     if (integrationBranch != null) 'integrationBranch': integrationBranch,
     if (worktree != null) 'worktree': worktree!.toJsonValue(),
     if (promotion != null) 'promotion': promotion,
-    if (publish != null || publishPullRequest != null)
-      'publish': {'enabled': ?publish, 'pullRequest': ?publishPullRequest},
+    if (publish != null || publishPullRequest != null || publishWhen != null)
+      'publish': {'enabled': ?publish, 'pullRequest': ?publishPullRequest, 'when': ?publishWhen},
     if (cleanup != null) 'cleanup': {'enabled': cleanup},
     if (artifacts != null) 'artifacts': artifacts!.toJson(),
     if (_mergeResolve != null) 'merge_resolve': _mergeResolve.toJson(),
@@ -1192,6 +1207,10 @@ class WorkflowGitStrategy {
       publishPullRequest: switch (json['publish']) {
         Map<String, dynamic> publish => publish['pullRequest'] as String?,
         Map<Object?, Object?> publish => Map<String, dynamic>.from(publish)['pullRequest'] as String?,
+        _ => null,
+      },
+      publishWhen: switch (json['publish']) {
+        Map<Object?, Object?> publish => publish['when'] as String?,
         _ => null,
       },
       cleanup: switch (json['cleanup']) {
@@ -1237,6 +1256,12 @@ class WorkflowDefinition {
 
   /// Ordered list of workflow steps.
   final List<WorkflowStep> steps;
+
+  /// The steps that write the output `gitStrategy.publish.pullRequest` names, empty when it names none.
+  Iterable<WorkflowStep> get publishHandoffProducers {
+    final key = gitStrategy?.publishPullRequest;
+    return key == null ? const [] : steps.where((step) => step.outputKeys.contains(key));
+  }
 
   /// Loop definitions referencing step IDs.
   final List<WorkflowLoop> loops;

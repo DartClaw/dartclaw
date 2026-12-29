@@ -125,7 +125,7 @@
     <rect class="box" x="640" y="198" width="320" height="56" rx="9"/>
     <text class="name mono-name" x="652" y="217">WorkflowRegistry</text>
     <text class="sub" x="652" y="233">parse, validate; built-in + custom</text>
-    <g class="d"><text class="p1" x="36" y="782"><tspan class="b">WorkflowRegistry</tspan> · built-ins from &lt;dataDir&gt;/workflows/built-in/, custom from workflows/custom/</text><text class="p2" x="36" y="802">Invalid files are recorded in exclusions, and a materialized name wins a clash with a custom one.</text></g>
+    <g class="d"><text class="p1" x="36" y="782"><tspan class="b">WorkflowRegistry</tspan> · built-ins from the binary or a source checkout, custom from &lt;dataDir&gt;/workflows/custom/</text><text class="p2" x="36" y="802">Invalid files are recorded in exclusions, and a custom definition replaces a built-in of the same name.</text></g>
   </g></a>
   <a href="../workflow-architecture.md#5-run-lifecycle"><g class="n tint k-host" id="service">
     <rect class="box" x="40" y="198" width="300" height="56" rx="9"/>

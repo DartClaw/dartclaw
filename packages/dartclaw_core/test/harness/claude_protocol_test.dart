@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dartclaw_core/src/harness/claude_protocol.dart';
+import 'package:dartclaw_core/src/harness/protocol_message.dart';
 import 'package:dartclaw_core/src/worker/worker_state.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' show CapturingFakeProcess;
 import 'package:test/test.dart';
@@ -10,9 +11,9 @@ import 'harness_test_support.dart';
 
 String _j(Map<String, dynamic> m) => jsonEncode(m);
 
-typedef _MessageExpectation = void Function(ClaudeMessage? message);
+typedef _MessageExpectation = void Function(ProtocolMessage? message);
 
-void _expectSystemInit(ClaudeMessage? message, {String? sessionId, required int toolCount, int? contextWindow}) {
+void _expectSystemInit(ProtocolMessage? message, {String? sessionId, required int toolCount, int? contextWindow}) {
   expect(message, isA<SystemInit>());
   final init = message as SystemInit;
   expect(init.sessionId, sessionId);
@@ -20,41 +21,46 @@ void _expectSystemInit(ClaudeMessage? message, {String? sessionId, required int 
   expect(init.contextWindow, contextWindow);
 }
 
-void _expectCompactBoundary(ClaudeMessage? message, {required String trigger, int? preTokens}) {
+void _expectCompactBoundary(ProtocolMessage? message, {required String trigger, int? preTokens}) {
   expect(message, isA<CompactBoundary>());
   final boundary = message as CompactBoundary;
   expect(boundary.trigger, trigger);
   expect(boundary.preTokens, preTokens);
 }
 
-void _expectBackgroundTasks(ClaudeMessage? message, List<({String id, String? type})> tasks) {
+void _expectBackgroundTasks(ProtocolMessage? message, List<({String id, String? type})> tasks) {
   expect(message, isA<BackgroundTasksChanged>());
   expect((message as BackgroundTasksChanged).tasks, tasks);
 }
 
 void _expectToolUse(
-  ClaudeMessage? message, {
+  ProtocolMessage? message, {
   required String name,
   required String id,
   Map<String, dynamic> input = const {},
 }) {
-  expect(message, isA<ToolUseBlock>());
-  final toolUse = message as ToolUseBlock;
+  expect(message, isA<ToolUse>());
+  final toolUse = message as ToolUse;
   expect(toolUse.name, name);
   expect(toolUse.id, id);
   expect(toolUse.input, input);
 }
 
-void _expectToolResult(ClaudeMessage? message, {required String toolId, required String output, bool isError = false}) {
-  expect(message, isA<ToolResultBlock>());
-  final result = message as ToolResultBlock;
+void _expectToolResult(
+  ProtocolMessage? message, {
+  required String toolId,
+  required String output,
+  bool isError = false,
+}) {
+  expect(message, isA<ToolResultMessage>());
+  final result = message as ToolResultMessage;
   expect(result.toolId, toolId);
   expect(result.output, output);
   expect(result.isError, isError);
 }
 
 void _expectControlRequest(
-  ClaudeMessage? message, {
+  ProtocolMessage? message, {
   required String requestId,
   required String subtype,
   Map<String, dynamic> data = const {},
@@ -197,8 +203,8 @@ void main() {
           }),
         );
 
-        expect(message, isA<StreamTextDelta>());
-        expect((message as StreamTextDelta).text, 'Hello');
+        expect(message, isA<TextDelta>());
+        expect((message as TextDelta).text, 'Hello');
       });
 
       for (final json in nullCases) {
@@ -238,8 +244,8 @@ void main() {
             {'type': 'tool_use', 'name': 'write', 'id': 'tu_second', 'input': {}},
           ],
           expectMessage: (message) {
-            expect(message, isA<ToolUseBlock>());
-            expect((message as ToolUseBlock).id, 'tu_first');
+            expect(message, isA<ToolUse>());
+            expect((message as ToolUse).id, 'tu_first');
           },
         ),
         (
@@ -376,10 +382,10 @@ void main() {
               },
             },
           }),
-        ) as TerminalResult;
+        ) as TurnComplete;
         expect(result.outputTokens, 88);
-        expect(result.usageSnapshot!.models.values.fold<int>(0, (sum, model) => sum + model.output), 721);
-        expect(result.usageSnapshot!.totalCostUsd, 0.5);
+        expect(result.claudeUsageSnapshot!.models.values.fold<int>(0, (sum, model) => sum + model.output), 721);
+        expect(result.claudeUsageSnapshot!.totalCostUsd, 0.5);
       });
 
       test('rejects malformed snapshots while preserving explicit root zero', () {
@@ -392,9 +398,9 @@ void main() {
               'root': {'inputTokens': 0, 'outputTokens': 0, 'cacheReadInputTokens': 0, 'cacheCreationInputTokens': 0},
             },
           }),
-        ) as TerminalResult;
+        ) as TurnComplete;
         expect(zero.outputTokens, 0);
-        expect(zero.usageSnapshot, isNotNull);
+        expect(zero.claudeUsageSnapshot, isNotNull);
         final malformed = parseJsonlLine(
           _j({
             'type': 'result',
@@ -403,8 +409,8 @@ void main() {
               'root': {'inputTokens': 0, 'outputTokens': -1, 'cacheReadInputTokens': 0, 'cacheCreationInputTokens': 0},
             },
           }),
-        ) as TerminalResult;
-        expect(malformed.usageSnapshot, isNull);
+        ) as TurnComplete;
+        expect(malformed.claudeUsageSnapshot, isNull);
       });
 
       test('keeps valid token counters when cumulative cost is malformed', () {
@@ -418,10 +424,10 @@ void main() {
               'root': {'inputTokens': 0, 'outputTokens': 7, 'cacheReadInputTokens': 0, 'cacheCreationInputTokens': 0},
             },
           }),
-        ) as TerminalResult;
+        ) as TurnComplete;
         expect(result.outputTokens, 7);
         expect(result.costUsd, isNull);
-        expect(result.usageSnapshot?.totalCostUsd, isNull);
+        expect(result.claudeUsageSnapshot?.totalCostUsd, isNull);
       });
 
       final cases = <({String name, Map<String, dynamic> json, _MessageExpectation expectMessage})>[
@@ -435,22 +441,22 @@ void main() {
             'usage': {'input_tokens': 10, 'output_tokens': 20, 'cache_read_input_tokens': 3},
           },
           expectMessage: (message) {
-            expect(message, isA<TerminalResult>());
-            final result = message as TerminalResult;
+            expect(message, isA<TurnComplete>());
+            final result = message as TurnComplete;
             expect(result.stopReason, 'end_turn');
             expect(result.costUsd, closeTo(0.0042, 1e-6));
             expect(result.durationMs, 1500);
             expect(result.inputTokens, 10);
             expect(result.outputTokens, 20);
-            expect(result.cacheReadInputTokens, 3);
+            expect(result.cacheReadTokens, 3);
           },
         ),
         (
           name: 'minimal result',
           json: {'type': 'result'},
           expectMessage: (message) {
-            expect(message, isA<TerminalResult>());
-            final result = message as TerminalResult;
+            expect(message, isA<TurnComplete>());
+            final result = message as TurnComplete;
             expect(result.stopReason, isNull);
             expect(result.costUsd, isNull);
             expect(result.durationMs, isNull);
@@ -460,29 +466,29 @@ void main() {
           name: 'integer cost',
           json: {'type': 'result', 'total_cost_usd': 1},
           expectMessage: (message) {
-            expect(message, isA<TerminalResult>());
-            expect((message as TerminalResult).costUsd, 1.0);
+            expect(message, isA<TurnComplete>());
+            expect((message as TurnComplete).costUsd, 1.0);
           },
         ),
         (
           name: 'final assistant text',
           json: {'type': 'result', 'stop_reason': 'end_turn', 'result': 'Fredag 4/9. Kvällsrutinen …'},
           expectMessage: (message) {
-            expect((message as TerminalResult).finalText, 'Fredag 4/9. Kvällsrutinen …');
+            expect((message as TurnComplete).finalText, 'Fredag 4/9. Kvällsrutinen …');
           },
         ),
         (
           name: 'empty result text is no final text',
           json: {'type': 'result', 'stop_reason': 'end_turn', 'result': ''},
           expectMessage: (message) {
-            expect((message as TerminalResult).finalText, isNull);
+            expect((message as TurnComplete).finalText, isNull);
           },
         ),
         (
           name: 'error line keeps its detail out of the final text',
           json: {'type': 'result', 'is_error': true, 'result': 'Failed to authenticate'},
           expectMessage: (message) {
-            final result = message as TerminalResult;
+            final result = message as TurnComplete;
             expect(result.stopReason, 'error');
             expect(result.finalText, isNull);
           },

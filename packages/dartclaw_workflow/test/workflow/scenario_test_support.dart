@@ -403,6 +403,7 @@ final class StaticPathWorktreeManager extends WorktreeManager {
     String? baseRef,
     Project? project,
     bool createBranch = true,
+    bool ownBranchWhenHeld = true,
     Map<String, dynamic>? existingWorktreeJson,
   }) async {
     return WorktreeInfo(

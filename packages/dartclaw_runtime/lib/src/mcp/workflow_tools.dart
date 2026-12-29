@@ -1,6 +1,7 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 
+import '../runtime/workflow_definition_lookup.dart';
 import '../task/workflow_start_precondition_exception.dart';
 import 'mcp_caller_origin.dart';
 import 'mcp_server.dart' show ContextualMcpTool, McpCallerContext;
@@ -17,12 +18,14 @@ import 'tool_schema.dart';
 /// ([mcpCallerOrigin]); a caller that is not running a turn records `mcp`. Its
 /// starter is [taskToolPrincipal], the principal `task_create` records.
 class WorkflowRunTool extends ContextualMcpTool {
-  new({required WorkflowDefinitionSource definitions, required WorkflowService workflows})
+  new({required WorkflowDefinitionSource definitions, required WorkflowService workflows, ProjectService? projects})
     : _definitions = definitions,
-      _workflows = workflows;
+      _workflows = workflows,
+      _projects = projects;
 
   final WorkflowDefinitionSource _definitions;
   final WorkflowService _workflows;
+  final ProjectService? _projects;
 
   @override
   String get name => 'workflow_run';
@@ -60,17 +63,25 @@ class WorkflowRunTool extends ContextualMcpTool {
     if (invalid != null) return invalid;
 
     final definitionName = args['definition'] as String;
-    final definition = _definitions.getByName(definitionName);
+    final variables = <String, String>{
+      for (final entry in (args['variables'] as Map? ?? const {}).entries) '${entry.key}': entry.value as String,
+    };
+    final project = args['project'] as String? ?? variables['PROJECT'];
+    final WorkflowDefinition? definition;
+    try {
+      definition = await resolveLaunchDefinition(_definitions, _projects, definitionName, projectId: project);
+    } on WorkflowDefinitionLoadException catch (error) {
+      return toolError('definition_load_failed', error.message, {
+        'definition': definitionName,
+        'path': error.path,
+        'errors': error.errors,
+      });
+    }
     if (definition == null) {
       return toolError('unknown_definition', 'No workflow definition named $definitionName', {
         'definition': definitionName,
       });
     }
-
-    final variables = <String, String>{
-      for (final entry in (args['variables'] as Map? ?? const {}).entries) '${entry.key}': entry.value as String,
-    };
-    final project = args['project'] as String? ?? variables['PROJECT'];
 
     final WorkflowRun run;
     try {
@@ -109,7 +120,8 @@ class WorkflowListTool implements McpTool {
   @override
   String get description =>
       'List the registered workflow definitions with their descriptions and declared variables, so workflow_run can '
-      'be called with the right parameters without a second lookup.';
+      'be called with the right parameters without a second lookup. An entry with a project is that project\'s own '
+      'definition and runs only with that project.';
 
   @override
   Map<String, dynamic> get inputSchema => toolSchema(const {}, const []);
@@ -127,6 +139,7 @@ class WorkflowListTool implements McpTool {
         for (final summary in _definitions.listSummaries())
           {
             'name': summary.name,
+            'project': ?summary.projectId,
             'description': summary.description,
             'step_count': summary.stepCount,
             'variables': [

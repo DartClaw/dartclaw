@@ -26,7 +26,7 @@ milestone sequencing, future drafts, backlogs, competitive analysis and original
 ## Implement and qualify
 
 Once implementation starts, `dev/specs/<version>/prd.md` is authoritative. Record scope changes there.
-Run `andthen:exec-plan` against the plan directory or a story file, or pass the PRD or story path to
+Run `andthen:exec-plan` against the plan directory or a story file, or pass the same path to
 the [maintainer workflows](../tools/dartclaw-workflows/README.md). Commit inputs before running a workflow
 that creates a worktree. Update the governing story and its plan row in place, with one writer for the plan.
 

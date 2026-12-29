@@ -7,7 +7,7 @@ execution, the shared API client, the server route families, and the workflow tr
 [observability-operations-architecture.md](observability-operations-architecture.md); package topology and the
 composition root in [system-architecture.md](system-architecture.md).
 
-**Current through**: 0.31.0
+**Current through**: 0.32.0
 
 ---
 
@@ -35,10 +35,10 @@ Two binaries share one runner class (`apps/dartclaw_cli/lib/src/runner.dart`):
 | Binary | Builder | Surface |
 |---|---|---|
 | `bin/dartclaw.dart` | `buildDartclawRunner()` | Full CLI. Global options `--config`, `--server`, `--token`, `--version` |
-| `bin/dartclaw_workflow.dart` | `buildDartclawWorkflowRunner()` | Lean `dartclaw-workflow`: workflow verbs at the root (`run`, `list`, `show`, `validate`, `status`, `cancel`, `pause`, `resume`, `retry`, `cleanup-skills`) plus `init` and `rebuild-index`. Global options `--config`, `--version` only |
+| `bin/dartclaw_workflow.dart` | `buildDartclawWorkflowRunner()` | Lean `dartclaw-workflow`: workflow verbs at the root (`run`, `list`, `show`, `validate`, `schema`, `status`, `runs`, `cancel`, `pause`, `resume`, `retry`, `cleanup-skills`) plus `init` and `rebuild-index`. Global options `--config`, `--version` only |
 
 Registration lives in `runner.dart` so the shipped command set is reachable from tests. Both runners mount the same
-`workflowSubcommands()` list; the full tree also gets connected-only `workflow runs`.
+`workflowSubcommands()` list, `workflow runs` included.
 
 The lean runner always takes the standalone lane: it accepts and ignores `--standalone`, exposes no `--server` or
 `--token`, and registers neither `serve` nor the server `status`. Its commands hold a client-free `WorkflowConnection`
@@ -51,12 +51,13 @@ Command families (`apps/dartclaw_cli/lib/src/commands/`):
 
 | Kind | Commands |
 |---|---|
-| Server-backed (`ConnectedCommand`) | `tasks`, `projects`, `sessions` (list, show, messages, delete, archive), `runners`, `traces`, `feedback list`, `metrics`, `jobs`, `config get\|set\|show`, `search inspect`, `status`, `stop`, `workflow runs` |
-| Mixed (connected default, `--standalone` opt-in) | `workflow run\|status\|pause\|resume\|cancel\|retry\|show` |
-| Local only | `serve`, `service`, `init`/`setup`, `doctor`, `token`, `auth`, `secrets`, `google-auth`, `rebuild-index`, `sessions cleanup`, `search download-model`, `config schema`, `workflow list\|validate\|cleanup-skills` |
+| Server-backed (`ConnectedCommand`) | `tasks`, `projects`, `sessions` (list, show, messages, delete, archive), `runners`, `traces`, `feedback list`, `metrics`, `jobs`, `config get\|set\|show`, `search inspect`, `status`, `stop` |
+| Mixed (connected default, `--standalone` opt-in) | `workflow run\|status\|runs\|pause\|resume\|cancel\|retry\|show` |
+| Local only | `serve`, `service`, `init`/`setup`, `doctor`, `token`, `auth`, `secrets`, `google-auth`, `rebuild-index`, `sessions cleanup`, `search download-model`, `config schema`, `workflow list\|validate\|schema\|cleanup-skills` |
 
 Local commands stay available when no server runs: they touch the filesystem or data directory, manage the process or
-installation, or (for `workflow list`, `validate`) read definitions from disk. `stop` posts `/api/emergency-stop`.
+installation, load definitions locally (`workflow list`, `validate`), or print a schema built into the binary
+(`config schema`, `workflow schema`). `stop` posts `/api/emergency-stop`.
 
 ## 3. Connected vs Standalone
 
@@ -84,26 +85,28 @@ single source of truth for runtime state. API failures map to exit codes by `con
 
 ### Standalone mode
 
-`workflow run|status|pause|resume|cancel|retry --standalone` (always on in the lean binary) runs the shared composition
-root headlessly (`DartclawRuntime.stageHeadless`, then `completeForExecution`) and drives `dartclaw_workflow` in-process,
-with no HTTP server.
+`workflow run|pause|resume|cancel|retry --standalone` (always on in the lean binary) runs the shared composition root
+headlessly (`DartclawRuntime.stageHeadless`, then `completeForExecution`) and drives `dartclaw_workflow` in-process,
+with no HTTP server. `workflow status|runs --standalone` compose no runtime: they read the store directly, without the
+execution lease or the `/health` guard.
 
 - **Writer guard.** The write verbs probe `GET /health` at the resolved server address (200, 401 and 403 count as
   reachable) and abort when a server is up unless `--force`, preventing concurrent writers to shared project and
   workflow files. The probe gives up after 5 s and then counts as no server. A separate exclusive file lock,
   `standalone/execution.owner.lock` (`StandaloneExecutionLease`), refuses a second standalone execution on one data
-  directory even under `--force`.
+  directory even under `--force`, naming the owning process and run. `status --standalone --json` reads the same record
+  into `owner`, and `resume --standalone` takes over a `running` run once it holds the lock.
 - **Storage.** State lives under `<data_dir>/standalone/`: `execution.json` (`FileExecutionStore`, an atomic checkpoint
-  shared by task and workflow repositories), `sessions/`, `turn_state.json` and `kv.json`. `status --standalone` reads
-  the same checkpoint. No PostgreSQL connection or schema gate runs, and workflow-only `init` neither writes a database
-  reference nor probes readiness. Definitions, credentials and workflow artifacts keep their normal paths. Existing
-  database histories stay separate.
+  shared by task and workflow repositories), `sessions/`, `turn_state.json` and `kv.json`. `status --standalone` and
+  `runs --standalone` read the same checkpoint. No PostgreSQL connection or schema gate runs, and workflow-only `init`
+  neither writes a database reference nor probes readiness. Definitions, credentials and workflow artifacts keep their
+  normal paths. Existing database histories stay separate.
 - **What headless composition omits** (the `headless` flag of the assembly in `service_wiring.dart`): the HTTP/web/MCP surface, channels,
   personal memory, and recovery of incomplete runs; the project registry is wired read-only. Task, session and turn
   persistence and guarded workflow execution remain. This is the existing headless mode, not a user setting.
-- **Credentials and skills.** `CredentialPreflight` and a referenced-provider auth preflight run before execution;
-  `--no-skill-bootstrap` skips native skill provisioning. `DARTCLAW_WORKFLOWS_PREFER_SOURCE=1` makes source-tree
-  skills and workflow YAML win over embedded built-ins (maintainer profile, standalone path only).
+- **Credentials and definitions.** `CredentialPreflight` and a referenced-provider auth preflight run before execution.
+  `DARTCLAW_WORKFLOWS_PREFER_SOURCE=1` makes source-tree workflow YAML win over the embedded built-in
+  (standalone path only).
 - **Execution-surface holds.** Only connected mode releases a hold: `workflow resume <run-id> --candidate <id>` approves
   the candidate connected `status` prints (`workflow_resume_command.dart`). Standalone `resume` refuses a held run with
   exit 1, before provider preflight and even under `--force`, and prints the held paths plus manual-delivery guidance
@@ -168,10 +171,10 @@ Route files live in `packages/dartclaw_runtime/lib/src/api/`. `authMiddleware` g
 
 [![Connected workflow run](diagrams/cli-api-workflow-run.svg)](diagrams/cli-api-workflow-run.svg)
 
-A launch the server refuses (400 `INVALID_INPUT`, 404 `DEFINITION_NOT_FOUND`, 409 `WORKFLOW_PRECONDITION_FAILED`) creates
-no run; the CLI prints the message and exits 5. The per-run stream opens with a `connected` frame holding the run status
-and one status per step. When it drops, the client re-fetches the run and reconnects up to three times, waiting 1, 2
-and 4 s, unless the run is already terminal, paused or awaiting approval.
+A launch the server refuses (400 `INVALID_INPUT`, 404 `DEFINITION_NOT_FOUND`, 422 `DEFINITION_LOAD_FAILED`, 409
+`WORKFLOW_PRECONDITION_FAILED`) creates no run; the CLI prints the message and exits 5. The per-run stream opens with a
+`connected` frame holding the run status and one status per step. When it drops, the client re-fetches the run and
+reconnects up to three times, waiting 1, 2 and 4 s, unless the run is already terminal, paused or awaiting approval.
 
 Progress renders through `CliProgressPrinter`, or frames are echoed with `--json`. The final status maps to an exit code
 (`standaloneWorkflowExitCode`, shared by both lanes):
@@ -187,9 +190,9 @@ and keeps waiting for the terminal state; a second exits immediately with 1.
 
 ### Lifecycle commands
 
-`pause`, `resume`, `cancel` and `retry` POST to `/api/workflows/runs/<id>/<verb>` in connected mode. `workflow runs` is
-connected-only. With `--standalone` they drive the in-process engine under the same `/health` guard and `--force`
-rule; they never silently fall back to local state. Standalone `workflow run` calls `WorkflowService.start(...)` with
+`pause`, `resume`, `cancel` and `retry` POST to `/api/workflows/runs/<id>/<verb>` in connected mode. With `--standalone`
+they drive the in-process engine under the same `/health` guard and `--force` rule; they never silently fall back to
+local state. Standalone `workflow run` calls `WorkflowService.start(...)` with
 `RunOrigin(surface: 'cli', starter: 'operator')` on the headless runtime. `dartclaw tasks create` sends the `surface: cli`
 marker, so its task records origin `cli`.
 

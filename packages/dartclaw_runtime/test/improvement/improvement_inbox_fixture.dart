@@ -23,7 +23,7 @@ abstract final class InboxFixture {
 
   static const projectFileA = ProposalTarget(
     kind: ProposalTargetKind.projectFile,
-    value: 'workflows/implement-story.yaml',
+    value: 'workflows/implement-plan.yaml',
   );
   static const skillB = ProposalTarget(kind: ProposalTargetKind.andthenSkill, value: 'andthen:review');
   static const projectFileC = ProposalTarget(
@@ -214,7 +214,7 @@ abstract final class InboxFixture {
     }
     for (final (id, name) in [
       (proposerRunId, 'improvement-proposals'),
-      ('run-1', 'implement-story'),
+      ('run-1', 'implement-plan'),
       ('run-2', 'review'),
     ]) {
       await runs.insert(

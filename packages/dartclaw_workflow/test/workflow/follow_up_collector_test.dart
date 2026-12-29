@@ -1,14 +1,8 @@
-import 'dart:io';
-
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:dartclaw_workflow/src/workflow/follow_up_draft.dart';
-import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-import '_support/workflow_test_paths.dart';
-
-WorkflowDefinition _builtIn(String fileName) =>
-    WorkflowDefinitionParser().parse(File(p.join(workflowDefinitionsDir(), fileName)).readAsStringSync());
+import '_support/built_in_workflow_definitions.dart';
 
 Map<String, Object?> _finding(String severity, String where) => {
   'severity': severity,
@@ -29,7 +23,7 @@ List<String> _locations(List<FollowUpFinding> findings) => [for (final finding i
 
 void main() {
   group('collectFollowUpFindings', () {
-    final codeReview = _builtIn('code-review.yaml');
+    final codeReview = loadBuiltInWorkflow('code-review.yaml');
 
     test('S01: a clean review lists its medium and low findings with severity, location and description', () {
       final findings = collectFollowUpFindings(
@@ -61,8 +55,36 @@ void main() {
     });
 
     test('S03: story reviews and the plan review merge; a story that needed remediation contributes nothing', () {
+      final definition = WorkflowDefinitionParser().parse('''
+name: story-reviews
+description: A review per story, then one of the whole plan.
+steps:
+  - id: story-pipeline
+    name: Stories
+    type: foreach
+    map_over: story_specs
+    outputs:
+      story_results:
+        format: json
+    steps:
+      - id: review-story
+        name: Review Story
+        skill: andthen:review
+        prompt: review it
+        outputs:
+          verdict: verdict
+          gating_findings_count: gating_findings_count
+  - id: plan-review
+    name: Plan Review
+    skill: andthen:review
+    prompt: review the plan
+    outputs:
+      plan-review.verdict: verdict
+      plan-review.gating_findings_count: gating_findings_count
+''');
+
       final findings = collectFollowUpFindings(
-        _builtIn('implement-prd.yaml'),
+        definition,
         _context({
           'story_results': [
             {
@@ -87,9 +109,9 @@ void main() {
       expect(_locations(findings), ['story1.dart:1', 'plan.dart:9']);
     });
 
-    test('implement-prd: the re-review\'s verdict, which overwrites plan-review\'s keys, is listed once', () {
+    test('implement-plan: the re-review\'s verdict, which overwrites plan-review\'s keys, is listed once', () {
       final findings = collectFollowUpFindings(
-        _builtIn('implement-prd.yaml'),
+        loadBuiltInWorkflow('implement-plan.yaml'),
         _context({
           'story_results': <Object?>[],
           'plan-review.verdict': _verdict([_finding('low', 'plan.dart:2')]),
@@ -98,18 +120,6 @@ void main() {
       );
 
       expect(_locations(findings), ['plan.dart:2']);
-    });
-
-    test('implement-story: an integrated-review verdict with a zero gating count lists its low finding', () {
-      final findings = collectFollowUpFindings(
-        _builtIn('implement-story.yaml'),
-        _context({
-          'integrated-review.verdict': _verdict([_finding('low', 'x.dart:1')]),
-          'integrated-review.gating_findings_count': 0,
-        }),
-      );
-
-      expect(_locations(findings), ['x.dart:1']);
     });
 
     test('S04: nothing to follow up yields an empty list', () {

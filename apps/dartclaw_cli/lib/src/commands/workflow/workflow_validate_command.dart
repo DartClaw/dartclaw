@@ -14,7 +14,8 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart'
         refreshCodexAuth,
         resolveCodexVendorExecutable,
         resolveProviderTarget,
-        workflowRoleDefaultsFromConfig;
+        workflowRoleDefaultsFromConfig,
+        workflowValidationFromConfig;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         CliSkillIntrospector,
@@ -23,14 +24,16 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         ValidationReport,
         WorkflowDefinition,
         WorkflowDefinitionParser,
-        WorkflowDefinitionValidator,
         WorkflowSkillCheckResult,
-        WorkspaceSkillInventory,
         checkWorkflowSkillRefs;
 
+import '../cli_global_options.dart' show globalOptionString;
 import '../config_loader.dart';
 
 /// Validates a workflow YAML file at the given path.
+///
+/// The config supplies the role defaults and providers the definition is judged
+/// against, and is the one a standalone run in the same directory reads.
 ///
 /// Parses and validates the file, printing grouped diagnostics:
 ///   - Parse errors (malformed YAML)
@@ -44,11 +47,20 @@ class WorkflowValidateCommand extends Command<void> {
   final DartclawConfig? _config;
   final WriteLine _writeLine;
   final SkillIntrospector? _introspector;
+  final Map<String, String> _environment;
+  final String? _currentDirectory;
 
-  new({DartclawConfig? config, WriteLine? writeLine, SkillIntrospector? introspector})
-    : _config = config,
-      _writeLine = writeLine ?? stdout.writeln,
-      _introspector = introspector {
+  new({
+    DartclawConfig? config,
+    WriteLine? writeLine,
+    SkillIntrospector? introspector,
+    Map<String, String>? environment,
+    String? currentDirectory,
+  }) : _config = config,
+       _writeLine = writeLine ?? stdout.writeln,
+       _introspector = introspector,
+       _environment = environment ?? Platform.environment,
+       _currentDirectory = currentDirectory {
     argParser.addFlag(
       'skills',
       negatable: false,
@@ -75,14 +87,15 @@ class WorkflowValidateCommand extends Command<void> {
     }
     final path = rest.first;
 
-    final config = _config ?? loadCliConfig(configPath: globalResults?['config'] as String?);
-
-    // Derive continuity providers by probing harness capabilities.
-    final allContinuityProviders = HarnessFactory().probeContinuityProviders();
-    final continuityProviders = config.providers.entries.keys.where(allContinuityProviders.contains).toSet();
+    final configPath = resolveStandaloneWorkflowConfigPath(
+      configPath: globalOptionString(globalResults, 'config'),
+      env: _environment,
+      currentDirectory: _currentDirectory,
+    );
+    final config = _config ?? loadCliConfig(configPath: configPath, env: _environment);
 
     final parser = WorkflowDefinitionParser();
-    final validator = WorkflowDefinitionValidator(roleDefaults: workflowRoleDefaultsFromConfig(config));
+    final (:validator, :continuityProviders) = workflowValidationFromConfig(config, HarnessFactory());
 
     // --- Parse phase ---
     exitCode = 0;
@@ -139,7 +152,7 @@ class WorkflowValidateCommand extends Command<void> {
     final store = SubscriptionCredentialStore.open(credentialsDir: config.credentialsDir);
     final registry = CredentialRegistry(
       credentials: config.credentials,
-      env: Platform.environment,
+      env: _environment,
       providers: config.providers,
       subscriptions: store.readAll(),
     );
@@ -151,7 +164,7 @@ class WorkflowValidateCommand extends Command<void> {
       environmentForProvider: (providerId) => buildProviderProbeEnvironment(
         target: resolveProviderTarget(config, providerId),
         registry: registry,
-        baseEnvironment: Platform.environment,
+        baseEnvironment: _environment,
         codexRefresh: codexRefresh,
         credentialsDir: config.credentialsDir,
       ),
@@ -163,10 +176,7 @@ class WorkflowValidateCommand extends Command<void> {
     return checkWorkflowSkillRefs(
       definition: definition,
       introspector: introspector,
-      skillPreflightConfig: buildWorkflowSkillPreflightConfig(
-        config,
-        bundledSkills: WorkspaceSkillInventory.fromDataDir(config.server.dataDir).skillNames.toSet(),
-      ),
+      skillPreflightConfig: buildWorkflowSkillPreflightConfig(config),
       roleDefaults: workflowRoleDefaultsFromConfig(config),
     );
   }
@@ -196,7 +206,10 @@ class WorkflowValidateCommand extends Command<void> {
     if (skillWarnings.isNotEmpty) {
       _writeLine('Skill warnings (${skillWarnings.length}):');
       for (final w in skillWarnings) {
-        _writeLine('  [step=${w.stepId}] skill "${w.skill}" is not resolvable for provider "${w.provider}"');
+        _writeLine(
+          '  [step=${w.stepId}] skill "${w.skill}" is not resolvable for provider "${w.provider}"'
+          '${w.pluginFailure == null ? '' : ': ${w.pluginFailure}'}',
+        );
       }
       _writeLine('');
     }

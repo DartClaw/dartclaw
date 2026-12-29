@@ -38,7 +38,6 @@ class ServeCommand extends Command<void> {
   final PlatformCapabilities _platformCapabilities;
   final ProcessSignalWatch _sigintWatch;
   final ProcessSignalWatch _sigtermWatch;
-  final bool _runWorkflowSkillsBootstrap;
   final bool _connectChannels;
   static final _log = Logger('ServeCommand');
 
@@ -63,7 +62,6 @@ class ServeCommand extends Command<void> {
     PlatformCapabilities? platformCapabilities,
     ProcessSignalWatch? sigintWatch,
     ProcessSignalWatch? sigtermWatch,
-    bool runWorkflowSkillsBootstrap = true,
     bool connectChannels = true,
   }) : _config = config,
        _environment = environment ?? Platform.environment,
@@ -78,7 +76,6 @@ class ServeCommand extends Command<void> {
        _platformCapabilities = platformCapabilities ?? PlatformCapabilities(),
        _sigintWatch = sigintWatch ?? (() => ProcessSignal.sigint.watch()),
        _sigtermWatch = sigtermWatch ?? (() => ProcessSignal.sigterm.watch()),
-       _runWorkflowSkillsBootstrap = runWorkflowSkillsBootstrap,
        _connectChannels = connectChannels,
        _assetResolver = assetResolver ?? const AssetResolver() {
     argParser
@@ -291,7 +288,6 @@ class ServeCommand extends Command<void> {
         resolvedAssets: resolvedAssets,
         messageRedactor: messageRedactor,
         platformCapabilities: _platformCapabilities,
-        runWorkflowSkillsBootstrap: _runWorkflowSkillsBootstrap,
         harnessRegistrars: cliHarnessRegistrars,
       );
       final server = runtime.server!;

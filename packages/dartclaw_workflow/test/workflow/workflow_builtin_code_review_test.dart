@@ -11,7 +11,6 @@ import 'workflow_builtin_test_support.dart';
 
 void main() {
   final driver = BuiltInWorkflowDriver();
-  setUpAll(driver.setUpAll);
   setUp(driver.setUp);
   tearDown(driver.tearDown);
 
@@ -146,6 +145,8 @@ printf 'full\n' >> check-order
           ),
           'remediate' => StubResponse(
             outputs: {'remediation_summary': 'Applied remediation pass ${queued.occurrence + 1}'},
+            // The host gives the shared worktree a branch of its own while another checkout holds BRANCH.
+            worktreeJson: const {'branch': 'dartclaw/task-wf-1', 'path': '/tmp/wf-1'},
           ),
           're-review' => StubResponse(
             outputs: reviewReportContext(
@@ -170,6 +171,7 @@ printf 'full\n' >> check-order
     ]);
     for (final task in trace.tasksForStep('re-review')) {
       expectReviewOutputDir(task);
+      expect(task.description, contains('branch=dartclaw/task-wf-1'), reason: 'the fixes are committed there');
     }
   });
   group('follow-up draft', () {

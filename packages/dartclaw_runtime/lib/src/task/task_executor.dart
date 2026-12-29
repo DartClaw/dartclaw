@@ -154,11 +154,21 @@ class TaskExecutor {
   final _activeTaskExecutions = <String, _TaskExecution>{};
   final _workflowAdmissions = <String, Completer<void>>{};
   final _workflowStops = <String, _WorkflowRunStopState>{};
+
+  /// Runs this process set running; a standalone executor dispatches no others.
+  final _ownedWorkflowRunIds = <String>{};
   final Set<String> _providerUnavailableTaskIds = <String>{};
 
   void hydrateWorkflowSharedWorktreeBinding(WorkflowWorktreeBinding binding) {
     _worktreeBinder.hydrate(binding);
   }
+
+  /// See [WorkflowWorktreeBinder.restore].
+  Future<String> restoreWorkflowWorktree(
+    WorkflowWorktreeBinding binding, {
+    required Project? project,
+    required String? baseRef,
+  }) => _worktreeBinder.restore(binding, project: project, baseRef: baseRef);
 
   void start() {
     if (_timer != null) return;
@@ -243,8 +253,10 @@ class TaskExecutor {
     );
   }
 
-  /// Retires in-memory stop evidence when a run no longer needs it.
+  /// Admits a run's tasks to a workflow-only executor once this process sets it running, and retires in-memory
+  /// stop evidence when a run no longer needs it.
   void onWorkflowRunStatusChanged(WorkflowRunStatusChangedEvent event) {
+    if (_workflowOnly && event.newStatus == WorkflowRunStatus.running) _ownedWorkflowRunIds.add(event.runId);
     switch (event.newStatus) {
       case WorkflowRunStatus.completed || WorkflowRunStatus.cancelled:
         _workflowStops.remove(event.runId);
@@ -442,8 +454,13 @@ class TaskExecutor {
 
   Future<List<Task>> _dispatchableTasks() async {
     final persisted = await _tasks.list(status: TaskStatus.queued);
+    // A standalone store also holds tasks a dead owner left queued, and polling starts before the command sets its
+    // run running, so persisted state alone cannot tell which tasks this process may pay for.
     final queued = _workflowOnly
-        ? (await Future.wait(persisted.map(_hydrateWorkflowStepExecution))).where(_isWorkflowOrchestrated).toList()
+        ? [
+            for (final task in await Future.wait(persisted.map(_hydrateWorkflowStepExecution)))
+              if (_isWorkflowOrchestrated(task) && _ownedWorkflowRunIds.contains(task.workflowRunId)) task,
+          ]
         : [
             ...persisted,
             for (final task in await _tasks.pendingRevisions())

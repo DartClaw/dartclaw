@@ -10,7 +10,7 @@ extension _WorkflowOneShotRunnerHelpers on WorkflowOneShotRunner {
     final current = await _tasks.get(task.id);
     if (current == null || current.status.terminal) return current ?? task;
     final patch = WorkflowTaskConfig.taskConfigTokenBreakdownPatch(
-      inputTokensNew: cacheReadTokens > inputTokens ? 0 : inputTokens - cacheReadTokens,
+      inputTokensNew: inputTokens,
       cacheReadTokens: cacheReadTokens,
       outputTokens: outputTokens,
     );

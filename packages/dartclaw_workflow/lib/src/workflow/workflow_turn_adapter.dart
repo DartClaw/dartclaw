@@ -1,6 +1,7 @@
 import 'improvement_proposals.dart' show WorkflowRecordImprovementProposals;
 import 'workflow_definition.dart' show WorkflowDefinition;
 import 'workflow_pull_request.dart' show WorkflowPullRequest;
+import 'workflow_run.dart' show WorkflowWorktreeBinding;
 
 /// Adapter for the turn execution capabilities used by workflow follow-up prompts.
 ///
@@ -134,6 +135,18 @@ class WorkflowGitPublishResult {
   });
 }
 
+/// Where the work of a run that ends locally came to rest.
+class WorkflowGitLandingResult {
+  /// Why the work stays on the branch the run worked on, or null when the base branch holds it.
+  final String? keptReason;
+
+  /// The base branch holds the run's result.
+  const new landed() : keptReason = null;
+
+  /// The work stays, committed, on the branch the run worked on.
+  const new kept(String this.keptReason);
+}
+
 /// Resolved workflow start contract values produced by host-side preflight.
 class WorkflowStartResolution {
   /// Effective project id to use for this run.
@@ -142,7 +155,13 @@ class WorkflowStartResolution {
   /// Effective branch/ref to use for this run.
   final String? branch;
 
-  const new({this.projectId, this.branch});
+  /// The Pull-Request Base of a run that may publish and whose definition declares `BASE_BRANCH`; null for any other.
+  final String? pullRequestBase;
+
+  /// Whether the run works in a checkout its user works in, so it can end without publishing.
+  final bool localEndingAvailable;
+
+  const new({this.projectId, this.branch, this.pullRequestBase, this.localEndingAvailable = true});
 }
 
 typedef WorkflowExecuteTurn = void Function(
@@ -161,11 +180,17 @@ class WorkflowTurnAdapter {
   final Future<WorkflowTurnOutcome> Function(String sessionId, String turnId) waitForOutcome;
   final int? Function()? availableRunnerCount;
   final String? workflowWorkspaceDir;
+
+  /// Binds a start to its project and refs, or refuses it before a run exists.
+  ///
+  /// `mayPublish` answers whether the run can still publish once the host says whether it can end locally. A run that
+  /// cannot needs no remote and no Pull-Request Base.
   final Future<WorkflowStartResolution> Function(
     WorkflowDefinition definition,
     Map<String, String> variables, {
     String? projectId,
     bool allowDirtyLocalPath,
+    required bool Function({required bool localEndingAvailable}) mayPublish,
   })?
   resolveStartContext;
   final Future<WorkflowGitIntegrationBranchResult> Function({
@@ -188,13 +213,48 @@ class WorkflowTurnAdapter {
 
   /// [pullRequest] is the step-authored pull request when the definition
   /// declares `gitStrategy.publish.pullRequest`; null otherwise.
+  /// [pullRequestBase] is the run's `BASE_BRANCH`, or null when the definition
+  /// declares none and the host picks the default. [pushOnly] runs every check
+  /// of a publish and pushes the branch, but opens no pull request.
   final Future<WorkflowGitPublishResult> Function({
     required String runId,
     required String projectId,
     required String branch,
+    required String? pullRequestBase,
+    required bool pushOnly,
     WorkflowPullRequest? pullRequest,
   })?
   publishWorkflowBranch;
+
+  /// Moves [baseRef] in the local repository forward to [branch]'s result, pending changes of its worktree included,
+  /// or leaves the committed result on [branch] and says why. Without [moveBase] it leaves [baseRef] as it is, so the
+  /// result has landed only when [baseRef] already holds it.
+  ///
+  /// Throws when the pending changes cannot be committed; [branch]'s worktree then holds the only copy.
+  final Future<WorkflowGitLandingResult> Function({
+    required String runId,
+    required String projectId,
+    required String branch,
+    required String baseRef,
+    required bool moveBase,
+  })?
+  landWorkflowBranch;
+
+  /// Creates the worktree of [binding] again when its directory is gone, on the branch the binding records or, when that
+  /// is gone too, from [baseRef], and returns its path.
+  ///
+  /// The engine asks for it before a step that runs in the worktree without a task; a task's own dispatch does the same.
+  final Future<String> Function({
+    required String projectId,
+    required WorkflowWorktreeBinding binding,
+    required String? baseRef,
+  })?
+  restoreWorktree;
+
+  /// The worktrees of [runId] that hold changes no commit has, or that Git cannot read.
+  ///
+  /// The cleanup of a failed run leaves them in place.
+  final Future<List<String>> Function({required String runId, required String projectId})? uncommittedWorktrees;
   final Future<void> Function({
     required String runId,
     required String projectId,
@@ -202,6 +262,11 @@ class WorkflowTurnAdapter {
     required bool preserveWorktrees,
   })?
   cleanupWorkflowGit;
+
+  /// Whether [branch] holds commits that [cleanupWorkflowGit] would keep it for: some are not on the run's `BRANCH` or
+  /// `origin`'s copy of it.
+  final Future<bool> Function({required String runId, required String projectId, required String branch})?
+  workflowBranchHoldsUndeliveredWork;
 
   /// Cleanup triple for merge-resolve retry: `git merge --abort` (best-effort)
   /// + `git reset --hard <sha>` + `git clean -fd`, inside `_workflowGitRepoLock`.
@@ -257,7 +322,11 @@ class WorkflowTurnAdapter {
     this.initializeWorkflowGit,
     this.promoteWorkflowBranch,
     this.publishWorkflowBranch,
+    this.landWorkflowBranch,
+    this.restoreWorktree,
+    this.uncommittedWorktrees,
     this.cleanupWorkflowGit,
+    this.workflowBranchHoldsUndeliveredWork,
     this.cleanupWorktreeForRetry,
     this.captureWorkflowBranchSha,
     this.captureAndCleanWorktreeForRetry,

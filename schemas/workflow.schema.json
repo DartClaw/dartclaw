@@ -84,6 +84,16 @@
               "type": "string"
             }
           ]
+        },
+        "when": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         }
       },
       "type": "object"
@@ -551,7 +561,8 @@
               "enum": [
                 "continue",
                 "escalate",
-                "fail"
+                "fail",
+                "fail-and-push"
               ],
               "type": "string"
             }

@@ -37,13 +37,37 @@ const _heldBack = {
 void main() {
   final now = DateTime.utc(2026, 4, 15, 12);
   late String dataDir;
+  late WorkflowDefinition approvalDemo;
+  late String repositoryRoot;
 
   setUpAll(() async {
     final runner = (await Isolate.resolvePackageUri(Uri.parse('package:dartclaw_cli/src/runner.dart')))!;
-    dataDir = p.normalize(p.join(p.dirname(p.fromUri(runner)), '../../../../dev/testing/profiles/visual/data'));
+    repositoryRoot = p.normalize(p.join(p.dirname(p.fromUri(runner)), '../../../..'));
+    final profiles = p.join(repositoryRoot, 'dev', 'testing', 'profiles');
+    // The data directory as the launcher prepares it: the committed fixtures plus the shared approval-gated workflow.
+    final prepared = await Directory.systemTemp.createTemp('dartclaw-visual-data-');
+    addTearDown(() => prepared.delete(recursive: true));
+    dataDir = prepared.path;
+    await _copyDirectory(p.join(profiles, 'visual', 'data'), dataDir);
+    final shared = File(p.join(profiles, 'shared-workflows', 'approval-demo.yaml'));
+    approvalDemo = const WorkflowDefinitionParser().parse(shared.readAsStringSync(), sourcePath: shared.path);
+    final custom = await Directory(p.join(dataDir, 'workflows', 'custom')).create(recursive: true);
+    await shared.copy(p.join(custom.path, p.basename(shared.path)));
     initEmbeddedTemplates();
   });
   tearDownAll(resetTemplates);
+
+  // The shipped file a seeded run of [name] must match: implement-plan from the embedded assets, the starting points
+  // from plugin/workflows/.
+  WorkflowDefinition shippedDefinition(String name) {
+    if (name == 'approval-demo') return approvalDemo;
+    if (name == 'implement-plan') {
+      final sourcePath = 'workflows/$name.yaml';
+      return const WorkflowDefinitionParser().parse(embeddedWorkflowAssets[sourcePath]!, sourcePath: sourcePath);
+    }
+    final path = p.join(repositoryRoot, 'plugin', 'workflows', '$name.yaml');
+    return const WorkflowDefinitionParser().parse(File(path).readAsStringSync(), sourcePath: path);
+  }
 
   test('seeds all task and run states and links every committed artifact and task session', () async {
     await withPostgresBackend((backend, namespace) async {
@@ -69,7 +93,7 @@ void main() {
           _pushBackTaskId: TaskStatus.review,
         },
       );
-      expect(tasks, hasLength(9));
+      expect(tasks, hasLength(8));
       final pushBackEvents = await TaskEventService(backend).listForTask(_pushBackTaskId);
       expect(
         [
@@ -109,11 +133,14 @@ void main() {
       expect(pushBackRows.single.createdAt, pushBackEvents[3].timestamp.toUtc());
       final gateRun = allRuns.singleWhere((run) => run.id == _gateRunId);
       expect(
-        (gateRun.definitionName, gateRun.status, gateRun.variablesJson['PLAN_REVIEW'], gateRun.completedAt),
-        ('implement-prd', WorkflowRunStatus.completed, 'true', gateRun.updatedAt),
+        (gateRun.definitionName, gateRun.status, gateRun.completedAt),
+        ('approval-demo', WorkflowRunStatus.completed, gateRun.updatedAt),
       );
+      expect(WorkflowDefinition.fromJson(gateRun.definitionJson).toJson(), approvalDemo.toJson());
       expect(await taskRepository.listByWorkflowRunIds([_gateRunId]), isEmpty);
       const gate = 'plan-approval';
+      final gateStep = approvalDemo.steps.singleWhere((step) => step.id == gate);
+      expect((gateStep.taskType, gateStep.revise), (WorkflowTaskType.approval, 'plan'));
       expect(
         [
           for (final key in ['status', 'approval.status', 'approval.feedback', 'approval.revision'])
@@ -277,18 +304,18 @@ void main() {
 
       for (final run in runs) {
         final definition = WorkflowDefinition.fromJson(run.definitionJson);
-        final sourcePath = 'workflows/${run.definitionName}.yaml';
-        final builtIn = const WorkflowDefinitionParser().parse(
-          embeddedWorkflowAssets[sourcePath]!,
-          sourcePath: sourcePath,
-        );
-        expect(definition.toJson(), builtIn.toJson());
+        expect(run.definitionName, switch (run.status) {
+          WorkflowRunStatus.completed => 'implement-plan',
+          WorkflowRunStatus.failed => 'code-review',
+          _ => 'approval-demo',
+        });
+        expect(definition.toJson(), shippedDefinition(run.definitionName).toJson());
         final stepTasks = await taskRepository.listByWorkflowRunIds([run.id]);
         final steps = await stepRepository.listByRunId(run.id);
         final expectedStatuses = switch (run.status) {
           WorkflowRunStatus.completed => [TaskStatus.accepted],
           WorkflowRunStatus.failed => [TaskStatus.accepted, TaskStatus.failed],
-          WorkflowRunStatus.awaitingApproval => [TaskStatus.accepted, TaskStatus.accepted],
+          WorkflowRunStatus.awaitingApproval => [TaskStatus.accepted],
           _ => fail('Unexpected workflow status ${run.status}'),
         };
         expect(stepTasks.map((task) => task.status), unorderedEquals(expectedStatuses));
@@ -312,8 +339,6 @@ void main() {
         if (run.status == WorkflowRunStatus.failed) expect(run.errorMessage, isNotEmpty);
         if (run.status == WorkflowRunStatus.awaitingApproval) {
           const stepId = 'plan-approval';
-          expect(run.definitionName, 'implement-prd');
-          expect(run.variablesJson['PLAN_REVIEW'], 'true');
           expect(run.completedAt, isNull);
           expect(run.errorMessage, 'approval required: plan-approval');
           final index = run.contextJson['_approval.pending.stepIndex'] as int;
@@ -328,7 +353,7 @@ void main() {
           expect(run.contextJson['$stepId.approval.requested_at'], run.updatedAt.toIso8601String());
           expect(
             workflowContextValue(run, '$stepId.approval.message'),
-            'Review the plan before any story is implemented: plan-summary.md',
+            'Review the plan before the run continues: 11 stories in 4 phases, starting with the setup checklist',
           );
         }
       }
@@ -403,6 +428,10 @@ void main() {
       );
       final proposer = allRuns.singleWhere((run) => run.id == visualImprovementProposerRunId);
       expect(proposer.definitionName, 'propose-improvements');
+      expect(
+        WorkflowDefinition.fromJson(proposer.definitionJson).toJson(),
+        shippedDefinition(proposer.definitionName).toJson(),
+      );
       expect(proposer.status, WorkflowRunStatus.completed);
       expect(proposer.variablesJson, {'PROJECT': 'visual-demo'});
       expect(proposals.map((proposal) => proposal.runId), everyElement(proposer.id));
@@ -485,14 +514,14 @@ void main() {
         now: () => now,
       ).run(RunMetricsFilter(since: now.subtract(const Duration(days: 2)), until: now));
       final rowsById = {for (final row in metrics.rows) row.id: row};
-      final implementStory = runs.singleWhere((run) => run.definitionName == 'implement-story');
+      final implementPlan = runs.singleWhere((run) => run.definitionName == 'implement-plan');
       final shipTurn = turns.singleWhere((turn) => turn.taskId == '42222222-2222-4222-8222-000000000010');
-      final implementStoryRow = rowsById[implementStory.id]!;
+      final implementPlanRow = rowsById[implementPlan.id]!;
       expect(
-        (implementStoryRow.interventions, implementStoryRow.duration, implementStoryRow.tokens),
+        (implementPlanRow.interventions, implementPlanRow.duration, implementPlanRow.tokens),
         (
           0,
-          implementStory.completedAt!.difference(implementStory.startedAt),
+          implementPlan.completedAt!.difference(implementPlan.startedAt),
           (
             input: shipTurn.inputTokens,
             output: shipTurn.outputTokens,
@@ -606,11 +635,8 @@ void main() {
     addTearDown(() async {
       if (await firstDataDir.exists()) await firstDataDir.delete(recursive: true);
     });
-    final source = Directory(p.join(dataDir, 'tasks'));
-    for (final artifact in source.listSync(recursive: true).whereType<File>()) {
-      final target = File(p.join(firstDataDir.path, 'tasks', p.relative(artifact.path, from: source.path)));
-      await target.parent.create(recursive: true);
-      await artifact.copy(target.path);
+    for (final name in ['tasks', 'workflows']) {
+      await _copyDirectory(p.join(dataDir, name), p.join(firstDataDir.path, name));
     }
 
     await withPostgresBackend((backend, namespace) async {
@@ -675,7 +701,7 @@ void main() {
       await backend.execute('ALTER TABLE prompt_job_runs DROP COLUMN details');
       await backend.execute('ALTER TABLE kg_facts DROP COLUMN publication_witness');
       final released = await DatabaseTaskRepository(backend).list();
-      expect(released, hasLength(8));
+      expect(released, hasLength(7));
 
       for (var seeding = 0; seeding < 2; seeding++) {
         await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
@@ -687,7 +713,7 @@ void main() {
 
         final tasks = await DatabaseTaskRepository(backend).list();
         expect(tasks.where((task) => task.id == _pushBackTaskId), hasLength(1), reason: 'seeding $seeding');
-        expect(tasks, hasLength(9), reason: 'seeding $seeding');
+        expect(tasks, hasLength(8), reason: 'seeding $seeding');
         expect(
           tasks.where((task) => task.id != _pushBackTaskId).map((task) => task.toJson()),
           unorderedEquals(released.map((task) => task.toJson())),
@@ -1140,7 +1166,6 @@ Future<DartclawRuntime> _buildRuntime(
     messageRedactor: MessageRedactor(),
     resolvedAssets: const ResolvedAssets.embedded(),
     postgresInterlockFactory: () => PostgresInterlock(key: 1000000 + Random.secure().nextInt(1000000000)),
-    runWorkflowSkillsBootstrap: false,
     providerAuthPreflight: FakeProviderAuthPreflight(),
     prCreator: PrCreator(credentials: credentials, apiBaseUri: github),
   );

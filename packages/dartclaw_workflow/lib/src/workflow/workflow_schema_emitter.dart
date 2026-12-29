@@ -1,9 +1,15 @@
+import 'dart:convert';
+
 import 'schema_presets.dart';
 import 'workflow_definition.dart';
 import 'workflow_dsl_rules.dart';
 
 const _schemaDialect = 'https://json-schema.org/draft/2020-12/schema';
 const _schemaTitle = 'DartClaw Workflow';
+
+/// The workflow language's JSON Schema as published in
+/// `schemas/workflow.schema.json`: indented, with a trailing newline.
+String renderWorkflowJsonSchema() => '${const JsonEncoder.withIndent('  ').convert(emitWorkflowJsonSchema())}\n';
 
 Map<String, Object?> emitWorkflowJsonSchema() {
   final definitions = <String, Object?>{

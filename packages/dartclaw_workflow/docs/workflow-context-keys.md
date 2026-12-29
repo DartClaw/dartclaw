@@ -1,7 +1,8 @@
-# Workflow Private Context Keys
+# Workflow Context Keys
 
-Private context keys (underscore-prefixed) are persisted in `WorkflowRun.contextJson` and survive
-crash/resume. Stability is load-bearing: changing a key name or JSON shape without a migration
+Keys the engine and the host write are persisted in `WorkflowRun.contextJson` and survive
+crash/resume: the private ones (underscore-prefixed), the step rollup under `step.*` and the publish record under
+`publish.*`. Stability is load-bearing: changing a key name or JSON shape without a migration
 breaks in-flight runs.
 
 ## Namespaces
@@ -36,7 +37,7 @@ Set by `loop_step_runner.dart` and `_persistLoopStepCheckpoint`.
 |-----|------|-----------|
 | `_loop.current.id` | `String` | ID of the loop currently executing |
 | `_loop.current.iteration` | `int` | Current loop iteration (1-based) |
-| `_loop.current.stepId` | `String?` | Step ID at which the loop was checkpointed |
+| `_loop.current.stepId` | `String?` | Loop body step ID to resume at (`null` ⇒ start of iteration). Empty when the iteration's last step settled: a resume then runs no step and evaluates the exit gate |
 
 ### `_loop.<loopId>.foreach.<foreachStepId>[<iterIndex>].*`
 
@@ -51,14 +52,28 @@ foreach re-dispatches the in-progress loop child (it stays absent from
 | Key | Type | Semantics |
 |-----|------|-----------|
 | `_loop.<loopId>.foreach.<foreachStepId>[<iterIndex>].iteration` | `int` | 1-based loop iteration to resume at |
-| `_loop.<loopId>.foreach.<foreachStepId>[<iterIndex>].stepId` | `String?` | Loop body step ID to resume at (`null` ⇒ start of iteration) |
+| `_loop.<loopId>.foreach.<foreachStepId>[<iterIndex>].stepId` | `String?` | Loop body step ID to resume at (`null` ⇒ start of iteration). Empty as for `_loop.current.stepId` |
 | `_loop.<loopId>.foreach.<foreachStepId>[<iterIndex>].tokens` | `int` | Loop-body tokens accumulated so far for this item's loop. Seeds the controller's token accumulator on resume and feeds the in-loop budget check, so a crash-resumed loop neither undercounts the run total nor lets *this loop instance* run past the remaining budget. Tokens of settled or sibling foreach iterations (and pre-loop children) still reach `run.totalTokens` only at foreach completion, but mid-foreach budget checks add them back as an evaluation-only basis: `foreachScopeConsumedTokens` (`workflow_budget_monitor.dart`) sums the persisted `<childId>[<i>].tokenCount` keys plus sibling in-flight `…tokens` checkpoints, and the foreach controller, per-child dispatch, and nested-loop checks (and the 80% warning) pass that sum as `additionalTokens`. Never added to `run.totalTokens` directly – that would double-count with the foreach's completion sum, which remains the single write path. |
 | `_loop.<loopId>.foreach.<foreachStepId>[<iterIndex>].iterData` | `Map` | Snapshot of the iteration context (completed body-step outputs), restored so a resumed step sees prior outputs. Holds the loop's bare review keys – never promoted to a top-level key, and dropped when the loop ends. |
 
-### `_parallel.current.*`
+### `_parallel.*`
 
-Not currently persisted — parallel groups run as a single atomic step with no mid-group
-checkpoint. Reserved for future use if parallel-group crash-recovery is added.
+The executor keeps the cursor at the group start while its members run. The checkpoint lock serializes
+each result and its token charge in one run update. At the join, the executor merges outputs in definition
+order and clears the saved results. A blocking failure keeps the membership and the IDs to retry.
+
+| Key | Type | Semantics |
+|-----|------|-----------|
+| `_parallel.current.stepIds` | `List<String>` | All step IDs in the group, in definition order. |
+| `_parallel.settled` | `Map<String, Map>` | Step ID to saved outcome. The executor restores these results without dispatching the steps or charging them again. A missing map means no member has a saved result. |
+| `_parallel.failed.stepIds` | `List<String>` | Members to re-run after the group reported blocking failures. |
+
+Each saved outcome holds `outputs`, `success`, `tokenCount` and `tokenUsageComplete`. Optional fields carry the task
+reference (`taskId`), outcome (`outcome`, `outcomeReason`), failure or hold (`error`, `executionError`, `awaitingApproval`)
+and accounting state (`accountingStop`, `accountingReadError`, `accountingKnownBeforeReadError`). On a usage read
+error, `_accounting.baseComplete` records whether usage was complete before the first fault. On recovery, the
+executor re-reads the affected tasks, adds only missing usage to the total and restores the completeness flag
+if all contributions are known.
 
 ### `_merge_resolve.<stepId>.*`
 
@@ -162,9 +177,39 @@ engine-owned routing metadata carried from the loop's `StepOutcome.requiresDepen
 dependency hold even when the controller declares `onFailure: continue` (under which plain hard failures
 do not hold).
 
+### `publish.*`
+
+How the run ends. Written only when the definition's `gitStrategy.publish.enabled` is `true`. The names of the first
+three keys are defined in `workflow_publish_choice.dart`, and a definition whose step declares one as an output is
+refused.
+
+| Key | Type | Writer and time | Semantics |
+|-----|------|-----------------|-----------|
+| `publish.local_ending` | `String` | `WorkflowService.start`, from the host's `WorkflowStartResolution.localEndingAvailable` | `available` or `unavailable`: whether the run may end locally. `available` without a host resolver. |
+| `publish.choice` | `String` | `WorkflowService.start` for an `--inline` start; else the executor, once, at the first step boundary where every key `gitStrategy.publish.when` reads has a value, at the latest before the first top-level step whose `entryGate` reads it and at completion | `publish` or `local`. Never overwritten, so it holds across resume and retry. `local` while `publish.local_ending` is `unavailable` fails the run before the next step. |
+| `publish.local_reason` | `String` | `WorkflowService.start` for an `--inline` start; else `runLocalEnding` when the work could not land, or when an inline run's checkout ended on a detached `HEAD` | Why an inline run published nothing, and that no branch holds its work where that is so; or why the work stayed on the run's own branch. Absent when it landed. |
+| `publish.status` | `String` | `runLocalEnding` or `runDeterministicPublish`, at completion; the engine, at the cap of an `onMaxIterations: fail-and-push` loop when `publish.choice` is `publish` | `local` for a local ending; `success`, `manual`, `held` or `failed` for a publish; `success`, `held` or `failed` for the push at the cap. `failed` also for a landing that fails the run. |
+| `publish.branch` | `String` | the same | The branch that holds the work of a local ending, or the branch a publish or the push at the cap was for. For an inline start, the branch Git says the checkout is on; absent on a detached `HEAD`. |
+| `publish.error` | `String` | the same | Why the landing, the publish or the push at the cap failed. |
+| `publish.remote` | `String` | `runDeterministicPublish`; the engine at the cap | See [Projects and Git](../../../docs/guide/projects-and-git.md#workflow-owned-promotion-and-publish). |
+| `publish.pr_url`, `publish.warnings` | | `runDeterministicPublish` | See the same section. The push at the cap opens no pull request and writes neither. |
+
+### `review.reviewed_revision`, `git.final_revision` and `git.final_branch`
+
+Two commits and a branch the host reads from Git, never from a model's reply. A client shows them; no engine or host
+decision reads them. The two `git.` keys are reserved names: a definition whose step declares one as an output is refused.
+`review.reviewed_revision` is an ordinary output key, which `implement-plan` declares with `source: worktree.head` on
+its two plan-level reviews and their re-reviews.
+
+| Key | Type | Writer and time | Semantics |
+|-----|------|-----------------|-----------|
+| `review.reviewed_revision` | `String` | The executor, when a plan-level review step settles, before that step's promotion | Full SHA the step's checkout pointed at. The latest settled review wins. Empty, with a warning naming the step, when the checkout held uncommitted changes or Git could not read it; that also replaces an earlier SHA. Never written in an `--inline` run. |
+| `git.final_revision` | `String` | The executor, in the write that completes the run, after its publish or landing, and in every write that fails it, after the push at the cap | Full SHA of the branch that holds the work: `publish.branch`, else the integration branch, else for an inline start the branch its checkout is on, else the `dartclaw/…` branch the shared worktree got for itself, else `BRANCH`. Absent when none is named or Git cannot read it, and at a cancelled end. |
+| `git.final_branch` | `String` | The executor, in the same write | The branch `git.final_revision` was read from. Absent when `publish.branch` names it, when it is `BRANCH`, and when every commit on it is on `BRANCH` or `origin`'s copy of it, because cleanup may then delete it. |
+
 ## Rules
 
-1. New `_`-prefixed keys must extend this documented set with an entry here before landing.
+1. New engine- or host-written keys must extend this documented set with an entry here before landing.
 2. Existing key names and JSON shapes must not change without a data migration.
 3. Merge sites that copy persisted context use `mergeContextPreservingPrivate` to ensure
    private keys from storage are never shadowed by a stale in-memory copy.

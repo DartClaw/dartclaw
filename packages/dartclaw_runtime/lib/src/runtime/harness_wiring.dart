@@ -71,7 +71,9 @@ class HarnessWiring {
     SessionLockNow? turnNow,
     String? Function(RunOrigin origin)? workRefusal,
     String? Function(TurnProvenance?)? currentChannelReplayScope,
+    ProcessFactory? agentProcessFactory,
   }) : _headless = headless,
+       _agentProcessFactory = agentProcessFactory,
        _workflowProviderScope = workflowProviderScope,
        _harnessRegistrars = harnessRegistrars,
        _codexRefresh = codexRefresh,
@@ -115,6 +117,9 @@ class HarnessWiring {
   /// Process environment credential resolution and provider spawns read.
   final Map<String, String> _environment;
   final PlatformCapabilities _platformCapabilities;
+
+  /// Starts every host agent process, or null for a plain spawn.
+  final ProcessFactory? _agentProcessFactory;
 
   /// Snapshot of the dedicated subscription stores, read when a spawn
   /// environment is built rather than cached at wiring time.
@@ -699,7 +704,7 @@ class HarnessWiring {
         userDisallowed: config.agent.disallowedTools,
       ),
       maxTurns: config.agent.maxTurns,
-      model: config.agent.model,
+      // No model here: it depends on the provider, so each spawn site sets its own.
       effort: config.agent.effort,
       appendSystemPrompt: staticPrompt,
       // No bearer here: each host spawn site mints its own, so one that forgets fails closed rather than presenting
@@ -797,6 +802,7 @@ class HarnessWiring {
             ? null
             : _mintMcpBearer();
         final primaryHarnessConfig = _harnessConfig.copyWith(
+          model: config.agent.modelFor(defaultProviderId),
           disallowedTools: workerDisallowedTools(
             containerProfile: _primaryPolicy.containerProfile,
             hostDisallowedTools: _harnessConfig.disallowedTools,
@@ -960,7 +966,7 @@ class HarnessWiring {
           target.family,
           target.options,
           config.providers[providerId]?.auth?.name,
-          config.agent.model,
+          config.agent.modelFor(providerId),
           config.agent.effort,
           _security.providerPolicyScope(agentId),
         ];
@@ -1112,11 +1118,12 @@ class HarnessWiring {
             : _mintMcpBearer(logicalAgentId: request.logicalAgentId, tools: executionAllowedTools);
         final workerHarnessConfig = recovery
             ? HarnessLaunchOptions(
-                model: _harnessConfig.model,
+                model: config.agent.modelFor(request.providerId),
                 effort: _harnessConfig.effort,
                 disallowedTools: disallowedTools,
               )
             : _harnessConfig.copyWith(
+                model: config.agent.modelFor(request.providerId),
                 appendSystemPrompt: workerPrompt,
                 disallowedTools: disallowedTools,
                 mcpGatewayToken: workerBearer?.bearer,
@@ -1467,6 +1474,7 @@ class HarnessWiring {
       containerEnvironment: containerEnvironment,
       prepareSubscriptionHome: prepareSubscriptionHome,
       platformCapabilities: _platformCapabilities,
+      processFactory: _agentProcessFactory,
     );
   }
 

@@ -150,6 +150,20 @@ void main() {
     expect(handler.failedToolCallCount, 100);
   });
 
+  test('a call evicted from history still holds the stall clock until its result', () {
+    final handler = createHandler();
+    const limit = TurnToolHookCallbackHandler.maxRetainedToolEvents;
+    for (var i = 0; i <= limit; i++) {
+      handler.handleToolUse(ToolUseEvent(toolName: 'read', toolId: '$i', input: const {}));
+    }
+    for (var i = 0; i <= limit; i++) {
+      if (i != limit - 1) handler.handleToolResult(ToolResultEvent(toolId: '$i', output: 'ok', isError: false));
+    }
+    expect(handler.pendingToolCallCount, 1);
+    handler.handleToolResult(ToolResultEvent(toolId: '${limit - 1}', output: 'ok', isError: false));
+    expect(handler.pendingToolCallCount, 0);
+  });
+
   test('tool hook handler bounds completed retention while preserving the latest result', () {
     final handler = createHandler();
 

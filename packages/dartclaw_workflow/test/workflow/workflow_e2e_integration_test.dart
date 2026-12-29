@@ -341,6 +341,133 @@ Future<void> _redirectOriginToLocalBareRemote(String projectDir) async {
   }
 }
 
+/// One story of the plan [_seedPlan] commits: a bug fix with the file changes its spec names.
+typedef _SeedStory = ({
+  String id,
+  String slug,
+  String name,
+  String intent,
+  String given,
+  String when,
+  String then,
+  List<String> tasks,
+});
+
+const _fixSidebarCount = (
+  id: 'S01',
+  slug: 'fix-bug-001-sidebar-incomplete-count',
+  name: 'Fix BUG-001 sidebar incomplete-count',
+  intent: 'Close BUG-001 – the sidebar incomplete-count is not updated when a todo is deleted.',
+  given: 'a list with an incomplete todo',
+  when: 'that todo is deleted',
+  then: 'the sidebar incomplete-count decreases through an out-of-band swap, mirroring how toggle_todo updates it',
+  tasks: ['Return from delete_todo the same out-of-band count fragment that toggle_todo returns'],
+);
+
+const _fixDueDate = (
+  id: 'S01',
+  slug: 'fix-bug-002-due-date-persistence',
+  name: 'Fix BUG-002 due-date persistence',
+  intent: 'Close BUG-002 – a due date set in the edit dialog is lost after save.',
+  given: 'a todo open in the edit dialog',
+  when: 'a due date is set and saved',
+  then: 'the due date is still present after the list re-renders, and the reopened dialog pre-fills it',
+  tasks: [
+    'In src/app/routes/todos.py, read the due-date form field in the update handler and store it on the todo',
+    "In src/app/templates/app.html, bind the edit dialog's due-date input to the todo's current value",
+  ],
+);
+
+const _fixDefaultPriority = (
+  id: 'S02',
+  slug: 'fix-bug-003-default-priority',
+  name: 'Fix BUG-003 default priority',
+  intent: 'Close BUG-003 – todos created through quick-add have no default priority.',
+  given: 'the quick-add form',
+  when: 'a todo is created with it',
+  then: 'the todo has the default priority the full add form uses, and the rendered list shows it',
+  tasks: [
+    'In src/app/routes/todos.py, set the default priority when a quick-add todo is created',
+    'In src/app/templates/partials/todo_list_content.html, render the todo priority',
+  ],
+);
+
+String _seedSpecPath(String planDir, _SeedStory story) => '$planDir/${story.id.toLowerCase()}-${story.slug}.md';
+
+/// Commits an AndThen plan of independent [stories] in [planDir], each `pending` unless its id is in [skipped].
+///
+/// The workflow runs in a worktree off the base branch, where an uncommitted seed is invisible.
+Future<void> _seedPlan(
+  String projectDir,
+  String planDir,
+  List<_SeedStory> stories, {
+  Set<String> skipped = const {},
+}) async {
+  final prdPath = '$planDir/prd.md';
+  final planPath = '$planDir/plan.json';
+  void write(String path, String content) => File(p.join(projectDir, path))
+    ..createSync(recursive: true)
+    ..writeAsStringSync(content);
+
+  write(
+    prdPath,
+    '# Known-defect fixes\n\n'
+    'Fix these defects from docs/PRODUCT-BACKLOG.md (Known Defects section) as independent, thin stories:\n\n'
+    '${stories.map((story) => '- ${story.intent}\n').join()}\n'
+    'Keep each story isolated to its own files; they must merge without conflict.\n',
+  );
+  write(
+    planPath,
+    '${const JsonEncoder.withIndent('  ').convert({
+      'schemaVersion': '2',
+      'prd': prdPath,
+      'overview': {'summary': 'Independent todo fixes.'},
+      'sharedDecisions': <Object>[],
+      'bindingConstraints': <Object>[],
+      'stories': [
+        for (final story in stories) {
+            'id': story.id,
+            'name': story.name,
+            'dependsOn': <String>[],
+            'status': skipped.contains(story.id) ? 'skipped' : 'pending',
+            'fis': p.basename(_seedSpecPath(planDir, story)),
+            'completedTaskIds': <String>[],
+            'owner': null,
+            'scope': story.intent,
+            'sourceRefs': [prdPath],
+            'provenance': planPath,
+            'assetRefs': <String>[],
+            'sequencing': null,
+          },
+      ],
+    })}\n',
+  );
+  for (final story in stories) {
+    write(
+      _seedSpecPath(planDir, story),
+      '# ${story.name}\n\n'
+      '**Plan**: $planPath\n'
+      '**Story-ID**: ${story.id}\n\n'
+      '## Feature Overview and Goal\n\n'
+      '**Intent**: ${story.intent}\n\n'
+      '## Acceptance Scenarios\n\n'
+      '- **S01 The defect is gone**\n'
+      '  - **Given** ${story.given}\n'
+      '  - **When** ${story.when}\n'
+      '  - **Then** ${story.then}\n\n'
+      '## Implementation Plan\n\n'
+      '${[for (final (index, task) in story.tasks.indexed) '- **TI0${index + 1}** $task\n'].join()}',
+    );
+  }
+  for (final arguments in [
+    ['add', planDir],
+    ['commit', '-qm', 'Add plan fixture'],
+  ]) {
+    final result = await _fixtureGit(projectDir, arguments);
+    if (result.exitCode != 0) fail('Failed to commit the plan fixture: ${result.stderr}');
+  }
+}
+
 void main() {
   group('workflow fixture clone cache', () {
     late Directory tempDir;
@@ -607,7 +734,7 @@ void main() {
       );
     }
     final hasToken = githubToken != null && githubToken!.isNotEmpty;
-    fixture = await E2EFixture(provisionWorkflowSkills: true, environment: fixtureEnvironment)
+    fixture = await E2EFixture(environment: fixtureEnvironment)
         .withProject('workflow-test-todo-app', credentials: hasToken ? 'github-main' : null, localPath: !hasToken)
         .withProjectSetup((projectDir) async {
           await _cloneTodoAppFixtureRepo(projectDir, githubToken: githubToken);
@@ -747,63 +874,30 @@ void main() {
     return completer.future;
   }
 
-  // Primary implement-story live-e2e scenario. It feeds a pre-authored FIS
-  // so the run exercises the orchestration-critical steps (detect → implement →
-  // reviews → merge → git → PR) without paying for a live authoring turn — the
-  // synthesize scenario's only unique live value. The synthesize/existing/
-  // low-confidence branch matrix stays covered deterministically by the stubbed
-  // workflow_builtin_implement_story_test.dart; live authoring coverage lives
-  // in the spec step-isolation probe.
-  //
-  // TD-114 existing-spec-reuse canary: when FEATURE is a path to an existing
-  // implementation spec, detect-spec-input must classify `spec_source ==
-  // "existing"` (the restored per-key main-prompt instruction is what tells the
-  // model to emit it) so the `spec` step's `spec_source == synthesized` gate is
-  // false and the step is skipped, rather than re-synthesizing the reused spec.
+  // The payload matrix (closed plans, refusals, done stories) is covered by the stubbed
+  // workflow_builtin_implement_plan_test.dart; these two runs prove the real skills, worktrees and publish behind a
+  // plan start and a story start.
   test(
-    'implement-story e2e reuses an existing FIS and skips the spec step',
+    "implement-plan e2e on a story's spec implements that story alone",
     () async {
+      const planDir = 'docs/specs/e2e-story-start';
+      const planPath = '$planDir/plan.json';
+      final specPath = _seedSpecPath(planDir, _fixSidebarCount);
+      // The shared GitHub base cannot hold the seeded plan, and against such a base andthen:ship blocks while any story of
+      // the plan is open. The other story is therefore skipped, not pending.
+      await _seedPlan(
+        fixtureDir,
+        planDir,
+        const [_fixSidebarCount, _fixDefaultPriority],
+        skipped: {_fixDefaultPriority.id},
+      );
+
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final w = await wireUp(prTitle: 'E2E implement-story reuse $timestamp');
-      final artifactDir = createPreservedArtifactDir('implement-story-reuse-e2e');
+      final w = await wireUp(prTitle: 'E2E implement-plan story $timestamp');
+      final artifactDir = createPreservedArtifactDir('implement-plan-story-e2e');
       Logger('E2E.StepArtifacts').info('Preserving step artifacts in ${artifactDir.path}');
 
-      // Seed a reusable implementation spec for BUG-001 into the fixture so the
-      // detect-spec-input classifier resolves it as an existing spec on disk.
-      const seededSpecPath = 'docs/specs/bug-001/fix-sidebar-incomplete-count.md';
-      File(p.join(fixtureDir, seededSpecPath))
-        ..createSync(recursive: true)
-        ..writeAsStringSync(
-          '# Fix sidebar incomplete-count on todo deletion\n\n'
-          '## Feature Overview and Goal\n\n'
-          '**Intent**: Close BUG-001 — the sidebar incomplete-count is not updated '
-          'when a todo is deleted; the delete response must refresh the same count '
-          'via the existing HTMX out-of-band swap pattern.\n\n'
-          '## Acceptance Scenarios\n\n'
-          '- When a todo is deleted, the sidebar incomplete-count decreases via an '
-          'out-of-band swap, mirroring how toggle_todo updates it.\n\n'
-          '## Implementation Plan\n\n'
-          '- Update the delete_todo handler to return the same out-of-band count '
-          'fragment that toggle_todo returns.\n',
-        );
-      // The workflow runs in a git worktree checked out from the base branch,
-      // so the seeded spec must be committed — an uncommitted working-tree file
-      // is invisible there and the classifier would (correctly) report no
-      // existing spec. Mirrors the implement-prd PRD-seed commit above.
-      final addSpec = await Process.run('git', ['add', seededSpecPath], workingDirectory: fixtureDir);
-      if (addSpec.exitCode != 0) {
-        fail('Failed to stage reusable spec fixture: ${addSpec.stderr}');
-      }
-      final commitSpec = await Process.run('git', [
-        'commit',
-        '-qm',
-        'Add reusable spec fixture',
-      ], workingDirectory: fixtureDir);
-      if (commitSpec.exitCode != 0) {
-        fail('Failed to commit reusable spec fixture: ${commitSpec.stderr}');
-      }
-
-      final definition = w.workflowRegistry.getByName('implement-story')!;
+      final definition = w.workflowRegistry.getByName('implement-plan')!;
 
       final recorder = WorkflowExecutionRecorder(
         w.eventBus,
@@ -818,8 +912,8 @@ void main() {
       );
       recorder.start();
 
-      final variables = {'FEATURE': seededSpecPath, 'PROJECT': 'workflow-test-todo-app', 'BRANCH': 'main'};
-      final run = await w.workflowService.start(definition, variables, origin: RunOrigin.unknown);
+      final variables = {'FEATURE': specPath, 'PROJECT': 'workflow-test-todo-app', 'BRANCH': 'main', 'PUBLISH': 'true'};
+      final run = await w.workflowService.start(definition, variables, origin: const RunOrigin(surface: 'cli'));
       final completionFuture = awaitWorkflowCompletion(w.eventBus, run.id);
 
       final finalStatus = await completionFuture.timeout(
@@ -835,21 +929,17 @@ void main() {
       expectWorkflowFinalStatus(finalStatus: finalStatus, requireCompleted: requireCompleted, runId: run.id);
       expectNoFailedFinalChildTraces(recorder.traces, runId: run.id);
 
-      // The reuse path skips `spec` (its gate is false) but still implements
-      // and reviews against the reused spec.
-      expectStepOrder(recorder, const ['implement', 'integrated-review']);
-      expect(recorder.count('spec'), 0, reason: 'spec step must be skipped when reusing an existing FIS');
-      expect(recorder.count('detect-spec-input'), 1, reason: 'detect-spec-input classifies the reused spec');
+      expectStepOrder(recorder, const ['discover-plan-state', 'implement', 'plan-review', 'architecture-review']);
+      for (final trace in recorder.tracesForStep('implement')) {
+        expect(trace.description, contains(specPath), reason: 'only the started story is implemented');
+      }
 
-      final classifiedRun = await w.workflowService.get(run.id);
-      expect(classifiedRun, isNotNull);
-      final classifiedContext =
-          (classifiedRun!.contextJson['data'] as Map?)?.cast<String, dynamic>() ?? classifiedRun.contextJson;
-      expect(
-        classifiedContext['spec_source'],
-        'existing',
-        reason: 'restored main-prompt instruction must flip spec_source to existing',
-      );
+      final contextRun = await w.workflowService.get(run.id);
+      final startContext = WorkflowContext.fromJson(contextRun?.contextJson ?? const <String, dynamic>{}).data;
+      expect(startContext['run_scope'], 'story');
+      expect(startContext['review_target'], specPath);
+      expect(startContext['plan'], planPath);
+      expect((startContext['story_specs'] as Map)['items'], hasLength(1));
 
       expectWorktreeRecorded(recorder, 'implement');
       expectNoMissingFisFallbacks(artifactDir);
@@ -885,14 +975,14 @@ void main() {
   );
 
   test(
-    'implement-prd e2e with real Codex harness and per-story worktrees',
+    'implement-plan e2e on a plan directory with real Codex harness and per-story worktrees',
     () async {
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final w = await wireUp(prTitle: 'E2E implement-prd $timestamp');
-      final artifactDir = createPreservedArtifactDir('implement-prd-e2e');
+      final w = await wireUp(prTitle: 'E2E implement-plan $timestamp');
+      final artifactDir = createPreservedArtifactDir('implement-plan-e2e');
       Logger('E2E.StepArtifacts').info('Preserving step artifacts in ${artifactDir.path}');
 
-      final definition = w.workflowRegistry.getByName('implement-prd')!;
+      final definition = w.workflowRegistry.getByName('implement-plan')!;
 
       final recorder = WorkflowExecutionRecorder(
         w.eventBus,
@@ -907,137 +997,15 @@ void main() {
       );
       recorder.start();
 
-      // Pre-authored plan seed: a committed plan.json + per-story FIS files that
-      // discover-plan-state indexes into `plan` + `story_specs.items`, making the
-      // `plan` step gate false → the authoring turn is skipped and the foreach
-      // runs directly on the pre-made stories. The synthesize/existing/resume
-      // branch matrix stays covered deterministically by the stubbed
-      // workflow_builtin_implement_prd_test.dart; live plan authoring moves
-      // to the plan step-isolation probe. Every seed file must be committed: the
-      // workflow runs in a worktree off the base branch, so an uncommitted seed
-      // is invisible there (the R6 root cause) and discovery would (correctly)
-      // report no plan — mirrors the implement-story reuse-seed commit above.
-      const planDir = 'docs/specs/e2e-implement-prd';
-      const prdPath = '$planDir/prd.md';
-      const planJsonPath = '$planDir/plan.json';
-      const story1FisPath = '$planDir/s01-fix-bug-002-due-date-persistence.md';
-      const story2FisPath = '$planDir/s02-fix-bug-003-default-priority.md';
-      File(p.join(fixtureDir, prdPath))
-        ..createSync(recursive: true)
-        ..writeAsStringSync(
-          '# Product Feature Document\n\n'
-          'Fix BUG-002 and BUG-003 from docs/PRODUCT-BACKLOG.md (Known Defects section) '
-          'as two independent, thin stories.\n\n'
-          'Story 1: BUG-002 - due dates set in the edit dialog do not persist after save.\n'
-          'Story 2: BUG-003 - quick-add todos have no default priority.\n\n'
-          'Keep each story isolated to its own files; they must merge without conflict.\n',
-        );
-      File(p.join(fixtureDir, planJsonPath))
-        ..createSync(recursive: true)
-        ..writeAsStringSync(
-          '${const JsonEncoder.withIndent('  ').convert({
-            'schemaVersion': '2',
-            'prd': prdPath,
-            'overview': {'summary': 'Implement two independent todo fixes in parallel.'},
-            'sharedDecisions': <Object>[],
-            'bindingConstraints': <Object>[],
-            'stories': [
-              {
-                'id': 'S01',
-                'name': 'Fix BUG-002 due-date persistence',
-                'dependsOn': <String>[],
-                'status': 'pending',
-                'fis': 's01-fix-bug-002-due-date-persistence.md',
-                'completedTaskIds': <String>[],
-                'owner': null,
-                'scope': 'Persist edited due dates and pre-fill them when editing.',
-                'sourceRefs': [prdPath],
-                'provenance': planJsonPath,
-                'assetRefs': <String>[],
-                'sequencing': null,
-              },
-              {
-                'id': 'S02',
-                'name': 'Fix BUG-003 default priority',
-                'dependsOn': <String>[],
-                'status': 'pending',
-                'fis': 's02-fix-bug-003-default-priority.md',
-                'completedTaskIds': <String>[],
-                'owner': null,
-                'scope': 'Assign and display the default priority for quick-add todos.',
-                'sourceRefs': [prdPath],
-                'provenance': planJsonPath,
-                'assetRefs': <String>[],
-                'sequencing': null,
-              },
-            ],
-          })}\n',
-        );
-      File(p.join(fixtureDir, story1FisPath))
-        ..createSync(recursive: true)
-        ..writeAsStringSync(
-          '# Fix BUG-002 — persist edited due dates\n\n'
-          '**Plan**: $planJsonPath\n'
-          '**Story-ID**: S01\n\n'
-          '## Feature Overview and Goal\n\n'
-          '**Intent**: Close BUG-002 — a due date set in the edit dialog is lost '
-          'after save. The update handler must read the submitted due-date field '
-          'and persist it on the todo, and the edit dialog must pre-fill the '
-          'current value.\n\n'
-          '## Acceptance Scenarios\n\n'
-          '- Editing a todo, setting a due date, and saving persists the due date '
-          'so it is still present after the list re-renders.\n'
-          '- The edit dialog pre-populates the existing due date when reopened.\n\n'
-          '## Implementation Plan\n\n'
-          '- In src/app/routes/todos.py, read the due-date form field in the update '
-          'handler and store it on the todo.\n'
-          '- In src/app/templates/app.html, bind the edit dialog\'s due-date input '
-          'to the todo\'s current value.\n',
-        );
-      File(p.join(fixtureDir, story2FisPath))
-        ..createSync(recursive: true)
-        ..writeAsStringSync(
-          '# Fix BUG-003 — default priority for quick-add todos\n\n'
-          '**Plan**: $planJsonPath\n'
-          '**Story-ID**: S02\n\n'
-          '## Feature Overview and Goal\n\n'
-          '**Intent**: Close BUG-003 — todos created through quick-add have no '
-          'default priority. Quick-add must assign the same default priority the '
-          'full add form uses, and the list must render it.\n\n'
-          '## Acceptance Scenarios\n\n'
-          '- A todo created via quick-add is assigned the default priority.\n'
-          '- The rendered list shows the priority for a quick-added todo.\n\n'
-          '## Implementation Plan\n\n'
-          '- In src/app/routes/todos.py, set the default priority when a quick-add '
-          'todo is created.\n'
-          '- In src/app/templates/partials/todo_list_content.html, render the todo '
-          'priority so the default is visible.\n',
-        );
-      final addSeed = await Process.run('git', [
-        'add',
-        prdPath,
-        planJsonPath,
-        story1FisPath,
-        story2FisPath,
-      ], workingDirectory: fixtureDir);
-      if (addSeed.exitCode != 0) {
-        fail('Failed to stage implement-prd plan seed: ${addSeed.stderr}');
-      }
-      final commitSeed = await Process.run('git', [
-        'commit',
-        '-qm',
-        'Add pre-authored implement-prd plan fixture',
-      ], workingDirectory: fixtureDir);
-      if (commitSeed.exitCode != 0) {
-        fail('Failed to commit implement-prd plan seed: ${commitSeed.stderr}');
-      }
+      const planDir = 'docs/specs/e2e-plan-start';
+      await _seedPlan(fixtureDir, planDir, const [_fixDueDate, _fixDefaultPriority]);
       final variables = {
-        'FEATURE': prdPath,
+        'FEATURE': planDir,
         'PROJECT': 'workflow-test-todo-app',
         'BRANCH': 'main',
         'MAX_PARALLEL': '2',
       };
-      final run = await w.workflowService.start(definition, variables, origin: RunOrigin.unknown);
+      final run = await w.workflowService.start(definition, variables, origin: const RunOrigin(surface: 'cli'));
       final completionFuture = awaitWorkflowCompletion(w.eventBus, run.id);
 
       final finalStatus = await completionFuture.timeout(
@@ -1053,9 +1021,7 @@ void main() {
       expectWorkflowFinalStatus(finalStatus: finalStatus, requireCompleted: requireCompleted, runId: run.id);
       expectNoFailedFinalChildTraces(recorder.traces, runId: run.id);
 
-      final coreSteps = ['discover-plan-state', 'implement', 'review-story'];
-      expectStepOrderSubsequence(recorder.stepOrder, coreSteps);
-      expect(recorder.stepOrder.indexOf('plan-review'), isNonNegative, reason: 'plan-review must run');
+      expectStepOrderSubsequence(recorder.stepOrder, const ['discover-plan-state', 'implement', 'plan-review']);
       // The remediation loop is gated on `gating_findings_count`, which is a
       // *running* per-step value: `re-review` overwrites it after remediation,
       // and that is what lets the loop terminate. So the decision has to be
@@ -1066,17 +1032,11 @@ void main() {
       // milestone only because this branch never ran: a review step was
       // broken, every review reported zero, remediation never happened, and the
       // clean-aggregate branch was true for the wrong reason.
-      // Two remediation loops run here and each is judged by its own counters.
-      // The story pipeline remediates per story inside the foreach; the
-      // plan-level loop remediates what the *plan-level* reviews report. Summing
-      // across both makes a story's findings demand a plan-level `remediate`
-      // that its own loop already handled — which is how this assertion failed
-      // on a run where the product behaved correctly. Each plan-level review
-      // gates its own fix step the same way.
-      int gatingReportedBy(Set<String> steps) {
+      // Each review gates its own fix step.
+      int gatingReportedBy(String step) {
         var total = 0;
         for (final trace in recorder.traces) {
-          if (!steps.contains(trace.stepKey)) continue;
+          if (trace.stepKey != step) continue;
           for (final entry in trace.outputs.entries) {
             if (!entry.key.endsWith('gating_findings_count')) continue;
             final value = entry.value;
@@ -1092,26 +1052,13 @@ void main() {
         ('architecture-review', 'remediate-architecture', 're-architecture-review'),
       ]) {
         final fixIndex = recorder.stepOrder.indexOf(fix);
-        final gatingCount = gatingReportedBy({review});
+        final gatingCount = gatingReportedBy(review);
         if (gatingCount > 0) {
           expect(fixIndex, isNonNegative, reason: '$review reported $gatingCount gating finding(s), so $fix must run');
           expectStepOrderSubsequence(recorder.stepOrder, [fix, reReview]);
           expect(recorder.stepOrder.indexOf(review), lessThan(fixIndex), reason: '$review should run before $fix');
         } else {
           expect(fixIndex, -1, reason: '$review reported no gating finding, so $fix may not run');
-        }
-      }
-
-      // The story loop is judged where it lives: if it ran, it converged.
-      if (recorder.stepOrder.contains('remediate-story')) {
-        final storyReReviews = recorder.traces.where((trace) => trace.stepKey == 're-review-story').toList();
-        expect(storyReReviews, isNotEmpty, reason: 'story remediation must be followed by a story re-review');
-        final lastStoryCounts = storyReReviews.last.outputs.entries
-            .where((entry) => entry.key.endsWith('gating_findings_count'))
-            .map((entry) => entry.value)
-            .whereType<num>();
-        for (final count in lastStoryCounts) {
-          expect(count.toInt(), 0, reason: 'the story loop must exit with no gating finding left');
         }
       }
 
@@ -1130,24 +1077,11 @@ void main() {
       }
 
       expect(
-        recorder.count('plan'),
-        0,
-        reason: 'plan step must be skipped when a pre-authored plan.json + story FIS are discovered',
-      );
-      expect(recorder.count('prd'), 0, reason: 'implement-prd requires a discovered PRD');
-      expect(recorder.count('revise-prd'), 0, reason: 'implement-prd no longer revises PRDs');
-
-      expect(
         recorder.count('implement'),
         greaterThanOrEqualTo(2),
         reason: 'implement should run at least twice (once per story)',
       );
 
-      expect(
-        recorder.count('review-story'),
-        greaterThanOrEqualTo(2),
-        reason: 'review-story should run at least twice (once per story)',
-      );
       expect(
         recorder.count('plan-review'),
         inInclusiveRange(1, 2),
@@ -1214,13 +1148,6 @@ void main() {
         expect(publishBranch, isNotNull, reason: 'Integration branch should have been pushed to origin');
         final branch = publishBranch!;
         createdBranches.add(branch);
-        // The pre-authored plan seed (skipped `plan` step) must ride through to
-        // the published integration branch so per-story worktrees inherited it.
-        expectCommittedPaths(
-          projectDir: fixtureDir,
-          ref: 'origin/$branch',
-          relativePaths: const [planJsonPath, story1FisPath, story2FisPath],
-        );
         await assertDiffTouchesExpectedFiles(
           projectDir: fixtureDir,
           headRef: 'main',
@@ -1263,6 +1190,7 @@ final class _E2ePrCreator extends PrCreator {
     required Project project,
     required Task task,
     required String branch,
+    required String base,
     String? notes,
     WorkflowPullRequest? pullRequest,
   }) async {

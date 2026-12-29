@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
@@ -9,22 +10,16 @@ import 'package:dartclaw_cli/src/commands/workflow/workflow_retry_command.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_status_command.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime;
-import 'package:dartclaw_runtime/src/runtime/standalone_execution_lease.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory, RunOrigin, WorkflowRunStatusChangedEvent;
+import 'package:dartclaw_core/dartclaw_core.dart'
+    show HarnessFactory, RunOrigin, Task, TaskStatus, WorkflowRunStatusChangedEvent;
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show
-        WorkflowDefinition,
-        WorkflowExecutionSurfaceHold,
-        WorkflowRun,
-        WorkflowStep,
-        WorkflowTaskType,
-        skillProvisionerMarkerFile;
+    show WorkflowDefinition, WorkflowExecutionSurfaceHold, WorkflowRun, WorkflowStep, WorkflowTaskType;
 import 'package:dartclaw_workflow/testing.dart';
-import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../../helpers/fake_exit.dart';
+import '../../helpers/standalone_lease_holder.dart';
 
 final _stores = <String, _WorkflowStore>{};
 const _operatorOrigin = RunOrigin(surface: 'cli', starter: 'operator');
@@ -69,26 +64,81 @@ void main() {
       expect(await statusOf(config, runId), WorkflowRunStatus.completed);
     });
 
-    test('resume reports another active standalone owner without changing the run', () async {
-      final seed = await seedRun(config, WorkflowRunStatus.paused);
-      final lease = await StandaloneExecutionLease.acquire(config.standaloneDir);
-      try {
-        final output = <String>[];
-        final command = resumeCommand(config, output);
-        final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
+    for (final (verb, seeded, taskStatus) in [
+      ('resume', WorkflowRunStatus.paused, TaskStatus.queued),
+      ('retry', WorkflowRunStatus.failed, TaskStatus.failed),
+    ]) {
+      test(
+        '$verb reports another active standalone owner without changing the run',
+        () async {
+          final seed = await seedRun(config, seeded);
+          await _store(config).tasks.insert(
+            Task(
+              id: 'seed-task',
+              title: 'Step 1',
+              description: 'Step 1',
+              status: taskStatus,
+              createdAt: DateTime.now(),
+              workflowRunId: seed.runId,
+              stepIndex: 0,
+            ),
+          );
+          final before = await storedState(config);
+          final holder = await StandaloneLeaseHolder.start(config.standaloneDir, runId: 'active-run');
+          final output = <String>[];
+          final runner = CommandRunner<void>('dartclaw', 'test')
+            ..addCommand(verb == 'resume' ? resumeCommand(config, output) : retryCommand(config, output));
 
-        await expectLater(
-          () => runner.run(['resume', seed.runId, '--standalone']),
-          throwsA(isA<FakeExit>().having((error) => error.code, 'code', 1)),
-        );
+          await expectLater(
+            () => runner.run([verb, seed.runId, '--standalone']),
+            throwsA(isA<FakeExit>().having((error) => error.code, 'code', 1)),
+          );
 
-        expect(output, hasLength(1));
-        expect(output.single, contains('A standalone workflow execution is already active'));
-        expect(await statusOf(config, seed.runId), WorkflowRunStatus.paused);
-      } finally {
-        await lease.release();
-      }
-    });
+          expect(output, hasLength(1));
+          expect(output.single, contains('process ${holder.pid} owns run active-run'));
+          expect(await statusOf(config, seed.runId), seeded);
+          expect(await storedState(config), before);
+          await holder.release();
+        },
+        tags: 'slow',
+        timeout: const Timeout(Duration(minutes: 2)),
+      );
+    }
+
+    for (final (verb, settled) in [('pause', 'paused'), ('cancel', 'cancelled')]) {
+      test(
+        'pause or cancel from another process shows at once and the owner active until it releases ($verb)',
+        () async {
+          final seed = await seedRun(config, WorkflowRunStatus.running);
+          final holder = await StandaloneLeaseHolder.start(config.standaloneDir, runId: seed.runId);
+          final output = <String>[];
+          final runner = CommandRunner<void>('dartclaw', 'test')
+            ..addCommand(verb == 'pause' ? pauseCommand(config, output) : cancelCommand(config, output))
+            ..addCommand(statusCommand(config, output));
+          Future<Map<String, dynamic>> status() async {
+            output.clear();
+            await runner.run(['status', seed.runId, '--standalone', '--json']);
+            return jsonDecode(output.single) as Map<String, dynamic>;
+          }
+
+          await expectLater(
+            () => runner.run([verb, seed.runId, '--standalone']),
+            throwsA(isA<FakeExit>().having((error) => error.code, 'code', 0)),
+          );
+
+          final held = await status();
+          expect(held['status'], settled);
+          expect(held['owner'], {'active': true, 'pid': holder.pid, 'runId': seed.runId});
+
+          await holder.release();
+          final released = await status();
+          expect(released['status'], settled);
+          expect(released['owner'], {'active': false});
+        },
+        tags: 'slow',
+        timeout: const Timeout(Duration(minutes: 2)),
+      );
+    }
 
     test('S02 resume --standalone re-pauses at the next approval gate (exit 2)', () async {
       final runId = await runToAwaitingApproval(config, twoGates());
@@ -111,25 +161,7 @@ void main() {
       final runId = await runToAwaitingApproval(config, approvalThenBash());
 
       final output = <String>[];
-      final command = WorkflowCancelCommand(
-        config: config,
-        reachabilityProbe: (_) async => false,
-        harnessFactory: fakeHarness(),
-        taskBackendFactory: (_) => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
-        taskRepositoryFactory: (_) => _store(config).tasks,
-        workflowRunRepositoryFactory: (_) => _store(config).runs,
-        agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-        workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-        executionRepositoryTransactorFactory: (_) => _store(config).transactor,
-        runWorkflowSkillsBootstrap: false,
-        providerAuthPreflight: FakeProviderAuthPreflight(),
-        skillIntrospector: FakeSkillIntrospector(const {}),
-        interrupts: noInterrupts,
-        writeLine: output.add,
-        stderrLine: output.add,
-        exitFn: fakeExit,
-      );
+      final command = cancelCommand(config, output);
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
 
       await expectLater(
@@ -148,25 +180,7 @@ void main() {
     test('S04 retry --standalone on a non-failed run is rejected cleanly (exit 1)', () async {
       final seed = await seedRun(config, WorkflowRunStatus.paused);
       final output = <String>[];
-      final command = WorkflowRetryCommand(
-        config: config,
-        reachabilityProbe: (_) async => false,
-        harnessFactory: fakeHarness(),
-        taskBackendFactory: (_) => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
-        taskRepositoryFactory: (_) => _store(config).tasks,
-        workflowRunRepositoryFactory: (_) => _store(config).runs,
-        agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-        workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-        executionRepositoryTransactorFactory: (_) => _store(config).transactor,
-        runWorkflowSkillsBootstrap: false,
-        providerAuthPreflight: FakeProviderAuthPreflight(),
-        skillIntrospector: FakeSkillIntrospector(const {}),
-        interrupts: noInterrupts,
-        writeLine: output.add,
-        stderrLine: output.add,
-        exitFn: fakeExit,
-      );
+      final command = retryCommand(config, output);
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
 
       await expectLater(
@@ -178,40 +192,18 @@ void main() {
       expect(output.every(_looksLikeNoStackTrace), isTrue, reason: 'no Dart stack trace');
     });
 
-    test('S05 resume --standalone on a stale running run is rejected cleanly (exit 1)', () async {
+    test('resume --standalone continues a running run whose owner is gone', () async {
       final seed = await seedRun(config, WorkflowRunStatus.running);
       final output = <String>[];
-      final command = WorkflowResumeCommand(
-        config: config,
-        reachabilityProbe: (_) async => false,
-        harnessFactory: fakeHarness(),
-        taskBackendFactory: (_) => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
-        taskRepositoryFactory: (_) => _store(config).tasks,
-        workflowRunRepositoryFactory: (_) => _store(config).runs,
-        agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-        workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-        executionRepositoryTransactorFactory: (_) => _store(config).transactor,
-        runWorkflowSkillsBootstrap: false,
-        providerAuthPreflight: FakeProviderAuthPreflight(),
-        skillIntrospector: FakeSkillIntrospector(const {}),
-        interrupts: noInterrupts,
-        writeLine: output.add,
-        stderrLine: output.add,
-        exitFn: fakeExit,
-      );
-      final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
+      final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(resumeCommand(config, output));
 
       await expectLater(
         () => runner.run(['resume', seed.runId, '--standalone']),
-        throwsA(isA<FakeExit>().having((e) => e.code, 'code', 1)),
+        throwsA(isA<FakeExit>().having((e) => e.code, 'code', 0)),
       );
 
-      expect(
-        output,
-        contains('Cannot resume workflow in running state (only paused or awaitingApproval workflows can be resumed)'),
-      );
-      expect(output.every(_looksLikeNoStackTrace), isTrue, reason: 'no Dart stack trace');
+      expect(output.any((line) => line.contains('s1') && line.contains('completed')), isTrue, reason: '$output');
+      expect(await statusOf(config, seed.runId), WorkflowRunStatus.completed);
     });
 
     test('S06 lifecycle --standalone aborts against a reachable server unless --force', () async {
@@ -227,7 +219,6 @@ void main() {
         agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
         workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
         executionRepositoryTransactorFactory: (_) => _store(config).transactor,
-        runWorkflowSkillsBootstrap: false,
         providerAuthPreflight: FakeProviderAuthPreflight(),
         skillIntrospector: FakeSkillIntrospector(const {}),
         interrupts: noInterrupts,
@@ -259,7 +250,6 @@ void main() {
         agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
         workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
         executionRepositoryTransactorFactory: (_) => _store(config).transactor,
-        runWorkflowSkillsBootstrap: false,
         providerAuthPreflight: FakeProviderAuthPreflight(),
         skillIntrospector: FakeSkillIntrospector(const {}),
         interrupts: noInterrupts,
@@ -283,15 +273,7 @@ void main() {
     test('S07 status --standalone points approval hints at the zero-server lifecycle commands', () async {
       final seed = await seedApprovalPaused(config);
       final output = <String>[];
-      final command = WorkflowStatusCommand(
-        config: config,
-        taskBackendFactory: (_) => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
-        taskRepositoryFactory: (_) => _store(config).tasks,
-        workflowRunRepositoryFactory: (_) => _store(config).runs,
-        writeLine: output.add,
-        exitFn: fakeExit,
-      );
+      final command = statusCommand(config, output);
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
 
       await runner.run(['status', '--standalone', seed.runId]);
@@ -319,17 +301,7 @@ void main() {
       final preflight = FakeProviderAuthPreflight(unauthenticated: {'claude'});
       final runner = CommandRunner<void>('dartclaw', 'test')
         ..addCommand(resumeCommand(config, output, preflight: preflight))
-        ..addCommand(
-          WorkflowStatusCommand(
-            config: config,
-            taskBackendFactory: (_) => openPreparedTaskBackend(),
-            taskBackendIsPrepared: true,
-            taskRepositoryFactory: (_) => _store(config).tasks,
-            workflowRunRepositoryFactory: (_) => _store(config).runs,
-            writeLine: output.add,
-            exitFn: fakeExit,
-          ),
-        );
+        ..addCommand(statusCommand(config, output));
 
       await runner.run(['status', seed.runId, '--standalone']);
       final status = output.join('\n');
@@ -384,7 +356,6 @@ void main() {
         agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
         workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
         executionRepositoryTransactorFactory: (_) => _store(config).transactor,
-        runWorkflowSkillsBootstrap: false,
         providerAuthPreflight: FakeProviderAuthPreflight(unauthenticated: {'claude'}),
         skillIntrospector: FakeSkillIntrospector(const {}),
         interrupts: noInterrupts,
@@ -433,7 +404,6 @@ void main() {
         agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
         workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
         executionRepositoryTransactorFactory: (_) => _store(config).transactor,
-        runWorkflowSkillsBootstrap: false,
         providerAuthPreflight: preflight,
         skillIntrospector: FakeSkillIntrospector(const {}),
         interrupts: noInterrupts,
@@ -455,75 +425,10 @@ void main() {
       expect(await statusOf(config, runId), WorkflowRunStatus.cancelled);
     });
 
-    test('cancel --standalone skips DC-native skill bootstrap even when enabled', () async {
-      // Cancel only transitions persisted run state — it runs no steps, so it
-      // must not provision DC-native skills even with the bootstrap enabled
-      // (the production default). Otherwise a checkout whose version-pinned
-      // asset dir was never downloaded hard-fails with SkillProvisionException
-      // on a verb that needs no skills. The data-dir marker is the deterministic
-      // signal that provisioning ran; with the override it is never written.
-      final runId = await runToAwaitingApproval(config, approvalThenBash());
-
-      final output = <String>[];
-      final command = WorkflowCancelCommand(
-        config: config,
-        reachabilityProbe: (_) async => false,
-        harnessFactory: fakeHarness(),
-        taskBackendFactory: (_) => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
-        taskRepositoryFactory: (_) => _store(config).tasks,
-        workflowRunRepositoryFactory: (_) => _store(config).runs,
-        agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-        workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-        executionRepositoryTransactorFactory: (_) => _store(config).transactor,
-        // Production default — the verb must force it off, not rely on the flag.
-        runWorkflowSkillsBootstrap: true,
-        providerAuthPreflight: FakeProviderAuthPreflight(),
-        skillIntrospector: FakeSkillIntrospector(const {}),
-        interrupts: noInterrupts,
-        writeLine: output.add,
-        stderrLine: output.add,
-        exitFn: fakeExit,
-      );
-      final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
-
-      await expectLater(() => runner.run(['cancel', runId, '--standalone']), throwsA(isA<FakeExit>()));
-
-      expect(await statusOf(config, runId), WorkflowRunStatus.cancelled);
-      expect(
-        File(p.join(tempDir.path, skillProvisionerMarkerFile)).existsSync(),
-        isFalse,
-        reason: 'cancel must not provision DC-native skills',
-      );
-    });
-
-    test('pause --standalone skips DC-native skill bootstrap even when enabled', () async {
-      // Pause, like cancel, is a state-only transition. With the bootstrap
-      // enabled (production default) it must still skip provisioning rather than
-      // fail when the version-pinned asset dir is absent.
+    test('pause --standalone pauses a running run', () async {
       final seed = await seedRun(config, WorkflowRunStatus.running);
       final output = <String>[];
-      final command = WorkflowPauseCommand(
-        config: config,
-        reachabilityProbe: (_) async => false,
-        harnessFactory: fakeHarness(),
-        taskBackendFactory: (_) => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
-        taskRepositoryFactory: (_) => _store(config).tasks,
-        workflowRunRepositoryFactory: (_) => _store(config).runs,
-        agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-        workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-        executionRepositoryTransactorFactory: (_) => _store(config).transactor,
-        // Production default — the verb must force it off, not rely on the flag.
-        runWorkflowSkillsBootstrap: true,
-        providerAuthPreflight: FakeProviderAuthPreflight(),
-        skillIntrospector: FakeSkillIntrospector(const {}),
-        interrupts: noInterrupts,
-        writeLine: output.add,
-        stderrLine: output.add,
-        exitFn: fakeExit,
-      );
-      final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
+      final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(pauseCommand(config, output));
 
       await expectLater(
         () => runner.run(['pause', seed.runId, '--standalone']),
@@ -531,35 +436,12 @@ void main() {
       );
 
       expect(output.any((line) => line.contains('paused')), isTrue, reason: '$output');
-      expect(
-        File(p.join(tempDir.path, skillProvisionerMarkerFile)).existsSync(),
-        isFalse,
-        reason: 'pause must not provision DC-native skills',
-      );
     });
 
     test('TI05 pause --standalone on a non-running run is rejected cleanly (exit 1)', () async {
       final seed = await seedRun(config, WorkflowRunStatus.paused);
       final output = <String>[];
-      final command = WorkflowPauseCommand(
-        config: config,
-        reachabilityProbe: (_) async => false,
-        harnessFactory: fakeHarness(),
-        taskBackendFactory: (_) => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
-        taskRepositoryFactory: (_) => _store(config).tasks,
-        workflowRunRepositoryFactory: (_) => _store(config).runs,
-        agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-        workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-        executionRepositoryTransactorFactory: (_) => _store(config).transactor,
-        runWorkflowSkillsBootstrap: false,
-        providerAuthPreflight: FakeProviderAuthPreflight(),
-        skillIntrospector: FakeSkillIntrospector(const {}),
-        interrupts: noInterrupts,
-        writeLine: output.add,
-        stderrLine: output.add,
-        exitFn: fakeExit,
-      );
+      final command = pauseCommand(config, output);
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
 
       await expectLater(
@@ -600,7 +482,6 @@ WorkflowResumeCommand resumeCommand(
     agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
     workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
     executionRepositoryTransactorFactory: (_) => _store(config).transactor,
-    runWorkflowSkillsBootstrap: false,
     providerAuthPreflight: preflight ?? FakeProviderAuthPreflight(),
     skillIntrospector: FakeSkillIntrospector(const {}),
     interrupts: noInterrupts,
@@ -609,6 +490,79 @@ WorkflowResumeCommand resumeCommand(
     exitFn: fakeExit,
   );
 }
+
+WorkflowRetryCommand retryCommand(DartclawConfig config, List<String> output) => WorkflowRetryCommand(
+  config: config,
+  reachabilityProbe: (_) async => false,
+  harnessFactory: fakeHarness(),
+  taskBackendFactory: (_) => openPreparedTaskBackend(),
+  taskBackendIsPrepared: true,
+  taskRepositoryFactory: (_) => _store(config).tasks,
+  workflowRunRepositoryFactory: (_) => _store(config).runs,
+  agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
+  workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
+  executionRepositoryTransactorFactory: (_) => _store(config).transactor,
+  providerAuthPreflight: FakeProviderAuthPreflight(),
+  skillIntrospector: FakeSkillIntrospector(const {}),
+  interrupts: noInterrupts,
+  writeLine: output.add,
+  stderrLine: output.add,
+  exitFn: fakeExit,
+);
+
+WorkflowPauseCommand pauseCommand(DartclawConfig config, List<String> output) => WorkflowPauseCommand(
+  config: config,
+  reachabilityProbe: (_) async => false,
+  harnessFactory: fakeHarness(),
+  taskBackendFactory: (_) => openPreparedTaskBackend(),
+  taskBackendIsPrepared: true,
+  taskRepositoryFactory: (_) => _store(config).tasks,
+  workflowRunRepositoryFactory: (_) => _store(config).runs,
+  agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
+  workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
+  executionRepositoryTransactorFactory: (_) => _store(config).transactor,
+  providerAuthPreflight: FakeProviderAuthPreflight(),
+  skillIntrospector: FakeSkillIntrospector(const {}),
+  interrupts: noInterrupts,
+  writeLine: output.add,
+  stderrLine: output.add,
+  exitFn: fakeExit,
+);
+
+WorkflowCancelCommand cancelCommand(DartclawConfig config, List<String> output) => WorkflowCancelCommand(
+  config: config,
+  reachabilityProbe: (_) async => false,
+  harnessFactory: fakeHarness(),
+  taskBackendFactory: (_) => openPreparedTaskBackend(),
+  taskBackendIsPrepared: true,
+  taskRepositoryFactory: (_) => _store(config).tasks,
+  workflowRunRepositoryFactory: (_) => _store(config).runs,
+  agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
+  workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
+  executionRepositoryTransactorFactory: (_) => _store(config).transactor,
+  providerAuthPreflight: FakeProviderAuthPreflight(),
+  skillIntrospector: FakeSkillIntrospector(const {}),
+  interrupts: noInterrupts,
+  writeLine: output.add,
+  stderrLine: output.add,
+  exitFn: fakeExit,
+);
+
+WorkflowStatusCommand statusCommand(DartclawConfig config, List<String> output) => WorkflowStatusCommand(
+  config: config,
+  taskBackendFactory: (_) => openPreparedTaskBackend(),
+  taskBackendIsPrepared: true,
+  taskRepositoryFactory: (_) => _store(config).tasks,
+  workflowRunRepositoryFactory: (_) => _store(config).runs,
+  writeLine: output.add,
+  exitFn: fakeExit,
+);
+
+/// Everything stored about runs and tasks, for asserting that a refusal changed nothing.
+Future<String> storedState(DartclawConfig config) async => jsonEncode({
+  'runs': [for (final run in await _store(config).runs.list()) run.toJson()],
+  'tasks': [for (final task in await _store(config).tasks.list()) task.toJson()],
+});
 
 Future<WorkflowRunStatus?> statusOf(DartclawConfig config, String runId) async => (await runOf(config, runId))?.status;
 
@@ -628,7 +582,6 @@ Future<String> runToAwaitingApproval(DartclawConfig config, WorkflowDefinition d
     executionRepositoryTransactorFactory: (_) => _store(config).transactor,
     stderrLine: (_) {},
     exitFn: (code) => throw StateError('Unexpected exit($code) while seeding an approval-paused run'),
-    runWorkflowSkillsBootstrap: false,
     providerAuthPreflight: FakeProviderAuthPreflight(),
     skillIntrospector: FakeSkillIntrospector(const {}),
   );

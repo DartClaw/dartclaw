@@ -23,7 +23,6 @@ class WorkflowCancelCommand extends StandaloneWorkflowLifecycleCommand {
     super.environment,
     super.stderrLine,
     super.interrupts,
-    super.runWorkflowSkillsBootstrap,
     super.skillIntrospector,
     super.providerAuthPreflight,
   }) {
@@ -48,7 +47,6 @@ class WorkflowCancelCommand extends StandaloneWorkflowLifecycleCommand {
       await runStandaloneLifecycle(
         runId: runId,
         provisionWorkers: false,
-        runWorkflowSkillsBootstrap: false,
         action: (session) async {
           await session.runtime.workflowService.cancel(runId, feedback: feedback);
           final updated = await session.runtime.workflowService.get(runId);

@@ -41,9 +41,12 @@ fi
 DATA_DIR="$(cd "${DATA_DIR}" && pwd)"
 CONFIG="${DATA_DIR}/dartclaw.yaml"
 chmod 600 "${DATA_DIR}/gateway_token" 2>/dev/null || true
+mkdir -p "${DATA_DIR}/workflows/custom"
+cp "${SCRIPT_DIR}/../shared-workflows/approval-demo.yaml" "${DATA_DIR}/workflows/custom/"
 profile_postgres_start
 
-# The seed loads the built-in definitions from the generated workflow assets.
+# The seed loads implement-plan from the generated workflow assets, code-review and
+# propose-improvements from plugin/workflows/, and approval-demo from the data directory.
 dart run "${REPO_ROOT}/dev/tools/embed_assets.dart" >/dev/null
 dart --packages="${REPO_ROOT}/.dart_tool/package_config.json" \
   "${REPO_ROOT}/apps/dartclaw_cli/tool/seed_visual_profile.dart" \

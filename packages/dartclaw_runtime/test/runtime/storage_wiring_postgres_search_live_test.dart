@@ -53,7 +53,6 @@ void main() {
           resolvedConfigPath: configFile.path,
           messageRedactor: MessageRedactor(),
           resolvedAssets: const ResolvedAssets.embedded(),
-          runWorkflowSkillsBootstrap: false,
           providerAuthPreflight: FakeProviderAuthPreflight(),
         );
         error = StateError('Expected runtime startup to fail');
@@ -103,7 +102,6 @@ void main() {
           resolvedConfigPath: configFile.path,
           messageRedactor: MessageRedactor(),
           resolvedAssets: const ResolvedAssets.embedded(),
-          runWorkflowSkillsBootstrap: false,
           providerAuthPreflight: FakeProviderAuthPreflight(),
         );
 
@@ -203,7 +201,6 @@ void main() {
           resolvedConfigPath: configFile.path,
           messageRedactor: MessageRedactor(),
           resolvedAssets: const ResolvedAssets.embedded(),
-          runWorkflowSkillsBootstrap: false,
           providerAuthPreflight: FakeProviderAuthPreflight(),
         );
 

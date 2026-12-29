@@ -102,7 +102,11 @@ void main() {
   late Completer<void>? releaseWorkerAcquisition;
 
   setUp(() async {
-    harness = FakeAgentHarness(supportsStructuredOutput: true, supportsProviderSessionResume: true);
+    harness = FakeAgentHarness(
+      supportsStructuredOutput: true,
+      supportsProviderSessionResume: true,
+      supportsCachedTokens: true,
+    );
     workerHarness = null;
     context = WorkflowTaskExecutorTestContext(harness);
     await context.setUp(
@@ -287,6 +291,7 @@ void main() {
           providerInput: ProviderTurnInput.fresh,
           structuredOutput: _finalizerEnvelopeOutput,
           inputTokens: 400,
+          cacheReadTokens: 1200,
           outputTokens: 40,
         ),
       ],
@@ -314,6 +319,8 @@ void main() {
     expect(execution?.providerSessionId, 'provider-session');
     expect(execution?.stepTokenBreakdown, containsPair('outputTokens', 100));
     expect(execution?.stepTokenBreakdown, containsPair('inputTokensNew', 1000));
+    expect(execution?.stepTokenBreakdown, containsPair('cacheReadTokens', 1200));
+    expect(task.configJson['_workflowInputTokensNew'], 1000);
     expect(execution?.stepTokenBreakdown, containsPair('tokenUsageComplete', false));
     expect(execution?.stepTokenBreakdown?['turnId'], isNotEmpty);
     expect(execution?.structuredOutput?[executionEnvelopeMarkerKey], executionEnvelopeVersion);
@@ -654,6 +661,59 @@ void main() {
     expect(transcript.first.content, contains('### Working Directory'));
     expect(transcript.last.content, 'First reply');
     expect(transcript.map((message) => message.content).join('\n'), isNot(contains('Must not run')));
+  });
+
+  for (final (stage, limit, turns) in [('finalizer', 45, 1), ('re-ask', 55, 2)]) {
+    test('an exhausted workflow budget blocks the $stage and preserves billed usage', () async {
+      final id = 'budget-$stage';
+      await createStep(id, maxTokens: limit, structuredSchema: _summaryEnvelopeSchema, maxRetries: 1);
+      harness.structuredOutputResponse = _finalizerEnvelopeOutput;
+      await executor.pollOnce();
+      for (final (reply, input) in [('Working', 40), ('Missing envelope', 5)].take(turns)) {
+        await harness.turnInvoked.timeout(const Duration(seconds: 3));
+        harness.emit(DeltaEvent(reply));
+        harness.completeSuccess(
+          TurnResult(
+            providerSessionId: 'native',
+            providerInput: ProviderTurnInput.fresh,
+            inputTokens: input,
+            cacheReadTokens: 1200,
+            outputTokens: 5,
+          ),
+        );
+      }
+      await drainAfterCleaningUpUnexpectedTurn();
+
+      final task = (await context.tasks.get(id))!;
+      expect(harness.turnCallCount, turns);
+      expect(task.status, TaskStatus.failed);
+      expect(task.retryCount, 0);
+      expect(task.configJson['errorSummary'], contains('Budget exceeded'));
+      final transcript = await context.messages.getMessages(task.sessionId!);
+      expect(transcript.where((message) => message.role == 'user'), hasLength(turns));
+      final execution = (await context.workflowStepExecutions.getByTaskId(id))!;
+      expect(execution.stepTokenBreakdown, containsPair('inputTokensNew', limit - 5 * turns));
+      expect(execution.stepTokenBreakdown, containsPair('outputTokens', 5 * turns));
+      expect(execution.structuredOutput, isNull);
+    });
+  }
+
+  test('the finalizer and its re-ask share the workflow budget warning', () async {
+    await createStep('budget-warning', maxTokens: 100, structuredSchema: _summaryEnvelopeSchema);
+    await drive(
+      [
+        const TurnResult(providerSessionId: 'native', providerInput: ProviderTurnInput.fresh, inputTokens: 80),
+        const TurnResult(providerSessionId: 'native', providerInput: ProviderTurnInput.fresh, inputTokens: 5),
+        TurnResult(inputTokens: 5, structuredOutput: _finalizerEnvelopeOutput),
+      ],
+      replies: const ['Working', 'Missing envelope'],
+    );
+
+    final task = (await context.tasks.get('budget-warning'))!;
+    expect(task.status, TaskStatus.review);
+    final transcript = await context.messages.getMessages(task.sessionId!);
+    expect(transcript.where((message) => message.role == 'system').single.content, contains('80 of 100 tokens'));
+    expect(transcript[2].role, 'system');
   });
 
   test('provider, model and effort inputs reach the harness seam', () async {

@@ -8,12 +8,35 @@ import 'package:yaml/yaml.dart';
 void main() {
   final root = Platform.environment['DARTCLAW_REPO_ROOT'] ?? Platform.environment['PWD'] ?? Directory.current.path;
   final repo = _findRoot(root);
+  test('CI workflow runs only the fast jobs', () {
+    final workflow = loadYaml(File(p.join(repo, '.github/workflows/ci.yml')).readAsStringSync()) as YamlMap;
+    final jobs = (workflow['jobs'] as YamlMap).values.cast<YamlMap>().toList();
+    expect(jobs.map((job) => job['name']), unorderedEquals(['Check', 'PowerShell scripts']));
+    final check = jobs.singleWhere((job) => job['name'] == 'Check');
+    final steps = (check['steps'] as YamlList).cast<YamlMap>();
+    expect(steps.map((step) => step['run']), containsAllInOrder(['mise run setup', 'mise run lint']));
+    for (final job in jobs) {
+      for (final step in (job['steps'] as YamlList).cast<YamlMap>()) {
+        final command = step['run'] as String? ?? '';
+        for (final heavy in ['test_workspace.sh', 'fitness/run_all.sh', 'postgres_contract.sh', 'container/run.sh']) {
+          expect(command, isNot(contains(heavy)), reason: '${job['name']} must leave $heavy to local gates');
+        }
+      }
+    }
+  });
+
+  group('release check', () => _releaseCheckTests(repo));
+}
+
+void _releaseCheckTests(String repo) {
+  final temp = Directory(p.join(repo, '.agent_temp'))..createSync(recursive: true);
   late Directory fixture;
+  late Directory seed;
   late Map<String, String> environment;
 
   ProcessResult run(List<String> args) => Process.runSync(
-    Platform.resolvedExecutable,
-    ['dev/tools/release_check.dart', '--version', '0.27.0', ...args],
+    p.join(fixture.path, '.agent_temp/bin/release_check'),
+    ['--version', '0.27.0', ...args],
     workingDirectory: fixture.path,
     environment: environment,
   );
@@ -49,9 +72,10 @@ void main() {
           .where((f) => p.basename(f.path) == 'receipt.json')
           .toList();
 
-  setUp(() {
-    final temp = Directory(p.join(repo, '.agent_temp'))..createSync(recursive: true);
-    fixture = temp.createTempSync('release-check-test-');
+  setUpAll(() {
+    seed = temp.createTempSync('release-check-seed-');
+    addTearDown(() => seed.deleteSync(recursive: true));
+    fixture = seed;
     file('dev/tools/release_check.dart')
         .writeAsStringSync(File(p.join(repo, 'dev/tools/release_check.dart')).readAsStringSync());
     file('dev/tools/check_doc_cuts.sh')
@@ -122,10 +146,15 @@ esac
     for (final name in ['fake-gate', 'dart', 'gh', 'limactl']) {
       Process.runSync('chmod', ['755', file('.agent_temp/bin/$name').path]);
     }
-    environment = {
-      'PATH': '${p.join(fixture.path, '.agent_temp/bin')}:${Platform.environment['PATH']}',
-      'DOC_CUT_LIMIT': '1000',
-    };
+    // The checker finds its repository via Platform.script. Keep the binary in the fixture, outside its Git bundle.
+    final compile = Process.runSync(Platform.resolvedExecutable, [
+      'compile',
+      'exe',
+      'dev/tools/release_check.dart',
+      '-o',
+      '.agent_temp/bin/release_check',
+    ], workingDirectory: seed.path);
+    expect(compile.exitCode, 0, reason: '${compile.stdout}\n${compile.stderr}');
     git(['init', '--quiet', '--initial-branch', 'main']);
     file('README.md', 'Fixture\nOne line to cut\n');
     git(['add', '.']);
@@ -140,7 +169,16 @@ esac
     commit('Candidate cuts one doc line');
   });
 
-  tearDown(() => fixture.deleteSync(recursive: true));
+  setUp(() {
+    fixture = temp.createTempSync('release-check-test-');
+    addTearDown(() => fixture.deleteSync(recursive: true));
+    final copy = Process.runSync('cp', ['-R', '${seed.path}/.', fixture.path]);
+    expect(copy.exitCode, 0, reason: '${copy.stderr}');
+    environment = {
+      'PATH': '${p.join(fixture.path, '.agent_temp/bin')}:${Platform.environment['PATH']}',
+      'DOC_CUT_LIMIT': '1000',
+    };
+  });
 
   test('dirty candidates cannot acquire release evidence', () {
     file('untracked-input', 'pending');
@@ -233,7 +271,7 @@ esac
     expect(text, contains('DARTCLAW_NATIVE_ALLOW_DOWNLOAD=1 bash dev/tools/release_check.sh'));
     expect(text, contains('--local --omit linux,ci'));
     expect(
-      text.indexOf('sudo -E env "PATH=\$PATH" bash dev/testing/profiles/container/run.sh --ci'),
+      text.indexOf('sudo -E env "PATH=\$PATH" bash dev/testing/profiles/container/run.sh --ci --built'),
       greaterThan(text.indexOf('release_check.sh')),
     );
     expect(file('.agent_temp/gh-calls').existsSync(), isFalse);
@@ -390,20 +428,6 @@ esac
     file('.agent_temp/skipped-ci', 'skip');
     expect(run(['--gate', 'ci', '--resume']).exitCode, 1);
     expect(receipts('ci'), hasLength(2));
-  });
-
-  test('CI workflow runs only the fast jobs', () {
-    final workflow = loadYaml(File(p.join(repo, '.github/workflows/ci.yml')).readAsStringSync()) as YamlMap;
-    final jobs = (workflow['jobs'] as YamlMap).values.cast<YamlMap>().toList();
-    expect(jobs.map((job) => job['name']), unorderedEquals(['Check', 'PowerShell scripts']));
-    for (final job in jobs) {
-      for (final step in (job['steps'] as YamlList).cast<YamlMap>()) {
-        final command = step['run'] as String? ?? '';
-        for (final heavy in ['test_workspace.sh', 'fitness/run_all.sh', 'postgres_contract.sh', 'container/run.sh']) {
-          expect(command, isNot(contains(heavy)), reason: '${job['name']} must leave $heavy to local gates');
-        }
-      }
-    }
   });
 
   test('every job advertised by the CI workflow is required by release qualification', () {

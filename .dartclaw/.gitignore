@@ -6,5 +6,6 @@
 !workflows/
 !workflows/**
 workflows/**/.DS_Store
+# Data directories from before 0.32 hold a retired copy of the built-in workflows here.
 workflows/built-in/
 workflows/runs/

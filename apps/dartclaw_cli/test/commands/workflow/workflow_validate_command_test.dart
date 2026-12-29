@@ -1,31 +1,31 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_validate_command.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show SkillIntrospector;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show dartclawVersion;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show PluginState, SkillIntrospector;
+import 'package:dartclaw_workflow/testing.dart' show FakeSkillIntrospector;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-/// Records probe calls and returns a fixed set so `--skills` resolution is
-/// deterministic and machine-independent.
-class _FakeSkillIntrospector implements SkillIntrospector {
-  final Set<String> available;
-  final Object? throwOnProbe;
-  int calls = 0;
-
-  new(this.available, {this.throwOnProbe});
-
+/// An introspector whose probe cannot start.
+final class _UnavailableSkillIntrospector implements SkillIntrospector {
   @override
   Future<Set<String>> listAvailable({
     required String provider,
     String? executable,
     Map<String, dynamic> providerOptions = const <String, dynamic>{},
-  }) async {
-    calls++;
-    if (throwOnProbe != null) throw throwOnProbe!;
-    return available;
-  }
+  }) async => throw ProcessException(provider, const []);
+
+  @override
+  Future<PluginState> pluginState({
+    required String provider,
+    required String pluginId,
+    String? executable,
+    Map<String, dynamic> providerOptions = const <String, dynamic>{},
+  }) async => throw ProcessException(provider, const []);
 }
 
 const _skillStepYaml = '''
@@ -86,7 +86,7 @@ steps:
     prompt: Do the thing.
 ''';
 
-const _unsupportedContinuityYaml = '''
+const _continuedSessionYaml = '''
 name: continue-session-workflow
 description: Workflow using continueSession with claude.
 steps:
@@ -98,6 +98,17 @@ steps:
     prompt: Follow up.
     continueSession: true
     provider: claude
+''';
+
+const _executorRoleYaml = '''
+name: executor-workflow
+description: Workflow whose step takes its provider from the executor role.
+steps:
+  - id: implement
+    name: Implement
+    prompt: Do the thing.
+    provider: "@executor"
+    allowedTools: [file_read, file_write]
 ''';
 
 void main() {
@@ -178,14 +189,18 @@ void main() {
       expect(joined, contains('INVALID'));
     });
 
-    test('empty configured continuity-provider set still rejects unsupported continueSession usage', () async {
-      final path = writeFixture('continue-session.yaml', _unsupportedContinuityYaml);
-      await runner.run(['validate', path]);
+    test('continueSession is judged by what a provider can do, not by which providers the config lists', () async {
+      await runner.run(['validate', writeFixture('continue-session.yaml', _continuedSessionYaml)]);
+
+      expect(exitCode, 0, reason: output.join('\n'));
+      expect(output.last, 'Result: OK');
+
+      output.clear();
+      final unsupported = _continuedSessionYaml.replaceFirst('provider: claude', 'provider: goose');
+      await runner.run(['validate', writeFixture('unsupported.yaml', unsupported)]);
 
       expect(exitCode, 1);
-      final joined = output.join('\n');
-      expect(joined, contains('continueSession'));
-      expect(joined, contains('provider "claude"'));
+      expect(output, contains(contains('targets provider "goose" which does not support session continuity')));
     });
 
     test('malformed YAML: exits 1 and shows parse error', () async {
@@ -226,7 +241,9 @@ void main() {
     });
 
     test('--skills: unresolvable skill ref warns naming step id, skill, and provider', () async {
-      final introspector = _FakeSkillIntrospector({'andthen:review', 'andthen:plan'});
+      final introspector = FakeSkillIntrospector({
+        'claude': {'andthen:review', 'andthen:plan'},
+      });
       final config = DartclawConfig(server: ServerConfig(dataDir: tempDir.path));
       final skillCommand = WorkflowValidateCommand(config: config, writeLine: output.add, introspector: introspector);
       final skillRunner = CommandRunner<void>('dartclaw', 'DartClaw CLI')..addCommand(skillCommand);
@@ -236,7 +253,7 @@ void main() {
 
       final joined = output.join('\n');
       expect(exitCode, 0, reason: 'skill warnings are advisory, never INVALID');
-      expect(introspector.calls, 1);
+      expect(introspector.calls, hasLength(1));
       expect(joined, contains('Skill warnings'));
       expect(joined, contains('step=review'));
       expect(joined, contains('andthen:reveiw'));
@@ -245,7 +262,9 @@ void main() {
     });
 
     test('without --skills: no probe is invoked and a resolvable-skill workflow stays clean', () async {
-      final introspector = _FakeSkillIntrospector({'andthen:review'});
+      final introspector = FakeSkillIntrospector({
+        'claude': {'andthen:review'},
+      });
       final config = DartclawConfig(server: ServerConfig(dataDir: tempDir.path));
       final skillCommand = WorkflowValidateCommand(config: config, writeLine: output.add, introspector: introspector);
       final skillRunner = CommandRunner<void>('dartclaw', 'DartClaw CLI')..addCommand(skillCommand);
@@ -254,12 +273,67 @@ void main() {
       await skillRunner.run(['validate', path]);
 
       final joined = output.join('\n');
-      expect(introspector.calls, 0, reason: 'probe must only run under --skills');
+      expect(introspector.calls, isEmpty, reason: 'probe must only run under --skills');
       expect(joined, isNot(contains('Skill warnings')));
     });
 
+    test('--skills: a plugin at another version warns with both versions and the update commands', () async {
+      final introspector = FakeSkillIntrospector(
+        const {},
+        pluginsByProvider: const {'claude': PluginState.installed(version: '0.31.0', enabled: true)},
+      );
+      final config = DartclawConfig(server: ServerConfig(dataDir: tempDir.path));
+      final skillCommand = WorkflowValidateCommand(config: config, writeLine: output.add, introspector: introspector);
+      final skillRunner = CommandRunner<void>('dartclaw', 'DartClaw CLI')..addCommand(skillCommand);
+      final path = writeFixture(
+        'skill.yaml',
+        _skillStepYaml.replaceFirst('andthen:reveiw', 'dartclaw:discover-andthen-plan'),
+      );
+
+      await skillRunner.run(['validate', path, '--skills']);
+
+      expect(exitCode, 0, reason: 'skill warnings are advisory, never INVALID');
+      expect(
+        output,
+        contains(
+          allOf(
+            contains('[step=review] skill "dartclaw:discover-andthen-plan"'),
+            contains('provider "claude": Plugin dartclaw@dartclaw is 0.31.0'),
+            contains('$dartclawVersion is required'),
+            contains('claude plugin marketplace add DartClaw/dartclaw@v$dartclawVersion'),
+          ),
+        ),
+      );
+      expect(introspector.calls, isEmpty, reason: 'the plugin check decides the ref');
+    });
+
+    test('--skills: a dartclaw skill the plugin does not carry warns naming the step and the skill', () async {
+      final introspector = FakeSkillIntrospector(
+        const {},
+        pluginsByProvider: const {'claude': PluginState.installed(version: dartclawVersion, enabled: true)},
+      );
+      final config = DartclawConfig(server: ServerConfig(dataDir: tempDir.path));
+      final skillCommand = WorkflowValidateCommand(config: config, writeLine: output.add, introspector: introspector);
+      final skillRunner = CommandRunner<void>('dartclaw', 'DartClaw CLI')..addCommand(skillCommand);
+      final path = writeFixture('skill.yaml', _skillStepYaml.replaceFirst('andthen:reveiw', 'dartclaw:no-such-skill'));
+
+      await skillRunner.run(['validate', path, '--skills']);
+
+      expect(exitCode, 0, reason: 'skill warnings are advisory, never INVALID');
+      expect(
+        output,
+        contains(
+          startsWith(
+            '  [step=review] skill "dartclaw:no-such-skill" is not resolvable for provider "claude": '
+            'Plugin dartclaw@dartclaw $dartclawVersion has no such skill. It has: ',
+          ),
+        ),
+      );
+      expect(output.join('\n'), contains('Result: OK with warnings (1 warning'));
+    });
+
     test('--skills: probe failure degrades to a note, never a hard failure', () async {
-      final introspector = _FakeSkillIntrospector(const {}, throwOnProbe: const ProcessException('claude', []));
+      final introspector = _UnavailableSkillIntrospector();
       final config = DartclawConfig(server: ServerConfig(dataDir: tempDir.path));
       final skillCommand = WorkflowValidateCommand(config: config, writeLine: output.add, introspector: introspector);
       final skillRunner = CommandRunner<void>('dartclaw', 'DartClaw CLI')..addCommand(skillCommand);
@@ -271,6 +345,55 @@ void main() {
       expect(exitCode, 0, reason: 'a failed probe must not fail validation');
       expect(joined, contains('Skill resolution not checked'));
       expect(joined, isNot(contains('Skill warnings')));
+    });
+
+    test("validate reads the checkout's .dartclaw/dartclaw.yaml as run --standalone does", () async {
+      final checkout = Directory(p.join(tempDir.path, 'checkout'))..createSync();
+      Directory(p.join(checkout.path, '.dartclaw')).createSync();
+      // The definition is clean unless the executor role runs on Codex, which has no tool allowlist.
+      String config(String provider) =>
+          'data_dir: ${tempDir.path}\nworkflow:\n  defaults:\n    executor:\n      provider: $provider\n';
+      writeFixture(p.join('checkout', '.dartclaw', 'dartclaw.yaml'), config('codex'));
+      final explicitConfig = writeFixture('explicit.yaml', config('claude'));
+      final path = writeFixture('executor.yaml', _executorRoleYaml);
+      final checkoutRunner = CommandRunner<void>('dartclaw', 'test')
+        ..argParser.addOption('config')
+        ..addCommand(
+          WorkflowValidateCommand(
+            writeLine: output.add,
+            environment: {'HOME': p.join(tempDir.path, 'home')},
+            currentDirectory: checkout.path,
+          ),
+        );
+
+      await checkoutRunner.run(['validate', path]);
+
+      expect(output.last, 'Result: OK with warnings (1 warning)');
+      expect(output, contains(allOf(contains('[step=implement]'), contains('allowedTools for Codex'))));
+
+      output.clear();
+      await checkoutRunner.run(['--config', explicitConfig, 'validate', path]);
+
+      expect(output.last, 'Result: OK');
+    });
+
+    test('every starting point the plugin ships validates with no error', () async {
+      final library = (await Isolate.resolvePackageUri(Uri.parse('package:dartclaw_cli/src/runner.dart')))!;
+      final startingPoints = Directory.fromUri(library.resolve('../../../../plugin/workflows/'))
+          .listSync()
+          .whereType<File>()
+          .where((file) => p.extension(file.path) == '.yaml')
+          .toList();
+      expect(startingPoints, isNotEmpty);
+
+      for (final file in startingPoints) {
+        output.clear();
+        await runner.run(['validate', file.path]);
+
+        final reason = '${p.basename(file.path)}\n${output.join('\n')}';
+        expect(exitCode, 0, reason: reason);
+        expect(output.last, anyOf('Result: OK', startsWith('Result: OK with warnings')), reason: reason);
+      }
     });
 
     test('output sections: errors appear before warnings', () async {

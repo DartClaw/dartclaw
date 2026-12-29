@@ -1,6 +1,13 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show TaskStatus, TaskStatusChangedEvent, WorkflowContext, WorkflowLoop, WorkflowStep, WorkflowTaskType;
+    show
+        TaskStatus,
+        TaskStatusChangedEvent,
+        WorkflowContext,
+        WorkflowLoop,
+        WorkflowRunStatusChangedEvent,
+        WorkflowStep,
+        WorkflowTaskType;
 import 'package:test/test.dart';
 
 import 'foreach_iteration_runner_test_support.dart';
@@ -252,6 +259,70 @@ void main() {
     await h.executor.execute(retry, definition, WorkflowContext.fromJson(retry.contextJson));
     final completed = (await h.repository.getById(run.id))!;
     expect(queued, hasLength(3), reason: 'retry creates only the dependent task');
+    expect(completed.totalTokens, 25);
+    expect(completed.tokenUsageComplete, isTrue);
+  });
+
+  test('resume mid-group reconciles a settled member’s usage before dispatching its sibling', () async {
+    final oldKv = h.kvService;
+    final faultingKv = FaultOnceSessionKvService(filePath: oldKv.filePath);
+    h.kvService = faultingKv;
+    h.executor = h.makeExecutor();
+    await oldKv.dispose();
+    final definition = h.makeDefinition(
+      maxTokens: 100,
+      steps: const [
+        WorkflowStep(id: 'left', name: 'Left', prompts: ['left'], parallel: true),
+        WorkflowStep(id: 'right', name: 'Right', prompts: ['right'], parallel: true),
+        WorkflowStep(id: 'after', name: 'After', prompts: ['after']),
+      ],
+    );
+    final run = await h.insertRun(definition);
+    final queued = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued);
+    final firstTasks = queued.take(2).toList();
+    final execution = h.executor.execute(run, definition, WorkflowContext());
+    final ids = <String, String>{};
+    for (final event in await firstTasks) {
+      final title = (await h.taskService.get(event.taskId))!.title;
+      ids[definition.steps.singleWhere((step) => title.contains(step.name)).id] = event.taskId;
+    }
+    await h.completeTaskWithOutcome(ids['left']!, outcome: 'succeeded', tokenCount: 9);
+    faultingKv.failForSessionId = (await h.taskService.get(ids['left']!))!.sessionId;
+    final deadline = DateTime.now().add(const Duration(seconds: 2));
+    while ((await h.repository.getById(run.id))!.tokenUsageComplete && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final checkpoint = (await h.repository.getById(run.id))!;
+    await h.repository.update(checkpoint.copyWith(status: WorkflowRunStatus.paused, updatedAt: DateTime.now()));
+    h.eventBus.fire(
+      WorkflowRunStatusChangedEvent(
+        runId: run.id,
+        definitionName: run.definitionName,
+        oldStatus: WorkflowRunStatus.running,
+        newStatus: WorkflowRunStatus.paused,
+        timestamp: DateTime.now(),
+      ),
+    );
+    await execution;
+    expect(checkpoint.tokenUsageComplete, isFalse);
+    expect(checkpoint.totalTokens, 0);
+
+    final resumed = checkpoint.copyWith(status: WorkflowRunStatus.running, updatedAt: DateTime.now());
+    await h.repository.update(resumed);
+    final dispatched = <String>[];
+    final sub = queued.listen((event) async {
+      final title = (await h.taskService.get(event.taskId))!.title;
+      final id = definition.steps.singleWhere((step) => title.contains(step.name)).id;
+      dispatched.add(id);
+      await h.completeTaskWithOutcome(event.taskId, outcome: 'succeeded', tokenCount: id == 'right' ? 11 : 5);
+    });
+    addTearDown(sub.cancel);
+    final context = WorkflowContext.fromJson(resumed.contextJson);
+    await h.makeExecutor().execute(resumed, definition, context, startFromStepIndex: resumed.currentStepIndex);
+    final completed = (await h.repository.getById(run.id))!;
+    expect(completed.status, WorkflowRunStatus.completed, reason: completed.errorMessage);
+    expect(dispatched, ['right', 'after']);
+    expect(context['left.tokenCount'], 9);
     expect(completed.totalTokens, 25);
     expect(completed.tokenUsageComplete, isTrue);
   });

@@ -34,6 +34,25 @@ github:
       expect(github.webhookPath, '/hooks/github');
       expect(github.triggers.single.actions, ['opened']);
       expect(github.triggers.single.labels, ['needs-review']);
+      expect(github.triggers.single.workflow, 'code-review');
+    });
+
+    test('nothing supplies a trigger or a workflow the section leaves out', () {
+      final warns = <String>[];
+      expect(const GitHubWebhookConfig.defaults().triggers, isEmpty);
+      expect(parseGitHubWebhookConfig({}, warns).triggers, isEmpty);
+      expect(parseGitHubWebhookConfig({'triggers': <Object?>[]}, warns).triggers, isEmpty);
+
+      final triggers = parseGitHubWebhookConfig({
+        'triggers': [
+          'code-review',
+          {'event': 'pull_request'},
+          {'workflow': '  '},
+          {'workflow': 'review-pull-request'},
+        ],
+      }, warns).triggers;
+      expect(triggers.map((trigger) => trigger.workflow), ['', '', '', 'review-pull-request']);
+      expect(warns, isEmpty);
     });
 
     test('enabled github config warns when webhook_secret is missing', () {

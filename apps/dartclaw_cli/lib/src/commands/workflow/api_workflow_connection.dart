@@ -33,17 +33,37 @@ class ApiWorkflowConnection implements WorkflowConnection {
       });
 
   @override
+  Future<void> runs(
+    WorkflowConnectionContext context, {
+    required String? status,
+    required String? definition,
+    required void Function(List<dynamic>) onResult,
+  }) => _withClient(context, (client) async {
+    onResult(
+      await client.getList('/api/workflows/runs', queryParameters: {'status': status, 'definition': definition}),
+    );
+  });
+
+  @override
   Future<void> definition(
     WorkflowConnectionContext context,
     String name, {
+    required String? projectId,
+    required Map<String, String> variables,
     required bool resolved,
     required String? stepId,
-    required void Function(String) onResult,
+    required void Function(Map<String, dynamic>) onResult,
   }) => _withClient(context, (client) async {
     onResult(
-      await client.getText(
+      await client.getObject(
         '/api/workflows/definitions/$name',
-        queryParameters: resolved ? {'resolve': 'true', if (stepId != null && stepId.isNotEmpty) 'step': stepId} : null,
+        queryParameters: {
+          if (projectId != null && projectId.isNotEmpty) 'project': projectId,
+          'var': [for (final MapEntry(:key, :value) in variables.entries) '$key=$value'],
+          if (resolved) 'resolve': 'true',
+          if (resolved && stepId != null && stepId.isNotEmpty) 'step': stepId,
+          'format': 'json',
+        },
       ),
     );
   });

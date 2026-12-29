@@ -153,11 +153,11 @@ void main() {
         stepNeedsWorktree(
           definition,
           const WorkflowStep(
-            id: 'detect-spec-input',
-            name: 'Detect Spec Input',
-            skill: 'dartclaw-discover-andthen-spec',
+            id: 'discover-plan-state',
+            name: 'Discover Plan State',
+            skill: 'dartclaw:discover-andthen-plan',
             allowedTools: ['shell', 'file_read'],
-            outputs: {'spec_path': OutputConfig(format: OutputFormat.path)},
+            outputs: {'plan': OutputConfig(format: OutputFormat.path)},
           ),
           const ResolvedStepConfig(allowedTools: ['shell', 'file_read']),
           resolvedWorktreeMode: 'inline',

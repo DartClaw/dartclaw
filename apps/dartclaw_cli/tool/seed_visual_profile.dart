@@ -39,10 +39,12 @@ Future<void> main(List<String> args) async {
 
 /// Adds the committed visual fixtures to a prepared [backend].
 ///
-/// Existing fixtures keep their state across launches. Artifact paths follow [dataDir].
+/// Existing fixtures keep their state across launches. Artifact paths follow [dataDir], which must hold the
+/// `approval-demo` definition the launcher installs as an instance custom workflow.
 Future<void> seedVisualProfile({required DatabaseBackend backend, required String dataDir, DateTime? now}) async {
   final timestamp = now ?? DateTime.now();
   final root = p.normalize(p.absolute(dataDir));
+  final repositoryRoot = resolveRepoRoot();
   final executions = DatabaseAgentExecutionRepository(backend);
   final tasks = DatabaseTaskRepository(backend);
   final steps = DatabaseWorkflowStepExecutionRepository(backend);
@@ -219,11 +221,23 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
     }
   }
 
-  WorkflowDefinition builtInDefinition(String name) {
-    final sourcePath = 'workflows/$name.yaml';
-    final source = embeddedWorkflowAssets[sourcePath];
-    if (source == null) throw StateError('Visual profile workflow asset missing: $sourcePath');
-    return const WorkflowDefinitionParser().parse(source, sourcePath: sourcePath);
+  // From the data directory the server loads, so the seeded runs and the listed definition cannot differ.
+  WorkflowDefinition approvalDemoDefinition() {
+    final path = p.join(root, 'workflows', 'custom', '$_approvalDemo.yaml');
+    return const WorkflowDefinitionParser().parse(File(path).readAsStringSync(), sourcePath: path);
+  }
+
+  // implement-plan is the one built-in, so the server loads it from the embedded assets; the starting points load from
+  // the repository's plugin/workflows/.
+  WorkflowDefinition shippedDefinition(String name) {
+    if (name == 'implement-plan') {
+      final sourcePath = 'workflows/$name.yaml';
+      final source = embeddedWorkflowAssets[sourcePath];
+      if (source == null) throw StateError('Visual profile workflow asset missing: $sourcePath');
+      return const WorkflowDefinitionParser().parse(source, sourcePath: sourcePath);
+    }
+    final path = p.join(repositoryRoot, 'plugin', 'workflows', '$name.yaml');
+    return const WorkflowDefinitionParser().parse(File(path).readAsStringSync(), sourcePath: path);
   }
 
   // Its own run rather than rows on an existing one: an existing run's fixture is skipped whole, so a database seeded
@@ -231,17 +245,14 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
   Future<void> insertGateRounds() async {
     const fixture = _gateRounds;
     if (await runs.getById(fixture.id) != null) return;
-    final definition = builtInDefinition('implement-prd');
-    final gate = definition.steps[_stepIndex(definition, fixture.gate)];
-    if (gate.taskType != WorkflowTaskType.approval) {
-      throw StateError('Visual profile requires ${gate.id} to be an approval step');
-    }
+    final definition = approvalDemoDefinition();
+    final gate = definition.steps[_gateIndex(definition)];
     DateTime ago(int minutes) => timestamp.subtract(Duration(minutes: minutes));
     final (started, changesRequested, reopened, approved, completed) = (ago(40), ago(34), ago(32), ago(31), ago(25));
     final gateContext = <String, dynamic>{
       '${gate.id}.status': 'accepted',
       '${gate.id}.approval.status': 'approved',
-      '${gate.id}.approval.message': 'Review the plan before any story is implemented: plan-summary.md',
+      '${gate.id}.approval.message': _gateMessage(gate, fixture.plan),
       '${gate.id}.approval.requested_at': reopened.toIso8601String(),
       '${gate.id}.approval.resolved_at': approved.toIso8601String(),
       '${gate.id}.approval.feedback': fixture.changeRequest,
@@ -255,7 +266,10 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
       definitionJson: definition.toJson(),
       variablesJson: fixture.variables,
       contextJson: {
-        ...WorkflowContext(data: {'plan': 'plan-summary.md', ...gateContext}, variables: fixture.variables).toJson(),
+        ...WorkflowContext(
+          data: {'plan.status': 'accepted', 'plan': fixture.plan, ...gateContext, 'record-approval.status': 'success'},
+          variables: fixture.variables,
+        ).toJson(),
         ...gateContext,
       },
       startedAt: started,
@@ -340,7 +354,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
   // pattern back.
   Future<void> insertImprovementProposerRun() async {
     if (await runs.getById(visualImprovementProposerRunId) != null) return;
-    final definition = builtInDefinition('propose-improvements');
+    final definition = shippedDefinition('propose-improvements');
     const variables = {'PROJECT': _visualProject};
     final report = <String, Object?>{
       'repeated': false,
@@ -448,7 +462,9 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
         }
         continue;
       }
-      final definition = builtInDefinition(fixture.definition);
+      final definition = fixture.definition == _approvalDemo
+          ? approvalDemoDefinition()
+          : shippedDefinition(fixture.definition);
       final settledAt = timestamp.subtract(Duration(minutes: 10 - i * 3));
       final run = _workflowRun(fixture, definition, settledAt);
       await runs.insert(run);
@@ -518,19 +534,33 @@ Future<void> _seedReleaseKnowledge(DatabaseBackend backend) async {
   );
 }
 
-WorkflowRun _workflowRun(_WorkflowFixture fixture, WorkflowDefinition definition, DateTime settledAt) {
-  final approvalIndex = fixture.status == WorkflowRunStatus.awaitingApproval
-      ? _stepIndex(definition, 'plan-approval')
-      : null;
-  final approval = approvalIndex == null ? null : definition.steps[approvalIndex];
-  if (approval != null && approval.taskType != WorkflowTaskType.approval) {
-    throw StateError('Visual profile requires ${approval.id} to be an approval step');
+/// The repository root: the first directory, walking up from the script's location and then from the working directory,
+/// that holds `plugin/workflows/`. The script comes first so the seed runs from the package root, the repository root or
+/// a profile data directory alike.
+String resolveRepoRoot() {
+  final starts = [
+    if (Platform.script.scheme == 'file') File.fromUri(Platform.script).parent.path,
+    Directory.current.path,
+  ];
+  for (final start in starts) {
+    for (var dir = p.absolute(start); ; dir = p.dirname(dir)) {
+      if (Directory(p.join(dir, 'plugin', 'workflows')).existsSync()) return dir;
+      if (p.dirname(dir) == dir) break;
+    }
   }
+  throw StateError(
+    'Could not resolve the DartClaw repository root (plugin/workflows/) from ${Directory.current.path}.',
+  );
+}
+
+WorkflowRun _workflowRun(_WorkflowFixture fixture, WorkflowDefinition definition, DateTime settledAt) {
+  final approvalIndex = fixture.status == WorkflowRunStatus.awaitingApproval ? _gateIndex(definition) : null;
+  final approval = approvalIndex == null ? null : definition.steps[approvalIndex];
   final approvalMeta = <String, dynamic>{
     if (approval != null) ...{
       '${approval.id}.status': 'pending',
       '${approval.id}.approval.status': 'pending',
-      '${approval.id}.approval.message': 'Review the plan before any story is implemented: plan-summary.md',
+      '${approval.id}.approval.message': _gateMessage(approval, fixture.context['plan'] as String),
       '${approval.id}.approval.requested_at': settledAt.toIso8601String(),
       '${approval.id}.tokenCount': 0,
     },
@@ -565,6 +595,20 @@ int _stepIndex(WorkflowDefinition definition, String stepId) {
   if (index == -1) throw StateError('Visual profile step ${definition.name}/$stepId is missing');
   return index;
 }
+
+/// The approval step of [definition] that can send its run back.
+int _gateIndex(WorkflowDefinition definition) {
+  final index = definition.steps.indexWhere(
+    (step) => step.taskType == WorkflowTaskType.approval && step.revise != null,
+  );
+  if (index == -1) {
+    throw StateError('Visual profile requires an approval step with a revise step in ${definition.name}');
+  }
+  return index;
+}
+
+/// The message [gate] shows for [plan], as the engine resolves its prompt.
+String _gateMessage(WorkflowStep gate, String plan) => gate.prompts!.first.replaceAll('{{context.plan}}', plan);
 
 typedef _TaskFixture = ({
   String id,
@@ -642,13 +686,16 @@ const _pushBackRound = (
   comment: "Read the project's skills first",
 );
 
-/// A completed `implement-prd` run on the profile's project whose plan gate was sent back once from the web and then
+/// The approval-gated workflow the launcher installs in the data directory.
+const _approvalDemo = 'approval-demo';
+
+/// A completed [_approvalDemo] run on the profile's project whose plan gate was sent back once from the web and then
 /// approved from Slack, with both gate rows; the approver is `channel` because the profile lists no
 /// `governance.admin_senders`.
 const _gateRounds = (
   id: '66666666-6666-4666-8666-666666666666',
-  gate: 'plan-approval',
-  variables: {'FEATURE': 'Account recovery', 'PLAN_REVIEW': 'true', 'PROJECT': _visualProject},
+  variables: {'FEATURE': 'Account recovery', 'PROJECT': _visualProject},
+  plan: 'The schema migration as its own story, then recovery by email',
   changeRequest: 'Split the migration into its own story',
   changesRequestedId: '6c0f4a52-2d8e-4b6a-9a51-3f1d7e2b8c01',
   approvedId: '6c0f4a52-2d8e-4b6a-9a51-3f1d7e2b8c02',
@@ -720,10 +767,6 @@ const _turnTokens = <String, ({String provider, ({int input, int output, int cac
     provider: 'claude',
     tokens: (input: 3900, output: 710, cacheRead: 14800, cacheWrite: 1900),
   ),
-  '8d9f1f64-81a1-4ac1-be99-0dead1379c02': (
-    provider: 'claude',
-    tokens: (input: 1500, output: 260, cacheRead: 6400, cacheWrite: 900),
-  ),
   '41111111-1111-4111-8111-000000000010': (
     provider: 'claude',
     tokens: (input: 6200, output: 1480, cacheRead: 35600, cacheWrite: 4200),
@@ -744,19 +787,27 @@ typedef _WorkflowFixture = ({
 const List<_WorkflowFixture> _workflows = [
   (
     id: '22222222-2222-4222-8222-222222222222',
-    definition: 'implement-story',
+    definition: 'implement-plan',
     status: WorkflowRunStatus.completed,
-    variables: {'FEATURE': 'Session export'},
+    variables: {'FEATURE': 'docs/specs/session-export'},
     context: {
-      'detect-spec-input.status': 'accepted',
-      'step.spec.outcome': 'skipped',
+      'discover-plan-state.status': 'accepted',
+      'check-gate-probe.status': 'success',
+      'story-pipeline.status': 'success',
       'implement.status': 'accepted',
-      'integrated-review.status': 'accepted',
+      'fast-check.status': 'success',
+      'step.fast-check-fix-loop.outcome': 'skipped',
+      'step.fast-check-triage.outcome': 'skipped',
+      'step.fast-check-recheck.outcome': 'skipped',
+      'plan-review.status': 'accepted',
       'architecture-review.status': 'accepted',
       'step.remediate.outcome': 'skipped',
       'step.remediate-architecture.outcome': 'skipped',
       'step.re-review.outcome': 'skipped',
       'step.re-architecture-review.outcome': 'skipped',
+      'full-check.status': 'success',
+      'step.full-check-triage.outcome': 'skipped',
+      'step.full-check-recheck.outcome': 'skipped',
     },
     errorMessage: null,
     origin: RunOrigin(surface: 'web', starter: 'operator'),
@@ -764,8 +815,8 @@ const List<_WorkflowFixture> _workflows = [
       (
         id: '42222222-2222-4222-8222-000000000010',
         sessionId: '52222222-2222-4222-8222-222222222222',
-        title: 'implement-story · Ship',
-        description: 'Record the completed implement-story run for session export and summarize what shipped.',
+        title: 'implement-plan · Ship',
+        description: 'Record the completed implement-plan run for session export and summarize what shipped.',
         status: TaskStatus.accepted,
         stepId: 'ship',
         acceptanceCriteria: null,
@@ -812,29 +863,17 @@ const List<_WorkflowFixture> _workflows = [
   ),
   (
     id: '11111111-1111-4111-8111-111111111111',
-    definition: 'implement-prd',
+    definition: _approvalDemo,
     status: WorkflowRunStatus.awaitingApproval,
-    variables: {'FEATURE': 'Welcome dashboard', 'PLAN_REVIEW': 'true'},
-    context: {'plan': 'plan-summary.md'},
+    variables: {'FEATURE': 'Welcome dashboard'},
+    context: {'plan': '11 stories in 4 phases, starting with the setup checklist'},
     errorMessage: null,
     origin: RunOrigin(surface: 'cli', starter: 'operator'),
     tasks: [
       (
-        id: '8d9f1f64-81a1-4ac1-be99-0dead1379c02',
-        sessionId: 'a1977f79-dd7e-43ae-a971-ca13c08c7a17',
-        title: 'implement-prd · Discover Plan State',
-        description: 'Locate the planning documents for the welcome dashboard.',
-        status: TaskStatus.accepted,
-        stepId: 'discover-plan-state',
-        acceptanceCriteria: null,
-        artifact: null,
-        origin: RunOrigin.unknown,
-        createdBy: null,
-      ),
-      (
         id: '41111111-1111-4111-8111-000000000010',
         sessionId: '51111111-1111-4111-8111-111111111111',
-        title: 'implement-prd · Plan Stories and Specs',
+        title: 'approval-demo · Write Plan',
         description: 'Write the implementation plan for the welcome dashboard.',
         status: TaskStatus.accepted,
         stepId: 'plan',
@@ -909,7 +948,7 @@ const List<_ProposalFixture> _improvementProposals = [
     pattern: 'story retried without reading the failure',
     problem: 'A failed story is retried with the same prompt, so the retry repeats the mistake that failed it.',
     fix: "Give the implement step the failed attempt's error before it retries the story.",
-    target: ProposalTarget(kind: ProposalTargetKind.projectFile, value: 'workflows/implement-story.yaml'),
+    target: ProposalTarget(kind: ProposalTargetKind.projectFile, value: 'workflows/implement-plan.yaml'),
     cited: [
       ('22222222-2222-4222-8222-222222222222', CitedRunKind.workflow),
       ('35deacb6-7c33-47db-8dc6-4bf1a2a68dc8', CitedRunKind.task),

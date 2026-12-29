@@ -60,6 +60,25 @@ void main() {
       expect(body, {'ok': true});
     });
 
+    test('a list query value repeats its key once per item', () async {
+      final transport = FakeApiTransport(sendResponses: [_jsonResponse(200, <String, Object?>{})]);
+      final client = DartclawApiClient(baseUri: Uri.parse('http://localhost:3333'), transport: transport);
+
+      await client.getObject(
+        '/api/definitions',
+        queryParameters: {
+          'var': ['A=1', 'B=x&y'],
+          'limit': 5,
+          'step': null,
+        },
+      );
+
+      expect(transport.requests.single.uri.queryParametersAll, {
+        'var': ['A=1', 'B=x&y'],
+        'limit': ['5'],
+      });
+    });
+
     test('401 responses produce token guidance without leaking the token', () async {
       final transport = FakeApiTransport(
         sendResponses: [

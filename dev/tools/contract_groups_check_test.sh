@@ -4,7 +4,8 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
-tool=(dart run "$repo_root/dev/tools/contract_groups_check.dart")
+dart compile kernel "$repo_root/dev/tools/contract_groups_check.dart" -o "$tmp_dir/check.dill"
+tool=(dart "$tmp_dir/check.dill")
 
 cat >"$tmp_dir/manifest.json" <<'JSON'
 {"shared":["a"],"sqlite":["b"],"postgres":["c"]}

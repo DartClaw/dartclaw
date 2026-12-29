@@ -32,8 +32,12 @@ expected="${1:-}"
 errors=0
 
 for pubspec in "${pubspecs[@]}"; do
-  version="$(grep '^version:' "$pubspec" | head -1 | sed 's/version: *//')"
-  name="$(grep '^name:' "$pubspec" | head -1 | sed 's/name: *//')"
+  version="$(sed -n '/^version:/{s/^version: *//;p;q;}' "$pubspec")"
+  name="$(sed -n '/^name:/{s/^name: *//;p;q;}' "$pubspec")"
+  if [[ -z "$name" || -z "$version" ]]; then
+    echo "MISMATCH: missing name or version in $pubspec" >&2
+    exit 1
+  fi
 
   if [[ -z "$expected" ]]; then
     expected="$version"
@@ -90,6 +94,29 @@ for manifest in "$REPO_ROOT/package/scoop/dartclaw.json" "$REPO_ROOT/package/sco
     errors=$((errors + 1))
   elif ! grep -qF "/v$expected/$artifact-v$expected-windows-x64.zip" "$manifest"; then
     echo "MISMATCH: $name install-time URL does not name $artifact-v$expected-windows-x64.zip"
+    errors=$((errors + 1))
+  else
+    echo "  OK: $name @ $manifest_version"
+  fi
+done
+
+# The plugin's three version fields follow DartClaw's version. The marketplace
+# carries it on the `dartclaw` plugin entry only: the parse starts at `"plugins"`,
+# so a top-level field of the same name is never read.
+for manifest in "$REPO_ROOT/.claude-plugin/marketplace.json" \
+  "$REPO_ROOT/plugin/.claude-plugin/plugin.json" \
+  "$REPO_ROOT/plugin/.codex-plugin/plugin.json"; do
+  name="${manifest#"$REPO_ROOT"/}"
+  if [[ "$(basename "$manifest")" == marketplace.json ]]; then
+    manifest_version="$(sed -n '/"plugins"/,$p' "$manifest" | sed -n '/"name": "dartclaw"/,/^ *}/p' | sed -n 's/^ *"version": "\([^"]*\)".*/\1/p' | head -1)"
+  else
+    manifest_version="$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$manifest" | head -1)"
+  fi
+  if [[ -z "$manifest_version" ]]; then
+    echo "MISMATCH: unable to read version from $name"
+    errors=$((errors + 1))
+  elif [[ "$manifest_version" != "$expected" ]]; then
+    echo "MISMATCH: $name has version $manifest_version (expected $expected)"
     errors=$((errors + 1))
   else
     echo "  OK: $name @ $manifest_version"

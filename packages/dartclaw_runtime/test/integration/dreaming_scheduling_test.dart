@@ -494,7 +494,6 @@ final class _Serve {
       ),
       messageRedactor: MessageRedactor(),
       runtimeCwd: root.path,
-      runWorkflowSkillsBootstrap: false,
     );
     scheduler.start();
   }

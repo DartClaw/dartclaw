@@ -17,7 +17,7 @@ const _report = {
     {
       'kind': 'workflow',
       'id': 'run-1',
-      'title': 'implement-story',
+      'title': 'implement-plan',
       'projectId': 'acme',
       'status': 'completed',
       'createdAt': '2026-11-25T11:00:00.000Z',
@@ -109,9 +109,9 @@ void main() {
   });
 
   test('--workflow sends the definition name as the workflow parameter', () async {
-    await runnerFor(_emptyReport).run(['metrics', '--workflow', 'implement-story']);
+    await runnerFor(_emptyReport).run(['metrics', '--workflow', 'implement-plan']);
 
-    expect(transport.requests.single.uri.queryParameters, {'workflow': 'implement-story'});
+    expect(transport.requests.single.uri.queryParameters, {'workflow': 'implement-plan'});
   });
 
   test("the server's refusal of --workflow beside another --kind prints on stderr and exits non-zero", () async {
@@ -125,10 +125,10 @@ void main() {
     }, status: 400);
 
     await expectLater(
-      runner.run(['metrics', '--workflow', 'implement-story', '--kind', 'task']),
+      runner.run(['metrics', '--workflow', 'implement-plan', '--kind', 'task']),
       throwsA(isA<FakeExit>().having((exit) => exit.code, 'code', 5)),
     );
-    expect(transport.requests.single.uri.queryParameters, {'workflow': 'implement-story', 'kind': 'task'});
+    expect(transport.requests.single.uri.queryParameters, {'workflow': 'implement-plan', 'kind': 'task'});
     expect(errors, [message]);
     expect(output, isEmpty);
   });
@@ -162,7 +162,7 @@ void main() {
     expect(run, [
       'workflow',
       'run-1',
-      'implement-story',
+      'implement-plan',
       'acme',
       'completed',
       run[5],

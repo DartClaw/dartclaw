@@ -15,7 +15,7 @@ void main() {
       printer = CliProgressPrinter(
         commandPrefix: 'dartclaw workflow',
         totalSteps: 6,
-        workflowName: 'implement-story',
+        workflowName: 'sample-workflow',
         writeLine: output.add,
       );
     });
@@ -23,7 +23,7 @@ void main() {
     test('workflowStarted outputs correct format', () {
       printer.workflowStarted();
       expect(output, hasLength(1));
-      expect(output.first, '[workflow] Starting: implement-story (6 steps)');
+      expect(output.first, '[workflow] Starting: sample-workflow (6 steps)');
     });
 
     test('a one-step workflow uses singular in both summaries', () {
@@ -99,12 +99,12 @@ void main() {
       final standalonePrinter = CliProgressPrinter(
         commandPrefix: 'dartclaw workflow',
         totalSteps: 6,
-        workflowName: 'implement-prd-inline',
+        workflowName: 'multi-agent-review',
         writeLine: output.add,
         standalone: true,
       );
-      standalonePrinter.workflowApprovalPaused('run-x', 9, 're-review-story', 'needs human decision');
-      expect(output[0], '[workflow] Awaiting approval at step 10/6 (re-review-story)');
+      standalonePrinter.workflowApprovalPaused('run-x', 9, 're-review', 'needs human decision');
+      expect(output[0], '[workflow] Awaiting approval at step 10/6 (re-review)');
       expect(output[1], '[workflow] Approval request: needs human decision');
       expect(output[2], contains('dartclaw workflow resume run-x --standalone'));
       expect(output[2], contains('dartclaw workflow cancel run-x --standalone'));
@@ -114,7 +114,7 @@ void main() {
 
     test('workflowApprovalPaused omits --standalone in connected mode', () {
       // Default printer (standalone: false) targets an already-running server.
-      printer.workflowApprovalPaused('run-x', 9, 're-review-story', 'needs human decision');
+      printer.workflowApprovalPaused('run-x', 9, 're-review', 'needs human decision');
       expect(output[2], contains('dartclaw workflow resume run-x'));
       expect(output[2], isNot(contains('--standalone')));
       expect(output[2], isNot(contains('dartclaw serve')));
@@ -185,7 +185,7 @@ void main() {
       printer = CliProgressPrinter(
         commandPrefix: 'dartclaw workflow',
         totalSteps: 6,
-        workflowName: 'implement-story',
+        workflowName: 'sample-workflow',
         writeLine: writeLineOutput.add,
         liveStatusLine: LiveStatusLine(
           write: liveOutput.add,
@@ -202,7 +202,7 @@ void main() {
       final colored = CliProgressPrinter(
         commandPrefix: 'dartclaw workflow',
         totalSteps: 6,
-        workflowName: 'implement-story',
+        workflowName: 'sample-workflow',
         writeLine: (_) {},
         liveStatusLine: LiveStatusLine(
           write: colorOut.add,
@@ -252,7 +252,7 @@ void main() {
     test('permanent lines route through the live sink, leaving writeLine untouched', () {
       printer.workflowStarted();
       expect(writeLineOutput, isEmpty);
-      expect(liveOutput.join(), contains('[workflow] Starting: implement-story (6 steps)'));
+      expect(liveOutput.join(), contains('[workflow] Starting: sample-workflow (6 steps)'));
     });
 
     test('live token routing matches a running step regardless of how its key was built', () {
@@ -330,7 +330,7 @@ void main() {
       printer = CliProgressPrinter(
         commandPrefix: 'dartclaw workflow',
         totalSteps: 6,
-        workflowName: 'implement-story',
+        workflowName: 'sample-workflow',
         writeLine: output.add,
       );
     });

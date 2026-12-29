@@ -19,7 +19,6 @@ class WorkflowPauseCommand extends WorkflowRunIdCommand {
     super.environment,
     super.stderrLine,
     super.interrupts,
-    super.runWorkflowSkillsBootstrap,
     super.skillIntrospector,
     super.providerAuthPreflight,
   });
@@ -38,7 +37,6 @@ class WorkflowPauseCommand extends WorkflowRunIdCommand {
       await runStandaloneLifecycle(
         runId: runId,
         provisionWorkers: false,
-        runWorkflowSkillsBootstrap: false,
         action: (session) async {
           final paused = await session.runtime.workflowService.pause(runId);
           printLifecycleStatus(paused, 'paused');

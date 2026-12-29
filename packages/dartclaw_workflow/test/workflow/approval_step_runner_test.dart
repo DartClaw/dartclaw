@@ -538,6 +538,31 @@ void main() {
       expect(row.resolver.id, isNull);
     });
 
+    test('an unexpected executor failure names the worktrees that keep uncommitted changes', () async {
+      final service = WorkflowServiceTestHarness();
+      await service.setUp();
+      final workflows = service.feedbackService(
+        turnAdapter: standardTurnAdapter(
+          uncommittedWorktrees: ({required runId, required projectId}) async => ['/wt/$runId'],
+        ),
+      );
+      addTearDown(() => service.tearDown(currentService: workflows));
+      service.feedback.failAppends = true;
+
+      final run = await workflows.start(
+        gateOnly(),
+        const {},
+        origin: RunOrigin.unknown,
+        approvals: WorkflowApprovalPolicy.auto,
+      );
+      await service.waitForRunStatus(run.id, WorkflowRunStatus.failed);
+
+      expect(
+        (await workflows.get(run.id))!.errorMessage,
+        allOf(startsWith('Unexpected executor error'), endsWith('Uncommitted changes are kept in "/wt/${run.id}".')),
+      );
+    });
+
     test('an auto approval whose row cannot be written fails the run unapproved, and retry records it once', () async {
       final service = WorkflowServiceTestHarness();
       await service.setUp();

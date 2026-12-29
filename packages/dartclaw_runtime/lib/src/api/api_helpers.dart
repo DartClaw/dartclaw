@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:dartclaw_core/dartclaw_core.dart' show readBoundedBytes;
 import 'package:shelf/shelf.dart';
 
+import '../web/web_utils.dart' show handledNotFoundContextKey;
+
 const defaultMaxJsonBodyBytes = 256 * 1024;
 
 /// Builds a shelf [Response] with JSON-encoded [body] and the JSON content type.
@@ -10,11 +12,12 @@ Response jsonResponse(int status, Object body) {
   return Response(status, body: jsonEncode(body), headers: {'content-type': 'application/json; charset=utf-8'});
 }
 
-/// Builds a shelf error [Response] with a structured error envelope.
+/// Builds a shelf error [Response] with a structured error envelope, which the
+/// server's generic 404 page does not replace.
 Response errorResponse(int status, String code, String message, [Map<String, dynamic>? details]) {
   final error = <String, dynamic>{'code': code, 'message': message};
   if (details != null) error['details'] = details;
-  return jsonResponse(status, {'error': error});
+  return jsonResponse(status, {'error': error}).change(context: const {handledNotFoundContextKey: true});
 }
 
 /// Reads and parses the request body as a JSON object.

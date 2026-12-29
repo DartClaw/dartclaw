@@ -3,11 +3,13 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowDefinitionSource, WorkflowRun, WorkflowService;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart'
+    show WorkflowDefinition, WorkflowDefinitionLoadException, WorkflowDefinitionSource, WorkflowRun, WorkflowService;
 import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart';
 
 import '../auth/auth_utils.dart';
+import '../task/workflow_start_precondition_exception.dart';
 import 'api_helpers.dart';
 
 final _log = Logger('GitHubWebhookHandler');
@@ -100,15 +102,24 @@ class GitHubWebhookHandler {
       return jsonResponse(200, {'ignored': true});
     }
 
-    final definition = definitions.getByName(trigger.workflow);
+    final prNumber = pullRequest['number']?.toString() ?? '';
+    final repoSlug = repository['full_name']?.toString() ?? '';
+    // The repository names the run's project, so that project's own definition
+    // of the trigger's workflow is the one to run.
+    final repoProjectId = await _resolveProjectId(repoSlug);
+    final WorkflowDefinition? definition;
+    try {
+      definition = definitions.getByName(trigger.workflow, projectId: repoProjectId);
+    } on WorkflowDefinitionLoadException catch (error) {
+      _log.warning('GitHub webhook delivery $deliveryId started no run: ${error.message}');
+      return errorResponse(422, 'DEFINITION_LOAD_FAILED', error.message, {'path': error.path, 'errors': error.errors});
+    }
     if (definition == null) {
       return errorResponse(404, 'DEFINITION_NOT_FOUND', 'Workflow definition not found: ${trigger.workflow}');
     }
 
-    final prNumber = pullRequest['number']?.toString() ?? '';
-    final repoSlug = repository['full_name']?.toString() ?? '';
     final requiresProject = definition.variables.containsKey('PROJECT');
-    final projectId = requiresProject ? await _resolveProjectId(repoSlug) : null;
+    final projectId = requiresProject ? repoProjectId : null;
     if (requiresProject && projectId == null) {
       return errorResponse(
         400,
@@ -161,11 +172,19 @@ class GitHubWebhookHandler {
         projectId: projectId,
         origin: const RunOrigin(surface: 'github', starter: 'github'),
       );
-    } catch (_) {
+    } catch (error) {
       if (reservation != null && reservation != WebhookDeliveryReservation.duplicate) {
         store?.releasePending(deliveryId);
       }
-      rethrow;
+      final refusal = switch (error) {
+        ArgumentError(:final message) => (400, 'INVALID_INPUT', '$message'),
+        WorkflowStartPreconditionException(:final message) => (409, 'WORKFLOW_PRECONDITION_FAILED', message),
+        _ => null,
+      };
+      if (refusal == null) rethrow;
+      final (status, code, message) = refusal;
+      _log.warning('GitHub webhook delivery $deliveryId started no run: $message');
+      return errorResponse(status, code, message);
     }
 
     store?.commitProcessed(deliveryId);

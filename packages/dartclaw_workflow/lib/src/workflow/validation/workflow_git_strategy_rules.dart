@@ -96,7 +96,7 @@ extension _WorkflowGitStrategyRules on WorkflowDefinitionValidator {
           ),
         );
       }
-      if (!definition.steps.any((step) => step.outputKeys.contains(pullRequestKey))) {
+      if (definition.publishHandoffProducers.isEmpty) {
         errors.add(
           _err(
             WorkflowValidationErrorType.invalidReference,
@@ -106,7 +106,50 @@ extension _WorkflowGitStrategyRules on WorkflowDefinitionValidator {
       }
     }
 
+    _validatePublishWhen(definition, strategy, errors);
     _validateMergeResolve(strategy, errors);
+  }
+
+  void _validatePublishWhen(
+    WorkflowDefinition definition,
+    WorkflowGitStrategy strategy,
+    List<WorkflowValidationError> errors,
+  ) {
+    final when = strategy.publishWhen;
+    if (when == null) return;
+    if (strategy.publish != true) {
+      errors.add(
+        _err(
+          WorkflowValidationErrorType.invalidReference,
+          'gitStrategy.publish.when requires gitStrategy.publish.enabled: true.',
+        ),
+      );
+    }
+    final readableKeys = {
+      ...definition.variables.keys,
+      for (final step in definition.steps) ...step.outputKeys,
+      workflowPublishLocalEndingKey,
+    };
+    for (final condition in GateEvaluator.leafConditions(when)) {
+      final key = GateEvaluator.referencedKey(condition);
+      if (key == null) {
+        errors.add(
+          _err(
+            WorkflowValidationErrorType.invalidGate,
+            'gitStrategy.publish.when has invalid expression: "$condition". '
+            'Expected: "<key> <operator> <value>" or "<key> isEmpty".',
+          ),
+        );
+      } else if (!readableKeys.contains(key)) {
+        errors.add(
+          _err(
+            WorkflowValidationErrorType.invalidReference,
+            'gitStrategy.publish.when reads "$key", which is neither a declared variable, a step output nor '
+            '$workflowPublishLocalEndingKey.',
+          ),
+        );
+      }
+    }
   }
 
   void _validateMergeResolve(WorkflowGitStrategy strategy, List<WorkflowValidationError> errors) {

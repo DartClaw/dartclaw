@@ -11,12 +11,23 @@ keeps its data across commands, so it does not create a disposable database.
 
 ## Built-In Workflow Source
 
-This profile uses the built-in workflow definitions materialized at runtime into `data/workspace/workflows/`.
+This profile reads the one built-in workflow, `implement-plan`, in place from this checkout
+(`packages/dartclaw_workflow/lib/src/workflow/definitions/`). An edit there applies on the next read, and no copy is
+written to the profile's data directory.
 
-- Do not treat `dev/testing/profiles/workflows/data/workspace/workflows/` as an authored source directory.
-- The runtime copies built-in workflow YAMLs into that directory when missing.
-- The directory is ignored in `dev/testing/.gitignore` so generic built-ins do not need to be checked in here.
-- If you need profile-specific workflow behavior, add a separate profile with intentional checked-in overrides instead of editing the generic fixture snapshot.
+`code-review` and `propose-improvements` are starting points in `plugin/workflows/`, which the profile does not load.
+To run one, copy it into the profile's gitignored instance definitions before starting the server:
+
+```bash
+mkdir -p dev/testing/profiles/workflows/data/workflows/custom
+cp plugin/workflows/code-review.yaml dev/testing/profiles/workflows/data/workflows/custom/
+```
+
+With `DARTCLAW_WORKFLOWS_DATA_DIR` set, copy into its `workflows/custom/` instead. Do not copy into the fixture
+repository: `fixture.sh check` fails on the extra file and `fixture.sh reset` deletes it. The copy does not follow later
+edits to `plugin/workflows/`, so delete it when done.
+
+If you need profile-specific workflow behavior, add a separate profile with intentional checked-in overrides instead of editing the generic fixture snapshot.
 
 ## Fixture Preflight
 
@@ -71,7 +82,7 @@ a login nor a key, the profile still boots and serves, but no turn can run.
 
 Current CLI behavior is split:
 
-- `workflow list`, `workflow validate`, and `workflow run --standalone` are local CLI execution paths
+- `workflow list`, `workflow validate`, `workflow run --standalone`, and `workflow runs --standalone` are local CLI execution paths
 - `workflow run` without `--standalone`, plus `workflow runs`, `workflow status`, `workflow pause`, `workflow resume`, and `workflow cancel`, are server-backed operations
 
 If you want lifecycle controls and the `/workflows/<run-id>` UI, start the server first and use the connected commands against that live instance.
@@ -81,7 +92,7 @@ If you want lifecycle controls and the `/workflows/<run-id>` UI, start the serve
 When you need `workflow run ... --json` output for a scenario, prefer a dedicated foreground shell plus `tee`:
 
 ```bash
-workflow_cli run implement-story ... --json | tee /tmp/workflow-run.jsonl
+workflow_cli run implement-plan ... --json | tee /tmp/workflow-run.jsonl
 ```
 
 Background redirection from the agent shell is currently non-authoritative. Use it only after you have reproduced it in a normal terminal outside the agent shell.
@@ -114,45 +125,29 @@ workflow_cli validate path/to/workflow.yaml
 Use `--standalone` when you explicitly want an in-process local run with no server dependency:
 
 ```bash
-workflow_cli run implement-story --standalone \
-  -v 'FEATURE=Add a small note to the workflow-test-todo-app fixture README'
+workflow_cli run implement-plan --standalone \
+  -v 'FEATURE=<directory of a committed fixture-repo plan>'
 ```
 
-### Execute A Single Feature (`implement-story`)
+### Execute A Plan Or One Story (`implement-plan`)
 
-The `implement-story` workflow is the right choice for implementing a single feature in the fixture repository. It runs: detect spec input → spec (when needed) → implement → integrated review → review aggregation → remediation loop, with deterministic publish handled by `gitStrategy`.
+The `implement-plan` workflow implements an existing AndThen plan in the fixture repository, or one story of it. `FEATURE` is the plan's directory, or the spec file of one story; discovery fails the run on anything else. It runs: discover plan state → check-gate probe → per-story foreach pipeline (implement → fast check and its fix loop) → plan review and architecture review in parallel → remediation loop → full check and its fix loop → ship, with deterministic publish handled by `gitStrategy`. All orchestration is declared in the workflow definition; no hidden runtime steps are synthesized.
 
 ```bash
-workflow_cli run implement-story \
-  -v 'FEATURE=<description of the small fixture-repo change to build>'
+# Every open story of the plan
+workflow_cli run implement-plan \
+  -v 'FEATURE=<directory of a committed fixture-repo plan>'
+
+# One story
+workflow_cli run implement-plan \
+  -v "FEATURE=<path to a story's spec in a committed fixture-repo plan>"
 ```
 
-**Example — small fixture change:**
-
-```bash
-workflow_cli run implement-story \
-  -v 'FEATURE=Add a short release note section to the fixture README and a matching note under docs/'
-```
-
-The workflow has no manual spec approval checkpoint. Implementation is reviewed and remediated in-flow.
-
-### Execute A PRD (`implement-prd`)
-
-The `implement-prd` workflow is for implementing a multi-story scope from an existing PRD in the fixture repository. It runs: discover plan state → plan and story specs (when needed) → per-story foreach pipeline (implement → review-story → story-remediation for each story) → plan-level review → review aggregation → remediation loop, with deterministic publish handled by `gitStrategy`. All orchestration is declared in the workflow definition; no hidden runtime steps are synthesized.
-
-```bash
-workflow_cli run implement-prd \
-  -v 'FEATURE=<path to the committed fixture-repo PRD>'
-```
-
-**Example — small batch scope:**
-
-```bash
-workflow_cli run implement-prd \
-  -v 'FEATURE=docs/prd.md'
-```
+The fixture repository ships no plan. `dev/testing/scenarios/workflow-implement-plan-publish.md` § S2 seeds one per start on a scenario branch; pass that branch as `BRANCH`.
 
 ### Review a PR (`code-review`)
+
+Copy the starting point first ([Built-In Workflow Source](#built-in-workflow-source)).
 
 ```bash
 workflow_cli run code-review \
@@ -166,7 +161,7 @@ workflow_cli run code-review \
 Add `-p <project-id>` to run coding steps in a project worktree:
 
 ```bash
-workflow_cli run implement-story \
+workflow_cli run implement-plan \
   -v 'FEATURE=...' \
   -p my-project-id
 ```
@@ -196,7 +191,7 @@ Opens on port 3333 (override with `--port <N>`). Auth token: `devtoken0` (in `da
 ```bash
 TOKEN=$(cat dev/testing/profiles/workflows/data/gateway_token)
 curl -s -H "Authorization: Bearer $TOKEN" \
-  http://localhost:3333/api/workflows/definitions | jq 'length'   # expect 3
+  http://localhost:3333/api/workflows/definitions | jq 'length'   # expect 1, plus one per copied definition
 ```
 
 ### Connected CLI against the running server
@@ -204,11 +199,11 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 With the server running, these commands use the live instance state:
 
 ```bash
-workflow_cli run implement-story \
-  -v 'FEATURE=Add a tiny documentation note under dev/testing/profiles/workflows/'
+workflow_cli run implement-plan \
+  -v 'FEATURE=<directory of a committed fixture-repo plan>'
 
 workflow_cli runs
-workflow_cli runs --definition implement-story
+workflow_cli runs --definition implement-plan
 workflow_cli status <run-id>
 workflow_cli pause <run-id>
 workflow_cli resume <run-id>
@@ -227,7 +222,7 @@ Open http://localhost:3333 — the **Runs** page (`/runs`) lists workflow runs w
 curl -s -X POST -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   http://localhost:3333/api/workflows/run \
-  -d '{"definition": "implement-story", "variables": {"FEATURE": "..."}}' | jq
+  -d '{"definition": "implement-plan", "variables": {"FEATURE": "..."}}' | jq
 ```
 
 ### Workflow controls
@@ -241,28 +236,28 @@ curl -sX POST -H "Authorization: Bearer $TOKEN" http://localhost:3333/api/workfl
 
 ## Scenario Coverage
 
-There is one live scenario per built-in workflow. Each drives a real run to a clean `completed` state with the smallest possible documentation-only prompt, then closes the published PR as cleanup. Their job is the operator-facing surface — the Web UI and the connected CLI → server → SSE path — not the engine mechanics:
+One live scenario covers the built-in, which publishes through `ship`. It drives real runs to a clean `completed` state on tiny seeded plans, then closes the published PRs as cleanup. Its job is the operator-facing surface — the Web UI and the connected CLI → server → SSE path — not the engine mechanics:
 
-- `dev/testing/scenarios/workflow-implement-story-publish.md` — runs `implement-story` end to end, verifies the workflows list, the run detail page, live progress and a clean completion state, then closes the published PR
-- `dev/testing/scenarios/workflow-implement-prd-publish.md` — runs `implement-prd` end to end (`MAX_PARALLEL=2`, two thin stories so the parallel per-story path executes), verifies the same UI surface, then closes the published PR
+- `dev/testing/scenarios/workflow-implement-plan-publish.md` — runs `implement-plan` end to end on a plan directory (`MAX_PARALLEL=2`, two thin stories so the parallel per-story path executes) and on a story's spec, verifies the workflows list, the run detail page, live progress and a clean completion state, then closes the published PRs
 
-Engine mechanics — per-task/per-story worktree creation, branch push, GitHub PR creation and PR diff contents — are **not** re-asserted here. They are owned by the automated integration test `packages/dartclaw_workflow/test/workflow/workflow_e2e_integration_test.dart` (TI03 implement-story, TI04 implement-prd), which runs the same workflows against this same repository with a real harness, distinct per-story worktrees, real `gh pr create`, and automatic PR cleanup. Run it with `dart test --run-skipped -t integration`.
+Engine mechanics — per-task/per-story worktree creation, branch push, GitHub PR creation and PR diff contents — are **not** re-asserted here. They are owned by the automated integration test `packages/dartclaw_workflow/test/workflow/workflow_e2e_integration_test.dart` (its plan-start and story-start cases), which runs the same workflow against this same repository with a real harness, distinct per-story worktrees, real `gh pr create`, and automatic PR cleanup. Run it with `dart test --run-skipped -t integration`.
 
 Cancellation and operator-interruption coverage should live in explicit, named cancellation scenarios rather than in the live completion scenario.
 
-All of these scenarios use deliberately tiny documentation-only prompts so the authored workflow output stays narrow and repeatable.
+The seeded plans are deliberately tiny known-defect fixes, so the workflow output stays narrow and repeatable.
 
 The workflow testing profile sets `tasks.completion_action: accept` so workflow-owned tasks do not stall in manual review during unattended scenario runs.
 It also sets `projects.workflow-test-todo-app.credentials: github-main`, so publish scenarios need a GitHub token in config: the server reaches GitHub over the REST API with a bearer token (`pr_creator.dart`) and never shells out to `gh`, so a `gh` keyring session is invisible to it. `run.sh` resolves the token for you — `GITHUB_TOKEN` from the environment, else the fixture-local askpass file, else `gh auth token` — mirroring what `workflow_e2e_integration_test.dart` already does, so an operator who is logged in with `gh` needs no manual export.
 
 ## Available Workflows
 
+`implement-plan` is built in; the other two need the copy step above.
+
 | Workflow | Use case | Required variables | Optional variables |
 |----------|----------|--------------------|--------------------|
-| `implement-story` | Single feature / FIS | `FEATURE` | `PROJECT`, `BRANCH` |
-| `implement-prd` | Multi-story milestone / PRD | `FEATURE` | `PROJECT`, `BRANCH`, `MAX_PARALLEL` |
+| `implement-plan` | An existing plan, or one story of it | `FEATURE` | `PROJECT`, `BRANCH`, `MAX_PARALLEL` |
 | `code-review` | PR or branch review | `TARGET` | `BRANCH`, `PR_NUMBER`, `BASE_BRANCH`, `PROJECT` |
-| `research-and-evaluate` | Research with evaluation | See definition | |
+| `propose-improvements` | Proposals from recurring review findings (server only) | `PROJECT` | `SINCE`, `UNTIL` |
 
 ## Configuration
 
@@ -272,8 +267,8 @@ It also sets `projects.workflow-test-todo-app.credentials: github-main`, so publ
 - **Workflow workspace**: `data/workflow-workspace/` — fixture-specific agent instructions injected into workflow steps
 - **Turn timeout**: inherits `governance.turn_limits.turn_timeout` (1800s). It is a
   whole-turn wall-clock deadline, not an idle timer — streamed output does not
-  refresh it. A spec or plan generation turn on the pinned reasoning models does
-  not fit the old 600s default and died mid-run as
+  refresh it. Long turns on the pinned reasoning models do not fit the old 600s
+  default; they died mid-run as
   `Codex turn exceeded 0:10:00.000000`. Progress silence is enforced separately by
   `governance.turn_limits.stall_timeout` (5m, cancels).
 
@@ -287,6 +282,5 @@ data/
     AGENTS.md             # Fixture-specific instructions for workflow agents
     TOOLS.md              # Tool/command reference
   workspace/              # Behavior files for interactive chat sessions
-    workflows/            # Runtime-materialized built-in workflows (not authored here)
   sessions/               # Session data (auto-created)
 ```

@@ -1,17 +1,20 @@
 part of 'workflow_executor.dart';
 
+const _parallelSettled = '_parallel.settled';
+
 /// Runs parallel workflow groups and shared step-outcome merge helpers.
 extension WorkflowExecutorParallelAndOutcomeRunner on WorkflowExecutor {
   Future<List<StepOutcome>> _executeParallelGroup(
     WorkflowRun run,
     WorkflowDefinition definition,
     List<WorkflowStep> group,
-    WorkflowContext context, {
+    WorkflowContext context,
+    Map<String, StepOutcome> settled, {
     required String? activeWorkspaceRoot,
     bool Function()? isCancelled,
   }) async {
     if (isCancelled?.call() ?? false) return [];
-    final futures = group.map((step) async {
+    Future<StepOutcome> dispatch(WorkflowStep step) async {
       try {
         final stepIndex = definition.steps.indexOf(step);
         final result = await _executeStep(
@@ -43,10 +46,127 @@ extension WorkflowExecutorParallelAndOutcomeRunner on WorkflowExecutor {
           error: e.toString(),
         );
       }
-    }).toList();
+    }
 
-    return Future.wait(futures);
+    // Future.wait retains authored order. A sibling must never see another
+    // member's outputs just because that member finished before a restart.
+    return Future.wait(
+      group.map((step) async {
+        if (settled[step.id] case final saved?) return saved;
+        final result = await dispatch(step);
+        if (result.outcome != 'cancelled') await _checkpointParallelMember(run.id, result);
+        return result;
+      }),
+    );
   }
+
+  // The group may have been interrupted before the join could hand a
+  // transient usage fault to the normal failed-run accounting recovery.
+  Future<WorkflowRun> _recoverParallelUsage(WorkflowRun run) async {
+    final saved = run.contextJson[_parallelSettled] as Map?;
+    if (saved == null || !run.contextJson.containsKey('_accounting.baseComplete')) return run;
+    final rows = Map<String, dynamic>.from(saved);
+    var additional = 0;
+    for (final id in rows.keys) {
+      final row = rows[id] as Map;
+      if (row['accountingReadError'] != true) continue;
+      final task = await _taskService.get(row['taskId'] as String);
+      if (task == null) return run;
+      final usage = await _readStepTokenCount(task);
+      if (!usage.complete) return run;
+      additional += usage.knownTokens;
+      final recovered = Map<String, dynamic>.from(row)
+        ..remove('accountingReadError')
+        ..remove('accountingStop')
+        ..remove('accountingKnownBeforeReadError')
+        ..['tokenCount'] = (row['accountingKnownBeforeReadError'] as int) + usage.knownTokens
+        ..['tokenUsageComplete'] = true;
+      if (row['accountingStop'] == true && row['outcome'] == 'succeeded') {
+        recovered
+          ..['success'] = true
+          ..remove('error')
+          ..remove('outcomeReason');
+      }
+      rows[id] = recovered;
+    }
+    final contextJson = Map.of(run.contextJson)..[_parallelSettled] = rows;
+    final baseComplete = contextJson.remove('_accounting.baseComplete') as bool;
+    final updated = run.copyWith(
+      totalTokens: run.totalTokens + additional,
+      tokenUsageComplete: baseComplete && rows.values.every((row) => row['tokenUsageComplete'] == true),
+      contextJson: contextJson,
+      updatedAt: DateTime.now(),
+    );
+    await _repository.updateOwned(updated);
+    return updated;
+  }
+
+  Future<Map<String, StepOutcome>> _restoreParallelMembers(WorkflowRun run, List<WorkflowStep> group) async {
+    final saved = run.contextJson[_parallelSettled] as Map?;
+    if (saved == null) return const {};
+    final restored = <String, StepOutcome>{};
+    for (final step in group) {
+      if (!saved.containsKey(step.id)) continue;
+      final row = saved[step.id] as Map;
+      final taskId = row['taskId'] as String?;
+      final task = taskId == null ? null : await _taskService.get(taskId);
+      if (taskId != null && task == null) throw StateError('Missing settled parallel task $taskId');
+      restored[step.id] = StepOutcome(
+        step: step,
+        task: task,
+        outputs: (row['outputs'] as Map).cast<String, dynamic>(),
+        tokenCount: row['tokenCount'] as int,
+        tokenUsageComplete: row['tokenUsageComplete'] as bool,
+        success: row['success'] as bool,
+        outcome: row['outcome'] as String?,
+        outcomeReason: row['outcomeReason'] as String?,
+        error: row['error'] as String?,
+        executionError: row['executionError'] == true,
+        awaitingApproval: row['awaitingApproval'] == true,
+        accountingStop: row['accountingStop'] == true,
+        accountingReadError: row['accountingReadError'] == true,
+        accountingKnownBeforeReadError: row['accountingKnownBeforeReadError'] as int? ?? 0,
+      );
+    }
+    return restored;
+  }
+
+  Future<void> _checkpointParallelMember(String runId, StepOutcome result) => _checkpointLock.withLock(() async {
+    final latest = await _repository.getById(runId);
+    if (latest == null || latest.status != WorkflowRunStatus.running) return;
+    final saved = latest.contextJson[_parallelSettled] as Map?;
+    final row = {
+      'taskId': ?result.task?.id,
+      'outputs': result.outputs,
+      'tokenCount': result.tokenCount,
+      'tokenUsageComplete': result.tokenUsageComplete,
+      'success': result.success,
+      'outcome': ?result.outcome,
+      'outcomeReason': ?result.outcomeReason,
+      'error': ?result.error,
+      if (result.executionError) 'executionError': true,
+      if (result.awaitingApproval) 'awaitingApproval': true,
+      if (result.accountingStop) 'accountingStop': true,
+      if (result.accountingReadError) ...{
+        'accountingReadError': true,
+        'accountingKnownBeforeReadError': result.accountingKnownBeforeReadError,
+      },
+    };
+    final charge = result.accountingReadError ? result.accountingKnownBeforeReadError : result.tokenCount;
+    await _repository.updateOwned(
+      latest.copyWith(
+        totalTokens: latest.totalTokens + charge,
+        tokenUsageComplete: latest.tokenUsageComplete && result.tokenUsageComplete,
+        contextJson: {
+          ...latest.contextJson,
+          _parallelSettled: {...?saved?.cast<String, dynamic>(), result.step.id: row},
+          if (result.accountingReadError)
+            '_accounting.baseComplete': latest.contextJson['_accounting.baseComplete'] ?? latest.tokenUsageComplete,
+        },
+        updatedAt: DateTime.now(),
+      ),
+    );
+  });
 
   void _mergeParallelResults(List<StepOutcome> results, WorkflowContext context) {
     for (final result in results) {
@@ -58,23 +178,6 @@ extension WorkflowExecutorParallelAndOutcomeRunner on WorkflowExecutor {
             : (result.outcome == 'cancelled' ? 'cancelled' : 'failed'),
       );
     }
-  }
-
-  WorkflowRun _updateParallelBudget(WorkflowRun run, List<StepOutcome> results) {
-    // Interrupted members' partial attempts stay uncharged: the pause path
-    // re-runs them on resume, so charging here would double-count – consistent
-    // with the plain-step, loop, and map interruption seams.
-    final total = results.fold(
-      0,
-      (sum, r) =>
-          sum +
-          (r.outcome == 'cancelled' ? 0 : (r.accountingReadError ? r.accountingKnownBeforeReadError : r.tokenCount)),
-    );
-    return run.copyWith(
-      totalTokens: run.totalTokens + total,
-      tokenUsageComplete: run.tokenUsageComplete && results.every((result) => result.tokenUsageComplete),
-      updatedAt: DateTime.now(),
-    );
   }
 
   void _mergeStepResultIntoContext(WorkflowContext context, StepOutcome result, {String? fallbackStatus}) {

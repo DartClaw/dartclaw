@@ -85,7 +85,10 @@ class WorkflowsPage extends DashboardPage {
     final projects = context.projectService == null ? <Project>[] : await context.projectService!.getAll();
     // Summary-only, no prompt bodies. variableInputs serves both the picker chips and the run form, so their
     // variable order cannot drift.
-    final definitions = workflowDefinitionViewModels(context.definitionSource?.listSummaries() ?? const []);
+    final definitions = workflowDefinitionViewModels(
+      context.definitionSource?.listSummaries() ?? const [],
+      projectNames: {for (final project in projects) project.id: project.name},
+    );
 
     final html = workflowListPageTemplate(
       sidebarData: await context.sidebar.build(),

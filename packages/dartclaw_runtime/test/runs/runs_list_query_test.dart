@@ -311,7 +311,7 @@ void main() {
         final child = rows['child']!;
         expect(
           (child.origin.surface, child.starter, child.parentTitle, child.projectName, child.background),
-          ('web', 'operator', 'implement-story', 'website', true),
+          ('web', 'operator', 'approval-demo', 'website', true),
         );
         final orphan = rows['orphan']!;
         expect((orphan.origin, orphan.starter, orphan.parentTitle), (RunOrigin.unknown, null, null));
@@ -430,7 +430,7 @@ final class _Fixture {
   }) => _workflowRuns.insert(
     WorkflowRun(
       id: id,
-      definitionName: 'implement-story',
+      definitionName: 'approval-demo',
       status: status,
       startedAt: startedAt,
       updatedAt: startedAt,

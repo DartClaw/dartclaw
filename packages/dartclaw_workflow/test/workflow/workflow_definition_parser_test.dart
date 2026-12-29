@@ -414,6 +414,16 @@ steps:
       expect(WorkflowGitStrategy.fromJson(json).publishPullRequest, 'pull_request');
     });
 
+    test('parses gitStrategy.publish.when and round-trips it', () {
+      final definition = parser.parse(
+        workflowYaml(rootFields: 'gitStrategy:\n  publish:\n    enabled: true\n    when: PUBLISH == true'),
+      );
+      expect(definition.gitStrategy?.publishWhen, 'PUBLISH == true');
+      final json = definition.toJson()['gitStrategy'] as Map<String, dynamic>;
+      expect(json['publish'], {'enabled': true, 'when': 'PUBLISH == true'});
+      expect(WorkflowGitStrategy.fromJson(json).publishWhen, 'PUBLISH == true');
+    });
+
     test('rejects conflicting gitStrategy.integrationBranch spellings', () {
       final yaml = workflowYaml(
         rootFields: '''

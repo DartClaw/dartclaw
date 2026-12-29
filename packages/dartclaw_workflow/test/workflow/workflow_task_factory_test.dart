@@ -385,16 +385,18 @@ void main() {
     });
 
     test('buildStepConfig and stripWorkflowStepConfig preserve public task config only', () {
+      const step = WorkflowStep(id: 'step-1', name: 'Step 1', model: 'm', allowedTools: ['file_write']);
+      const definition = WorkflowDefinition(name: 'wf', description: 'test', project: 'proj', steps: [step]);
       final config = buildStepConfig(
         _run(),
-        const WorkflowDefinition(
-          name: 'wf',
-          description: 'test',
-          project: 'proj',
-          steps: [WorkflowStep(id: 'step-1', name: 'Step 1')],
+        definition,
+        step,
+        resolveEffectiveStepConfig(
+          definition,
+          step,
+          roleDefaults: const WorkflowRoleDefaults(),
+          launchDefaults: (provider: null, model: null, effort: null),
         ),
-        const WorkflowStep(id: 'step-1', name: 'Step 1'),
-        const ResolvedStepConfig(model: 'm', allowedTools: ['file_write']),
         WorkflowContext(variables: {'BRANCH': 'feature'}),
         resolvedWorktreeMode: 'per-task',
         effectivePromotion: 'merge',

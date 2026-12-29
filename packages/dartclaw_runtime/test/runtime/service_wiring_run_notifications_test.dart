@@ -423,7 +423,6 @@ void main() {
           staticDir: config.server.staticDir,
           source: AssetSource.sourceTreeDefault,
         ),
-        runWorkflowSkillsBootstrap: false,
         stderrLine: (_) {},
         exitFn: _unexpectedExit,
         environment: {'HOME': tempDir.path},

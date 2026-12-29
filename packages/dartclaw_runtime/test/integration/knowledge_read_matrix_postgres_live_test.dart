@@ -17,6 +17,7 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart'
         WikiPageStore,
         WorkspaceService,
         authMiddleware,
+        customWorkflowsDir,
         initTemplates,
         resetTemplates,
         webRoutes;
@@ -38,8 +39,7 @@ import 'package:dartclaw_runtime/src/memory/live_memory_source_resolver.dart';
 import 'package:dartclaw_runtime/src/memory_handlers.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart'
     show FakeAgentHarness, FakeChannel, FakeTurnManager, seedCanonicalMemory;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show DatabaseWorkflowRunRepository, WorkflowMaterializer, WorkflowRun;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show DatabaseWorkflowRunRepository, WorkflowRun;
 import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight;
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart' show Handler, Pipeline, Request;
@@ -314,7 +314,7 @@ void main() {
           },
         ),
       );
-      final definitions = Directory(WorkflowMaterializer.customDir(dir.path))..createSync(recursive: true);
+      final definitions = Directory(customWorkflowsDir(dir.path))..createSync(recursive: true);
       File('${definitions.path}/reader-check.yaml').writeAsStringSync('''
 name: reader-check
 description: Check a delegated reader.
@@ -348,7 +348,6 @@ steps:
         resolvedConfigPath: configFile.path,
         messageRedactor: MessageRedactor(),
         resolvedAssets: const ResolvedAssets.embedded(),
-        runWorkflowSkillsBootstrap: false,
         providerAuthPreflight: FakeProviderAuthPreflight(),
       );
       try {
@@ -557,7 +556,6 @@ steps:
         resolvedConfigPath: configFile.path,
         messageRedactor: MessageRedactor(),
         resolvedAssets: const ResolvedAssets.embedded(),
-        runWorkflowSkillsBootstrap: false,
         providerAuthPreflight: FakeProviderAuthPreflight(),
       );
       try {
@@ -827,7 +825,6 @@ steps:
         resolvedConfigPath: configFile.path,
         messageRedactor: MessageRedactor(),
         resolvedAssets: const ResolvedAssets.embedded(),
-        runWorkflowSkillsBootstrap: false,
         providerAuthPreflight: FakeProviderAuthPreflight(),
       );
       final runtime = await build(config, backend);
@@ -1165,7 +1162,6 @@ steps:
         resolvedConfigPath: configFile.path,
         messageRedactor: MessageRedactor(),
         resolvedAssets: const ResolvedAssets.embedded(),
-        runWorkflowSkillsBootstrap: false,
       );
       try {
         final kg = TemporalKnowledgeGraphService(backend);

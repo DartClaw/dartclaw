@@ -4,6 +4,10 @@ String resolveIntegrationBranchName(String runId, {required bool perMapItem}) {
   return perMapItem ? 'dartclaw/workflow/$runToken/integration' : 'dartclaw/workflow/$runToken';
 }
 
+/// Whether DartClaw named [branch]: a run's integration branch, or one a worktree got for itself. A run may only remove
+/// such a branch, since any other is the user's.
+bool isWorkflowOwnedBranch(String branch) => branch.startsWith('dartclaw/');
+
 /// Mockable git boundary for workflow execution.
 ///
 /// All git operations from `dartclaw_workflow/lib` route through this port so

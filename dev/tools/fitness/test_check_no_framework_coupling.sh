@@ -30,8 +30,8 @@ touch \
   "$TMPDIR/packages/dartclaw_workflow/lib/src/workflow/schema_presets.dart"
 
 # Synthesize a rogue mixed-case literal under lib/src/skills. This is engine
-# code, not the package-root bundled skill payload directory, so the gate must
-# scan it.
+# code, so the gate must scan it; the plugin's skill payloads live in plugin/skills/,
+# outside the scan.
 mkdir -p "$TMPDIR/packages/dartclaw_workflow/lib/src/skills"
 cat > "$TMPDIR/packages/dartclaw_workflow/lib/src/skills/rogue.dart" <<'DART'
 const String skill = 'AndThen:review';

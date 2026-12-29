@@ -99,8 +99,8 @@ void main() {
   });
 
   test('committed artifact is deterministic and drift is actionable', () {
-    final first = generator.renderWorkflowJsonSchema();
-    final second = generator.renderWorkflowJsonSchema();
+    final first = renderWorkflowJsonSchema();
+    final second = renderWorkflowJsonSchema();
     expect(second, first);
     final decoded = jsonDecode(first) as Map<String, dynamic>;
     expect(decoded[r'$schema'], 'https://json-schema.org/draft/2020-12/schema');

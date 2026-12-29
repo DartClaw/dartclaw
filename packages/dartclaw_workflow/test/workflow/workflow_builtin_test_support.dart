@@ -1,9 +1,9 @@
 // Shared driver + stub helpers for the built-in workflow integration suites.
 //
-// The three per-workflow files (implement-story / implement-prd /
-// code-review) each create a [BuiltInWorkflowDriver], call its setUp/tearDown
-// from the test hooks, and invoke [BuiltInWorkflowDriver.executeBuiltInWorkflow]
-// to run a shipped definition against a stubbed turn loop.
+// The per-workflow files (implement-plan / code-review / propose-improvements)
+// each create a [BuiltInWorkflowDriver], call its setUp/tearDown from the test
+// hooks, and invoke [BuiltInWorkflowDriver.executeBuiltInWorkflow] to run a
+// shipped definition against a stubbed turn loop.
 //
 // The driver wraps a [WorkflowExecutorHarness] and persists worktree bindings
 // through the standalone run repository.
@@ -12,10 +12,10 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:dartclaw_core/dartclaw_core.dart' show FileExecutionStore, RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:dartclaw_workflow/src/workflow/workflow_approval_policy.dart' show workflowApprovalsContextKey;
 import 'package:dartclaw_workflow/src/workflow/workflow_run_paths.dart' show stepArtifactsDirEnvVar;
 import 'package:dartclaw_workflow/src/workflow/workflow_task_config.dart' show WorkflowTaskConfig;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
@@ -28,32 +28,23 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowDefinition,
         WorkflowDefinitionParser,
         WorkflowGitIntegrationBranchResult,
+        WorkflowGitLandingResult,
         WorkflowGitPromotionSuccess,
         WorkflowGitPublishResult,
         WorkflowPublishStatus,
-        WorkflowRoleDefaults,
+        WorkflowPullRequest,
         WorkflowRun,
         WorkflowSkillPreflightConfig,
         WorkflowTurnAdapter,
         WorkflowTurnOutcome,
         WorkflowWorktreeBinding,
-        syntheticWorkflowSkillSteps;
-import 'package:dartclaw_workflow/testing.dart' show FakeSkillIntrospector;
+        workflowLocalEndingAvailable,
+        workflowPublishLocalEndingKey;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '_support/workflow_test_paths.dart';
 import 'workflow_executor_test_support.dart' show WorkflowExecutorHarness;
-
-String? _definitionsDir;
-
-Future<String> _resolveWorkflowDefinitionsDir() async {
-  final uri = await Isolate.resolvePackageUri(Uri.parse('package:dartclaw_workflow/dartclaw_workflow.dart'));
-  if (uri == null) {
-    throw StateError('Could not resolve package:dartclaw_workflow.');
-  }
-  final libDir = File.fromUri(uri).parent;
-  return p.join(libDir.path, 'src', 'workflow', 'definitions');
-}
 
 class StubResponse {
   /// The declared outputs this step's finalizer envelope carries.
@@ -62,53 +53,90 @@ class StubResponse {
   final String? outcome;
   final String reason;
 
-  const new({required this.outputs, this.worktreeJson, this.outcome, this.reason = ''});
+  /// The status the step's task ends in.
+  final TaskStatus taskStatus;
+
+  const new({
+    required this.outputs,
+    this.worktreeJson,
+    this.outcome,
+    this.reason = '',
+    this.taskStatus = TaskStatus.accepted,
+  });
 }
 
-StubResponse implementStoryCommonStub(
+const testPlanPath = 'docs/specs/test/plan.json';
+
+/// One `story_specs` item of the plan at [testPlanPath].
+Map<String, Object?> testStory(String id, {List<String> dependencies = const [], String? specPath}) => {
+  'id': id,
+  'title': 'Story $id',
+  'dependencies': dependencies,
+  'spec_path': specPath ?? testSpecPath(id),
+};
+
+/// The spec path [testStory] gives story [id].
+String testSpecPath(String id) => 'docs/specs/test/${id.toLowerCase()}-story.md';
+
+/// `discover-plan-state`'s answer to a plan start: [stories] are the open ones.
+StubResponse planStart(
+  List<Map<String, Object?>> stories, {
+  String prd = 'docs/specs/test/prd.md',
+  Map<String, dynamic>? worktreeJson,
+}) => StubResponse(
+  outputs: {
+    'plan': testPlanPath,
+    'prd': prd,
+    'story_specs': {'items': stories},
+    'run_scope': 'plan',
+    'review_target': testPlanPath,
+  },
+  worktreeJson: worktreeJson,
+);
+
+/// `discover-plan-state`'s answer to a start on story [id]'s spec; [done] when its row already is.
+StubResponse storyStart(String id, {bool done = false, Map<String, dynamic>? worktreeJson}) => StubResponse(
+  outputs: {
+    'plan': testPlanPath,
+    'prd': 'docs/specs/test/prd.md',
+    'story_specs': {
+      'items': [if (!done) testStory(id)],
+    },
+    'run_scope': 'story',
+    'review_target': testSpecPath(id),
+  },
+  worktreeJson: worktreeJson,
+);
+
+/// Answers every `implement-plan` step after discovery with success: clean reviews, and a triage that reports a repair.
+StubResponse implementPlanCommonStub(
   QueuedStep queued, {
-  String specPath = 'docs/specs/test/spec.md',
-  String specSource = 'synthesized',
-  String diffSummary = 'DIFF',
-  String remediationSummary = 'none',
-  bool includeRemediation = false,
-}) {
-  return switch (queued.stepKey) {
-    'spec' => StubResponse(outputs: {'spec_path': specPath, 'spec_source': specSource}),
-    'implement' => StubResponse(outputs: {'diff_summary': diffSummary}),
-    'integrated-review' || 'architecture-review' => StubResponse(
-      outputs: reviewReportContext(
-        queued.stepKey,
-        stepArtifactsDir: stepArtifactsDirForTask(queued.task),
-        findingsCount: 0,
-      ),
-    ),
-    'remediate' when includeRemediation => StubResponse(
-      outputs: {'remediation_summary': remediationSummary, 'diff_summary': diffSummary},
-    ),
-    'remediate-architecture' when includeRemediation => StubResponse(
-      outputs: {'architecture_remediation_summary': remediationSummary},
-    ),
-    're-review' when includeRemediation => StubResponse(
-      outputs: reviewReportContext(
-        queued.stepKey,
-        scope: 'integrated-review',
-        stepArtifactsDir: stepArtifactsDirForTask(queued.task),
-        findingsCount: 0,
-      ),
-    ),
-    're-architecture-review' when includeRemediation => StubResponse(
-      outputs: reviewReportContext(
-        queued.stepKey,
-        scope: 'architecture-review',
-        stepArtifactsDir: stepArtifactsDirForTask(queued.task),
-        findingsCount: 0,
-      ),
-    ),
-    'ship' => shipStub(queued),
-    _ => throw StateError('Unexpected step: ${queued.stepKey}'),
-  };
-}
+  String storyResult = 'Implemented the story.',
+  String branch = 'story-branch',
+  String? worktreePath,
+}) => switch (queued.stepKey) {
+  'implement' => StubResponse(
+    outputs: {'story_result': storyResult},
+    worktreeJson: worktreePath == null ? null : {'branch': branch, 'path': worktreePath},
+  ),
+  'fast-check-triage' || 'full-check-triage' => const StubResponse(outputs: {}),
+  'plan-review' || 're-review' => reviewStub(queued, scope: 'plan-review', findings: 0),
+  'architecture-review' || 're-architecture-review' => reviewStub(queued, scope: 'architecture-review', findings: 0),
+  'remediate' => const StubResponse(outputs: {'remediation_summary': 'Fixed the review findings'}),
+  'remediate-architecture' => const StubResponse(outputs: {'architecture_remediation_summary': 'Fixed the coupling'}),
+  'ship' => shipStub(queued),
+  _ => throw StateError('Unexpected step: ${queued.stepKey}'),
+};
+
+/// A review step's answer reporting [findings] findings, all gating, under [scope]'s keys (see [reviewReportContext]).
+StubResponse reviewStub(QueuedStep queued, {String? scope, required int findings}) => StubResponse(
+  outputs: reviewReportContext(
+    queued.stepKey,
+    scope: scope,
+    stepArtifactsDir: stepArtifactsDirForTask(queued.task),
+    findingsCount: findings,
+  ),
+);
 
 /// The closing `ship` step's handoff, as `andthen:ship --auto --no-push` writes it into the step's artifacts dir.
 StubResponse shipStub(QueuedStep queued) {
@@ -126,60 +154,6 @@ StubResponse shipStub(QueuedStep queued) {
       }),
     );
   return StubResponse(outputs: {'pull_request': handoff.path});
-}
-
-StubResponse implementPrdCommonStub(
-  QueuedStep queued, {
-  String storyResult = 'Implemented the story.',
-  String branch = 'story-branch',
-  String? worktreePath,
-  String remediationSummary = 'none',
-  String diffSummary = 'DIFF',
-}) {
-  return switch (queued.stepKey) {
-    'implement' => StubResponse(
-      outputs: {'story_result': storyResult},
-      worktreeJson: worktreePath == null ? null : {'branch': branch, 'path': worktreePath},
-    ),
-    'quick-review' => StubResponse(outputs: {}),
-    // Per-story review + nested remediation loop. A clean review (0 gating
-    // findings) makes the story-remediation loop's entry gate skip it; the
-    // loop body stubs cover the converging case when a test forces findings.
-    'review-story' || 're-review-story' => StubResponse(outputs: {'findings_count': 0, 'gating_findings_count': 0}),
-    'remediate-story' => StubResponse(outputs: {'remediation_summary': remediationSummary}),
-    'plan-review' => StubResponse(
-      outputs: {
-        'implementation_summary': 'complete',
-        'remediation_plan': 'none',
-        'needs_remediation': false,
-        'findings_count': 0,
-        'plan-review.findings_count': 0,
-        'plan-review.gating_findings_count': 0,
-      },
-    ),
-    'architecture-review' || 're-architecture-review' => StubResponse(
-      outputs: {
-        'findings_count': 0,
-        'architecture-review.findings_count': 0,
-        'gating_findings_count': 0,
-        'architecture-review.gating_findings_count': 0,
-      },
-    ),
-    'remediate' => StubResponse(outputs: {'remediation_summary': remediationSummary, 'diff_summary': diffSummary}),
-    'remediate-architecture' => StubResponse(outputs: {'architecture_remediation_summary': remediationSummary}),
-    're-review' => StubResponse(
-      outputs: {
-        'remediation_plan': 'No further remediation',
-        'findings_count': 0,
-        'plan-review.findings_count': 0,
-        'gating_findings_count': 0,
-        'plan-review.gating_findings_count': 0,
-      },
-    ),
-    'update-state' => StubResponse(outputs: {'state_update_summary': 'done'}),
-    'ship' => shipStub(queued),
-    _ => throw StateError('Unexpected step: ${queued.stepKey}'),
-  };
 }
 
 /// The host-computed step artifacts dir persisted on the task's config env —
@@ -220,21 +194,12 @@ void expectReviewOutputDir(QueuedTaskRecord task) {
 }
 
 class QueuedStep {
-  final WorkflowDefinition definition;
   final Task task;
   final String stepKey;
   final int occurrence;
   final int? mapIndex;
 
-  const new({
-    required this.definition,
-    required this.task,
-    required this.stepKey,
-    required this.occurrence,
-    required this.mapIndex,
-  });
-
-  String get description => task.description;
+  const new({required this.task, required this.stepKey, required this.occurrence, required this.mapIndex});
 }
 
 class ExecutionTrace {
@@ -261,7 +226,6 @@ class QueuedTaskRecord {
   final String stepKey;
   final String taskId;
   final String? projectId;
-  final String title;
   final String description;
   final Map<String, dynamic> configJson;
 
@@ -269,13 +233,12 @@ class QueuedTaskRecord {
     required this.stepKey,
     required this.taskId,
     required this.projectId,
-    required this.title,
     required this.description,
     required this.configJson,
   });
 }
 
-/// Drives a shipped built-in workflow definition through a stubbed turn loop.
+/// Drives a shipped workflow definition through a stubbed turn loop.
 ///
 /// Wraps a [WorkflowExecutorHarness]; call [setUp]/[tearDown] from the test
 /// file's hooks. The harness owns the in-memory DB + services; this driver
@@ -286,16 +249,21 @@ final class BuiltInWorkflowDriver {
 
   Directory get tempDir => harness.tempDir;
 
-  Future<void> setUpAll() async {
-    _definitionsDir ??= await _resolveWorkflowDefinitionsDir();
-  }
-
   Future<void> setUp() => harness.setUp();
 
   Future<void> tearDown() => harness.tearDown();
 
-  /// The default stubbed turn adapter, for a [WorkflowService] that must run the same stubbed turn loop.
-  WorkflowTurnAdapter defaultTurnAdapter({void Function()? onPublish}) {
+  /// The default stubbed turn adapter; [onPublish] observes the pull request the publish port is given, [onPublishBase]
+  /// the base that pull request targets, and [onLand] the branch the land port is asked to land and the base it lands
+  /// on. [onPush] observes every publish call with whether it only pushes, and [branchSha] answers what a branch points
+  /// at.
+  WorkflowTurnAdapter defaultTurnAdapter({
+    void Function(WorkflowPullRequest? pullRequest)? onPublish,
+    void Function(String? pullRequestBase)? onPublishBase,
+    void Function(String branch, String baseRef)? onLand,
+    void Function(String branch, {required bool pushOnly})? onPush,
+    Future<String?> Function(String branch)? branchSha,
+  }) {
     return WorkflowTurnAdapter(
       reserveTurn: (_) => Future.value('turn-1'),
       executeTurn: (sessionId, turnId, messages, {required source}) {},
@@ -312,26 +280,36 @@ final class BuiltInWorkflowDriver {
         required strategy,
         String? storyId,
       }) async => const WorkflowGitPromotionSuccess(commitSha: 'abc123'),
-      publishWorkflowBranch: ({required runId, required projectId, required branch, pullRequest}) async {
-        onPublish?.call();
-        return WorkflowGitPublishResult(
-          status: WorkflowPublishStatus.success,
-          branch: branch,
-          remote: 'origin',
-          prUrl: 'https://example.test/pr/$runId',
-        );
-      },
+      publishWorkflowBranch:
+          ({
+            required runId,
+            required projectId,
+            required branch,
+            required pullRequestBase,
+            required pushOnly,
+            pullRequest,
+          }) async {
+            onPush?.call(branch, pushOnly: pushOnly);
+            onPublish?.call(pullRequest);
+            onPublishBase?.call(pullRequestBase);
+            return WorkflowGitPublishResult(
+              status: WorkflowPublishStatus.success,
+              branch: branch,
+              remote: 'origin',
+              prUrl: 'https://example.test/pr/$runId',
+            );
+          },
+      landWorkflowBranch:
+          ({required runId, required projectId, required branch, required baseRef, required moveBase}) async {
+            onLand?.call(branch, baseRef);
+            return const WorkflowGitLandingResult.landed();
+          },
+      captureWorkflowBranchSha: branchSha == null ? null : ({required projectId, required branch}) => branchSha(branch),
     );
   }
 
   Future<void> _completeTask(String taskId, {TaskStatus status = TaskStatus.accepted}) =>
       harness.completeTask(taskId, status: status);
-
-  Map<String, Object?> _normalizeStubProjectRoot(Map<String, Object?> outputs) {
-    final root = outputs['project_root'];
-    if (root is! String || !root.startsWith('/repo/')) return outputs;
-    return {...outputs, 'project_root': tempDir.path};
-  }
 
   void _materializeClaimedPathOutputs(
     Task task,
@@ -376,7 +354,7 @@ final class BuiltInWorkflowDriver {
         ? jsonEncode({'stories': <Map<String, dynamic>>[]})
         : '';
     writeRelative(planPath, body: planBody);
-    writeRelative(decoded['spec_path'] as String?, body: '# FIS\n\n## Scope\n');
+    writeRelative(decoded['review_target'] as String?);
     writeRelative(decoded['review_report_path'] as String?);
     final planDir = planPath == null || planPath.trim().isEmpty ? null : p.dirname(planPath.trim());
     if (storySpecs is Map) {
@@ -440,10 +418,9 @@ final class BuiltInWorkflowDriver {
         );
       }
     }
-    final normalized = _normalizeStubProjectRoot(outputs);
-    _materializeClaimedPathOutputs(task, normalized, context, effectiveWorktreeJson);
+    _materializeClaimedPathOutputs(task, outputs, context, effectiveWorktreeJson);
     await harness.taskService.updateFields(task.id, sessionId: session.id, worktreeJson: effectiveWorktreeJson);
-    await harness.seedDeclaredOutputs(task.id, normalized);
+    await harness.seedDeclaredOutputs(task.id, outputs);
   }
 
   Directory projectDirectory(String projectId) => Directory(p.join(tempDir.path, 'projects', projectId));
@@ -478,114 +455,37 @@ final class BuiltInWorkflowDriver {
     git(['-c', 'user.name=DartClaw Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial']);
   }
 
-  /// Answers every queued step task of [definition] with [responseForStep] until cancelled.
+  /// Runs the shipped [workflowFileName], answering every queued step task with [responseForStep].
   ///
-  /// [executeBuiltInWorkflow] runs on this; a test driving a `WorkflowService` instead of the executor
-  /// attaches it directly.
-  BuiltInStubSession attachStubs({
-    required WorkflowDefinition definition,
-    required Map<String, String> variables,
-    required Future<StubResponse> Function(QueuedStep queued) responseForStep,
-    StubResponse Function(String feature)? detectResponseForFeature,
-  }) {
-    final context = WorkflowContext(variables: variables);
-    final descriptionsByStep = <String, List<String>>{};
-    final queuedStepOrder = <String>[];
-    final queuedTasks = <QueuedTaskRecord>[];
-    final occurrenceByStep = <String, int>{};
-
-    StubResponse detectSpecInputResponse(String feature) {
-      final trimmed = feature.trim();
-      final isMarkdownPath = trimmed.endsWith('.md') && !trimmed.contains('\n') && trimmed.contains('/');
-      return StubResponse(
-        outputs: {
-          'spec_path': isMarkdownPath ? trimmed : '',
-          'spec_source': isMarkdownPath ? 'existing' : 'synthesized',
-        },
-      );
-    }
-
-    StubResponse normalizeDiscoverAndthenPlanResponse(String rawStepKey, StubResponse response) {
-      if (rawStepKey != 'discover-plan-state') return response;
-      final decoded = Map<String, Object?>.from(response.outputs);
-      decoded['prd'] ??= 'docs/specs/test/prd.md';
-      decoded['plan'] ??= '';
-      decoded['story_specs'] ??= {'items': <Map<String, dynamic>>[]};
-      return StubResponse(outputs: decoded, worktreeJson: response.worktreeJson);
-    }
-
-    // ignore: cancel_subscriptions – owned and cancelled by the returned session
-    final sub = harness.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
-      e,
-    ) async {
-      await Future<void>.delayed(Duration.zero);
-      final task = await harness.taskService.get(e.taskId);
-      if (task == null) return;
-
-      final rawStepKey = switch (task.title) {
-        final title when title.contains('[quick-review]') => 'runtime-quick-review',
-        final title when title.contains('[quick-remediate]') => 'runtime-quick-remediate',
-        _ => definition.steps[task.stepIndex!].id,
-      };
-      final stepKey = rawStepKey;
-      final occurrence = occurrenceByStep.update(stepKey, (count) => count + 1, ifAbsent: () => 0);
-      descriptionsByStep.putIfAbsent(stepKey, () => []).add(task.description);
-      queuedStepOrder.add(stepKey);
-      queuedTasks.add(
-        QueuedTaskRecord(
-          stepKey: stepKey,
-          taskId: task.id,
-          projectId: task.projectId,
-          title: task.title,
-          description: task.description,
-          configJson: Map<String, dynamic>.from(task.configJson),
-        ),
-      );
-
-      final queued = QueuedStep(
-        definition: definition,
-        task: task,
-        stepKey: stepKey,
-        occurrence: occurrence,
-        mapIndex: task.workflowStepExecution?.mapIterationIndex,
-      );
-      final response = switch (rawStepKey) {
-        'detect-spec-input' =>
-          detectResponseForFeature?.call(variables['FEATURE'] ?? '') ??
-              detectSpecInputResponse(variables['FEATURE'] ?? ''),
-        _ => normalizeDiscoverAndthenPlanResponse(rawStepKey, await responseForStep(queued)),
-      };
-      await _attachStepOutputs(task, outputs: response.outputs, context: context, worktreeJson: response.worktreeJson);
-      if (response.outcome != null) {
-        await harness.seedStepOutcome(task.id, outcome: response.outcome!, reason: response.reason);
-      }
-      await _completeTask(task.id);
-    });
-
-    return BuiltInStubSession._(
-      subscription: sub,
-      descriptionsByStep: descriptionsByStep,
-      queuedStepOrder: queuedStepOrder,
-      queuedTasks: queuedTasks,
-    );
-  }
-
+  /// The run is seeded as `WorkflowService.start` writes it: declared variable defaults under [variables], and context
+  /// data in which [initialContext] overrides the statement that the run can end locally.
   Future<ExecutionTrace> executeBuiltInWorkflow({
     required String workflowFileName,
     required Map<String, String> variables,
     required Future<StubResponse> Function(QueuedStep queued) responseForStep,
-    StubResponse Function(String feature)? detectResponseForFeature,
     WorkflowTurnAdapter? turnAdapter,
     bool containerIsolation = false,
     WorkflowDefinition Function(WorkflowDefinition)? configureDefinition,
     RunOrigin origin = RunOrigin.unknown,
+    Map<String, Object?> initialContext = const {},
+    WorkflowApprovalPolicy approvals = WorkflowApprovalPolicy.manual,
   }) async {
     final projectId = variables['PROJECT']?.trim();
     if (projectId != null && projectId.isNotEmpty) {
       ensureProject(projectId);
     }
-    final shipped = await loadBuiltIn(workflowFileName);
+    final shipped = await _loadBuiltIn(workflowFileName);
     final definition = configureDefinition?.call(shipped) ?? shipped;
+    final context = WorkflowContext(
+      variables: {
+        for (final MapEntry(key: name, value: variable) in definition.variables.entries) name: ?variable.defaultValue,
+        ...variables,
+      },
+      data: {
+        if (definition.gitStrategy?.publish == true) workflowPublishLocalEndingKey: workflowLocalEndingAvailable,
+        ...initialContext,
+      },
+    );
     final run = WorkflowRun(
       id: '${definition.name}-run',
       definitionName: definition.name,
@@ -593,8 +493,9 @@ final class BuiltInWorkflowDriver {
       startedAt: DateTime.now(),
       updatedAt: DateTime.now(),
       currentStepIndex: 0,
-      variablesJson: variables,
+      variablesJson: context.variables,
       definitionJson: definition.toJson(),
+      contextJson: {...context.toJson(), workflowApprovalsContextKey: approvals.yamlValue},
       origin: origin,
     );
     // Preserve bindings written by agent turns while the executor holds an earlier run snapshot.
@@ -604,29 +505,62 @@ final class BuiltInWorkflowDriver {
     try {
       await harness.repository.insert(run);
 
-      final context = WorkflowContext(variables: variables);
       final executor = harness.makeExecutor(
         turnAdapter: turnAdapter ?? defaultTurnAdapter(),
-        skillIntrospector: containerIsolation ? FakeSkillIntrospector(const {}) : null,
+        // No introspector, so a run under container isolation gets past the skill preflight to its bash steps.
         skillPreflightConfig: WorkflowSkillPreflightConfig(
           defaultProvider: containerIsolation ? 'codex' : null,
-          containerVisibleSkills: containerIsolation
-              ? {
-                  ...definition.steps.map((step) => step.skill).nonNulls,
-                  ...syntheticWorkflowSkillSteps(
-                    definition,
-                    context: context,
-                    roleDefaults: const WorkflowRoleDefaults(),
-                  ).map((step) => step.skill).nonNulls,
-                }
-              : null,
+          stepsRunInContainer: containerIsolation,
         ),
       );
-      final stubs = attachStubs(
-        definition: definition,
-        variables: variables,
-        responseForStep: responseForStep,
-        detectResponseForFeature: detectResponseForFeature,
+      final descriptionsByStep = <String, List<String>>{};
+      final queuedStepOrder = <String>[];
+      final queuedTasks = <QueuedTaskRecord>[];
+      final occurrenceByStep = <String, int>{};
+
+      final stubs = harness.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen(
+        (e) async {
+          await Future<void>.delayed(Duration.zero);
+          final task = await harness.taskService.get(e.taskId);
+          if (task == null) return;
+
+          final stepKey = definition.steps[task.stepIndex!].id;
+          final occurrence = occurrenceByStep.update(stepKey, (count) => count + 1, ifAbsent: () => 0);
+          descriptionsByStep.putIfAbsent(stepKey, () => []).add(task.description);
+          queuedStepOrder.add(stepKey);
+          queuedTasks.add(
+            QueuedTaskRecord(
+              stepKey: stepKey,
+              taskId: task.id,
+              projectId: task.projectId,
+              description: task.description,
+              configJson: Map<String, dynamic>.from(task.configJson),
+            ),
+          );
+
+          final queued = QueuedStep(
+            task: task,
+            stepKey: stepKey,
+            occurrence: occurrence,
+            mapIndex: task.workflowStepExecution?.mapIterationIndex,
+          );
+          final response = await responseForStep(queued);
+          await _attachStepOutputs(
+            task,
+            outputs: response.outputs,
+            context: context,
+            worktreeJson: response.worktreeJson,
+          );
+          if (response.outcome != null) {
+            await harness.seedStepOutcome(
+              task.id,
+              outcome: response.outcome!,
+              reason: response.reason,
+              outputs: response.outputs,
+            );
+          }
+          await _completeTask(task.id, status: response.taskStatus);
+        },
       );
 
       try {
@@ -636,7 +570,13 @@ final class BuiltInWorkflowDriver {
       }
 
       final finalRun = await harness.repository.getById(run.id);
-      return stubs.toTrace(context: context, finalRun: finalRun);
+      return ExecutionTrace(
+        context: context,
+        finalRun: finalRun,
+        descriptionsByStep: descriptionsByStep,
+        queuedStepOrder: queuedStepOrder,
+        queuedTasks: queuedTasks,
+      );
     } finally {
       harness.repository = previousRepository;
       await store.close();
@@ -644,33 +584,6 @@ final class BuiltInWorkflowDriver {
   }
 
   /// Loads the shipped definition [workflowFileName].
-  Future<WorkflowDefinition> loadBuiltIn(String workflowFileName) =>
-      WorkflowDefinitionParser().parseFile(p.join(_definitionsDir!, workflowFileName));
-}
-
-/// A running stub responder attached by [BuiltInWorkflowDriver.attachStubs].
-final class BuiltInStubSession {
-  final StreamSubscription<TaskStatusChangedEvent> _subscription;
-  final Map<String, List<String>> descriptionsByStep;
-  final List<String> queuedStepOrder;
-  final List<QueuedTaskRecord> queuedTasks;
-
-  const new _({
-    required StreamSubscription<TaskStatusChangedEvent> subscription,
-    required this.descriptionsByStep,
-    required this.queuedStepOrder,
-    required this.queuedTasks,
-  }) : _subscription = subscription;
-
-  int count(String stepKey) => queuedStepOrder.where((step) => step == stepKey).length;
-
-  Future<void> cancel() => _subscription.cancel();
-
-  ExecutionTrace toTrace({required WorkflowContext context, required WorkflowRun? finalRun}) => ExecutionTrace(
-    context: context,
-    finalRun: finalRun,
-    descriptionsByStep: descriptionsByStep,
-    queuedStepOrder: queuedStepOrder,
-    queuedTasks: queuedTasks,
-  );
+  Future<WorkflowDefinition> _loadBuiltIn(String workflowFileName) =>
+      WorkflowDefinitionParser().parseFile(shippedWorkflowPath(workflowFileName));
 }

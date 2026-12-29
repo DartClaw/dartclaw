@@ -136,7 +136,6 @@ void main() {
           staticDir: config.server.staticDir,
           source: AssetSource.sourceTreeDefault,
         ),
-        runWorkflowSkillsBootstrap: false,
         environment: environment,
       );
       fail('assembly completed despite a login-store collision');

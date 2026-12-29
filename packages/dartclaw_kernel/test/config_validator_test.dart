@@ -597,12 +597,23 @@ void main() {
     });
 
     test('validates GitHub webhook and trigger requirements', () {
+      const storedTriggers = {
+        'github.triggers': [
+          {'workflow': 'code-review'},
+        ],
+      };
       _expectSingleError(
-        validator.validate({'github.enabled': true}),
+        validator.validate({'github.enabled': true}, currentValues: storedTriggers),
         field: 'github.webhook_secret',
         messageContains: ['required when github.enabled is true'],
       );
-      expect(validator.validate({'github.enabled': true}, currentValues: {'github.webhook_secret': 'secret'}), isEmpty);
+      expect(
+        validator.validate(
+          {'github.enabled': true},
+          currentValues: {'github.webhook_secret': 'secret', ...storedTriggers},
+        ),
+        isEmpty,
+      );
 
       // Each entry is judged against the shape the registry declares for it, so
       // a refusal names the offending entry and field rather than the section.
@@ -646,15 +657,6 @@ void main() {
         );
       }
 
-      // `event` and `workflow` default at load, so omitting them is legal. The
-      // check that used to refuse this contradicted the loader it guards.
-      expect(
-        validator.validate({
-          'github.triggers': [<String, dynamic>{}],
-        }),
-        isEmpty,
-      );
-
       expect(
         validator.validate({
           'github.triggers': [
@@ -667,6 +669,62 @@ void main() {
           ],
         }),
         isEmpty,
+      );
+    });
+
+    test('an enabled github webhook that could start no workflow is refused', () {
+      const secret = {'github.webhook_secret': 'secret'};
+      const required = ['required when github.enabled is true'];
+      _expectSingleError(
+        validator.validate({'github.enabled': true}, currentValues: secret),
+        field: 'github.triggers',
+        messageContains: required,
+      );
+      _expectSingleError(
+        validator.validate({'github.triggers': <Object?>[]}, currentValues: {'github.enabled': true, ...secret}),
+        field: 'github.triggers',
+        messageContains: required,
+      );
+      _expectSingleError(
+        validator.validate(
+          {'github.enabled': true},
+          currentValues: {
+            ...secret,
+            'github.triggers': [
+              {'workflow': 'code-review'},
+              {'workflow': ''},
+            ],
+          },
+        ),
+        field: 'github.triggers[1].workflow',
+        messageContains: required,
+      );
+      expect(validator.validate({'github.triggers': <Object?>[]}, currentValues: secret), isEmpty);
+    });
+
+    test('a github trigger without a workflow is refused naming the field', () {
+      for (final trigger in <Map<String, dynamic>>[
+        {},
+        {'event': 'pull_request'},
+      ]) {
+        _expectSingleError(
+          validator.validate({
+            'github.triggers': [trigger],
+          }),
+          field: 'github.triggers[0].workflow',
+          messageContains: ['is required'],
+        );
+      }
+
+      _expectSingleError(
+        validator.validate({
+          'github.triggers': [
+            {'workflow': 'review-pull-request'},
+            {'event': 'pull_request'},
+          ],
+        }),
+        field: 'github.triggers[1].workflow',
+        messageContains: ['is required'],
       );
     });
 

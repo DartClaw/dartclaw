@@ -368,15 +368,16 @@ void main() {
     workflowService = lifecycleOnlyService(
       turnAdapter: standardTurnAdapter(
         turnId: 'turn-id',
-        resolveStartContext: (definition, variables, {projectId, allowDirtyLocalPath = false}) async {
-          final head = await Process.run('git', [
-            'symbolic-ref',
-            '--quiet',
-            '--short',
-            'HEAD',
-          ], workingDirectory: localRepo.path);
-          return WorkflowStartResolution(projectId: '_local', branch: (head.stdout as String).trim());
-        },
+        resolveStartContext:
+            (definition, variables, {projectId, allowDirtyLocalPath = false, required mayPublish}) async {
+              final head = await Process.run('git', [
+                'symbolic-ref',
+                '--quiet',
+                '--short',
+                'HEAD',
+              ], workingDirectory: localRepo.path);
+              return WorkflowStartResolution(projectId: '_local', branch: (head.stdout as String).trim());
+            },
       ),
     );
     autoCompleteNewTasks();
@@ -400,9 +401,10 @@ void main() {
     workflowService = lifecycleOnlyService(
       turnAdapter: standardTurnAdapter(
         turnId: 'turn-id',
-        resolveStartContext: (definition, variables, {projectId, allowDirtyLocalPath = false}) async {
-          throw ArgumentError('Ref "missing/ref" not found');
-        },
+        resolveStartContext:
+            (definition, variables, {projectId, allowDirtyLocalPath = false, required mayPublish}) async {
+              throw ArgumentError('Ref "missing/ref" not found');
+            },
       ),
     );
     final definition = makeDefinition(
@@ -2254,12 +2256,13 @@ void main() {
       workflowService = lifecycleOnlyService(
         turnAdapter: standardTurnAdapter(
           turnId: 'turn-id',
-          resolveStartContext: (definition, variables, {projectId, allowDirtyLocalPath = false}) async {
-            // Simulate dirty-path preflight rejection (as WorkflowLocalPathPreflight does).
-            throw ArgumentError(
-              'Working tree has uncommitted changes. Commit or stash changes before starting a workflow.',
-            );
-          },
+          resolveStartContext:
+              (definition, variables, {projectId, allowDirtyLocalPath = false, required mayPublish}) async {
+                // Simulate dirty-path preflight rejection (as WorkflowLocalPathPreflight does).
+                throw ArgumentError(
+                  'Working tree has uncommitted changes. Commit or stash changes before starting a workflow.',
+                );
+              },
         ),
       );
       final definition = makeDefinition(variables: const {'PROJECT': WorkflowVariable(required: false)});

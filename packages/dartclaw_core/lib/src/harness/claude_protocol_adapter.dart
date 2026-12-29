@@ -24,62 +24,7 @@ class ClaudeProtocolAdapter extends BaseProtocolAdapter {
     : _ownMcpToolCanonicals = Map.unmodifiable(ownMcpToolCanonicals);
 
   @override
-  ProtocolMessage? parseLine(String line) {
-    final message = claude_protocol.parseJsonlLine(line);
-    if (message == null) return null;
-
-    return switch (message) {
-      claude_protocol.StreamTextDelta(:final text) => TextDelta(text),
-      claude_protocol.ToolUseBlock(:final name, :final id, :final input) => ToolUse(name: name, id: id, input: input),
-      claude_protocol.ToolResultBlock(:final toolId, :final output, :final isError) => ToolResultMessage(
-        toolId: toolId,
-        output: output,
-        isError: isError,
-      ),
-      claude_protocol.ControlRequest(:final requestId, :final subtype, :final data) => ControlRequest(
-        requestId: requestId,
-        subtype: subtype,
-        data: data,
-      ),
-      claude_protocol.TerminalResult(
-        :final stopReason,
-        :final subtype,
-        :final structuredOutput,
-        :final finalText,
-        :final costUsd,
-        :final durationMs,
-        :final inputTokens,
-        :final outputTokens,
-        :final cacheReadInputTokens,
-        :final cacheCreationInputTokens,
-        :final usageSnapshot,
-      ) =>
-        TurnComplete(
-          stopReason: stopReason,
-          subtype: subtype,
-          structuredOutput: structuredOutput,
-          finalText: finalText,
-          costUsd: costUsd,
-          durationMs: durationMs,
-          inputTokens: inputTokens,
-          outputTokens: outputTokens,
-          cacheReadTokens: cacheReadInputTokens,
-          cacheWriteTokens: cacheCreationInputTokens,
-          claudeUsageSnapshot: usageSnapshot,
-        ),
-      claude_protocol.SystemInit(:final sessionId, :final toolCount, :final contextWindow) => SystemInit(
-        sessionId: sessionId,
-        toolCount: toolCount,
-        contextWindow: contextWindow,
-      ),
-      claude_protocol.CompactBoundary(:final trigger, :final preTokens, :final postTokens) => CompactBoundary(
-        trigger: trigger,
-        preTokens: preTokens,
-        postTokens: postTokens,
-      ),
-      claude_protocol.BackgroundTasksChanged(:final tasks) => BackgroundTasksChanged(tasks: tasks),
-    };
-  }
+  ProtocolMessage? parseLine(String line) => claude_protocol.parseJsonlLine(line);
 
   /// Builds a Claude JSONL turn request.
   ///

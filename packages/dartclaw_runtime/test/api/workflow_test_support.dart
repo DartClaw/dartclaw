@@ -40,7 +40,7 @@ import 'package:path/path.dart' as p;
 /// - [startCompleter] — gate [start] until completed (concurrency tests).
 /// - [validateRequiredVars] — when true, [start] enforces required-variable
 ///   presence before returning.
-/// - [calls] / [startCalls] / [lastProjectId] / [lastAllowDirtyLocalPath] /
+/// - [calls] / [startCalls] / [lastDefinition] / [lastProjectId] / [lastAllowDirtyLocalPath] /
 ///   [lastCancelFeedback] / [activeRuns] — recorded for assertions.
 class FakeWorkflowService extends WorkflowService {
   new _super(
@@ -93,6 +93,7 @@ class FakeWorkflowService extends WorkflowService {
   final List<String> calls = <String>[];
   final List<WorkflowRun> activeRuns = <WorkflowRun>[];
   int startCalls = 0;
+  WorkflowDefinition? lastDefinition;
   String? lastProjectId;
   WorkflowApprovalPolicy? lastApprovals;
   bool lastAllowDirtyLocalPath = false;
@@ -119,6 +120,7 @@ class FakeWorkflowService extends WorkflowService {
     }
     startCalls++;
     calls.add('start:${definition.name}');
+    lastDefinition = definition;
     lastProjectId = projectId;
     lastApprovals = approvals;
     lastAllowDirtyLocalPath = allowDirtyLocalPath;
@@ -162,6 +164,7 @@ class FakeWorkflowService extends WorkflowService {
     bool Function(RunOrigin)? mayAct,
     WorkflowApprovalResolver? resolver,
     String? executionSurfaceCandidate,
+    bool takeOver = false,
   }) async {
     lastExecutionSurfaceCandidate = executionSurfaceCandidate;
     calls.add('resume:$runId');

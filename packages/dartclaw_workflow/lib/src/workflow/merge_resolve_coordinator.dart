@@ -31,6 +31,7 @@ extension WorkflowExecutorMergeResolveCoordinator on WorkflowExecutor {
   /// Returns `null` when failure is already fully handled (cleanup error, cancellation).
   /// Returns [WorkflowGitPromotionSuccess] on success.
   /// Returns [WorkflowGitPromotionConflict] when escalation-fail exhaustion occurred.
+  /// Returns [WorkflowGitPromotionError] when the resolved branch could not be promoted.
   Future<WorkflowGitPromotionResult?> _resolveMergePromotionConflict({
     required WorkflowRun run,
     required WorkflowDefinition definition,
@@ -223,13 +224,13 @@ extension WorkflowExecutorMergeResolveCoordinator on WorkflowExecutor {
 
         // Spawn the skill step.
         final attemptNumber = attemptCounter + 1;
-        final skillStepId = '_merge_resolve_${controllerStep.id}_${iterIndex}_$attemptNumber';
+        final skillStepId = mergeResolveStepId(controllerStep.id, iteration: iterIndex, attempt: attemptNumber);
         final skillStep = WorkflowStep(
           id: skillStepId,
           name: 'merge-resolve (attempt $attemptNumber)',
-          skill: 'dartclaw-merge-resolve',
+          skill: mergeResolveSkill,
           prompts: const [
-            'Run dartclaw-merge-resolve to resolve any merge conflicts on this story branch against the '
+            'Run $mergeResolveSkill to resolve any merge conflicts on this story branch against the '
                 'integration branch, verify the result, and commit all-or-nothing.',
           ],
           allowedTools: const ['shell', 'file_read', 'file_write', 'file_edit'],
@@ -416,8 +417,13 @@ extension WorkflowExecutorMergeResolveCoordinator on WorkflowExecutor {
               );
               return const _ResolverContinue();
             }
+            if (retryResult is WorkflowGitPromotionError) {
+              // Git may have been unable to commit the resolution, so the worktree can hold its only copy, which another
+              // attempt would reset. A retried run starts its attempts over.
+              context.remove('$statePrefix.attempt_counter');
+              return _ResolverExit(retryResult);
+            }
           }
-          // Promotion returned error or no promote callback — fall through to failure cleanup.
         }
 
         // Post-attempt cleanup on non-resolved outcome.

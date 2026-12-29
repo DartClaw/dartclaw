@@ -98,11 +98,61 @@ channels:
 github:
   enabled: true
   webhook_secret: secret
+  triggers:
+    - workflow: review-pull-request
 '''
           : null,
     );
 
     expect(config.extension<GitHubWebhookConfig>('github').enabled, isTrue);
+  });
+
+  test('loadCliConfig refuses a github trigger without a workflow, naming the key', () {
+    expect(
+      _githubRefusal('''
+  triggers:
+    - event: pull_request
+      actions: [opened]
+'''),
+      allOf(contains('/tmp/dartclaw.yaml'), contains('github.triggers[0].workflow: required')),
+    );
+
+    final laterEntries = _githubRefusal('''
+  triggers:
+    - workflow: review-pull-request
+    - workflow: '  '
+    - review-pull-request
+    - event: pull_request
+''');
+    expect(
+      laterEntries,
+      allOf(
+        isNot(contains('github.triggers[0]')),
+        contains('github.triggers[1].workflow: required'),
+        contains('github.triggers[2].workflow: required'),
+        contains('github.triggers[3].workflow: required'),
+      ),
+    );
+  });
+
+  test('loadCliConfig refuses an enabled github webhook with no triggers', () {
+    expect(_githubRefusal(''), contains('github.triggers: required'));
+    expect(_githubRefusal('  triggers: []\n'), contains('github.triggers: required'));
+  });
+
+  test('loadCliConfig accepts a disabled github section with nothing to start', () {
+    for (final triggers in ['', '  triggers: []\n', '  triggers: [{event: pull_request}]\n']) {
+      final config = _loadGitHub('github:\n  enabled: false\n$triggers');
+
+      expect(config.extension<GitHubWebhookConfig>('github').enabled, isFalse);
+    }
+  });
+
+  test('a malformed github section still loads as raw data with a warning', () {
+    final config = _loadGitHub('github:\n  enabled: true\n  webhook_secret: secret\n  triggers: 1\n');
+
+    expect(config.extensions['github'], isA<Map<String, dynamic>>());
+    expect(config.warnings, contains(contains('Error parsing extension "github"')));
   });
 
   test('loadCliConfig primes ACP for every CLI command', () {
@@ -138,4 +188,19 @@ harness:
       throwsA(isA<StateError>().having((error) => error.message, 'message', contains('harness.acp'))),
     );
   });
+}
+
+DartclawConfig _loadGitHub(String yaml) => loadCliConfig(
+  configPath: '/tmp/dartclaw.yaml',
+  env: const {'HOME': '/home/testuser'},
+  fileReader: (path) => path == '/tmp/dartclaw.yaml' ? yaml : null,
+);
+
+String _githubRefusal(String triggers) {
+  try {
+    _loadGitHub('github:\n  enabled: true\n  webhook_secret: secret\n$triggers');
+  } on ConfigLoadException catch (error) {
+    return error.message;
+  }
+  fail('Expected the load to be refused');
 }

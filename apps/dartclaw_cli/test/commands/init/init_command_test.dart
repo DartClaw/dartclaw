@@ -203,6 +203,8 @@ class _FakeServiceBackend implements ServiceBackend {
   }
 }
 
+const _workflowArguments = 'implement-plan --var FEATURE=<plan directory or story spec>';
+
 void main() {
   group('InitCommand', () {
     test('registers the expected command surface', () {
@@ -315,7 +317,7 @@ void main() {
         isTrue,
         reason: 'the workflow track skips the port check in both stages',
       );
-      expect(output, contains('Run a workflow: dartclaw workflow run --standalone code-review'));
+      expect(output, contains('Run a workflow: dartclaw workflow run --standalone $_workflowArguments'));
       expect(output.any((line) => line.contains('Start the server')), isFalse);
     });
 
@@ -338,7 +340,7 @@ void main() {
         'sonnet',
       ]);
       expect(captured.single.workflowTrack, isTrue);
-      expect(output, contains('Run a workflow: dartclaw-workflow run --standalone code-review'));
+      expect(output, contains('Run a workflow: dartclaw-workflow run --standalone $_workflowArguments'));
       expect(output.any((line) => line.contains('Start the server')), isFalse);
     });
 
@@ -473,7 +475,7 @@ void main() {
       expect(Directory(p.join(tempDir.path, 'dartclaw')).existsSync(), isFalse);
       expect(
         File(p.join(tempDir.path, '.dartclaw', '.gitignore')).readAsStringSync(),
-        '*\n!.gitignore\n!dartclaw.yaml\n!checks/\n!checks/**\n!workflows/\n!workflows/**\nworkflows/**/.DS_Store\nworkflows/built-in/\nworkflows/runs/\n',
+        '*\n!.gitignore\n!dartclaw.yaml\n!checks/\n!checks/**\n!workflows/\n!workflows/**\nworkflows/**/.DS_Store\nworkflows/runs/\n',
       );
       final init = await Process.run('git', ['init', '-q'], workingDirectory: tempDir.path);
       expect(init.exitCode, 0, reason: '${init.stderr}');
@@ -483,7 +485,7 @@ void main() {
         '.dartclaw/checks/fast',
       ], workingDirectory: tempDir.path);
       expect(ignored.exitCode, 1, reason: '${ignored.stdout}${ignored.stderr}');
-      expect(output, contains('Run a workflow: dartclaw workflow run --standalone code-review'));
+      expect(output, contains('Run a workflow: dartclaw workflow run --standalone $_workflowArguments'));
       expect(output.any((line) => line.contains('--config')), isFalse);
     });
 
@@ -513,7 +515,7 @@ void main() {
       expect(
         output,
         contains(
-          'Run a workflow: dartclaw workflow run --standalone --config /tmp/custom-dc/dartclaw.yaml code-review',
+          'Run a workflow: dartclaw workflow run --standalone --config /tmp/custom-dc/dartclaw.yaml $_workflowArguments',
         ),
       );
     });

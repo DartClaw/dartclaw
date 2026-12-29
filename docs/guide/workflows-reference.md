@@ -12,7 +12,7 @@ Workflow discovery surfaces are intentionally lightweight:
 - Summary payloads include `name`, `description`, `stepCount`, `hasLoops`, `maxTokens`, and variable hints.
 - Full definitions, including step prompt bodies, load on demand through `GET /api/workflows/definitions/<name>` or the execution path that resolves a workflow by name.
 
-This split keeps picker/browser UIs fast and stable as the built-in library grows. It also establishes a clean contract for future routing or recommendation features without pushing large prompt bodies through every listing surface.
+This split keeps picker/browser UIs fast and stable as the number of definitions grows. It also establishes a clean contract for future routing or recommendation features without pushing large prompt bodies through every listing surface.
 
 ---
 
@@ -98,7 +98,7 @@ relevant declarations directly. The table below presents that declaration for au
 | `steps` | list | none | Inline child steps for `foreach` and inline `loop` containers |
 | `maxIterations` | int | required for loops | Maximum loop iterations |
 | `exitGate` | string | required for loops | Loop early-exit condition |
-| `onMaxIterations` | string | `fail` | Loop exhaustion policy: `fail`, top-level-only `continue`, or foreach/map-nested-only `escalate` |
+| `onMaxIterations` | string | `fail` | Loop exhaustion policy: `fail`, top-level-only `continue` and `fail-and-push`, or foreach/map-nested-only `escalate`. `fail-and-push` fails the run like `fail`; a run whose `publish.choice` is `publish` first pushes its branch, without a pull request ([Inline Loops](workflows.md#inline-loops)) |
 | `onFailure` / `on_failure` | string | `fail` | Step outcome policy: `fail`, `continue`, `retry`, or `pause` |
 | `onError` / `on_error` | string | `fail` | Execution error policy: `fail`, `pause`, or `continue` |
 | `workdir` | string | the step's workspace | Working directory for `bash` steps, relative to the step's workspace and inside it ([`bash` Steps](#bash-steps)) |
@@ -127,7 +127,7 @@ Supported leaf forms:
 - `<key> isEmpty`
 - `<key> isNotEmpty`
 
-Compound expressions split on `||` into OR groups and on `&&` inside each group. Parentheses, NOT, and deeper nesting are not supported. Keys may be bare context keys such as `gating_findings_count` or dotted keys such as `plan-review.findings_count`. A key that names no context value reads the workflow variable of that name, so `entryGate: "PLAN_REVIEW == true"` works on a variable declared under `variables:`; a context value with the same name wins.
+Compound expressions split on `||` into OR groups and on `&&` inside each group. Parentheses, NOT, and deeper nesting are not supported. Keys may be bare context keys such as `gating_findings_count` or dotted keys such as `plan-review.findings_count`. A key that names no context value reads the workflow variable of that name, so `entryGate: "RUN_BENCHMARKS == true"` works on a variable declared under `variables:`; a context value with the same name wins.
 
 ### Tool Surface and `allowedTools`
 
@@ -205,7 +205,7 @@ A gate can offer a third outcome. Name an earlier top-level step in `revise` and
 
 Request changes re-runs the `revise` step even when its `entryGate` is false, runs every step after it, and pauses at the same gate again. Steps before the `revise` step do not re-run. Its prompt ends with a line naming the round and the reviewer's feedback in one block; a prompt that already contains `{{context.<gateId>.approval.feedback}}` (here `{{context.plan-approval.approval.feedback}}`) receives the text there instead, and no block is appended. The gate's context keys are `<gateId>.approval.status` (`changes_requested` while the round runs, `pending` once the gate returns), `<gateId>.approval.feedback` (the latest text, trimmed) and `<gateId>.approval.revision` (rounds so far). `maxRevisions` bounds the rounds, 1 to 10, default 3; at the bound the gate offers only Approve and Reject. The validator refuses a `revise` that names the gate itself, a later step, an unknown step, an approval step, or a step (or gate) inside a `foreach`, loop or parallel group, and `maxRevisions` without `revise`. A step that fails during a round fails the run as usual; `retry` re-runs it with the same feedback. Under run policy `auto` the gate approves itself and never requests changes. The run page (feedback field), `POST /api/workflows/runs/<id>/request-changes`, the `workflow_request_changes` tool, a Slack modal and a Google Chat dialog all resolve it; chat and tool callers must be in `governance.admin_senders`.
 
-The built-in `implement-prd` ships one such gate. It is skipped unless you start the run with the variable `PLAN_REVIEW=true`; then the run pauses after `plan` with the plan path, and Request changes re-runs `plan` with the feedback before any story is implemented. Approve starts the stories; Reject cancels the run.
+No built-in workflow has an approval step. Add one in a [custom definition](workflows.md#where-definitions-come-from).
 
 ### `bash` Steps
 
@@ -298,7 +298,7 @@ restarts. Commands that require process-tree containment belong on POSIX.
 | `retry` | Re-attempts the workflow step up to `maxRetries` times, then fails |
 | `pause` | Transitions the run to `awaitingApproval` |
 
-`onError` covers execution errors before a modeled outcome: a non-zero or unstartable bash command, or task creation/wait failure. Omission or `fail` terminally fails the run and offers explicit `retry`; `pause` records the cause and holds the failed unit for explicit `resume`; `continue` records a failed step and advances without satisfying success gates. In a `foreach` body, `continue` records the failed child and runs the item's next child; as in a loop body, the item's outcome follows its remaining children, and resume does not re-run the recorded child. A failed bash step leaves its exit code and captured output in context, so under `continue` a later step can remediate the failure ([`bash` Steps](#bash-steps)). A completed task's failed/rejected status, a model-declared failure, and output/artifact validation use `onFailure` and its retry budget even when `onError: continue` is set. `needsInput` retains its approval path.
+`onError` covers execution errors before a modeled outcome: a non-zero or unstartable bash command, or task creation/wait failure. Omission or `fail` terminally fails the run and offers explicit `retry`; `pause` records the cause and holds the failed unit for explicit `resume`; `continue` records a failed step and advances without satisfying success gates. In a `foreach` body, `continue` records the failed child and runs the item's next child; as in a loop body, the item's outcome follows its remaining children, and resume does not re-run the recorded child. A failed bash step leaves its exit code and captured output in context, so under `continue` a later step can remediate the failure ([`bash` Steps](#bash-steps)). A completed task's failed/rejected status, a model-declared failure, and output/artifact validation use `onFailure` and its retry budget even when `onError: continue` is set. `needsInput` retains its approval path, except in the step that produces the `publish.pullRequest` output, where it [fails the run](workflows.md#pull-request-handoff).
 
 Resume restarts the failed step, loop body position, parallel member, or foreach child. Settled successful siblings and items keep their outputs and accounted usage. A failed attempt can have external side effects; resume does not undo them.
 
@@ -357,7 +357,7 @@ outputs:
 |---|---|---|---|
 | `format` | string | inferred, then `text` | Output format: `text`, `json`, `lines`, or `path`. If omitted and `schema:` names a preset, the preset format is used |
 | `schema` | string or object | none | Preset name or inline JSON Schema object |
-| `source` | string | none | Explicit output source such as `worktree.branch` or `worktree.path` |
+| `source` | string | none | Value the host supplies instead of the model: `worktree.branch`, `worktree.path` or `worktree.head`. `worktree.head` is the full SHA the step's checkout pointed at when the step settled, read from Git. It is empty when the checkout held uncommitted changes or Git could not read it, and an `--inline` run does not write it |
 | `description` | string | none | One-sentence output meaning, woven into the prompt contract |
 | `pathPattern` / `path_pattern` | string | `**/*` for `format: path` outputs | Glob selecting which file in the step's artifacts directory satisfies an unclaimed path output (matched against the basename); also the only way to declare filesystem resolution. Never applied to a path the step claimed explicitly |
 | `preferPatterns` / `prefer_patterns` | list | `[]` | Ordered basename preferences breaking a tie between several step-artifacts candidates; most-recently-modified is the last tie-break |
@@ -396,9 +396,10 @@ First matching entry wins. `"*"` matches all steps and should appear last.
 | `bootstrap` | bool | Compatibility alias for `integrationBranch` |
 | `worktree` | string or map | `inline`, `shared`, `per-task`, `per-map-item`, or `auto`; the map form accepts only `mode` |
 | `promotion` | string | Promotion policy, commonly `merge` |
-| `publish.enabled` | bool | Publish the workflow branch when complete |
-| `publish.pullRequest` | string | Output key of a step whose value is either the absolute path of an AndThen `pull-request.json` handoff (`andthen:ship --no-push`; commit ID, title, body and attachments) or a `{title, body}` object; the pull request publish opens uses it in place of the last task's title and prompt. The body stays last, below DartClaw's notes. Publish validates a handoff before pushing and fails the run, naming the field, when it or the object is invalid; it uploads a handoff's attachments with `gh` 2.99+, and an attachment that does not upload is a `publish.warnings` entry, not a failure ([Pull request handoff](workflows.md#pull-request-handoff)). Requires `publish.enabled: true` |
-| `cleanup.enabled` | bool | Clean up workflow git resources after completion |
+| `publish.enabled` | bool | Publish the workflow branch when complete. The pull request targets the branch the run's `BASE_BRANCH` variable names; when it is empty or undeclared, the project's default branch (`branch:`, or the default branch `origin` names for a `localPath` project that sets none), or `tasks.worktree.base_ref` in a run with no registered project. When the run may publish, DartClaw writes that default to a declared `BASE_BRANCH` at start. Before any push, publish fails the run when the remote does not have the base, or when a handoff names another one ([Pull request handoff](workflows.md#pull-request-handoff)) |
+| `publish.when` | string | [Condition](#conditional-expressions) that decides whether a run publishes or [ends locally](workflows.md#publish-choice-and-local-ending). It may read a declared variable, a step output or `publish.local_ending`. DartClaw evaluates it once, as soon as every key it reads has a value, or at the first top-level step whose `entryGate` reads `publish.choice`, and records the result as `publish.choice` (`publish` or `local`). Without it every run publishes. Requires `publish.enabled: true` |
+| `publish.pullRequest` | string | Output key of a step whose value is either the absolute path of an AndThen `pull-request.json` handoff (`andthen:ship --no-push`; commit ID, title, body and attachments) or a `{title, body}` object; the pull request publish opens uses it in place of the last task's title and prompt. The body stays last, below DartClaw's notes. Publish validates a handoff before pushing and fails the run, naming the field, when it or the object is invalid; it uploads a handoff's attachments with `gh` 2.99+, and an attachment that does not upload is a `publish.warnings` entry, not a failure. The step that produces the output fails the run on `needsInput`, and an empty value fails the run before any push ([Pull request handoff](workflows.md#pull-request-handoff)). Requires `publish.enabled: true` |
+| `cleanup.enabled` | bool | Remove the run's worktrees, and its local branches that hold nothing undelivered, when it ends (default `true`) |
 | `artifacts.commit` | bool | Commit artifacts produced by workflow steps onto the workflow branch |
 | `artifacts.commitMessage` / `commit_message` | string | Commit message for artifact commits |
 | `artifacts.project` | string | Project binding for artifact commits |

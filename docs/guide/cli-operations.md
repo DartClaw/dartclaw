@@ -1,9 +1,9 @@
 # CLI Operations
 
 The full `dartclaw` CLI has two execution modes for workflow operations. The separate `dartclaw-workflow` binary
-always runs standalone, with workflow verbs at the root. It omits `serve`, the nested `workflow` group, `runs`,
-and the server-status command; its `status` command inspects workflow runs. It has no API client, `--server`, or
-`--token` option. Existing `--standalone` flags are accepted and ignored.
+always runs standalone, with workflow verbs at the root. It omits `serve`, the nested `workflow` group, and the
+server-status command; its `status` command inspects workflow runs. It has no API client, `--server`, or `--token`
+option. Existing `--standalone` flags are accepted and ignored.
 
 Examples in this page use `dartclaw` as the command name. If you are running from a source checkout, use `build/bin/dartclaw` after `bash dev/tools/build.sh`, or replace `dartclaw` with `dart run dartclaw_cli:dartclaw`.
 
@@ -24,15 +24,19 @@ Connected mode is the right choice when you are already running `dartclaw serve`
 
 ## Standalone Mode
 
-Standalone mode is available for workflow execution, lifecycle control, and status inspection:
+Standalone mode is available for workflow execution, lifecycle control, status inspection, and run listing:
 
 ```bash
-dartclaw workflow run implement-story --standalone --force --var FEATURE="Add alerts"
-dartclaw workflow run implement-story --standalone --json --var FEATURE="Add alerts"
+dartclaw workflow run implement-plan --standalone --force --var FEATURE=dev/specs/checkout
+dartclaw workflow run implement-plan --standalone --json --var FEATURE=dev/specs/checkout
 dartclaw workflow resume <run-id> --standalone
 dartclaw workflow cancel <run-id> --standalone --feedback "wrong approach"
 dartclaw workflow status <run-id> --standalone
+dartclaw workflow runs --standalone
 ```
+
+`implement-plan` takes the directory of a plan `andthen:plan` wrote, or the spec file of one story in it, such as
+`dev/specs/checkout/s02-payment.md`. See [`implement-plan`](workflows.md#implement-plan--run-a-plan-or-one-story).
 
 Use standalone mode when:
 
@@ -46,13 +50,13 @@ Use standalone mode when:
 
 `resume`, `cancel`, `pause`, and `retry` also accept `--standalone`, using `<data_dir>/standalone/execution.json` without a database or server. When a run pauses at an `approval` step (exit `2`), `dartclaw workflow resume <run-id> --standalone` records the approval and drives the run to its next settle point (completed / failed / next pause), rendering the same step-progress output as the original run. `cancel --standalone` records the optional `--feedback` as an approval rejection and transitions the run to `cancelled`.
 
-These commands reuse `workflow run --standalone`'s safety guard: they abort against a reachable server unless `--force` is added. The engine's state-transition guards apply: resuming a `running` run or retrying a non-`failed` run prints a reason and exits non-zero. Commands execute only the requested run, so a new command never recovers another process's active run. For a stale `running` run left by an abruptly killed process, confirm that process has stopped, then `pause <run-id> --standalone` and `resume <run-id> --standalone`.
+These commands reuse `workflow run --standalone`'s safety guard: they abort against a reachable server unless `--force` is added. The engine's state-transition guards apply: retrying a non-`failed` run, or resuming a finished one, prints a reason and exits non-zero. Commands execute only the requested run, so a new command never recovers another process's active run. To continue a `running` run left by an abruptly killed process, use `resume <run-id> --standalone`. [`workflow status --standalone --json`](cli-reference.md#workflow-status) shows whether a run still has an active owner.
 
 ### Settle-time digest and step outcomes
 
 A standalone run is legible at the console. When a step fails or holds, the live progress line carries its reason inline — `failed — <reason>` for a hard failure, `blocked (recoverable): <reason>` for a recoverable hold — so you never have to open `context.json` to learn why a step stopped. In `--json` mode the `workflow_step_completed` and `map_iteration_completed` payloads carry additive `outcome` and `reason` fields alongside the existing keys.
 
-When a run settles (completed / paused / awaiting-approval / failed / cancelled), a per-story digest prints: one row per step with its final status, reason, tokens and duration, followed by the concrete next-action commands for this run id (`resume` / `cancel` / `retry --standalone`). In `--json` mode the same digest is emitted as a single structured `workflow_run_digest` object — a per-story array plus `nextActions`, parseable without scraping human text.
+When a run settles (completed / paused / awaiting-approval / failed / cancelled), a per-story digest prints: one row per step with its final status, reason, tokens and duration, followed by the branch that holds the run's work and why it stayed local (`Branch:` and `Kept local:`, each when recorded), then the concrete next-action commands for this run id (`resume` / `cancel` / `retry --standalone`). In `--json` mode the same digest is emitted as a single structured `workflow_run_digest` object — a per-story array, the optional `publishBranch` and `publishLocalReason`, and `nextActions` — parseable without scraping human text.
 
 **Blocked vs failed.** A `foreach` story that emits `needsInput` (for example, "Docker Desktop must be started…") is recorded as **blocked** — a recoverable, retryable hold — distinct from a hard **failed**. When a still-open story depends on a blocked or failed story, the run pauses for a human (exit `2`) and the pause message names both the blocker and the blocked-on dependent. When nothing still-open depends on it, independent stories continue; a blocked item is then reported in the settle-time digest rather than pausing the whole run, and a failed one fails the run once they settle, unless the `foreach` sets `onFailure: continue`.
 
@@ -62,14 +66,15 @@ When a run settles (completed / paused / awaiting-approval / failed / cancelled)
 
 ```bash
 # Standalone: run on the checked-out branch, work lands directly there
-dartclaw workflow run implement-story --standalone --inline --var FEATURE="Add alerts"
+dartclaw workflow run implement-plan --standalone --inline --var FEATURE=dev/specs/checkout
 
 # Connected: the CLI sends inline:true; the server applies the same override
-dartclaw workflow run implement-story --inline --var FEATURE="Add alerts"
+dartclaw workflow run implement-plan --inline --var FEATURE=dev/specs/checkout
 ```
 
 - `--inline` applies identically in standalone and connected mode (one shared seam in `WorkflowService.start`).
-- Multi-story workflows (`implement-prd --inline`) run stories **sequentially** in the shared checkout — concurrency is clamped to 1 automatically, so you never have to pin a parallelism variable by hand.
+- Multi-story workflows (`implement-plan --inline` on a plan directory) run stories **sequentially** in the shared checkout — concurrency is clamped to 1 automatically, so you never have to pin a parallelism variable by hand.
+- A workflow that publishes ends an inline run locally: nothing is pushed, and `publish.local_reason` in the run context says so. On a project with a `remote`, where DartClaw works in its own clone, the start is refused ([Publish choice and local ending](workflows.md#publish-choice-and-local-ending)).
 - `--inline` is **orthogonal** to `--allow-dirty-localpath`: it only changes git strategy and does not relax the dirty-tree guard. Inline mutates the live checkout by design, so the guard still refuses a tree that is already dirty unless you also pass `--allow-dirty-localpath`.
 - In connected mode the run mutates the **server's** project checkout on its current branch — be deliberate about where the server is pointed.
 
@@ -82,6 +87,19 @@ dartclaw workflow run implement-story --inline --var FEATURE="Add alerts"
 - exit `2` = paused or cancelled
 
 Use `--json` when you want machine-readable progress. Connected mode streams server-backed SSE events; standalone mode emits the same high-value lifecycle events directly from the local executor.
+
+The recipes below run `code-review`, a [starting point](workflows.md#starting-points) and not a built-in. Commit a copy
+as `workflows/code-review.yaml` in the repository under test, and register the CI checkout as the project the recipes
+name:
+
+```yaml
+projects:
+  my-project-id:
+    localPath: ..   # the repository, relative to .dartclaw/dartclaw.yaml
+```
+
+Use `localPath`, not `remote`: DartClaw reads definitions at startup, before a fresh runner has cloned a `remote`
+project. Check out a branch, because a run without `BRANCH` refuses a `localPath` project on a detached `HEAD`.
 
 ### Standalone one-shot run
 
@@ -112,13 +130,12 @@ dartclaw-workflow cancel <run-id> --feedback "wrong approach"
 dartclaw-workflow status <run-id>
 ```
 
-`--force` keeps the live-server safety override, and `--no-skill-bootstrap` keeps its existing meaning without
-requiring `--standalone`. The safety probe still aborts against a reachable server, including an authenticated
-health endpoint. `init` always takes the workflow setup track and never offers to launch a server.
+`--force` keeps the live-server safety override. The safety probe still aborts against a reachable server, including
+an authenticated health endpoint. `init` always takes the workflow setup track and never offers to launch a server.
 
 ### Connected mode in automation
 
-Use this when the pipeline needs server-backed lifecycle control (`workflow runs`, `pause`, `resume`, `cancel`) or when multiple commands should share the same live runtime state:
+Use this when the pipeline needs server-backed lifecycle control (`pause`, `resume`, `cancel`) or when multiple commands should share the same live runtime state:
 
 ```bash
 dartclaw serve >dartclaw.log 2>&1 &
@@ -151,6 +168,10 @@ providers:
 ```
 
 ```yaml
+- uses: actions/checkout@v4
+  with:
+    ref: ${{ github.head_ref }}
+    fetch-depth: 0   # the review diffs against the base branch
 - name: Run DartClaw workflow
   env:
     ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -211,7 +232,7 @@ they stopped. If the running server later confirms container removal, send a new
 
 ```bash
 # Run a workflow against the live server
-dartclaw workflow run implement-story --var FEATURE="Add project commands"
+dartclaw workflow run implement-plan --var FEATURE=dev/specs/checkout
 
 # Inspect and control active workflow runs
 dartclaw workflow runs

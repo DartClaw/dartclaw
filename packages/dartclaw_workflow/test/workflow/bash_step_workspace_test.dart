@@ -182,11 +182,10 @@ void main() {
   });
 
   group('under container isolation', () {
-    // The host reports container placement through the preflight config's container skill set.
     setUp(() {
       h.executor = h.makeExecutor(
         projectService: projects(),
-        skillPreflightConfig: const WorkflowSkillPreflightConfig(containerVisibleSkills: <String>{}),
+        skillPreflightConfig: const WorkflowSkillPreflightConfig(stepsRunInContainer: true),
       );
     });
 

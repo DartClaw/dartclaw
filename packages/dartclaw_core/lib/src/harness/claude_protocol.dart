@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:logging/logging.dart';
 
+import 'protocol_message.dart';
 import 'agent_harness.dart' show ClaudeModelUsage, ClaudeUsageSnapshot, ModelCatalogue, ModelCatalogueEntry;
 
 final _log = Logger('ClaudeProtocol');
@@ -64,147 +65,15 @@ const claudeContainerHardeningEnvVars = <String, String>{
 /// reach a provider.
 const containerClaudePlaceholderApiKey = 'dartclaw-host-mediated-no-credential';
 
-// ---------------------------------------------------------------------------
-// Sealed class hierarchy for claude binary JSONL messages
-// ---------------------------------------------------------------------------
-
-sealed class ClaudeMessage;
-
-/// System init event — emitted by the CLI at the start of each turn response.
-final class SystemInit extends ClaudeMessage {
-  final String? sessionId;
-  final int toolCount;
-  final int? contextWindow;
-
-  new({this.sessionId, required this.toolCount, this.contextWindow});
-
-  @override
-  String toString() => 'SystemInit(sessionId: $sessionId, toolCount: $toolCount)';
-}
-
-/// Streaming text delta from `content_block_delta`.
-final class StreamTextDelta extends ClaudeMessage {
-  final String text;
-
-  new(this.text);
-
-  @override
-  String toString() => 'StreamTextDelta(text: ${text.length > 80 ? '${text.substring(0, 80)}...' : text})';
-}
-
-/// Tool use block from an `assistant` message.
-final class ToolUseBlock extends ClaudeMessage {
-  final String name;
-  final String id;
-  final Map<String, dynamic> input;
-
-  new({required this.name, required this.id, required this.input});
-
-  @override
-  String toString() => 'ToolUseBlock(name: $name, id: $id)';
-}
-
-/// Tool result block. The CLI reports these on a `user` message, not on the
-/// `assistant` message that requested the tool.
-final class ToolResultBlock extends ClaudeMessage {
-  final String toolId;
-  final String output;
-  final bool isError;
-
-  new({required this.toolId, required this.output, this.isError = false});
-
-  @override
-  String toString() => 'ToolResultBlock(toolId: $toolId, isError: $isError)';
-}
-
-/// Control request from the claude binary (e.g. `can_use_tool`, `hook_callback`).
-final class ControlRequest extends ClaudeMessage {
-  final String requestId;
-  final String subtype;
-  final Map<String, dynamic> data;
-
-  new({required this.requestId, required this.subtype, required this.data});
-
-  @override
-  String toString() => 'ControlRequest(requestId: $requestId, subtype: $subtype)';
-}
-
-/// Compact boundary signal — emitted after context compaction completes.
-///
-final class CompactBoundary({required final String trigger, final int? preTokens, final int? postTokens})
-    extends ClaudeMessage;
-
-/// The CLI's current set of background tasks – subagents and shell commands
-/// running beside the conversation – re-listed in full on every change.
-///
-/// Wire format: `{"type": "system", "subtype": "background_tasks_changed",
-///               "tasks": [{"task_id": "…", "task_type": "local_agent", "description": "…"}]}`.
-/// An entry without a string `task_id` cannot be tracked and is dropped.
-final class BackgroundTasksChanged extends ClaudeMessage {
-  final List<({String id, String? type})> tasks;
-
-  new({required this.tasks});
-
-  @override
-  String toString() => 'BackgroundTasksChanged(tasks: $tasks)';
-}
-
 /// Terminal-result `subtype` the CLI reports when structured-output retries ran
 /// out; the turn produced no schema-valid payload.
 const String claudeStructuredOutputRetriesExhaustedSubtype = 'error_max_structured_output_retries';
 
-/// Terminal result — signals turn completion.
-final class TerminalResult extends ClaudeMessage {
-  final String? stopReason;
-
-  final String? subtype;
-
-  /// Payload the CLI validated against the turn's `--json-schema`.
-  final Map<String, dynamic>? structuredOutput;
-
-  /// The final assistant message's text, as the CLI reports it on `result`.
-  ///
-  /// Null on an error line, where `result` carries the failure detail instead,
-  /// and when the CLI reports no text.
-  final String? finalText;
-  final double? costUsd;
-  final int? durationMs;
-  final int? inputTokens;
-  final int? outputTokens;
-  final int? cacheReadInputTokens;
-  final int? cacheCreationInputTokens;
-  final ClaudeUsageSnapshot? usageSnapshot;
-
-  new({
-    this.stopReason,
-    this.subtype,
-    this.structuredOutput,
-    this.finalText,
-    this.costUsd,
-    this.durationMs,
-    this.inputTokens,
-    this.outputTokens,
-    this.cacheReadInputTokens,
-    this.cacheCreationInputTokens,
-    this.usageSnapshot,
-  });
-  @override
-  String toString() =>
-      'TerminalResult(stopReason: $stopReason, subtype: $subtype, structuredOutput: $structuredOutput, '
-      'finalText: $finalText, costUsd: $costUsd, durationMs: $durationMs, '
-      'inputTokens: $inputTokens, outputTokens: $outputTokens, '
-      'cacheReadInputTokens: $cacheReadInputTokens, cacheCreationInputTokens: $cacheCreationInputTokens)';
-}
-
-// ---------------------------------------------------------------------------
-// Parsing
-// ---------------------------------------------------------------------------
-
-/// Parse a single JSONL line from the claude binary into a [ClaudeMessage].
+/// Parse a single JSONL line from the claude binary into a [ProtocolMessage].
 ///
 /// Returns `null` for malformed JSON, unknown types, or irrelevant stream
 /// events (message lifecycle, input_json_delta, etc.).
-ClaudeMessage? parseJsonlLine(String line) {
+ProtocolMessage? parseJsonlLine(String line) {
   if (line.isEmpty) return null;
 
   Map<String, dynamic> json;
@@ -220,6 +89,11 @@ ClaudeMessage? parseJsonlLine(String line) {
   return switch (type) {
     'system' => _parseSystem(json),
     'stream_event' => _parseStreamEvent(json),
+    'user' when json['isReplay'] == true => switch (json) {
+      {'parent_tool_use_id': null, 'origin': {'kind': 'task-notification', 'runId': final String runId}} =>
+        SessionMetadataUpdate(deliveredTaskRunId: runId),
+      _ => null,
+    },
     'assistant' || 'user' => _parseToolBlocks(json),
     'control_request' => _parseControlRequest(json),
     'result' => _parseResult(json),
@@ -231,8 +105,12 @@ ClaudeMessage? parseJsonlLine(String line) {
 // Internal parsers
 // ---------------------------------------------------------------------------
 
-ClaudeMessage? _parseSystem(Map<String, dynamic> json) {
+ProtocolMessage? _parseSystem(Map<String, dynamic> json) {
   final subtype = json['subtype'] as String?;
+
+  if (subtype == 'session_state_changed' && json['state'] == 'idle' && json['session_id'] is String) {
+    return SessionMetadataUpdate(metadata: {'idleSessionId': json['session_id']});
+  }
 
   if (subtype == 'init') {
     final sessionId = json['session_id'] as String?;
@@ -255,20 +133,25 @@ ClaudeMessage? _parseSystem(Map<String, dynamic> json) {
 
   if (subtype == 'background_tasks_changed') {
     final rawTasks = json['tasks'];
-    return BackgroundTasksChanged(
-      tasks: [
-        if (rawTasks is List)
-          for (final entry in rawTasks)
-            if (entry is Map<String, dynamic> && entry['task_id'] is String)
-              (id: entry['task_id'] as String, type: entry['task_type'] as String?),
-      ],
-    );
+    final tasks = <({String id, String? type})>[];
+    final inlineTaskIds = <String>{};
+    final runIds = <String, String>{};
+    if (rawTasks is List) {
+      for (final entry in rawTasks) {
+        if (entry case {'task_id': final String id}) {
+          tasks.add((id: id, type: entry['task_type'] as String?));
+          if (entry['awaited'] == true) inlineTaskIds.add(id);
+          if (entry['run_id'] case final String runId) runIds[id] = runId;
+        }
+      }
+    }
+    return BackgroundTasksChanged(tasks: tasks, inlineTaskIds: inlineTaskIds, runIds: runIds);
   }
 
   return null;
 }
 
-ClaudeMessage? _parseStreamEvent(Map<String, dynamic> json) {
+ProtocolMessage? _parseStreamEvent(Map<String, dynamic> json) {
   final event = json['event'] as Map<String, dynamic>?;
   if (event == null) return null;
 
@@ -284,7 +167,7 @@ ClaudeMessage? _parseStreamEvent(Map<String, dynamic> json) {
   final text = delta['text'] as String? ?? '';
   if (text.isEmpty) return null;
 
-  return StreamTextDelta(text);
+  return TextDelta(text);
 }
 
 /// Parse `assistant` and `user` messages for tool_use and tool_result blocks.
@@ -297,7 +180,7 @@ ClaudeMessage? _parseStreamEvent(Map<String, dynamic> json) {
 /// Text is intentionally ignored here — it comes from stream_event to avoid
 /// double-counting. Returns the first tool block found; multiple blocks per
 /// message are possible but rare.
-ClaudeMessage? _parseToolBlocks(Map<String, dynamic> json) {
+ProtocolMessage? _parseToolBlocks(Map<String, dynamic> json) {
   final message = json['message'] as Map<String, dynamic>?;
   if (message == null) return null;
 
@@ -309,7 +192,7 @@ ClaudeMessage? _parseToolBlocks(Map<String, dynamic> json) {
     final blockType = block['type'] as String?;
 
     if (blockType == 'tool_use') {
-      return ToolUseBlock(
+      return ToolUse(
         name: block['name'] as String? ?? 'unknown',
         id: block['id'] as String? ?? '',
         input: block['input'] as Map<String, dynamic>? ?? {},
@@ -317,7 +200,7 @@ ClaudeMessage? _parseToolBlocks(Map<String, dynamic> json) {
     }
 
     if (blockType == 'tool_result') {
-      return ToolResultBlock(
+      return ToolResultMessage(
         toolId: block['tool_use_id'] as String? ?? '',
         output: _toolResultText(block['content']),
         isError: block['is_error'] as bool? ?? false,
@@ -343,7 +226,7 @@ String _toolResultText(Object? content) => switch (content) {
 
 const postCompactCallbackId = 'hook_post_compact';
 
-ClaudeMessage _parseControlRequest(Map<String, dynamic> json) {
+ProtocolMessage _parseControlRequest(Map<String, dynamic> json) {
   final requestId = json['request_id'] as String? ?? '';
   final request = json['request'] as Map<String, dynamic>? ?? {};
   final subtype = request['subtype'] as String? ?? 'unknown';
@@ -363,14 +246,23 @@ ClaudeMessage _parseControlRequest(Map<String, dynamic> json) {
   return ControlRequest(requestId: requestId, subtype: subtype, data: request);
 }
 
-ClaudeMessage _parseResult(Map<String, dynamic> json) {
+ProtocolMessage _parseResult(Map<String, dynamic> json) {
   final usage = json['usage'] as Map<String, dynamic>?;
   // Retry exhaustion is an error whether or not the CLI flags it as one: the
   // turn produced no schema-valid payload, and a success carrying a null one
   // is indistinguishable from a model that chose to return nothing.
   final isError = json['is_error'] == true || json['subtype'] == claudeStructuredOutputRetriesExhaustedSubtype;
   final resultText = json['result'];
-  return TerminalResult(
+  final origin = json['origin'];
+  return TurnComplete(
+    notificationRunId: switch (origin) {
+      {'kind': 'task-notification', 'runId': final String id} => id,
+      _ => null,
+    },
+    handbackTaskId: switch (origin) {
+      {'kind': 'peer', 'handback': true, 'senderTaskId': final String id} => id,
+      _ => null,
+    },
     stopReason: isError ? 'error' : json['stop_reason'] as String?,
     subtype: json['subtype'] as String?,
     structuredOutput: json['structured_output'] is Map<String, dynamic>
@@ -384,9 +276,9 @@ ClaudeMessage _parseResult(Map<String, dynamic> json) {
     durationMs: json['duration_ms'] as int?,
     inputTokens: _nonNegativeToken(usage?['input_tokens']),
     outputTokens: _nonNegativeToken(usage?['output_tokens']),
-    cacheReadInputTokens: _nonNegativeToken(usage?['cache_read_input_tokens']),
-    cacheCreationInputTokens: _nonNegativeToken(usage?['cache_creation_input_tokens']),
-    usageSnapshot: _parseUsageSnapshot(json),
+    cacheReadTokens: _nonNegativeToken(usage?['cache_read_input_tokens']),
+    cacheWriteTokens: _nonNegativeToken(usage?['cache_creation_input_tokens']),
+    claudeUsageSnapshot: _parseUsageSnapshot(json),
   );
 }
 

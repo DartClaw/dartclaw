@@ -18,6 +18,7 @@ Future<OutboundMcpPool?> _registerMcpTools(
   WorkflowRunControl workflowRunControl,
   config_tools.ConfigWriter configWriter, {
   required HarnessFactory harnessFactory,
+  required ProjectService projects,
   GroupConfigResolver? allowlistRows,
   bool Function(AllowlistRowRef)? readerRowAllowed,
   required ChannelWorkAuthority workAuthority,
@@ -88,7 +89,9 @@ Future<OutboundMcpPool?> _registerMcpTools(
     approval: config.scheduling.mutationApproval,
     pendingChanges: scheduling.pendingScheduleChanges,
   );
-  server.registerTool(WorkflowRunTool(definitions: workflowDefinitions, workflows: workflowService));
+  server.registerTool(
+    WorkflowRunTool(definitions: workflowDefinitions, workflows: workflowService, projects: projects),
+  );
   server.registerTool(WorkflowListTool(definitions: workflowDefinitions));
   server.registerTool(WorkflowResumeTool(control: workflowRunControl));
   server.registerTool(WorkflowCancelTool(control: workflowRunControl));

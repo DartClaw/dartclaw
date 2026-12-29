@@ -94,7 +94,6 @@ echo '2.1.339 (Claude Code)'
       resolvedConfigPath: (File(p.join(tempDir.path, 'dartclaw.yaml'))..writeAsStringSync('# test\n')).path,
       messageRedactor: MessageRedactor(),
       resolvedAssets: const ResolvedAssets.embedded(),
-      runWorkflowSkillsBootstrap: false,
       runtimeCwd: tempDir.path,
       environment: environment(),
     );

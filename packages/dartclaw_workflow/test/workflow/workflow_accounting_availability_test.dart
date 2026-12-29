@@ -184,10 +184,16 @@ void main() {
     final execution = (await repo.getByTaskId(task.id))!;
     await repo.update(
       execution.copyWith(
-        stepTokenBreakdownJson: jsonEncode({...execution.stepTokenBreakdown!, 'tokenUsageComplete': false}),
+        stepTokenBreakdownJson: jsonEncode({
+          ...execution.stepTokenBreakdown!,
+          'cacheReadTokens': 100,
+          'tokenUsageComplete': false,
+        }),
       ),
     );
-    expect((await readStepTokenCount(task, h.kvService, repo)).complete, isFalse);
+    final incomplete = await readStepTokenCount(task, h.kvService, repo);
+    expect(incomplete.complete, isFalse);
+    expect(incomplete.knownTokens, 13);
   });
 
   test('uncapped lower bound and retry attempts preserve missing spend after later measured turns', () async {

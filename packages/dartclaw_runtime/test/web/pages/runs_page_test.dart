@@ -106,7 +106,7 @@ void main() {
     ]);
     expect(rows['/workflows/run-story'], [
       'Awaiting approval',
-      'Workflow run implement-story website · implement-story · step "plan-approval"',
+      'Workflow run approval-demo website · approval-demo · step "plan-approval"',
       'Web',
       'operator',
       '5h ago',
@@ -114,7 +114,7 @@ void main() {
     ]);
     expect(rows['/tasks/child-billing'], [
       'Completed',
-      'Task background Implement: Billing export website · child of "implement-story"',
+      'Task background Implement: Billing export website · child of "approval-demo"',
       'Web',
       'operator',
       '4h ago',
@@ -596,7 +596,7 @@ final class _Fixture {
   }) => _workflowRuns.insert(
     WorkflowRun(
       id: id,
-      definitionName: 'implement-story',
+      definitionName: 'approval-demo',
       status: status,
       startedAt: startedAt,
       updatedAt: startedAt,

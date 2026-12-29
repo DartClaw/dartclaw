@@ -68,7 +68,7 @@ void main() {
         WorkflowStep(
           id: 'discover-plan-state',
           name: 'Discover Plan State',
-          skill: 'dartclaw-discover-andthen-plan',
+          skill: 'dartclaw:discover-andthen-plan',
           prompts: ['discover'],
           allowedTools: ['file_read'],
           outputs: {
@@ -681,8 +681,15 @@ void main() {
   test('deterministic publish writes publish.* outputs when enabled', () async {
     final publishExecutor = h.makeExecutor(
       turnAdapter: standardTurnAdapter(
-        publishWorkflowBranch: ({required runId, required projectId, required branch, pullRequest}) async =>
-            WorkflowGitPublishResult(
+        publishWorkflowBranch:
+            ({
+              required runId,
+              required projectId,
+              required branch,
+              required pullRequestBase,
+              required pushOnly,
+              pullRequest,
+            }) async => WorkflowGitPublishResult(
               status: WorkflowPublishStatus.success,
               branch: branch,
               remote: 'origin',
@@ -921,7 +928,7 @@ void main() {
     expect(showResult.stdout, contains('# local path test'));
   });
 
-  test('detect-spec-input validation falls back to workflow project localPath', () async {
+  test('path output validation falls back to workflow project localPath', () async {
     final projectDir = Directory(p.join(h.tempDir.path, 'active-root-project'))..createSync(recursive: true);
     File(p.join(projectDir.path, 'dev/specs/demo/fis/s01-story.md'))
       ..createSync(recursive: true)
@@ -947,12 +954,12 @@ void main() {
       variables: const {'PROJECT': WorkflowVariable(required: false)},
       steps: const [
         WorkflowStep(
-          id: 'detect-spec-input',
-          name: 'Detect Spec Input',
-          skill: 'dartclaw-discover-andthen-spec',
+          id: 'classify-input',
+          name: 'Classify Input',
+          skill: 'dartclaw:discover-andthen-plan',
           prompts: ['detect'],
           allowedTools: ['file_read'],
-          outputs: {'spec_source': OutputConfig(), 'spec_path': OutputConfig()},
+          outputs: {'input_source': OutputConfig(), 'input_path': OutputConfig()},
         ),
       ],
     );
@@ -967,8 +974,8 @@ void main() {
       final session = await h.sessionService.createSession(type: SessionType.task);
       await h.taskService.updateFields(e.taskId, sessionId: session.id);
       await h.seedDeclaredOutputs(e.taskId, {
-        'spec_source': 'existing',
-        'spec_path': 'dev/specs/demo/fis/s01-story.md',
+        'input_source': 'existing',
+        'input_path': 'dev/specs/demo/fis/s01-story.md',
       });
       await h.completeTask(e.taskId);
     });
@@ -978,7 +985,7 @@ void main() {
 
     final finalRun = await h.repository.getById(run.id);
     expect(finalRun?.status, WorkflowRunStatus.completed, reason: finalRun?.errorMessage);
-    expect(context['spec_path'], 'dev/specs/demo/fis/s01-story.md');
+    expect(context['input_path'], 'dev/specs/demo/fis/s01-story.md');
   });
 
   test('discovery validation falls back to the normalized default workspace root', () async {

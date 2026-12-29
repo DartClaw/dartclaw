@@ -1,13 +1,10 @@
-import 'dart:convert';
 import 'dart:io';
 
-import 'package:dartclaw_workflow/src/workflow/workflow_schema_emitter.dart';
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show renderWorkflowJsonSchema;
 
 import '../test/fitness_support.dart';
 
 const regenerationCommand = 'dart run packages/dartclaw_workflow/tool/generate_workflow_schema.dart';
-
-String renderWorkflowJsonSchema() => '${const JsonEncoder.withIndent('  ').convert(emitWorkflowJsonSchema())}\n';
 
 bool workflowSchemaIsCurrent(File artifact, String rendered) =>
     artifact.existsSync() && artifact.readAsStringSync() == rendered;

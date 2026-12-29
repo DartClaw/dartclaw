@@ -350,15 +350,12 @@ abstract class _InitImpl extends Command<void> {
         p.normalize(p.absolute(configPath)),
         p.normalize(p.absolute(p.join('.dartclaw', 'dartclaw.yaml'))),
       );
-      if (isCwdLocal) {
-        _writeLine(
-          'Run a workflow: ${workflowOnly ? commandPrefix(this) : '${commandPrefix(this)} workflow'} run --standalone code-review',
-        );
-      } else {
-        _writeLine(
-          'Run a workflow: ${workflowOnly ? commandPrefix(this) : '${commandPrefix(this)} workflow'} run --standalone --config $configPath code-review',
-        );
-      }
+      final workflowCommand = workflowOnly ? commandPrefix(this) : '${commandPrefix(this)} workflow';
+      final configOption = isCwdLocal ? '' : '--config $configPath ';
+      _writeLine(
+        'Run a workflow: $workflowCommand run --standalone ${configOption}implement-plan '
+        '--var FEATURE=<plan directory or story spec>',
+      );
       return;
     }
 

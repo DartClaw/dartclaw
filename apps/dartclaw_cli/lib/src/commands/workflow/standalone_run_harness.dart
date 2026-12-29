@@ -27,6 +27,7 @@ import 'workflow_run_digest.dart';
 /// the executor asynchronously), and awaits a terminal / `paused` /
 /// `awaitingApproval` status before returning the final [WorkflowRun]. The
 /// caller maps that status to a process exit code via [standaloneWorkflowExitCode].
+/// [onStarted] runs after the start is reported and before the settle is awaited.
 ///
 /// Step progress renders through the shared [WorkflowProgressRenderer]; this
 /// lane owns its renderer-authored `--json` payloads, the settle sequence and
@@ -47,6 +48,7 @@ Future<WorkflowRun> driveStandaloneWorkflowRun({
   required Stream<void> Function() interrupts,
   required ExitFn exitFn,
   required Future<WorkflowRun> Function() trigger,
+  Future<void> Function(String runId)? onStarted,
 }) async {
   final runCompleter = Completer<WorkflowRun>();
   String? activeRunId;
@@ -222,6 +224,7 @@ Future<WorkflowRun> driveStandaloneWorkflowRun({
     } else {
       printer.workflowStarted();
     }
+    await onStarted?.call(run.id);
 
     final finalRun = await runCompleter.future;
     final executionSurfaceHold = standaloneExecutionSurfaceHold(finalRun);

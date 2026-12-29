@@ -113,7 +113,7 @@ providers:
         expect(config.server.dataDir, p.normalize('/workspace/dartclaw/dartclaw'));
         expect(config.gateway.authMode, 'token');
         expect(config.governance.rateLimits.perSender.messages, 0);
-        expect(config.workflow.defaults.workflow.provider, 'claude');
+        expect(config.workflow.defaults, const WorkflowRoleDefaultsConfig());
       });
 
       test('onboarding expiry defaults and parses override', () {

@@ -45,59 +45,33 @@ Future<String?> _resolveSymbolicHeadBranch(String workingDirectory) async {
   }
 }
 
-List<String> _gitArgsWithRemoteOverride(String originalRemoteUrl, String resolvedRemoteUrl, List<String> gitArgs) {
-  if (originalRemoteUrl.trim().isEmpty || originalRemoteUrl == resolvedRemoteUrl) {
-    return gitArgs;
-  }
-  return ['-c', 'remote.origin.url=$resolvedRemoteUrl', ...gitArgs];
-}
-
-Future<ProcessResult> _fetchRemoteTrackingRefWithProjectAuth(
-  DartclawConfig config, {
-  required String dataDir,
-  required String projectDir,
-  required String remoteUrl,
-  required String? credentialsRef,
-  required String branch,
-  required String remote,
-}) async {
-  final tempFiles = <String>[];
-  final plan = resolveGitCredentialPlan(
-    remoteUrl,
-    credentialsRef,
-    config.credentials,
-    dataDir: dataDir,
-    tempFiles: tempFiles,
-  );
-  try {
-    final refspec = 'refs/heads/$branch:refs/remotes/$remote/$branch';
-    final args = _gitArgsWithRemoteOverride(remoteUrl, plan.remoteUrl, ['fetch', '--no-tags', remote, refspec]);
-    return await runHostWorktreeGit(args, projectDir: projectDir, plan: plan);
-  } finally {
-    for (final path in tempFiles) {
-      try {
-        File(path).deleteSync();
-      } on FileSystemException {
-        // Best-effort cleanup only; the files are scoped to DartClaw's data dir.
-      }
-    }
-  }
-}
-
 /// Removes a finished run's worktrees and branches, restoring the checkout
 /// before deleting a branch it is standing on.
+///
+/// Only a branch of the run's own is deleted, locally or, for one of [remoteBranchesToDelete], on `origin`.
+/// A local branch is deleted only when nothing would be lost: every commit on it is on [run]'s Project Base Branch
+/// (or its `origin` counterpart), or on the branch a completed [run]'s publish pushed. Any other is kept, whatever
+/// the run's outcome. [restoreFromKeptBranch] moves a checkout the run left standing on a kept branch back to the
+/// base; only the run's own end does that, since later the user may have checked the branch out.
+///
+/// A worktree is removed unless a failed run left uncommitted changes in it ([WorkflowGitCleanupPlan.keptWorktrees]).
+/// The branch checked out in a kept one stays too, whatever it holds.
 ///
 /// Tolerant of a `ProcessException` throughout: teardown runs while the
 /// operator may already have moved or removed the repository, and a cleanup
 /// failure must not become the run's outcome.
 Future<void> _runWorkflowGitCleanupPlan(
   WorkflowGitCleanupPlan cleanupPlan, {
-  required String projectDir,
+  required WorkflowRun? run,
   Set<String> remoteBranchesToDelete = const {},
-  String? restoreRef,
+  bool restoreFromKeptBranch = false,
 }) async {
   final cleanupLog = _cleanupLog;
-  for (final branch in remoteBranchesToDelete) {
+  final projectDir = cleanupPlan.projectDir;
+  final base = _recordedBase(run);
+  // The base is never the run's to delete, not even when a worktree was attached to it.
+  final ownBranches = cleanupPlan.branches.difference({base});
+  for (final branch in remoteBranchesToDelete.intersection(ownBranches)) {
     final result = await _runCleanupGit(
       ['push', 'origin', '--delete', branch],
       workingDirectory: projectDir,
@@ -108,7 +82,14 @@ Future<void> _runWorkflowGitCleanupPlan(
     final detail = result.exitCode == 0 ? 'succeeded' : 'failed: ${(result.stderr as String).trim()}';
     cleanupLog.info('Remote workflow branch cleanup for "$branch" $detail');
   }
+  final keptWorktrees = await cleanupPlan.keptWorktrees(run);
   for (final worktreePath in cleanupPlan.worktreePaths) {
+    if (keptWorktrees.contains(worktreePath)) {
+      cleanupLog.info(
+        'Kept workflow worktree "$worktreePath": it holds changes that are not committed, or Git cannot read it',
+      );
+      continue;
+    }
     final result = await _runCleanupGit(
       ['worktree', 'remove', '--force', worktreePath],
       workingDirectory: projectDir,
@@ -116,27 +97,44 @@ Future<void> _runWorkflowGitCleanupPlan(
       failureMessage: 'Workflow worktree cleanup for "$worktreePath"',
     );
     if (result == null) continue;
-    if (result.exitCode != 0) {
+    // The teardown sweep revisits runs whose own cleanup already removed the worktree.
+    if (result.exitCode != 0 && Directory(worktreePath).existsSync()) {
       cleanupLog.warning('Workflow worktree cleanup for "$worktreePath" failed: ${workflowGitFailureDetail(result)}');
     }
   }
   // The plan names both integration branches whether or not the run created them, and the teardown sweep revisits
   // runs an earlier cleanup already finished, so only a branch that exists is deleted.
   final localBranches = <String>{
-    for (final branch in cleanupPlan.branches)
-      if (!branch.startsWith('origin/') && await _localBranchExists(projectDir, branch)) branch,
+    for (final branch in ownBranches)
+      if (await _localBranchExists(projectDir, branch)) branch,
   };
-  if (localBranches.isNotEmpty) {
+  final deliveredRefs = await _deliveredWorkflowRefs(run, base, projectDir: projectDir, branches: cleanupPlan.branches);
+  final heldBranches = await _branchesOfKeptWorktrees(cleanupPlan, keptWorktrees);
+  final deletable = <String>{};
+  for (final branch in localBranches) {
+    if (heldBranches.contains(branch)) {
+      cleanupLog.info('Kept workflow branch "$branch": it is checked out in a kept worktree');
+    } else if (await _holdsUndeliveredCommits(projectDir, branch, deliveredRefs)) {
+      cleanupLog.info(
+        'Kept workflow branch "$branch": it holds commits that are not on ${base.isEmpty ? 'the base branch' : '"$base"'} '
+        'and that no completed publish pushed',
+      );
+    } else {
+      deletable.add(branch);
+    }
+  }
+  final leaving = restoreFromKeptBranch ? localBranches : deletable;
+  if (leaving.isNotEmpty) {
     final restoreError = await restoreCheckoutBeforeWorkflowBranchDeletion(
       projectDir: projectDir,
-      workflowBranches: localBranches,
-      restoreRef: restoreRef,
+      workflowBranches: leaving,
+      restoreRef: base,
     );
     if (restoreError != null) {
       cleanupLog.warning(restoreError);
     }
   }
-  for (final branch in localBranches) {
+  for (final branch in deletable) {
     final result = await _runCleanupGit(
       ['branch', '--delete', '--force', branch],
       workingDirectory: projectDir,
@@ -151,6 +149,67 @@ Future<void> _runWorkflowGitCleanupPlan(
 }
 
 final _cleanupLog = Logger('DartclawRuntime');
+
+/// The Project Base Branch [run] recorded, or empty when it names none.
+String _recordedBase(WorkflowRun? run) {
+  final recorded = run?.variablesJson['BRANCH']?.trim() ?? '';
+  // `HEAD` names whatever the checkout stands on by now, not the base the run started from.
+  return recorded == 'HEAD' ? '' : recorded;
+}
+
+/// Whether [_runWorkflowGitCleanupPlan] would keep [branch] for its commits.
+Future<bool> _workflowBranchHoldsUndeliveredWork(WorkflowGitCleanupPlan plan, WorkflowRun? run, String branch) async =>
+    _holdsUndeliveredCommits(
+      plan.projectDir,
+      branch,
+      await _deliveredWorkflowRefs(run, _recordedBase(run), projectDir: plan.projectDir, branches: plan.branches),
+    );
+
+/// The refs that keep a deleted branch's commits: [run]'s base with its `origin` counterpart, and the branch its
+/// publish pushed when it completed.
+///
+/// Without a named base the branch the checkout stands on stands in, unless it is one of [branches] itself.
+Future<List<String>> _deliveredWorkflowRefs(
+  WorkflowRun? run,
+  String base, {
+  required String projectDir,
+  required Set<String> branches,
+}) async {
+  final context = run?.contextJson['data'];
+  final pushed = run?.status == WorkflowRunStatus.completed && context is Map && context['publish.status'] == 'success'
+      ? context['publish.branch']
+      : null;
+  return [
+    if (base.isNotEmpty) ...[
+      'refs/heads/$base',
+      'refs/remotes/origin/$base',
+      base,
+    ] else if (await _resolveSymbolicHeadBranch(projectDir) case final head? when !branches.contains(head))
+      'refs/heads/$head',
+    if (pushed is String && pushed.isNotEmpty) 'refs/remotes/origin/$pushed',
+  ];
+}
+
+Future<Set<String>> _branchesOfKeptWorktrees(WorkflowGitCleanupPlan plan, List<String> keptWorktrees) async {
+  if (keptWorktrees.isEmpty) return const {};
+  try {
+    return await plan.branchesCheckedOutIn(keptWorktrees);
+  } catch (error) {
+    // Which branches they hold is unknown, so none is deleted.
+    _cleanupLog.warning('Could not list the branches of kept workflow worktrees: $error');
+    return plan.branches;
+  }
+}
+
+Future<bool> _holdsUndeliveredCommits(String projectDir, String branch, List<String> deliveredRefs) async {
+  try {
+    return await workflowBranchHoldsOtherCommits(projectDir: projectDir, branch: branch, refs: deliveredRefs);
+  } catch (error) {
+    // A branch that cannot be compared is kept: losing work is worse than leaving a branch behind.
+    _cleanupLog.warning('Could not compare workflow branch "$branch" with what was delivered: $error');
+    return true;
+  }
+}
 
 Future<bool> _localBranchExists(String projectDir, String branch) async {
   try {
@@ -184,7 +243,7 @@ Future<ProcessResult?> _runCleanupGit(
 ///
 /// The zero-server lane owns the repository it was invoked in for the life of
 /// the process, so a run that reached a terminal status must leave no workflow
-/// worktree or branch behind, and the checkout must be restored before a branch
+/// worktree or branch behind but those that hold undelivered work, and the checkout must be restored before a branch
 /// it is standing on is deleted. A run that is *not* terminal is left alone —
 /// its worktrees and branches are what `workflow resume` picks back up, and
 /// neither is a run whose workflow sets `gitStrategy.cleanup.enabled: false`.
@@ -201,14 +260,12 @@ Future<void> cleanupTrackedWorkflowGit({
   for (final runId in runIds) {
     final run = await workflowService.get(runId);
     if (run != null && (!run.status.terminal || !workflowCleanupEnabledForRun(run, _cleanupLog))) continue;
-    final restoreRef = run?.variablesJson['BRANCH']?.trim();
     final runTasks = workflowTasks.where((task) => task.workflowRunId == runId).toList();
     final localTasks = runTasks.where((task) => _isLocalProjectId(task.projectId)).toList();
     if (localTasks.isNotEmpty) {
       await _runWorkflowGitCleanupPlan(
         buildWorkflowCleanupPlan(runId, localTasks, projectDir: localFallbackDir),
-        projectDir: localFallbackDir,
-        restoreRef: restoreRef,
+        run: run,
       );
     }
     final projectIds = runTasks
@@ -228,8 +285,7 @@ Future<void> cleanupTrackedWorkflowGit({
           runTasks.where((task) => task.projectId?.trim() == projectId).toList(),
           projectDir: projectDir,
         ),
-        projectDir: projectDir,
-        restoreRef: restoreRef,
+        run: run,
       );
     }
   }

@@ -75,6 +75,7 @@ void main() {
     TaskRepository Function(DatabaseBackend)? taskRepositoryFactory,
     AgentHarness? harness,
     TaskConfig tasks = const TaskConfig.defaults(),
+    PlatformCapabilities? platformCapabilities,
   }) => DartclawRuntime.build(
     _config(tempDir.path, gateway: gateway, turnLimits: turnLimits, tasks: tasks),
     dataDir: tempDir.path,
@@ -94,7 +95,7 @@ void main() {
     resolvedAssets: const ResolvedAssets.embedded(),
     headless: headless,
     runtimeCwd: runtimeCwd,
-    runWorkflowSkillsBootstrap: false,
+    platformCapabilities: platformCapabilities,
   );
 
   Future<HeadlessRuntimeStaging> stage() => DartclawRuntime.stageHeadless(
@@ -106,7 +107,6 @@ void main() {
     stderrLine: (_) {},
     exitFn: _unexpectedExit,
     runtimeCwd: tempDir.path,
-    runWorkflowSkillsBootstrap: false,
     providerAuthPreflight: FakeProviderAuthPreflight(),
   );
 
@@ -183,6 +183,18 @@ void main() {
 
     expect(runtime.server, isNotNull);
     expect(runtime.scheduleService, isNotNull);
+  });
+
+  test('a reload refuses a capability the composed platform lacks', () async {
+    final runtime = await build(platformCapabilities: PlatformCapabilities(operatingSystem: 'windows'));
+    addTearDown(runtime.shutdown);
+
+    expect(
+      () => runtime.configNotifier.reload(
+        _config(tempDir.path).copyWith(container: const ContainerConfig(enabled: true)),
+      ),
+      throwsA(isA<UnsupportedCapabilityError>()),
+    );
   });
 
   test('production composition gives the manager and primary runner the configured turn limits', () async {
@@ -495,7 +507,6 @@ void main() {
       stderrLine: (_) {},
       exitFn: _unexpectedExit,
       runtimeCwd: tempDir.path,
-      runWorkflowSkillsBootstrap: false,
       providerAuthPreflight: FakeProviderAuthPreflight(),
     );
 

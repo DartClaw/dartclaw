@@ -25,7 +25,6 @@ class WorkflowResumeCommand extends WorkflowRunIdCommand {
     super.environment,
     super.stderrLine,
     super.interrupts,
-    super.runWorkflowSkillsBootstrap,
     super.skillIntrospector,
     super.providerAuthPreflight,
   }) {
@@ -38,7 +37,7 @@ class WorkflowResumeCommand extends WorkflowRunIdCommand {
   String get name => 'resume';
 
   @override
-  String get description => 'Resume a paused workflow';
+  String get description => 'Resume a paused workflow, or an orphaned standalone one';
 
   @override
   Future<void> run() async {
@@ -56,7 +55,7 @@ class WorkflowResumeCommand extends WorkflowRunIdCommand {
         action: (session) => driveStandaloneExecution(session, () async {
           final service = session.runtime.workflowService;
           try {
-            return await service.resume(runId);
+            return await service.resume(runId, takeOver: true);
           } on WorkflowApprovalRefused catch (error) {
             if (error.reason != WorkflowApprovalRefusal.personRequired) rethrow;
             final currentRun = await service.get(runId);

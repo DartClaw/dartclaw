@@ -10,8 +10,8 @@ RunMetricsReport fiveRowReport() => RunMetricsReport(
   rows: [
     RunMetricsRow(
       kind: .workflow,
-      id: 'run-prd',
-      title: 'implement-prd',
+      id: 'run-plan',
+      title: 'implement-plan',
       projectId: 'cookbook',
       status: 'running',
       createdAt: DateTime(2026, 11, 19, 9),

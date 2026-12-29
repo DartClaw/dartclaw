@@ -941,20 +941,6 @@ Map<String, dynamic> isolationDiagnosticsFor(E2EFixtureInstance fixture) => {
   'workflowWorkspaceDir': fixture.workflowWorkspaceDir,
 };
 
-/// Asserts every [relativePaths] entry is present in the tree at git [ref]
-/// (e.g. `origin/<branch>`) within [projectDir]. Used to prove pre-authored
-/// plan seeds (skipped `plan` step) rode through to the published branch.
-void expectCommittedPaths({required String projectDir, required String ref, required List<String> relativePaths}) {
-  final missing = <String>[];
-  for (final relativePath in relativePaths) {
-    final result = Process.runSync('git', ['cat-file', '-e', '$ref:$relativePath'], workingDirectory: projectDir);
-    if (result.exitCode != 0) {
-      missing.add(relativePath);
-    }
-  }
-  expect(missing, isEmpty, reason: 'Expected committed files at $ref: $missing');
-}
-
 void expectPublishSuccess(Map<String, dynamic> contextJson) {
   final contextData = (contextJson['data'] as Map?)?.cast<String, dynamic>() ?? contextJson;
   expect(

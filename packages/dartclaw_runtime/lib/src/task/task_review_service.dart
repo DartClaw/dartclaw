@@ -576,7 +576,12 @@ class TaskReviewService {
     if (stored.any((artifact) => artifact.kind == ArtifactKind.pr && artifact.name == artifactName)) return null;
 
     if (githubPr) {
-      final prResult = await prCreator.create(project: project, task: task, branch: branch);
+      final prResult = await prCreator.create(
+        project: project,
+        task: task,
+        branch: branch,
+        base: project.defaultBranch,
+      );
       switch (prResult) {
         case PrCreated(:final url):
           await _persistPrArtifact(taskId, artifactName, ArtifactKind.pr, url, isFilePath: false);

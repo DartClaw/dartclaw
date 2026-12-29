@@ -6,11 +6,12 @@ const _admin = ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web');
 const _system = ReviewResolver(kind: ReviewResolverKind.system, surface: 'system');
 const _runSpan = Duration(minutes: 25);
 
-/// Writes [count] completed `implement-story` runs `synthetic-run-<i>`, started evenly from [from] and each finished
+/// Writes [count] completed `implement-plan` runs `synthetic-run-<i>`, started evenly from [from] and each finished
 /// by [to], in one transaction.
 ///
-/// Each run has one accepted child task `synthetic-task-<i>` with its move to running and its acceptance, two turns,
-/// a gate change request and the child's automatic accept, as a real completed run leaves them.
+/// Each run has one accepted child task `synthetic-task-<i>` with its move to running and its acceptance, two turns
+/// and the child's automatic accept, as a real completed run leaves them. The gate change request is on no step of the
+/// definition, which has no gate; it gives each run one intervention to count.
 Future<void> writeSyntheticRuns(
   DatabaseBackend backend, {
   required int count,
@@ -19,7 +20,7 @@ Future<void> writeSyntheticRuns(
 }) async {
   final step = (to.difference(from) - _runSpan) ~/ count;
   if (step.isNegative) throw ArgumentError('$count runs of $_runSpan do not fit between $from and $to');
-  const sourcePath = 'workflows/implement-story.yaml';
+  const sourcePath = 'workflows/implement-plan.yaml';
   final definition = const WorkflowDefinitionParser().parse(
     embeddedWorkflowAssets[sourcePath]!,
     sourcePath: sourcePath,
@@ -89,7 +90,7 @@ Future<void> writeSyntheticRuns(
         ReviewFeedback(
           id: '$runId-gate',
           runId: runId,
-          stepId: 'plan-approval',
+          stepId: 'gate',
           resolution: ReviewFeedbackResolution.changesRequested,
           resolver: _admin,
           createdAt: at(5),

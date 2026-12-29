@@ -108,5 +108,7 @@ Consequences:
 
 ## References
 
+- [ADR-022, task budget for finalization and re-ask](022-workflow-run-status-and-step-outcome-protocol.md#amendment-032--task-budget-covers-finalization)
+
 - CHANGELOG `[0.16.4]` — Changed: structured outputs default to native mode; happy path inline-first; validation rejects schema-less `format: json`; JSON schema presets hardened for Codex strict mode
 - 0.16.4 PRD.

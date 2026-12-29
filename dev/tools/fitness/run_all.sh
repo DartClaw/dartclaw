@@ -46,6 +46,7 @@ echo "==> fitness: workflow schema drift"
 dart run packages/dartclaw_workflow/tool/generate_workflow_schema.dart --check
 
 echo "==> fitness: version lockstep"
+bash dev/tools/fitness/test_check_versions.sh
 bash dev/tools/check_versions.sh
 
 echo "==> fitness: config reference drift"

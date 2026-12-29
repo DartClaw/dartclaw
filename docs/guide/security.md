@@ -909,7 +909,7 @@ were stored – the refusal names the directory it searched, so compare that aga
 vendor's `auth.json` and DartClaw's generated `config.toml`, the host lane mirrors the `[plugins.*]` tables,
 `plugins/cache`, and `skills` from the operator Codex home selected by `CODEX_HOME`, falling back to `~/.codex` when
 that variable is unset. A Codex plugin is enabled by the home it runs in, so without this a stored subscription would
-resolve none of your plugins and any workflow step referencing a provider-side skill – every built-in workflow
+resolve none of your plugins and any workflow step referencing a provider-side skill – the built-in `implement-plan`
 references `andthen:*` – would fail its preflight.
 
 This capability mirror never copies `auth.json` from the source home. The dedicated destination keeps the credential

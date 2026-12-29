@@ -203,6 +203,9 @@ Map<String, dynamic> currentConfigValues(DartclawConfig config) {
     'github.enabled': githubConfig?.enabled,
     'github.webhook_secret': githubConfig?.webhookSecret,
     'github.webhook_path': githubConfig?.webhookPath,
+    'github.triggers': [
+      for (final trigger in githubConfig?.triggers ?? const <GitHubWorkflowTrigger>[]) {'workflow': trigger.workflow},
+    ],
   };
 }
 

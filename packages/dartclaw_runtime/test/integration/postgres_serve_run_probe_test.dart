@@ -53,7 +53,6 @@ void main() {
           messageRedactor: MessageRedactor(),
           resolvedAssets: const ResolvedAssets.embedded(),
           postgresInterlockFactory: () => PostgresInterlock(key: key),
-          runWorkflowSkillsBootstrap: false,
           providerAuthPreflight: FakeProviderAuthPreflight(),
         );
         final recovered = (await runtime.taskService.get('orphan'))!;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -8,12 +9,22 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show AssetResolver, LogService;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show embeddedWorkflowAssets;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart' show Handler, Request;
 import 'package:test/test.dart';
 
 import '../helpers/log_service_capture.dart';
+
+const _editedPlan = '''
+name: implement-plan
+description: Hand edited
+steps:
+  - id: work
+    name: Work
+    prompt: Do the work.
+''';
 
 late String _templatesDir;
 late List<LogRecord> _testLogRecords;
@@ -68,6 +79,7 @@ DartclawConfig _config(
 }) {
   return DartclawConfig(
     container: const ContainerConfig(enabled: false),
+    gateway: const GatewayConfig(authMode: 'none'),
     credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'test-key')}),
     server: ServerConfig(
       dataDir: dataDir,
@@ -82,7 +94,6 @@ DartclawConfig _config(
 Future<({Handler handler, List<LogRecord> logs})> _startUntilBindFailure(
   DartclawConfig config, {
   List<String> arguments = const ['serve'],
-  bool runWorkflowSkillsBootstrap = false,
 }) async {
   late Handler handler;
   final command = ServeCommand(
@@ -100,7 +111,6 @@ Future<({Handler handler, List<LogRecord> logs})> _startUntilBindFailure(
     stderrLine: (_) {},
     exitFn: (code) => throw _ExitIntercept(code),
     assetResolver: const AssetResolver(),
-    runWorkflowSkillsBootstrap: runWorkflowSkillsBootstrap,
   );
   final runner = DartclawRunner()..addCommand(command);
   final logs = await captureLogServiceRecords(
@@ -111,6 +121,13 @@ Future<({Handler handler, List<LogRecord> logs})> _startUntilBindFailure(
     failOnUnexpectedSevere: true,
   );
   return (handler: handler, logs: logs);
+}
+
+Future<String> _get(Handler handler, String path) async {
+  final response = await handler(Request('GET', Uri.parse('http://localhost$path')));
+  final body = await response.readAsString();
+  expect(response.statusCode, 200, reason: body);
+  return body;
 }
 
 void _copyDirectory(Directory source, Directory target) {
@@ -142,7 +159,7 @@ void main() {
     LogService.suppressOutputForTests = false;
   });
 
-  test('embedded fallback serves static assets and materializes workflows and skills', () async {
+  test('embedded fallback serves static assets and writes no skill or workflow definition', () async {
     final tempDir = Directory.systemTemp.createTempSync('dartclaw_embedded_assets_');
     addTearDown(() => tempDir.deleteSync(recursive: true));
     final dataDir = p.join(tempDir.path, 'data');
@@ -153,22 +170,74 @@ void main() {
         templatesDir: p.join(tempDir.path, 'missing-templates'),
         staticDir: p.join(tempDir.path, 'missing-static'),
       ),
-      runWorkflowSkillsBootstrap: true,
     );
 
     final response = await started.handler(Request('GET', Uri.parse('http://localhost/static/tokens.css')));
     expect(response.statusCode, 200);
     expect(response.headers['content-type'], startsWith('text/css'));
     expect(started.logs.any((record) => record.message == 'Assets: embedded'), isTrue);
-    for (final name in [
-      'code-review.yaml',
-      'implement-prd.yaml',
-      'implement-story.yaml',
-      'propose-improvements.yaml',
-    ]) {
-      expect(File(p.join(dataDir, 'workflows', 'built-in', name)).existsSync(), isTrue, reason: name);
+    expect(
+      [
+        for (final definition in jsonDecode(await _get(started.handler, '/api/workflows/definitions')) as List)
+          (definition as Map)['name'],
+      ],
+      ['implement-plan'],
+    );
+    expect(Directory(p.join(dataDir, 'workflows')).existsSync(), isFalse);
+    for (final provider in ['.agents', '.claude']) {
+      expect(Directory(p.join(dataDir, provider)).existsSync(), isFalse, reason: provider);
     }
-    expect(File(p.join(dataDir, '.agents', 'skills', 'dartclaw-validate-workflow', 'SKILL.md')).existsSync(), isTrue);
+  });
+
+  test('a workflows built-in directory from an earlier version is logged once and not loaded', () async {
+    final tempDir = Directory.systemTemp.createTempSync('dartclaw_retired_built_ins_');
+    addTearDown(() => tempDir.deleteSync(recursive: true));
+    final dataDir = p.join(tempDir.path, 'data');
+    final shipped = embeddedWorkflowAssets['workflows/implement-plan.yaml']!;
+    final retired = File(p.join(dataDir, 'workflows', 'built-in', 'implement-plan.yaml'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync(_editedPlan);
+    final config = _config(
+      dataDir,
+      templatesDir: p.join(tempDir.path, 'missing-templates'),
+      staticDir: p.join(tempDir.path, 'missing-static'),
+    );
+    Iterable<LogRecord> notices(List<LogRecord> logs) =>
+        logs.where((record) => record.level == Level.WARNING && record.message.contains(retired.parent.path));
+
+    final first = await _startUntilBindFailure(config);
+    expect(notices(first.logs), hasLength(1));
+    expect(await _get(first.handler, '/api/workflows/definitions/implement-plan'), shipped);
+
+    final second = await _startUntilBindFailure(config);
+    expect(notices(second.logs), isEmpty);
+    expect(await _get(second.handler, '/api/workflows/definitions/implement-plan'), shipped);
+    expect(retired.readAsStringSync(), _editedPlan);
+  });
+
+  test('serve reads the built-ins from the binary beside an unnamed source checkout', () async {
+    final tempDir = Directory.systemTemp.createTempSync('dartclaw_undiscovered_checkout_');
+    addTearDown(() => tempDir.deleteSync(recursive: true));
+    final checkout = Directory(p.join(tempDir.path, 'checkout'));
+    File(p.join(checkout.path, 'packages/dartclaw_workflow/lib/src/workflow/definitions/implement-plan.yaml'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync(_editedPlan);
+
+    final started = await IOOverrides.runZoned(
+      () => _startUntilBindFailure(
+        _config(
+          p.join(tempDir.path, 'data'),
+          templatesDir: p.join(tempDir.path, 'missing-templates'),
+          staticDir: p.join(tempDir.path, 'missing-static'),
+        ),
+      ),
+      getCurrentDirectory: () => checkout,
+    );
+
+    expect(
+      await _get(started.handler, '/api/workflows/definitions/implement-plan'),
+      embeddedWorkflowAssets['workflows/implement-plan.yaml'],
+    );
   });
 
   test('explicit directories win over embedded assets', () async {
@@ -222,7 +291,6 @@ void main() {
       environment: {'DARTCLAW_HOME': tempDir.path},
       stderrLine: stderrLines.add,
       exitFn: (code) => throw _ExitIntercept(code),
-      runWorkflowSkillsBootstrap: false,
     );
 
     await expectLater(

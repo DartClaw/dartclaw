@@ -306,7 +306,6 @@ void main() {
       resolvedAssets: const ResolvedAssets.embedded(),
       resolvedConfigPath: p.join(root.path, 'dartclaw.yaml'),
       messageRedactor: MessageRedactor(),
-      runWorkflowSkillsBootstrap: false,
       stderrLine: (_) {},
       exitFn: (code) => fail('unexpected exit $code'),
     );

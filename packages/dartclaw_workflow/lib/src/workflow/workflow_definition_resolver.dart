@@ -1,7 +1,7 @@
 import 'workflow_definition.dart';
 
 import 'output_resolver.dart' show FileSystemOutput;
-import 'step_config_resolver.dart' show globMatchStepId;
+import 'step_config_resolver.dart' show matchingStepDefault;
 
 /// Resolves a [WorkflowDefinition] into the fully-merged form the engine
 /// executes: per-step fields concretized from pattern-based `stepDefaults`,
@@ -107,17 +107,9 @@ class WorkflowDefinitionResolver {
     Map<String, String>? variableBindings,
   ) {
     // 1. Pattern-based stepDefaults — first match wins; explicit step field wins.
-    StepConfigDefault? matched;
-    if (stepDefaults != null) {
-      for (final d in stepDefaults) {
-        if (globMatchStepId(d.match, step.id)) {
-          matched = d;
-          break;
-        }
-      }
-    }
-
-    final resolvedProvider = step.provider ?? matched?.provider;
+    final matched = matchingStepDefault(step.id, stepDefaults);
+    // Only an agent step runs on a provider, so no other step takes one.
+    final agentDefault = step.taskType == WorkflowTaskType.agent ? matched : null;
 
     List<String>? resolvedPrompts = step.prompts;
     if (resolvedPrompts != null && variableBindings != null && variableBindings.isNotEmpty) {
@@ -128,9 +120,9 @@ class WorkflowDefinitionResolver {
 
     return step.copyWith(
       prompts: resolvedPrompts,
-      provider: resolvedProvider,
-      model: step.model ?? matched?.model,
-      effort: step.effort ?? matched?.effort,
+      provider: step.provider ?? agentDefault?.provider,
+      model: step.model ?? agentDefault?.model,
+      effort: step.effort ?? agentDefault?.effort,
       outputs: step.outputs,
       maxRetries: step.maxRetries ?? matched?.maxRetries,
       timeoutSeconds: step.timeoutSeconds ?? matched?.timeoutSeconds,
@@ -533,6 +525,7 @@ class WorkflowDefinitionResolver {
         value.startsWith('!') ||
         value.startsWith('#') ||
         value.startsWith('@') ||
+        value.startsWith('`') ||
         value.startsWith('|') ||
         value.startsWith('>') ||
         value.startsWith('{') ||

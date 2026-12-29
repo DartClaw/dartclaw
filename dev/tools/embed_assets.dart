@@ -11,6 +11,9 @@ const _binaryAssetExtensions = <String>{'.png', '.woff2', '.gz'};
 const _designSystemDir = 'dev/design-system';
 const _servedStaticDir = 'packages/dartclaw_runtime/lib/src/static';
 
+const _pluginSkillsDir = 'plugin/skills';
+const _pluginSkillsLibrary = 'packages/dartclaw_runtime/lib/src/generated/plugin_skills.g.dart';
+
 /// Canonical design-system stylesheet -> the filename the server serves it under.
 const _designSystemStylesheets = <(String, String)>[
   ('tokens.css', 'tokens.css'),
@@ -55,10 +58,7 @@ void generateEmbeddedAssets(String repoRoot, {void Function(String message)? log
       variableName: 'embeddedWorkflowAssets',
       binaryVariableName: 'embeddedWorkflowBinaryAssets',
       outputPath: 'packages/dartclaw_workflow/lib/src/generated/embedded_assets.g.dart',
-      roots: const <_AssetRoot>[
-        _AssetRoot('packages/dartclaw_workflow/skills', 'skills'),
-        _AssetRoot('packages/dartclaw_workflow/lib/src/workflow/definitions', 'workflows'),
-      ],
+      roots: const <_AssetRoot>[_AssetRoot('packages/dartclaw_workflow/lib/src/workflow/definitions', 'workflows')],
     ),
   ];
 
@@ -67,6 +67,7 @@ void generateEmbeddedAssets(String repoRoot, {void Function(String message)? log
   final collected = <(_AssetBundle, _CollectedAssets)>[
     for (final bundle in bundles) (bundle, _collectBundle(repoRoot, bundle)),
   ];
+  final pluginSkills = _pluginSkillNames(repoRoot);
 
   for (final (bundle, assets) in collected) {
     final output = File('$repoRoot/${bundle.outputPath}')..parent.createSync(recursive: true);
@@ -75,6 +76,25 @@ void generateEmbeddedAssets(String repoRoot, {void Function(String message)? log
     final byteTotal = allAssets.fold<int>(0, (total, bytes) => total + bytes.length);
     logger('${bundle.packageName}: ${allAssets.length} files, $byteTotal bytes');
   }
+  File('$repoRoot/$_pluginSkillsLibrary').writeAsStringSync(_renderPluginSkills(pluginSkills));
+}
+
+/// The skills of the `dartclaw` plugin: each directory that holds a `SKILL.md`.
+List<String> _pluginSkillNames(String repoRoot) => [
+  for (final directory in Directory('$repoRoot/$_pluginSkillsDir').listSync().whereType<Directory>())
+    if (File('${directory.path}/SKILL.md').existsSync())
+      directory.uri.pathSegments.lastWhere((part) => part.isNotEmpty),
+]..sort();
+
+/// Names only: a harness reads the skills themselves from the installed plugin.
+String _renderPluginSkills(List<String> names) {
+  final literals = [for (final name in names) "'${_escapeDartString(name)}'"];
+  final singleLine = 'const dartclawPluginSkills = <String>{${literals.join(', ')}};';
+  // The two layouts `dart format` leaves, since the format gate covers the generated libraries.
+  final declaration = singleLine.length <= 120
+      ? singleLine
+      : 'const dartclawPluginSkills = <String>{\n${literals.map((literal) => '  $literal,\n').join()}};';
+  return '$_generatedHeader\n\n$declaration\n';
 }
 
 /// Writes the served design-system stylesheets from their canonical sources so
@@ -152,24 +172,10 @@ String _renderLibrary(String variableName, String binaryVariableName, _Collected
     ..writeln()
     ..writeln('final Map<String, String> $variableName = _EmbeddedAssets(_assetsBase64);')
     ..writeln('final Map<String, List<int>> $binaryVariableName = _EmbeddedBinaryAssets(_binaryAssetsBase64);')
-    ..writeln()
-    ..writeln('const _assetsBase64 = <String, String>{');
-
-  _appendEncodedAssets(output, assets.text);
-
-  output
-    ..writeln('};')
     ..writeln();
-  final binarySingleLine = assets.binary.length == 1 ? _singleLineEntry(assets.binary.entries.single) : null;
-  if (assets.binary.isEmpty) {
-    output.writeln('const _binaryAssetsBase64 = <String, String>{};');
-  } else if (binarySingleLine != null) {
-    output.writeln('const _binaryAssetsBase64 = <String, String>{$binarySingleLine};');
-  } else {
-    output.writeln('const _binaryAssetsBase64 = <String, String>{');
-    _appendEncodedAssets(output, assets.binary);
-    output.writeln('};');
-  }
+  _writeEncodedMap(output, '_assetsBase64', assets.text);
+  output.writeln();
+  _writeEncodedMap(output, '_binaryAssetsBase64', assets.binary);
   output
     ..writeln()
     ..writeln('final class _EmbeddedAssets extends MapBase<String, String> {')
@@ -237,6 +243,18 @@ String _renderLibrary(String variableName, String binaryVariableName, _Collected
 String? _singleLineEntry(MapEntry<String, List<int>> entry) {
   final rendered = "'${_escapeDartString(entry.key)}': '${base64Encode(entry.value)}'";
   return rendered.length <= 72 ? rendered : null;
+}
+
+/// Writes one map literal the way `dart format` leaves it, since the format gate covers the generated libraries.
+void _writeEncodedMap(StringBuffer output, String name, SplayTreeMap<String, List<int>> assets) {
+  final singleLine = assets.length == 1 ? _singleLineEntry(assets.entries.single) : null;
+  if (assets.isEmpty || singleLine != null) {
+    output.writeln('const $name = <String, String>{${singleLine ?? ''}};');
+    return;
+  }
+  output.writeln('const $name = <String, String>{');
+  _appendEncodedAssets(output, assets);
+  output.writeln('};');
 }
 
 void _appendEncodedAssets(StringBuffer output, SplayTreeMap<String, List<int>> assets) {

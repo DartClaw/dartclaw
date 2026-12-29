@@ -1,8 +1,9 @@
 part of 'service_wiring.dart';
 
-Future<void> _prepareHeadlessExecution(_RuntimeAssembly assembly) async {
+Future<void> _prepareHeadlessExecution(_RuntimeAssembly assembly, String? runId) async {
   if (!assembly.headless) return;
-  assembly._ownedExecutionLease = await StandaloneExecutionLease.acquire(assembly.config.standaloneDir);
+  final lease = assembly._ownedExecutionLease = await StandaloneExecutionLease.acquire(assembly.config.standaloneDir);
+  if (runId != null) await lease.recordRun(runId);
   await assembly._project.activate();
   await assembly._storage.wireHeadlessExecutionFiles();
 }
@@ -28,6 +29,13 @@ final class HeadlessRuntimeStaging {
   /// The loaded workflow definitions, usable before execution capacity exists.
   WorkflowRegistry get workflowRegistry => _assembly._workflowRegistry;
 
+  /// The projects a run can name, for resolving a launch's definition.
+  ProjectService get projects => _assembly._project.projectService;
+
+  /// Whether a run that names no project works in the repository this process runs in, rather than on the default
+  /// project.
+  bool get startsInCurrentCheckout => _assembly.localFallbackDir != null;
+
   /// The event bus every service in this composition shares.
   EventBus get eventBus => _assembly._ctx.eventBus;
 
@@ -41,8 +49,11 @@ final class HeadlessRuntimeStaging {
   Future<void> preflightProviderAuth(Set<String> providers) => _assembly.preflightProviderAuth(providers);
 
   /// Completes the assembly with execution capacity for [providers] only.
-  Future<DartclawRuntime> completeForExecution(Set<String> providers) =>
-      _complete(() => _assembly.completeWithExecution(providers));
+  ///
+  /// [runId] names the persisted run this process takes over as its owner. A
+  /// caller that starts a new run records it on [DartclawRuntime.standaloneLease].
+  Future<DartclawRuntime> completeForExecution(Set<String> providers, {String? runId}) =>
+      _complete(() => _assembly.completeWithExecution(providers, runId: runId));
 
   /// Completes the assembly with a lifecycle-only workflow service: persisted
   /// run state is mutable, and no execution capacity, task executor or workflow

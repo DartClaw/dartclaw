@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../fitness_support.dart';
+import '_support/workflow_test_paths.dart';
 import 'workflow_validator_test_support.dart';
 
 void main() {
@@ -51,7 +52,7 @@ void main() {
     );
     expect(WorkflowDslRules.step.field('type').enumValues, unorderedEquals(WorkflowTaskType.values));
     expect(WorkflowDslRules.output.field('format').enumValues, unorderedEquals(OutputFormat.values));
-    expect(WorkflowDslRules.loopMaxIterationsPolicies, ['fail', 'continue', 'escalate']);
+    expect(WorkflowDslRules.loopMaxIterationsPolicies, ['fail', 'continue', 'escalate', 'fail-and-push']);
     expect(WorkflowDslRules.roleAliases, workflowRoleDefaultAliases);
     expect(WorkflowDslRules.stepDefault.field('provider').enumValues, isEmpty);
     expect(WorkflowDslRules.inlineForeach.field('type').enumValues, [WorkflowTaskType.foreach]);
@@ -419,7 +420,7 @@ void main() {
           'merge_resolve',
           'mergeResolve',
         },
-        'gitPublish': {'enabled', 'pullRequest'},
+        'gitPublish': {'enabled', 'pullRequest', 'when'},
         'gitCleanup': {'enabled'},
         'gitArtifacts': {'commit', 'commitMessage', 'commit_message', 'project'},
         'gitWorktree': {'mode'},
@@ -819,13 +820,10 @@ void main() {
   test('shipped and maintainer workflows preserve reports including warnings', () {
     final root = resolveRepoRoot();
     final paths = <(String, String)>[
-      for (final name in ['implement-prd', 'implement-story', 'code-review'])
-        (
-          'built-in/$name',
-          p.join(root, 'packages', 'dartclaw_workflow', 'lib', 'src', 'workflow', 'definitions', '$name.yaml'),
-        ),
-      for (final name in ['implement-prd', 'implement-story', 'review-and-remediate', 'multi-agent-review'])
-        ('maintainer/$name-inline', p.join(root, '.dartclaw', 'workflows', 'custom', '$name-inline.yaml')),
+      ('built-in/implement-plan', shippedWorkflowPath('implement-plan.yaml')),
+      ('starting-point/code-review', shippedWorkflowPath('code-review.yaml')),
+      for (final name in ['implement-plan-multi-agent', 'multi-agent-review'])
+        ('maintainer/$name', p.join(root, '.dartclaw', 'workflows', 'custom', '$name.yaml')),
     ];
     final rendered = <String>[];
     for (final (name, path) in paths) {

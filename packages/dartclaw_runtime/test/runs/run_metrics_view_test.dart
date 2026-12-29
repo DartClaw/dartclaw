@@ -135,8 +135,8 @@ void main() {
         [
           [
             'Workflow run',
-            'implement-prd',
-            '/workflows/run-prd',
+            'implement-plan',
+            '/workflows/run-plan',
             'Started 19 Nov 2026',
             'Cookbook',
             '3',

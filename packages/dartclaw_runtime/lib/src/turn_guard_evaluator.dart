@@ -184,9 +184,9 @@ class TurnToolHookCallbackHandler {
 
   List<ToolCallRecord> get completedToolCalls => _completedToolCalls;
 
-  /// Calls started and not yet completed, at most [maxRetainedToolEvents]; the
-  /// turn's stall clock is held while this is non-zero.
-  int get pendingToolCallCount => _pendingToolCalls.length;
+  /// An evicted call can outlive every retained call. An unmatched result
+  /// must also leave known calls in flight.
+  int get pendingToolCallCount => _unresolvedToolCallCount.clamp(_pendingToolCalls.length, maxRetainedToolEvents);
 
   int get toolCallCount => _toolCallCount;
 
@@ -215,10 +215,9 @@ class TurnToolHookCallbackHandler {
       truncated: arguments.truncated,
       startedAt: DateTime.now(),
     );
-    // After the call joins the pending set, so the liveness clock sees it in flight.
-    _recordProgress?.call();
     _toolCallCount += 1;
     _unresolvedToolCallCount += 1;
+    _recordProgress?.call();
     _lastToolName = event.toolName;
     _emitProgressEvent(
       ToolStartedProgressEvent(snapshot: _buildSnapshot(), toolName: event.toolName, toolCallCount: _toolCallCount),

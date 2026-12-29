@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dartclaw_core/src/bridge/bridge_events.dart';
@@ -63,6 +64,70 @@ class _DenyFileEditGuard extends Guard {
 
 void main() {
   group('CodexHarness approval flow', () {
+    test('only owned child approvals reach guards and a late verdict cannot grant access', () async {
+      final fake = FakeCodexProcess(completeExitOnKill: true);
+      final verdict = Completer<GuardVerdict>();
+      final calls = <GuardContext>[];
+      final guard = FakeGuard(
+        evaluator: (context) {
+          calls.add(context);
+          return verdict.future;
+        },
+      );
+      final harness = _buildHarness(
+        process: fake,
+        guardChain: GuardChain(guards: [guard]),
+      );
+      addTearDown(harness.dispose);
+      await startHarness(harness, fake);
+      final turn = harness.turn(
+        sessionId: 'owner',
+        messages: const [
+          {'role': 'user', 'content': 'run'},
+        ],
+        systemPrompt: '',
+      );
+      await respondToLatestThreadStart(fake);
+      void start(String thread) => fake.emitLine({
+        'method': 'turn/started',
+        'params': {
+          'threadId': thread,
+          'turn': {'id': 't-$thread'},
+        },
+      });
+      void ask(String id, String thread) => fake.emitLine({
+        'id': id,
+        'method': 'item/commandExecution/requestApproval',
+        'params': {'threadId': thread, 'turnId': 't-$thread', 'itemId': id, 'command': 'pwd'},
+      });
+      start('thread-123');
+      fake.emitLine({
+        'method': 'thread/started',
+        'params': {
+          'thread': {'id': 'child', 'parentThreadId': 'thread-123'},
+        },
+      });
+      start('child');
+      ask('unknown', 'old-child');
+      ask('delayed', 'child');
+      await pumpEventLoop();
+      expect(calls.map((context) => context.sessionId), ['owner']);
+      fake.emitTurnCompleted(inputTokens: 1, outputTokens: 1);
+      fake.emitLine({
+        'method': 'turn/completed',
+        'params': {
+          'threadId': 'child',
+          'turn': {'id': 't-child', 'status': 'interrupted'},
+        },
+      });
+      await turn;
+      verdict.complete(GuardVerdict.pass());
+      await pumpEventLoop();
+      for (final id in ['unknown', 'delayed']) {
+        expect(fake.sentMessages.singleWhere((message) => message['id'] == id)['result'], {'decision': 'decline'});
+      }
+    });
+
     test('routes current Codex approval methods through GuardChain', () async {
       final fake = FakeCodexProcess(completeExitOnKill: true);
       final guard = RecordingGuard();
@@ -93,6 +158,13 @@ void main() {
 
       await Future<void>.delayed(Duration.zero);
       await respondToLatestThreadStart(fake);
+      fake.emitLine({
+        'method': 'turn/started',
+        'params': {
+          'threadId': 'thread-123',
+          'turn': {'id': 'turn-1'},
+        },
+      });
       fake.emitLine({
         'id': 'command-current',
         'method': 'item/commandExecution/requestApproval',
@@ -135,6 +207,7 @@ void main() {
           'requestedSchema': {'type': 'object'},
         },
       });
+      await pumpEventLoop();
       fake.emitTurnCompleted(inputTokens: 1, outputTokens: 1);
       await turnFuture;
       await Future<void>.delayed(Duration.zero);
@@ -252,6 +325,13 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
       await respondToLatestThreadStart(fake);
+      fake.emitLine({
+        'method': 'turn/started',
+        'params': {
+          'threadId': 'thread-123',
+          'turn': {'id': 'turn-1'},
+        },
+      });
 
       final fileCases = <String, Map<String, dynamic>>{
         'delete': {
@@ -410,14 +490,16 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
 
-      expect(guard.contexts, hasLength(2));
+      expect(guard.contexts, hasLength(1));
       expect(guard.contexts.first.toolName, 'shell');
       expect(guard.contexts.first.rawProviderToolName, 'command_execution');
       expect(guard.contexts.first.sessionId, 'sess-allow');
       expect(guard.contexts.first.agentId, 'search');
       expect(guard.contexts.first.toolInput, {'command': 'git status'});
-      expect(guard.contexts.last.sessionId, isNull);
-      expect(guard.contexts.last.agentId, isNull);
+      expect(
+        fake.sentMessages.singleWhere((message) => message['id'] == 'after-turn')['result'],
+        containsPair('approved', false),
+      );
       final allowResponse = fake.sentMessages.singleWhere((message) => message['id'] == 'allow-1');
       expect(allowResponse['jsonrpc'], '2.0');
       expect(allowResponse['result'], {'approved': true});
@@ -843,6 +925,7 @@ void main() {
           },
         },
       );
+      await pumpEventLoop();
       fake.emitTurnCompleted(inputTokens: 1, outputTokens: 1);
       await turnFuture;
       await Future<void>.delayed(Duration.zero);
@@ -897,6 +980,7 @@ void main() {
           },
         },
       );
+      await pumpEventLoop();
       fake.emitTurnCompleted(inputTokens: 1, outputTokens: 1);
       await turnFuture;
       await Future<void>.delayed(Duration.zero);

@@ -311,30 +311,40 @@ void executionSurfacePublishTests() {
           var pushes = 0;
           final adapter = standardTurnAdapter(
             integrationBranch: fixture.integrationBranch,
-            publishWorkflowBranch: ({required runId, required projectId, required branch, pullRequest}) async {
-              final approvedCandidate = workflowApprovedCandidate((await h.repository.getById(runId))!.contextJson);
-              if (!remotePush) {
-                return publishWorkflowBranchLocally(
-                  projectDir: fixture.projectDir,
-                  branch: branch,
-                  baseRef: 'origin/main',
-                  approvedCandidate: approvedCandidate,
-                );
-              }
-              return publishWorkflowBranchWithRemotePush(
-                projectDir: fixture.projectDir,
-                branch: branch,
-                baseRef: 'origin/main',
-                approvedCandidate: approvedCandidate,
-                pushBranch: (revision) async {
-                  pushes++;
-                  expect((await fixture.rawGit(['push', 'origin', '$revision:refs/heads/$branch'])).exitCode, 0);
-                  return const PushSuccess();
+            publishWorkflowBranch:
+                ({
+                  required runId,
+                  required projectId,
+                  required branch,
+                  required pullRequestBase,
+                  required pushOnly,
+                  pullRequest,
+                }) async {
+                  final approvedCandidate = workflowApprovedCandidate((await h.repository.getById(runId))!.contextJson);
+                  if (!remotePush) {
+                    return publishWorkflowBranchLocally(
+                      projectDir: fixture.projectDir,
+                      branch: branch,
+                      pullRequestBase: 'main',
+                      approvedCandidate: approvedCandidate,
+                    );
+                  }
+                  return publishWorkflowBranchWithRemotePush(
+                    projectDir: fixture.projectDir,
+                    branch: branch,
+                    pullRequestBase: 'main',
+                    approvedCandidate: approvedCandidate,
+                    fetchPullRequestBase: () =>
+                        fixture.rawGit(['fetch', 'origin', 'refs/heads/main:refs/remotes/origin/main']),
+                    pushBranch: (revision) async {
+                      pushes++;
+                      expect((await fixture.rawGit(['push', 'origin', '$revision:refs/heads/$branch'])).exitCode, 0);
+                      return const PushSuccess();
+                    },
+                    fetchRemoteTrackingRef: () =>
+                        fixture.rawGit(['fetch', 'origin', 'refs/heads/$branch:refs/remotes/origin/$branch']),
+                  );
                 },
-                fetchRemoteTrackingRef: () =>
-                    fixture.rawGit(['fetch', 'origin', 'refs/heads/$branch:refs/remotes/origin/$branch']),
-              );
-            },
           );
           final definition = WorkflowDefinition(
             name: 'surface-publish',
@@ -426,13 +436,21 @@ void executionSurfacePublishTests() {
       );
     final pushed = <String>[];
     final adapter = standardTurnAdapter(
-      publishWorkflowBranch: ({required runId, required projectId, required branch, pullRequest}) async =>
-          publishWorkflowBranchWithRemotePush(
+      publishWorkflowBranch:
+          ({
+            required runId,
+            required projectId,
+            required branch,
+            required pullRequestBase,
+            required pushOnly,
+            pullRequest,
+          }) async => publishWorkflowBranchWithRemotePush(
             projectDir: fixture.projectDir,
             branch: branch,
-            baseRef: 'main',
+            pullRequestBase: 'main',
             approvedCandidate: workflowApprovedCandidate((await h.repository.getById(runId))!.contextJson),
             handoff: pullRequest?.handoff,
+            fetchPullRequestBase: () => fixture.rawGit(['update-ref', 'refs/remotes/origin/main', 'main']),
             pushBranch: (revision) async {
               pushed.add(revision);
               return const PushSuccess();

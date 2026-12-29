@@ -28,7 +28,7 @@ import '../../test_utils.dart';
 // Helpers
 // ---------------------------------------------------------------------------
 
-WorkflowDefinition _makeDefinition({String name = 'implement-story'}) {
+WorkflowDefinition _makeDefinition({String name = 'approval-demo'}) {
   return WorkflowDefinition(
     name: name,
     description: 'test',
@@ -173,7 +173,7 @@ void main() {
       );
 
       final bodies = [
-        for (final path in const ['/workflows', '/workflows?status=failed&definition=implement-story'])
+        for (final path in const ['/workflows', '/workflows?status=failed&definition=approval-demo'])
           await (await page.handler(_get(path), context)).readAsString(),
       ];
 
@@ -208,7 +208,7 @@ void main() {
       final response = await page.handler(_get('/workflows'), context);
       final body = await response.readAsString();
       expect(body, contains('workflow-definitions-section'));
-      expect(body, contains('implement-story'));
+      expect(body, contains('approval-demo'));
     });
 
     test('definition browser renders variable hints without loading prompt bodies', () async {
@@ -296,7 +296,7 @@ void main() {
       expect(response.statusCode, 200);
       final body = await response.readAsString();
       expect(body, contains('workflow-detail-page'));
-      expect(body, contains('implement-story'));
+      expect(body, contains('approval-demo'));
     });
 
     test('renders step cards for all definition steps', () async {

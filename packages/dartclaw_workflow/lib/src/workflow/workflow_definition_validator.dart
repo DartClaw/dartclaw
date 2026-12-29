@@ -10,7 +10,8 @@ import 'output_resolver.dart' show FileSystemOutput;
 import 'schema_presets.dart' show isReviewReportPathPreset, schemaPresets;
 import 'schema_validator.dart' show SchemaValidator;
 import 'workflow_output_contract.dart' show reservedEnvelopeOutputKeys;
-import 'step_config_resolver.dart' show WorkflowRoleDefaults, globMatchStepId, resolveStepConfig;
+import 'workflow_publish_choice.dart' show workflowPublishLocalEndingKey;
+import 'step_config_resolver.dart' show ResolvedStepConfig, WorkflowRoleDefaults, globMatchStepId, resolveStepConfig;
 import 'workflow_template_engine.dart';
 
 part 'validation/workflow_validation_helpers.dart';
@@ -88,10 +89,14 @@ class WorkflowDefinitionValidator {
 
   final WorkflowTemplateEngine _engine;
   final WorkflowRoleDefaults roleDefaults;
+
+  /// The provider of a step whose role sets none.
+  final String? defaultProvider;
   final WorkflowBlockRule stepRule;
 
   new({
     this.roleDefaults = const WorkflowRoleDefaults(),
+    this.defaultProvider,
     this.stepRule = WorkflowDslRules.step,
     WorkflowTemplateEngine? templateEngine,
   }) : _engine = templateEngine ?? WorkflowTemplateEngine();
@@ -136,4 +141,7 @@ class WorkflowDefinitionValidator {
     _validateHybridStepRules(definition, errors, warnings, continuityProviders);
     return ValidationReport(errors: errors, warnings: warnings);
   }
+
+  ResolvedStepConfig _resolvedConfig(WorkflowDefinition definition, WorkflowStep step) =>
+      resolveStepConfig(step, definition.stepDefaults, roleDefaults: roleDefaults, defaultProvider: defaultProvider);
 }

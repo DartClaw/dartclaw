@@ -75,7 +75,6 @@ Manual native-Windows qualification for workflow `type: bash`. Run from a Window
      --standalone `
      --force `
      --json `
-     --no-skill-bootstrap `
      --config (Join-Path $dataDir 'dartclaw.yaml')
    ```
 

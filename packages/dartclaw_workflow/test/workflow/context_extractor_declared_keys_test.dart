@@ -20,26 +20,16 @@
 @Tags(['contract'])
 library;
 
-import 'dart:io';
-
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:dartclaw_workflow/src/workflow/bash_step_runner.dart' show bashStepMetadataKeys;
-import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-import '_support/workflow_test_paths.dart';
-
-WorkflowDefinition _load(String fileName) {
-  final yaml = File(p.join(workflowDefinitionsDir(), fileName)).readAsStringSync();
-  return WorkflowDefinitionParser().parse(yaml);
-}
-
-const _builtIns = ['implement-story.yaml', 'implement-prd.yaml', 'code-review.yaml', 'propose-improvements.yaml'];
+import '_support/built_in_workflow_definitions.dart';
 
 void main() {
   group('declared-key consistency across built-in workflows', () {
-    for (final definitionFile in _builtIns) {
-      final definition = _load(definitionFile);
+    for (final definitionFile in shippedWorkflows) {
+      final definition = loadBuiltInWorkflow(definitionFile);
 
       test(
         '$definitionFile — every declared contextOutput appears in the step.outputs map (if present) under the exact declared name',
@@ -86,8 +76,8 @@ void main() {
     // changing validator semantics mid-test-coverage-pass, we lock in the
     // built-in YAMLs' current alignment here.
     final declaredOutputsByWorkflow = <String, Set<String>>{};
-    for (final definitionFile in _builtIns) {
-      final def = _load(definitionFile);
+    for (final definitionFile in shippedWorkflows) {
+      final def = loadBuiltInWorkflow(definitionFile);
       final all = <String>{};
       for (final step in def.steps) {
         all.addAll(step.outputKeys);
@@ -106,7 +96,7 @@ void main() {
 
     for (final entry in declaredOutputsByWorkflow.entries) {
       test('${entry.key} — every input reads a declared output or Bash metadata in the same workflow', () {
-        final def = _load(entry.key);
+        final def = loadBuiltInWorkflow(entry.key);
         final declared = entry.value;
         for (final step in def.steps) {
           for (final input in step.inputs) {

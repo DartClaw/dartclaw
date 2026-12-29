@@ -54,10 +54,7 @@ service-account*.json
 # Runtime data dirs (created by local configs)
 .dartclaw-example/
 .dartclaw-dev-test-*/
-dev/tools/dartclaw-workflows/.cache/
-dev/tools/dartclaw-workflows/.data/
-# Workflows test profile runtime data (materialized skills, markers, workspace
-# output). Curated seed files already tracked under this dir stay tracked.
+# Workflows test profile runtime data (workspace output). Curated seed files already tracked under this dir stay tracked.
 dev/testing/profiles/workflows/data/
 storages
 statics
@@ -69,10 +66,11 @@ notes/
 examples/sdk/*/.dartclaw-sdk-example/
 
 # Generated embedded asset libraries — emitted by dev/tools/embed_assets.dart.
-# Not committed: they are large, churn on every template/skill edit, and go
+# Not committed: they are large, churn on every template edit, and go
 # stale silently. CI and dev/tools/build.sh generate them; run the generator
 # once after cloning (see dev/guidelines/KEY_DEVELOPMENT_COMMANDS.md).
 packages/dartclaw_runtime/lib/src/generated/embedded_assets.g.dart
+packages/dartclaw_runtime/lib/src/generated/plugin_skills.g.dart
 packages/dartclaw_workflow/lib/src/generated/embedded_assets.g.dart
 
 # Served design-system stylesheets — copied from dev/design-system/ by the same

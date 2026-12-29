@@ -25,7 +25,7 @@ void main() {
   }) {
     return WorkflowRun(
       id: id,
-      definitionName: 'implement-story',
+      definitionName: 'implement-plan',
       status: status,
       startedAt: completedAt.subtract(const Duration(hours: 1)),
       updatedAt: completedAt,
@@ -126,7 +126,7 @@ void main() {
     final artifacts = seedRun('run-running');
     final run = WorkflowRun(
       id: 'run-running',
-      definitionName: 'implement-story',
+      definitionName: 'implement-plan',
       status: WorkflowRunStatus.running,
       startedAt: DateTime.now().subtract(const Duration(days: 10)),
       updatedAt: DateTime.now().subtract(const Duration(days: 10)),

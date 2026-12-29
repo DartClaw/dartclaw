@@ -1,6 +1,6 @@
 # ADR-066: Standalone Workflow Publish Opens the Pull Request
 
-**Status:** Accepted – 2026-12-10 (owner decision; implemented in 0.29.1)
+**Status:** Accepted – 2026-12-10 (owner decision; implemented in 0.29.1); D2 amended 2026-12-25
 **Deciders:** DartClaw team (owner decision, 2026-12-10)
 
 **Supersedes:** the 0.16.4 decision "Production standalone wiring leaves it null (push-only – operator creates the PR)" (`CHANGELOG.md` § 0.16.4, *Standalone CLI publish PR-creation hook*). It was recorded only as a CHANGELOG line, so this ADR is its first ADR form.
@@ -19,7 +19,7 @@ The 0.16.4 choice predates the built-ins handing the pull request to publish. Si
 **A standalone run publishes like a connected one: under `pr.strategy: github-pr` it opens the pull request, and a publish that promised a pull request fails when it ends without one.**
 
 - **D1 – Wiring.** The workflow turn adapter uses the injected `PrCreator` or, when none was injected, `TaskWiring.prCreator` (`PrCreator(credentials: config.credentials)`), for both publish lanes. Run, resume and retry all compose through `stageHeadless`, so none of them needs wiring of its own. `PrCreator`'s request is unchanged: `POST /repos/{owner}/{repo}/pulls` with the `github-token` credential's headers and `draft` from `pr.draft`. No `gh pr create`.
-- **D2 – One strategy gate.** `_finishWorkflowPublish`, which both lanes call after a successful push, opens a PR only when `pr.strategy` is `github-pr`. A `branch-only` project never gets one. A project-backed publish with no remote (published through the checkout's own `origin`) reaches `_finishWorkflowPublish` with no creator. A run on no project (`_local`) has no strategy and keeps its push-only path.
+- **D2 – One strategy gate.** `_finishWorkflowPublish`, which both lanes call after a successful push, opens a PR only when `pr.strategy` is `github-pr`. A `branch-only` project never gets one. A project-backed publish with no remote (published through the checkout's own `origin`) reaches `_finishWorkflowPublish` with no creator (superseded by the [2026-12-25 amendment](#amendment-2026-12-25--a-local-path-project-opens-its-pull-request-on-its-origins-repository)). A run on no project (`_local`) has no strategy and keeps its push-only path.
 - **D3 – A promised PR fails the publish when it is missing.** When the strategy is `github-pr`, the workflow hands off a pull request (`publish.pullRequest` named and read), and publish would succeed with an empty `publish.pr_url`, the publish fails, naming the project, the strategy and the branch it pushed. The run fails: `publish.status: failed` and `publish.error` in context, the error on the run, the warning in the log, exit 1, and the digest's `retry` next action. After D1 the one reachable case is a `github-pr` project with no remote. The connected lane already failed that case, through `PrCreator`'s "requires a github.com remote" refusal.
 
 ## Consequences
@@ -28,6 +28,22 @@ The 0.16.4 choice predates the built-ins handing the pull request to publish. Si
 - Standalone runs on `github-pr` projects now make one more outbound call, the PR creation, and the configured `github-token` needs pull-request write access. `pr.labels` and handoff attachments add the calls `PrCreator` already makes for connected runs (`POST /repos/{owner}/{repo}/issues/{n}/labels`; `gh` for attachments plus `GET`/`PATCH /repos/{owner}/{repo}/pulls/{n}`).
 - A `github-pr` project with no remote fails at publish, after its steps ran, instead of completing push-only.
 - Retrying a run whose PR creation failed re-runs publish. That pushes the same branch again and opens the PR on a transient failure.
+
+## Amendment (2026-12-25) – a local-path project opens its pull request on its origin's repository
+
+Owner decision, 2026-12-25, for 0.32. Amends D2.
+
+A project configured with a local path opens the pull request under `pr.strategy: github-pr`, in the standalone and the
+connected lane. The repository comes from the push destination the publish lane already resolved and reviewed: the push
+URL of the checkout's `origin`. It is never a second read of `origin`. `PrCreator` uses the project's `github-token`
+credential with the checks it makes for any project.
+
+D3 stands. Its reachable case is now a `github-pr` project whose `origin` is not a `github.com` repository. A run on no
+project (`_local`) has no strategy and no credential, and keeps its push-only path.
+
+Reason: a run can end locally and be published by a later run ([ADR-075](075-publish-choice-declared-as-a-condition.md)).
+A project DartClaw cloned has no Local Ending, and under D2 a local-path project opened no pull request, so no project
+could do both.
 
 ## Alternatives Considered
 
@@ -42,5 +58,5 @@ ADR-054 Rule 2: one strategy gate (`_finishWorkflowPublish`) and one `PrCreator`
 
 ## References
 
-- `packages/dartclaw_runtime/lib/src/runtime/service_wiring_workflow.dart` (`_buildWorkflowTurnAdapter`, `_publishWorkflowBranchLocalLane`, `_finishWorkflowPublish`), `task/pr_creator.dart`, `runtime/task_wiring.dart`.
+- `packages/dartclaw_runtime/lib/src/runtime/service_wiring_workflow.dart` (`_buildWorkflowTurnAdapter`, `publishWorkflowBranchWithProjectAuth`, `_finishWorkflowPublish`), `task/pr_creator.dart`, `runtime/task_wiring.dart`.
 - Tests: `packages/dartclaw_runtime/test/runtime/headless_workflow_publish_test.dart`, `packages/dartclaw_workflow/test/workflow/executor_publish_recovery_test.dart`.

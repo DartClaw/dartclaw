@@ -68,6 +68,39 @@ void main() {
       expect(worktreeManager.cleanedProjectIds, contains('my-app'));
     });
 
+    test('accept opens the PR against the project default branch', () async {
+      final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final fixture = await putProjectTaskInReview(tasks, 'task-proj-base');
+      await HostWorktreeTamperFixture.git(fixture.projectDir, ['update-ref', 'refs/remotes/origin/trunk', 'main']);
+
+      final projectService = fakeProjectServiceFor(
+        makeProject(
+          id: 'my-app',
+          localPath: fixture.projectDir,
+          defaultBranch: 'trunk',
+          pr: const PrConfig(strategy: PrStrategy.githubPr),
+        ),
+      );
+      final prCreator = FakePrCreator(result: const PrCreated('https://github.com/u/r/pull/42'));
+      final service = TaskReviewService(
+        tasks: tasks,
+        remotePushService: FakeRemotePushService(result: const PushSuccess()),
+        prCreator: prCreator,
+        projectService: projectService,
+        worktreeManager: RecordingWorktreeManager(),
+        dataDir: tempDir.path,
+      );
+
+      final result = await service.review('task-proj-base', 'accept', trigger: 'user', resolver: webReviewResolver);
+
+      expect(result, isA<ReviewSuccess>());
+      expect(prCreator.calls.single.base, 'trunk');
+    });
+
     test('branch-only strategy → task accepted, branch name artifact stored', () async {
       final tempDir = await Directory.systemTemp.createTemp('dartclaw_proj_review_');
       addTearDown(() async {

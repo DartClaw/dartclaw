@@ -50,11 +50,13 @@ Map<String, dynamic> _result(
 
 void main() {
   late List<FakeProcess> spawned;
+  late List<String> spawnArgs;
   late List<BridgeEvent> events;
   late List<LogRecord> logs;
 
   ProcessFactory spawningFactory({bool completeExitOnKill = false}) =>
       (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
+        spawnArgs = args;
         final fake = makeKillTrackingClaudeProcess(completeExitOnKill: completeExitOnKill);
         spawned.add(fake);
         scheduleMicrotask(() => fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}})));
@@ -78,8 +80,9 @@ void main() {
     return h;
   }
 
-  Future<TurnResult> startTurn(ClaudeCodeHarness h, {String sessionId = 's'}) => h.turn(
+  Future<TurnResult> startTurn(ClaudeCodeHarness h, {String sessionId = 's', bool persist = false}) => h.turn(
     sessionId: sessionId,
+    requestProviderSessionResume: persist,
     messages: const [
       {'role': 'user', 'content': 'go'},
     ],
@@ -168,6 +171,244 @@ void main() {
     emit(_result('both agents done'));
     final result = await turn;
     expect(result.finalText, 'both agents done');
+  });
+
+  for (final withBackgroundAgent in [false, true]) {
+    test('SendMessage waits inline, with background agent: $withBackgroundAgent', () async {
+      final h = harnessWith();
+      await h.start();
+      final turn = startTurn(h);
+      await pumpEventQueue();
+
+      emit({
+        'type': 'system',
+        'subtype': 'background_tasks_changed',
+        'tasks': [
+          {'task_id': 'resumed', 'task_type': 'local_agent', 'awaited': true},
+          if (withBackgroundAgent) {'task_id': 'other', 'task_type': 'local_agent', 'awaited': false},
+        ],
+      });
+      emit(_tasksChanged(const []));
+      emit(_result('inline report received'));
+      await pumpEventQueue();
+
+      expect(
+        events.whereType<BackgroundTasksOutstandingEvent>().map((e) => e.count),
+        withBackgroundAgent ? [2, 1] : [1, 0],
+      );
+      if (withBackgroundAgent) {
+        expect(heldLogs().single, contains('(other)'));
+        emit({'type': 'system', 'subtype': 'init', 'session_id': 'sess', 'tools': []});
+        emit(_result('both reports received'));
+      } else {
+        expect(heldLogs(), isEmpty);
+      }
+      expect((await turn).finalText, withBackgroundAgent ? 'both reports received' : 'inline report received');
+    });
+  }
+
+  test('a notification turn can start before Claude flushes the launch result', () async {
+    final h = harnessWith();
+    await h.start();
+    final turn = startTurn(h);
+    await pumpEventQueue();
+
+    emit({'type': 'system', 'subtype': 'init', 'session_id': 'sess', 'tools': []});
+    emit(_tasksChanged([(id: 'agent-a', type: 'local_agent')]));
+    emit(_tasksChanged(const []));
+    emit({'type': 'system', 'subtype': 'init', 'session_id': 'sess', 'tools': []});
+    emit(_result('LAUNCHED', output: 3));
+    emit(_result('END', output: 5));
+    final result = await turn;
+    expect(result.finalText, 'END');
+    expect(result.outputTokens, 8);
+  });
+
+  test('a notification delivered mid-turn settles only its own run without another init', () async {
+    final h = harnessWith();
+    await h.start();
+    final turn = startTurn(h);
+    await pumpEventQueue();
+
+    void replay(String runId) => emit({
+      'type': 'user',
+      'parent_tool_use_id': null,
+      'isReplay': true,
+      'origin': {'kind': 'task-notification', 'producer': 'session-task', 'runId': runId},
+    });
+
+    emit({
+      'type': 'system',
+      'subtype': 'background_tasks_changed',
+      'tasks': [
+        for (final id in ['a', 'b']) {'task_id': id, 'task_type': 'local_agent', 'run_id': 'run-$id'},
+      ],
+    });
+    emit(_tasksChanged(const []));
+    replay('stale');
+    replay('run-b');
+    emit(_result('b received'));
+    await pumpEventQueue();
+    expect(heldLogs().single, contains('(a)'));
+
+    replay('run-a');
+    emit(_result('both received'));
+    await pumpEventQueue();
+    expect(heldLogs(), hasLength(1));
+    expect((await turn).finalText, 'both received');
+    expect(spawnArgs, contains('--replay-user-messages'));
+  });
+
+  void init() => emit({'type': 'system', 'subtype': 'init', 'session_id': 'sess', 'tools': []});
+
+  void state(String value, {String session = 'sess'}) =>
+      emit({'type': 'system', 'subtype': 'session_state_changed', 'session_id': session, 'state': value});
+
+  void listRuns(List<String> ids) => emit({
+    'type': 'system',
+    'subtype': 'background_tasks_changed',
+    'tasks': [
+      for (final id in ids) {'task_id': id, 'task_type': 'local_agent', 'run_id': 'run-$id'},
+    ],
+  });
+
+  void notification(String id, String text) => emit({
+    ..._result(text),
+    'origin': {'kind': 'task-notification', 'runId': 'run-$id'},
+  });
+
+  test('idle with a missing report fails the held turn without returning the launch reply', () async {
+    final h = harnessWith();
+    final turn = startTurn(h, persist: true);
+    await pumpEventQueue();
+    state('running');
+    init();
+    listRuns(['a']);
+    emit(_result('LAUNCHED', input: 5, output: 7));
+    listRuns([]);
+    state('idle');
+    await pumpEventQueue();
+    expect(h.state, WorkerState.idle);
+    final result = await turn;
+    expect(result.isError, isTrue);
+    expect(result.error, contains('missing'));
+    expect(result.providerSessionId, 'sess');
+    expect(result.providerInput, isNotNull);
+    expect(result.finalText, isNull);
+    expect((result.inputTokens, result.outputTokens), (5, 7));
+    expect(result.tokenUsageComplete, isFalse);
+    expect(events.whereType<BackgroundTasksOutstandingEvent>().map((e) => e.count), [1, 0]);
+  });
+
+  test('foreign idle, listed work and idle before a buffered notification result cannot settle the turn', () async {
+    final h = harnessWith();
+    await h.start();
+    final turn = startTurn(h);
+    await pumpEventQueue();
+    state('idle');
+    state('running');
+    init();
+    listRuns(['a']);
+    emit(_result('LAUNCHED'));
+    state('idle');
+    listRuns([]);
+    state('idle', session: 'other');
+    state('requires_action');
+    init();
+    state('idle');
+    await pumpEventQueue();
+    expect(h.state, WorkerState.busy);
+    notification('a', 'END');
+    expect((await turn).finalText, 'END');
+  });
+
+  test('one notification cannot release two runs that left together', () async {
+    final h = harnessWith();
+    await h.start();
+    final turn = startTurn(h);
+    await pumpEventQueue();
+    init();
+    listRuns(['a', 'b']);
+    listRuns([]);
+    emit(_result('LAUNCHED'));
+    init();
+    notification('a', 'A');
+    await pumpEventQueue();
+    expect(heldLogs().last, contains('(b)'));
+    init();
+    emit({
+      ..._result('A+B'),
+      'origin': {'kind': 'peer', 'senderTaskId': 'b', 'handback': true},
+    });
+    expect((await turn).finalText, 'A+B');
+  });
+
+  test('a late empty receipt cannot answer the next caller', () async {
+    final h = harnessWith();
+    await h.start();
+    final first = startTurn(h);
+    await pumpEventQueue();
+    init();
+    listRuns(['a']);
+    listRuns([]);
+    init();
+    emit(_result('LAUNCHED'));
+    emit({
+      ..._result('END'),
+      'origin': {'kind': 'peer', 'senderTaskId': 'a', 'handback': true},
+    });
+    expect((await first).finalText, 'END');
+    final second = startTurn(h);
+    await pumpEventQueue();
+    init();
+    notification('a', '');
+    init();
+    emit(_result('NEXT'));
+    expect((await second).finalText, 'NEXT');
+  });
+
+  test('an empty notification preserves the preceding answer and its schema payload', () async {
+    final h = harnessWith();
+    await h.start();
+    final turn = startTurn(h);
+    await pumpEventQueue();
+    init();
+    listRuns(['a']);
+    listRuns([]);
+    init();
+    emit(_result('LAUNCHED', output: 3));
+    init();
+    emit({
+      ..._result('END', output: 5),
+      'structured_output': {'answer': 42},
+    });
+    notification('a', '');
+    final result = await turn;
+    expect(result.finalText, 'END');
+    expect(result.structuredOutput, {'answer': 42});
+    expect(result.outputTokens, 8);
+  });
+
+  test('replay before removal survives a repeated list and an extra init', () async {
+    final h = harnessWith();
+    await h.start();
+    final turn = startTurn(h);
+    await pumpEventQueue();
+    init();
+    listRuns(['a']);
+    emit({
+      'type': 'user',
+      'isReplay': true,
+      'parent_tool_use_id': null,
+      'origin': {'kind': 'task-notification', 'runId': 'run-a'},
+    });
+    listRuns(['a']);
+    listRuns([]);
+    init();
+    emit(_result('END'));
+    await pumpEventQueue();
+    expect(heldLogs(), isEmpty);
+    expect((await turn).finalText, 'END');
   });
 
   test('reports the outstanding count on every change, owed notifications included', () async {

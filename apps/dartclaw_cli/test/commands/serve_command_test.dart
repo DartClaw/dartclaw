@@ -118,7 +118,6 @@ ServeCommand _bindingFailureCommand({
   stderrLine: stderrLine ?? (_) {},
   exitFn: (code) => throw _ExitIntercept(code),
   assetResolver: _assetResolverFor(tempDir),
-  runWorkflowSkillsBootstrap: false,
 );
 
 void main() {
@@ -197,7 +196,6 @@ void main() {
           serverBuilt = true;
           return server;
         },
-        runWorkflowSkillsBootstrap: false,
       );
       final localRunner = DartclawRunner()..addCommand(command);
 
@@ -351,7 +349,6 @@ void main() {
         exitFn: (code) => throw _ExitIntercept(code),
         assetResolver: _assetResolverFor(tempDir),
         platformCapabilities: PlatformCapabilities(operatingSystem: 'windows'),
-        runWorkflowSkillsBootstrap: false,
       );
       final localRunner = DartclawRunner()..addCommand(command);
 
@@ -395,7 +392,6 @@ void main() {
           sigtermWatchCalls++;
           return const Stream.empty();
         },
-        runWorkflowSkillsBootstrap: false,
       );
       final localRunner = DartclawRunner()..addCommand(command);
 
@@ -442,7 +438,6 @@ void main() {
         assetResolver: _assetResolverFor(tempDir),
         sigintWatch: () => Stream.value(ProcessSignal.sigint),
         sigtermWatch: () => const Stream.empty(),
-        runWorkflowSkillsBootstrap: false,
         connectChannels: false,
       );
       final localRunner = DartclawRunner()..addCommand(command);
@@ -486,7 +481,6 @@ void main() {
         assetResolver: _assetResolverFor(tempDir),
         sigintWatch: () => Stream.value(ProcessSignal.sigint),
         sigtermWatch: () => const Stream.empty(),
-        runWorkflowSkillsBootstrap: false,
       );
       final localRunner = DartclawRunner()..addCommand(command);
 
@@ -695,7 +689,6 @@ channels:
         stderrLine: (_) {},
         exitFn: (code) => throw _ExitIntercept(code),
         assetResolver: const AssetResolver(),
-        runWorkflowSkillsBootstrap: false,
       );
       final localRunner = DartclawRunner()..addCommand(command);
 
@@ -838,7 +831,6 @@ channels:
         stderrLine: (_) {},
         exitFn: (code) => throw _ExitIntercept(code),
         assetResolver: _assetResolverFor(tempDir),
-        runWorkflowSkillsBootstrap: false,
       );
       final localRunner = DartclawRunner()..addCommand(command);
 

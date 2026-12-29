@@ -12,6 +12,8 @@ _workflowRunRepository = services.workflowRunRepository, | workflow-run-reposito
 _workflowOnly = workflowOnly; | standalone-workflow-only-queue-wiring
 final bool _workflowOnly; | standalone-workflow-only-queue-mode
 final queued = _workflowOnly | standalone-queue-selection-through-existing-workflow-identity
+if (_workflowOnly && event.newStatus == WorkflowRunStatus.running) _ownedWorkflowRunIds.add(event.runId); | standalone-queue-selection-skips-tasks-a-dead-owner-left
+if (_isWorkflowOrchestrated(task) && _ownedWorkflowRunIds.contains(task.workflowRunId)) task, | standalone-queue-selection-skips-tasks-a-dead-owner-left
 final WorkflowStepExecutionRepository? _workflowStepExecutionRepository; | workflow-step-execution-repository-field
 final WorkflowRunRepository? _workflowRunRepository; | workflow-run-repository-field
 workflowRunRepository: _workflowRunRepository, | workflow-run-repository-binder-arg

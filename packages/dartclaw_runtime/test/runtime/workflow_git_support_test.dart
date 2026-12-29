@@ -3,9 +3,12 @@ import 'dart:io';
 import 'package:dartclaw_runtime/src/runtime/workflow_git_support.dart';
 import 'package:dartclaw_runtime/src/task/host_worktree_git.dart' show TamperedWorktreeException;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show PushAuthFailure, PushSuccess;
+import 'package:dartclaw_core/dartclaw_core.dart' show Task;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show Project;
 import 'package:path/path.dart' as p;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
+        WorkflowGitLandingResult,
         WorkflowGitPromotionResult,
         WorkflowGitPromotionSuccess,
         WorkflowGitPromotionHeld,
@@ -19,11 +22,87 @@ import '../task/host_worktree_tamper_fixture.dart';
 import '../task/task_executor_test_support.dart' show initGitRepo;
 import '../task/task_review_test_support.dart' show installMarkerGitHook;
 
+/// Gives [projectDir] an `origin` at [remote] that holds its `main`.
+Future<void> _addOriginWithMain(String projectDir, String remote) async {
+  for (final args in [
+    ['init', '--bare', remote],
+    ['remote', 'add', 'origin', remote],
+    ['push', 'origin', 'main'],
+  ]) {
+    final result = await _git(projectDir, args);
+    expect(result.exitCode, 0, reason: 'git ${args.join(' ')}: ${result.stderr}');
+  }
+}
+
+/// Stands in for fetching `main` in a fixture without a remote.
+Future<ProcessResult> _fetchMain(String projectDir) =>
+    _git(projectDir, ['update-ref', 'refs/remotes/origin/main', 'refs/heads/main']);
+
 Future<ProcessResult> _git(String workingDirectory, List<String> arguments) {
   return Process.run('git', arguments, workingDirectory: workingDirectory);
 }
 
 void main() {
+  group('originDefaultBranch', () {
+    late Directory checkout;
+
+    setUp(() async {
+      checkout = await Directory.systemTemp.createTemp('origin_default_branch_');
+      addTearDown(() => checkout.delete(recursive: true));
+      expect((await _git(checkout.path, ['init'])).exitCode, 0);
+    });
+
+    test('gives up on a remote that never answers', () async {
+      final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final connections = <Socket>[];
+      silent.listen(connections.add);
+      addTearDown(() async {
+        for (final connection in connections) {
+          connection.destroy();
+        }
+        await silent.close();
+      });
+      await _git(checkout.path, ['remote', 'add', 'origin', 'http://127.0.0.1:${silent.port}/app.git']);
+
+      final (:branch, :problem) = await originDefaultBranch(checkout.path, timeout: const Duration(seconds: 1));
+
+      expect(branch, isNull);
+      expect(problem, 'origin did not answer within 1 s');
+    });
+
+    test('never prompts for credentials, and passes on what Git said', () async {
+      final locked = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => locked.close(force: true));
+      locked.listen((request) {
+        request.response
+          ..statusCode = HttpStatus.unauthorized
+          ..headers.set(HttpHeaders.wwwAuthenticateHeader, 'Basic realm="git"')
+          ..close();
+      });
+      await _git(checkout.path, ['config', 'credential.helper', '']);
+      await _git(checkout.path, ['remote', 'add', 'origin', 'http://127.0.0.1:${locked.port}/app.git']);
+
+      final (:branch, :problem) = await originDefaultBranch(checkout.path);
+
+      expect(branch, isNull);
+      expect(problem, contains('terminal prompts disabled'));
+    });
+
+    test("fails SSH's questions through the user's own SSH command", () async {
+      await _git(checkout.path, [
+        'config',
+        'core.sshCommand',
+        r'echo "ask=$SSH_ASKPASS require=$SSH_ASKPASS_REQUIRE" >&2; false',
+      ]);
+      await _git(checkout.path, ['remote', 'add', 'origin', 'git@example.invalid:acme/app.git']);
+
+      final (:branch, :problem) = await originDefaultBranch(checkout.path);
+
+      expect(branch, isNull);
+      expect(problem, contains('ask=false require=force'));
+    });
+  });
+
   // The standalone lane runs against the invocation repository, where a commit
   // is local by definition. Cutting the integration branch from `origin/<base>`
   // there bases every step on the last *pushed* state, so a just-committed file
@@ -47,6 +126,27 @@ void main() {
     test('a project with no remote is local-ref either way', () {
       expect(workflowBranchFollowsRemote(localFallbackDir: null, projectRemoteUrl: '  '), isFalse);
       expect(workflowBranchFollowsRemote(localFallbackDir: '/repo', projectRemoteUrl: ''), isFalse);
+    });
+  });
+
+  group('workflowProjectHasNoRemote', () {
+    Project project(String remoteUrl) => Project(
+      id: 'alpha',
+      name: 'alpha',
+      remoteUrl: remoteUrl,
+      localPath: '/repo',
+      defaultBranch: 'main',
+      createdAt: DateTime.utc(2026),
+    );
+
+    test('holds without a project and for a project configured with no remote', () {
+      expect(workflowProjectHasNoRemote(null), isTrue);
+      expect(workflowProjectHasNoRemote(project('')), isTrue);
+      expect(workflowProjectHasNoRemote(project('  ')), isTrue);
+    });
+
+    test('fails for a project cloned from its remote', () {
+      expect(workflowProjectHasNoRemote(project('https://example.com/org/repo.git')), isFalse);
     });
   });
 
@@ -232,10 +332,11 @@ void main() {
       expect((await _git(repo.path, ['rev-parse', 'integration'])).stdout, before);
       expect((await _git(file.parent.path, ['status', '--porcelain'])).stdout, contains('?? .mcp.json'));
 
+      await _addOriginWithMain(repo.path, p.join(tempDir.path, 'remote.git'));
       final publish = await publishWorkflowBranchLocally(
         projectDir: repo.path,
         branch: onIntegration ? 'integration' : 'story',
-        baseRef: 'main',
+        pullRequestBase: 'main',
         approvedCandidate: first.candidate,
       );
       expect(publish.status, WorkflowPublishStatus.held);
@@ -445,8 +546,7 @@ void main() {
           );
         }
         final remote = p.join(tempDir.path, 'remote.git');
-        expect((await _git(repo.path, ['init', '--bare', remote])).exitCode, 0);
-        expect((await _git(repo.path, ['remote', 'add', 'origin', remote])).exitCode, 0);
+        await _addOriginWithMain(repo.path, remote);
         final before = (await _git(repo.path, ['rev-parse', 'HEAD'])).stdout;
         var pushed = 0;
         var fetched = 0;
@@ -454,7 +554,7 @@ void main() {
             ? publishWorkflowBranchWithRemotePush(
                 projectDir: repo.path,
                 branch: 'publish',
-                baseRef: 'main',
+                pullRequestBase: 'main',
                 destination: remote,
                 approvedCandidate: reviewed,
                 pushBranch: (revision) async {
@@ -462,6 +562,7 @@ void main() {
                   expect((await _git(repo.path, ['push', 'origin', '$revision:refs/heads/publish'])).exitCode, 0);
                   return const PushSuccess();
                 },
+                fetchPullRequestBase: () => _fetchMain(repo.path),
                 fetchRemoteTrackingRef: () {
                   fetched++;
                   return _git(repo.path, ['fetch', 'origin', 'refs/heads/publish:refs/remotes/origin/publish']);
@@ -470,7 +571,7 @@ void main() {
             : publishWorkflowBranchLocally(
                 projectDir: repo.path,
                 branch: 'publish',
-                baseRef: 'main',
+                pullRequestBase: 'main',
                 approvedCandidate: reviewed,
               );
         final first = await publish();
@@ -505,14 +606,15 @@ void main() {
           ? await publishWorkflowBranchWithRemotePush(
               projectDir: tempDir.path,
               branch: 'publish',
-              baseRef: 'main',
+              pullRequestBase: 'main',
               pushBranch: (revision) async {
                 pushed = true;
                 return const PushSuccess();
               },
+              fetchPullRequestBase: () async => ProcessResult(0, 0, '', ''),
               fetchRemoteTrackingRef: () async => ProcessResult(0, 0, '', ''),
             )
-          : await publishWorkflowBranchLocally(projectDir: tempDir.path, branch: 'publish', baseRef: 'main');
+          : await publishWorkflowBranchLocally(projectDir: tempDir.path, branch: 'publish', pullRequestBase: 'main');
       expect(result.status, WorkflowPublishStatus.failed);
       expect(result.error, contains('inspect execution surface'));
       expect(pushed, isFalse);
@@ -522,12 +624,14 @@ void main() {
   test('execution-surface publish ignores another checkout that will not be swept', () async {
     final repo = await initGitRepo();
     addTearDown(() => repo.deleteSync(recursive: true));
-    final remote = p.join(tempDir.path, 'remote.git');
-    expect((await _git(repo.path, ['init', '--bare', remote])).exitCode, 0);
-    expect((await _git(repo.path, ['remote', 'add', 'origin', remote])).exitCode, 0);
+    await _addOriginWithMain(repo.path, p.join(tempDir.path, 'remote.git'));
     expect((await _git(repo.path, ['branch', 'publish'])).exitCode, 0);
     File(p.join(repo.path, '.envrc')).writeAsStringSync('unswept checkout changes');
-    final result = await publishWorkflowBranchLocally(projectDir: repo.path, branch: 'publish', baseRef: 'main');
+    final result = await publishWorkflowBranchLocally(
+      projectDir: repo.path,
+      branch: 'publish',
+      pullRequestBase: 'main',
+    );
     expect(result.status, WorkflowPublishStatus.success);
     expect((await _git(repo.path, ['status', '--porcelain'])).stdout, contains('.envrc'));
     expect(
@@ -539,16 +643,15 @@ void main() {
   test('execution-surface publish approval does not follow a replacement push URL', () async {
     final repo = await initGitRepo();
     addTearDown(() => repo.deleteSync(recursive: true));
-    final original = p.join(tempDir.path, 'original.git');
     final replacement = p.join(tempDir.path, 'replacement.git');
-    expect((await _git(repo.path, ['remote', 'add', 'origin', original])).exitCode, 0);
+    await _addOriginWithMain(repo.path, p.join(tempDir.path, 'original.git'));
     expect((await _git(repo.path, ['switch', '-c', 'publish'])).exitCode, 0);
     File(p.join(repo.path, '.envrc')).writeAsStringSync('fixture\n');
 
     Future<WorkflowGitPublishResult> publish([String? approved]) => publishWorkflowBranchLocally(
       projectDir: repo.path,
       branch: 'publish',
-      baseRef: 'main',
+      pullRequestBase: 'main',
       approvedCandidate: approved,
     );
 
@@ -577,7 +680,7 @@ void main() {
         publishWorkflowBranchWithRemotePush(
           projectDir: repo.path,
           branch: 'publish',
-          baseRef: 'main',
+          pullRequestBase: 'main',
           approvedCandidate: approved,
           handoff: WorkflowPullRequestHandoff(
             directory: repo.path,
@@ -587,6 +690,7 @@ void main() {
             attachments: const [],
             digest: handoffDigest,
           ),
+          fetchPullRequestBase: () => _fetchMain(repo.path),
           pushBranch: (revision) async {
             pushed.add(revision);
             return const PushSuccess();
@@ -616,8 +720,9 @@ void main() {
     Future<WorkflowGitPublishResult> publish([String? approved]) => publishWorkflowBranchWithRemotePush(
       projectDir: repo.path,
       branch: 'publish',
-      baseRef: 'main',
+      pullRequestBase: 'main',
       approvedCandidate: approved,
+      fetchPullRequestBase: () => _fetchMain(repo.path),
       pushBranch: (_) async {
         pushed = true;
         return const PushSuccess();
@@ -669,7 +774,8 @@ void main() {
       final result = await publishWorkflowBranchWithRemotePush(
         projectDir: repo.path,
         branch: 'publish',
-        baseRef: 'main',
+        pullRequestBase: 'main',
+        fetchPullRequestBase: () => _fetchMain(repo.path),
         pushBranch: (_) async => throw StateError('Push would deliver an unreadable index.'),
       );
       expect(result.status, WorkflowPublishStatus.failed);
@@ -688,7 +794,8 @@ void main() {
     final result = await publishWorkflowBranchWithRemotePush(
       projectDir: repo.path,
       branch: 'publish',
-      baseRef: 'main',
+      pullRequestBase: 'main',
+      fetchPullRequestBase: () => _fetchMain(repo.path),
       pushBranch: (revision) async {
         expect((await _git(repo.path, ['show', '$revision:.github/workflows/example.yml'])).stdout, 'fixture\n');
         expect((await _git(repo.path, ['show', '$revision:docs/note'])).stdout, 'edited\n');
@@ -715,7 +822,11 @@ void main() {
     const branch = 'dartclaw/workflow/run123/integration';
     expect((await _git(repoDir.path, ['checkout', '-b', branch])).exitCode, 0);
 
-    final result = await publishWorkflowBranchLocally(projectDir: repoDir.path, branch: branch, baseRef: 'origin/main');
+    final result = await publishWorkflowBranchLocally(
+      projectDir: repoDir.path,
+      branch: branch,
+      pullRequestBase: 'main',
+    );
 
     expect(result.status, WorkflowPublishStatus.success);
 
@@ -748,7 +859,8 @@ void main() {
     final result = await publishWorkflowBranchWithRemotePush(
       projectDir: repoDir.path,
       branch: branch,
-      baseRef: 'origin/main',
+      pullRequestBase: 'main',
+      fetchPullRequestBase: () => _git(repoDir.path, ['fetch', 'origin', 'main:refs/remotes/origin/main']),
       pushBranch: (revision) async {
         pushed = true;
         File(p.join(repoDir.path, 'late-edit.md')).writeAsStringSync('added after validation\n');
@@ -791,7 +903,8 @@ void main() {
     final result = await publishWorkflowBranchWithRemotePush(
       projectDir: repoDir.path,
       branch: 'main',
-      baseRef: 'main',
+      pullRequestBase: 'main',
+      fetchPullRequestBase: () => _fetchMain(repoDir.path),
       pushBranch: (revision) async => const PushAuthFailure('Authentication denied (credential: github-main).'),
       fetchRemoteTrackingRef: () {
         fetched = true;
@@ -803,6 +916,308 @@ void main() {
     expect(result.error, contains('Authentication failed'));
     expect(result.error, contains('github-main'));
     expect(fetched, isFalse);
+  });
+
+  group('landWorkflowBranch', () {
+    const branch = 'dartclaw/workflow/run1';
+    late Directory repo;
+    late String integration;
+
+    Future<String> git(String directory, List<String> arguments) async {
+      final result = await _git(directory, arguments);
+      expect(result.exitCode, 0, reason: 'git ${arguments.join(' ')}: ${result.stderr}');
+      return (result.stdout as String).trim();
+    }
+
+    // The run's result: one commit on the integration branch and, still pending in its worktree, a README edit and a
+    // new file.
+    setUp(() async {
+      repo = await initGitRepo(
+        prefix: 'workflow_land_',
+        extraFiles: {'notes.md': 'notes\n', '.gitignore': 'local.cfg\n'},
+      );
+      addTearDown(() => repo.deleteSync(recursive: true));
+      integration = p.join(tempDir.path, 'integration');
+      await git(repo.path, ['worktree', 'add', '-b', branch, integration, 'main']);
+      File(p.join(integration, 'committed.txt')).writeAsStringSync('committed\n');
+      await git(integration, ['add', 'committed.txt']);
+      await git(integration, ['commit', '-m', 'step', '--no-gpg-sign']);
+      File(p.join(integration, 'README.md')).writeAsStringSync('result\n');
+      File(p.join(integration, 'pending.txt')).writeAsStringSync('pending\n');
+    });
+
+    Future<WorkflowGitLandingResult> land({String baseRef = 'main'}) =>
+        landWorkflowBranch(projectDir: repo.path, branch: branch, baseRef: baseRef);
+
+    Future<void> expectResultCommitted() async {
+      expect(await git(repo.path, ['show', '$branch:committed.txt']), 'committed');
+      expect(await git(repo.path, ['show', '$branch:pending.txt']), 'pending');
+      expect(await git(repo.path, ['show', '$branch:README.md']), 'result');
+      expect(await git(integration, ['status', '--porcelain']), isEmpty);
+    }
+
+    /// Everything of the user's that a kept result must leave alone.
+    Future<Map<String, Object>> userState() async => {
+      'main': await git(repo.path, ['rev-parse', 'refs/heads/main']),
+      'HEAD': await git(repo.path, ['rev-parse', 'HEAD']),
+      'HEAD branch': await git(repo.path, ['rev-parse', '--abbrev-ref', 'HEAD']),
+      'index': await git(repo.path, ['ls-files', '--stage']),
+      'status': await git(repo.path, ['status', '--porcelain', '--untracked-files=all', '--ignored']),
+      'stash': await git(repo.path, ['stash', 'list']),
+      'files': {for (final file in repo.listSync().whereType<File>()) p.basename(file.path): file.readAsStringSync()},
+    };
+
+    test(
+      'moves the checked-out base forward to the committed result and keeps an unrelated uncommitted edit',
+      () async {
+        File(p.join(repo.path, 'notes.md')).writeAsStringSync('my edit\n');
+
+        final result = await land();
+
+        expect(result.keptReason, isNull);
+        await expectResultCommitted();
+        expect(await git(repo.path, ['rev-parse', 'main']), await git(repo.path, ['rev-parse', branch]));
+        expect(await git(repo.path, ['symbolic-ref', '--short', 'HEAD']), 'main');
+        expect(File(p.join(repo.path, 'pending.txt')).readAsStringSync(), 'pending\n');
+        expect(File(p.join(repo.path, 'README.md')).readAsStringSync(), 'result\n');
+        expect(File(p.join(repo.path, 'notes.md')).readAsStringSync(), 'my edit\n');
+        expect(await git(repo.path, ['status', '--porcelain']), 'M notes.md');
+      },
+    );
+
+    test('moves a base forward in the linked worktree that has it checked out', () async {
+      await git(repo.path, ['switch', '-c', 'other']);
+      final other = await git(repo.path, ['rev-parse', 'other']);
+      final baseCheckout = p.join(tempDir.path, 'base-checkout');
+      await git(repo.path, ['worktree', 'add', baseCheckout, 'main']);
+      File(p.join(baseCheckout, 'notes.md')).writeAsStringSync('my edit\n');
+
+      final result = await land();
+
+      expect(result.keptReason, isNull);
+      await expectResultCommitted();
+      expect(await git(baseCheckout, ['rev-parse', 'HEAD']), await git(repo.path, ['rev-parse', branch]));
+      expect(await git(baseCheckout, ['symbolic-ref', '--short', 'HEAD']), 'main');
+      expect(File(p.join(baseCheckout, 'pending.txt')).readAsStringSync(), 'pending\n');
+      expect(await git(baseCheckout, ['status', '--porcelain']), 'M notes.md');
+      expect(await git(repo.path, ['rev-parse', 'HEAD']), other);
+      expect(await git(repo.path, ['status', '--porcelain']), isEmpty);
+    });
+
+    test('moves a base that is checked out nowhere and leaves the checkout alone', () async {
+      await git(repo.path, ['switch', '-c', 'other']);
+      File(p.join(repo.path, 'README.md')).writeAsStringSync('my edit\n');
+      final before = await userState();
+
+      final result = await land();
+
+      expect(result.keptReason, isNull);
+      await expectResultCommitted();
+      expect(await git(repo.path, ['rev-parse', 'main']), await git(repo.path, ['rev-parse', branch]));
+      expect(await userState(), {
+        ...before,
+        'main': await git(repo.path, ['rev-parse', branch]),
+      });
+    });
+
+    test('has landed when the base already holds the result and moved on', () async {
+      await git(integration, ['restore', 'README.md']);
+      File(p.join(integration, 'pending.txt')).deleteSync();
+      await git(repo.path, ['merge', '--quiet', branch]);
+      File(p.join(repo.path, 'notes.md')).writeAsStringSync('newer\n');
+      await git(repo.path, ['commit', '-am', 'meanwhile', '--no-gpg-sign']);
+      final before = await userState();
+
+      expect((await land()).keptReason, isNull);
+      expect(await userState(), before);
+    });
+
+    Future<void> editReadme() async => File(p.join(repo.path, 'README.md')).writeAsStringSync('my edit\n');
+
+    final fallbacks =
+        <({String name, Future<void> Function() arrange, Future<String> Function() baseRef, List<String> reasons})>[
+          (
+            name: 'a base that gained a commit',
+            arrange: () async {
+              File(p.join(repo.path, 'notes.md')).writeAsStringSync('newer\n');
+              await git(repo.path, ['commit', '-am', 'meanwhile', '--no-gpg-sign']);
+            },
+            baseRef: () async => 'main',
+            reasons: ['"main"', 'has commits the result lacks'],
+          ),
+          // No merge runs here to refuse on its own; moving the ref would drop the commit.
+          (
+            name: 'a base checked out nowhere that gained a commit',
+            arrange: () async {
+              File(p.join(repo.path, 'notes.md')).writeAsStringSync('newer\n');
+              await git(repo.path, ['commit', '-am', 'meanwhile', '--no-gpg-sign']);
+              await git(repo.path, ['switch', '-c', 'other']);
+            },
+            baseRef: () async => 'main',
+            reasons: ['"main"', 'has commits the result lacks'],
+          ),
+          // Aborting the rebase puts the base back where it was, and cleanup has deleted a landed branch by then.
+          (
+            name: 'a base that is being rebased',
+            arrange: () async {
+              final rebase = await Process.run('git', [
+                'rebase',
+                '--exec',
+                'false',
+                '--root',
+              ], workingDirectory: repo.path);
+              expect(rebase.exitCode, isNot(0), reason: 'the rebase stops at its first exec');
+              expect(await git(repo.path, ['rev-parse', '--abbrev-ref', 'HEAD']), 'HEAD');
+            },
+            baseRef: () async => 'main',
+            reasons: ['"main"', 'checked out at'],
+          ),
+          (
+            name: 'a remote-tracking base',
+            arrange: () => git(repo.path, ['update-ref', 'refs/remotes/origin/main', 'main']),
+            baseRef: () async => 'origin/main',
+            reasons: ['"origin/main" is not a local branch'],
+          ),
+          (
+            name: 'a commit as the base',
+            arrange: () async {},
+            baseRef: () => git(repo.path, ['rev-parse', 'main']),
+            reasons: ['is not a local branch'],
+          ),
+          (
+            name: 'no recorded base',
+            arrange: () async {},
+            baseRef: () async => ' ',
+            reasons: ['records no base branch'],
+          ),
+          (
+            name: 'conflicting uncommitted changes',
+            arrange: editReadme,
+            baseRef: () async => 'main',
+            reasons: ['"main"', 'README.md'],
+          ),
+          (
+            name: 'conflicting staged changes',
+            arrange: () async {
+              await editReadme();
+              await git(repo.path, ['add', 'README.md']);
+            },
+            baseRef: () async => 'main',
+            reasons: ['"main"', 'README.md'],
+          ),
+          (
+            name: 'conflicting uncommitted changes that merge.autoStash would stash',
+            arrange: () async {
+              await git(repo.path, ['config', 'merge.autoStash', 'true']);
+              await editReadme();
+            },
+            baseRef: () async => 'main',
+            reasons: ['"main"', 'README.md'],
+          ),
+          (
+            name: 'a conflicting untracked file',
+            arrange: () async => File(p.join(repo.path, 'pending.txt')).writeAsStringSync('mine\n'),
+            baseRef: () async => 'main',
+            reasons: ['"main"', 'pending.txt'],
+          ),
+          // Git's merge replaces ignored files without a word unless told not to, and no commit holds their content.
+          (
+            name: 'a conflicting ignored file',
+            arrange: () async {
+              File(p.join(repo.path, 'local.cfg')).writeAsStringSync('mine\n');
+              File(p.join(integration, 'local.cfg')).writeAsStringSync('result\n');
+              await git(integration, ['add', '--force', 'local.cfg']);
+            },
+            baseRef: () async => 'main',
+            reasons: ['"main"', 'local.cfg'],
+          ),
+          (
+            name: 'an execution-surface change that is only pending',
+            arrange: () async => File(p.join(integration, '.githooks', 'pre-commit'))
+              ..parent.createSync()
+              ..writeAsStringSync('#!/bin/sh\n'),
+            baseRef: () async => 'main',
+            reasons: ['"main"', '.githooks/pre-commit'],
+          ),
+        ];
+    for (final fallback in fallbacks) {
+      test('keeps the committed result on the integration branch for ${fallback.name}', () async {
+        await fallback.arrange();
+        final baseRef = await fallback.baseRef();
+        final before = await userState();
+
+        final result = await land(baseRef: baseRef);
+
+        // First, so that a wrongly moved base reports what it did to the user's files.
+        expect(await userState(), before);
+        expect(result.keptReason, allOf(fallback.reasons.map(contains).toList()));
+        await expectResultCommitted();
+      });
+    }
+  });
+
+  group('uncommittedWorktrees', () {
+    late HostWorktreeTamperFixture fixture;
+
+    setUp(() async => fixture = await HostWorktreeTamperFixture.create());
+    tearDown(() => fixture.dispose());
+
+    Future<List<String>> uncommitted() => buildWorkflowCleanupPlan('run', [
+      for (final path in [fixture.projectDir, fixture.worktreePath])
+        Task(
+          id: p.basename(path),
+          title: 'Step',
+          description: 'x',
+          createdAt: DateTime.utc(2026),
+          workflowRunId: 'run',
+          worktreeJson: {'path': path, 'branch': fixture.branch},
+        ),
+    ], projectDir: fixture.projectDir).uncommittedWorktrees();
+
+    test('names a worktree with a tracked or an untracked change, never the project checkout', () async {
+      File(p.join(fixture.projectDir, 'README.md')).writeAsStringSync('the operator\'s own edit\n');
+      expect(await uncommitted(), isEmpty);
+
+      fixture.write('README.md');
+      expect(await uncommitted(), [fixture.worktreePath]);
+
+      fixture.write('README.md', 'fixture\n');
+      expect(await uncommitted(), isEmpty);
+
+      fixture.write('nested/new.txt');
+      expect(await uncommitted(), [fixture.worktreePath]);
+    });
+
+    test('names a worktree Git cannot read, runs none of its config, and skips one that is gone', () async {
+      await fixture.rewriteGitlinkToAgentGitdir();
+      expect(await uncommitted(), [fixture.worktreePath]);
+      expect(fixture.existingMarkers, isEmpty);
+
+      Directory(fixture.worktreePath).deleteSync(recursive: true);
+      expect(await uncommitted(), isEmpty);
+    });
+  });
+
+  test('cleaning up a merge-resolve attempt never touches the project checkout', () async {
+    final fixture = await HostWorktreeTamperFixture.create();
+    addTearDown(fixture.dispose);
+    final tip = ((await _git(fixture.projectDir, ['rev-parse', fixture.branch])).stdout as String).trim();
+    // An unfinished rebase leaves the story branch checked out nowhere.
+    await _git(fixture.worktreePath, ['checkout', '--detach']);
+    final edited = File(p.join(fixture.projectDir, 'README.md'))..writeAsStringSync('the operator\'s own edit\n');
+    final untracked = File(p.join(fixture.projectDir, 'notes.txt'))..writeAsStringSync('only copy\n');
+
+    final error = await cleanupWorktreeForRetry(
+      projectDir: fixture.projectDir,
+      branch: fixture.branch,
+      preAttemptSha: tip,
+    );
+    final captured = await captureAndCleanWorktreeForRetry(projectDir: fixture.projectDir, branch: fixture.branch);
+
+    expect(error, contains('no worktree has branch "${fixture.branch}" checked out'));
+    expect(captured.cleanupError, error);
+    expect(edited.readAsStringSync(), 'the operator\'s own edit\n');
+    expect(untracked.readAsStringSync(), 'only copy\n');
   });
 
   group('tampered worktree gitlink', () {
@@ -844,6 +1259,9 @@ void main() {
 
     for (final strategy in ['promote', 'publish']) {
       test('$strategy computes no execution-surface candidate for the tampered worktree', () async {
+        if (strategy == 'publish') {
+          await _addOriginWithMain(fixture.projectDir, p.join(tempDir.path, 'remote.git'));
+        }
         await fixture.rewriteGitlinkToAgentGitdir();
         final tip = await branchTip();
 
@@ -862,7 +1280,7 @@ void main() {
           final result = await publishWorkflowBranchLocally(
             projectDir: fixture.projectDir,
             branch: fixture.branch,
-            baseRef: 'main',
+            pullRequestBase: 'main',
           );
           expect(result.status, WorkflowPublishStatus.failed);
           expect(result.heldCandidate, isNull);
@@ -874,6 +1292,21 @@ void main() {
         expect(await branchTip(), tip);
       });
     }
+
+    test('landing fails with the base unmoved when the pending changes cannot be committed', () async {
+      await fixture.rewriteGitlinkToAgentGitdir();
+      final tip = await branchTip();
+      final base = (await _git(fixture.projectDir, ['rev-parse', 'main'])).stdout;
+
+      await expectLater(
+        landWorkflowBranch(projectDir: fixture.projectDir, branch: fixture.branch, baseRef: 'main'),
+        throwsA(isA<TamperedWorktreeException>()),
+      );
+
+      expect(fixture.existingMarkers, isEmpty);
+      expect(await branchTip(), tip);
+      expect((await _git(fixture.projectDir, ['rev-parse', 'main'])).stdout, base);
+    });
 
     final variants = <String, Future<void> Function()>{
       'replaced by a repository': () => fixture.replaceGitlinkWithRepository(),

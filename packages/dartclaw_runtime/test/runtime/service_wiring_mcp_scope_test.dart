@@ -103,7 +103,6 @@ void main() {
       resolvedConfigPath: configFile.path,
       messageRedactor: MessageRedactor(),
       resolvedAssets: const ResolvedAssets.embedded(),
-      runWorkflowSkillsBootstrap: false,
     );
   }
 
@@ -1038,6 +1037,5 @@ Future<DartclawRuntime> _buildOpenGovernanceRuntime(Directory parent) async {
     resolvedConfigPath: (File(p.join(dataDir.path, 'dartclaw.yaml'))..writeAsStringSync('# test config\n')).path,
     messageRedactor: MessageRedactor(),
     resolvedAssets: const ResolvedAssets.embedded(),
-    runWorkflowSkillsBootstrap: false,
   );
 }

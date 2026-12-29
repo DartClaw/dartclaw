@@ -152,10 +152,10 @@ class WorkflowRoleDefaultsConfig {
 
   /// Creates a [WorkflowRoleDefaultsConfig] value.
   const new({
-    this.workflow = const WorkflowRoleModelConfig(provider: 'claude'),
+    this.workflow = const WorkflowRoleModelConfig(),
     this.planner = const WorkflowRoleModelConfig(),
     this.executor = const WorkflowRoleModelConfig(),
-    this.reviewer = const WorkflowRoleModelConfig(model: 'claude-opus-5'),
+    this.reviewer = const WorkflowRoleModelConfig(),
   });
 
   /// Creates a [WorkflowRoleDefaultsConfig.defaults] value.
@@ -510,11 +510,11 @@ WorkflowRoleDefaultsConfig _parseWorkflowRoleDefaults(Object? raw, List<String> 
 WorkflowRoleModelConfig _parseWorkflowRoleModel(Map<Object?, Object?> defaultsMap, String role, List<String> warns) {
   final raw = defaultsMap[role];
   if (raw == null) {
-    return _defaultWorkflowRoleModel(role);
+    return const WorkflowRoleModelConfig();
   }
   if (raw is! Map) {
     warns.add('Invalid type for workflow.defaults.$role: "${raw.runtimeType}" — using defaults');
-    return _defaultWorkflowRoleModel(role);
+    return const WorkflowRoleModelConfig();
   }
 
   final roleMap = raw.cast<Object?, Object?>();
@@ -535,12 +535,6 @@ WorkflowRoleModelConfig _parseWorkflowRoleModel(Map<Object?, Object?> defaultsMa
   }
   return WorkflowRoleModelConfig(provider: provider, model: model, effort: effort);
 }
-
-WorkflowRoleModelConfig _defaultWorkflowRoleModel(String role) => switch (role) {
-  'workflow' => const WorkflowRoleModelConfig(provider: 'claude'),
-  'reviewer' => const WorkflowRoleModelConfig(model: 'claude-opus-5'),
-  _ => const WorkflowRoleModelConfig(),
-};
 
 String? _readNullableString(Object? raw, String path, List<String> warns) {
   if (raw == null) return null;

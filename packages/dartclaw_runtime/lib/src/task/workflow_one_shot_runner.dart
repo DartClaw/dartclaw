@@ -171,6 +171,21 @@ final class WorkflowOneShotRunner {
       Map<String, dynamic>? outputSchema,
     }) async {
       await _tasks.requireExecutionAuthority(task);
+      // The preceding turn may have persisted the task's warn-once marker.
+      final current = await _tasks.get(task.id) ?? task;
+      final (budgetOutcome, budgetWarningMessage) = await _budgetPolicy.checkBudget(current, sessionId);
+      if (budgetOutcome == BudgetOutcome.exceeded) {
+        return TurnOutcome(
+          turnId: 'workflow-oneshot-budget',
+          sessionId: sessionId,
+          status: TurnStatus.failed,
+          errorMessage: 'Workflow one-shot task exceeded its token budget',
+          completedAt: DateTime.now(),
+        );
+      }
+      if (budgetWarningMessage != null) {
+        await _messages.insertMessage(sessionId: sessionId, role: 'system', content: budgetWarningMessage);
+      }
       final messages = await turnHistory.admit(
         sessionId,
         prompt,
@@ -203,7 +218,7 @@ final class WorkflowOneShotRunner {
       await WorkflowTaskConfig.writeTokenBreakdown(
         task,
         repo,
-        inputTokensNew: cacheReadTokens > inputTokens ? 0 : inputTokens - cacheReadTokens,
+        inputTokensNew: inputTokens,
         cacheReadTokens: cacheReadTokens,
         outputTokens: outputTokens,
         turnId: latestTurnId,
@@ -213,19 +228,6 @@ final class WorkflowOneShotRunner {
     }
 
     for (final prompt in <String>[pendingMessage, ...followUps]) {
-      final (budgetOutcome, budgetWarningMessage) = await _budgetPolicy.checkBudget(task, sessionId);
-      if (budgetOutcome == BudgetOutcome.exceeded) {
-        return TurnOutcome(
-          turnId: 'workflow-oneshot-budget',
-          sessionId: sessionId,
-          status: TurnStatus.failed,
-          errorMessage: 'Workflow one-shot task exceeded its token budget',
-          completedAt: DateTime.now(),
-        );
-      }
-      if (budgetWarningMessage != null) {
-        await _messages.insertMessage(sessionId: sessionId, role: 'system', content: budgetWarningMessage);
-      }
       final outcome = await runTurn(prompt, turnAllowedTools: allowedTools, turnReadOnly: readOnly);
       if (outcome.status != TurnStatus.completed) return aggregate(outcome);
     }

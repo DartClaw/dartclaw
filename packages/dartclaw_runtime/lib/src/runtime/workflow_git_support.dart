@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -22,7 +23,9 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart'
         PushSuccess;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
+        isWorkflowOwnedBranch,
         resolveIntegrationBranchName,
+        WorkflowGitLandingResult,
         WorkflowGitPromotionConflict,
         WorkflowGitPromotionHeld,
         WorkflowGitPromotionError,
@@ -30,7 +33,8 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowGitPromotionSuccess,
         WorkflowPublishStatus,
         WorkflowGitPublishResult,
-        WorkflowPullRequestHandoff;
+        WorkflowPullRequestHandoff,
+        WorkflowRun;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
@@ -123,6 +127,57 @@ Future<ProcessResult> runWorkflowGitCommand(List<String> args, {required String 
 
 String workflowGitFailureDetail(ProcessResult result) => _processFailureDetail(result);
 
+/// The default branch `origin` names: the one the checkout in [projectDir] recorded as `origin/HEAD`, else the remote's
+/// own answer. When neither names one, `problem` says why.
+///
+/// A start waits for this, so neither Git nor SSH may prompt, and it waits at most [timeout].
+Future<({String? branch, String? problem})> originDefaultBranch(
+  String projectDir, {
+  Duration timeout = const Duration(seconds: 30),
+}) async {
+  const recordedPrefix = 'refs/remotes/origin/';
+  const advertised = 'ref: refs/heads/';
+  try {
+    final recorded = await runWorkflowGitCommand([
+      'symbolic-ref',
+      '--quiet',
+      '${recordedPrefix}HEAD',
+    ], workingDirectory: projectDir);
+    final target = (recorded.stdout as String).trim();
+    if (recorded.exitCode == 0 && target.startsWith(recordedPrefix)) {
+      return (branch: target.substring(recordedPrefix.length), problem: null);
+    }
+
+    // Remote transport: a proxy or credential helper may be set in the system config only.
+    final asked = await runHostWorktreeGit(
+      ['ls-remote', '--symref', 'origin', 'HEAD'],
+      projectDir: projectDir,
+      plan: const InlineProcessEnvironmentPlan({
+        'GIT_TERMINAL_PROMPT': '0',
+        'GCM_INTERACTIVE': 'never',
+        // Answers SSH's questions with a failure. `GIT_SSH_COMMAND` would override the user's `core.sshCommand`.
+        'SSH_ASKPASS': 'false',
+        'SSH_ASKPASS_REQUIRE': 'force',
+      }),
+      noSystemConfig: false,
+    ).timeout(timeout);
+    if (asked.exitCode != 0) {
+      return (branch: null, problem: 'asking origin failed (${_processFailureDetail(asked)})');
+    }
+    final symref = const LineSplitter()
+        .convert(asked.stdout as String)
+        .where((line) => line.startsWith(advertised))
+        .firstOrNull;
+    return symref == null
+        ? (branch: null, problem: 'origin names none')
+        : (branch: symref.substring(advertised.length).split('\t').first, problem: null);
+  } on TimeoutException {
+    return (branch: null, problem: 'origin did not answer within ${timeout.inSeconds} s');
+  } on ProcessException catch (error) {
+    return (branch: null, problem: 'Git could not run (${error.message})');
+  }
+}
+
 Future<bool> workflowLocalRefExists(String workingDirectory, String ref) async {
   final safeRef = normalizeGitRefOperand(ref, label: 'workflow ref');
   final candidates = <String>{safeRef};
@@ -152,6 +207,14 @@ Future<bool> workflowLocalRefExists(String workingDirectory, String ref) async {
 bool workflowBranchFollowsRemote({required String? localFallbackDir, required String projectRemoteUrl}) =>
     localFallbackDir == null && projectRemoteUrl.trim().isNotEmpty;
 
+/// Whether a run on [project] works in a checkout its user works in, rather than in a clone DartClaw made from the
+/// project's remote.
+///
+/// Such a run can end locally, and publishes through the checkout's own `origin`. Unlike
+/// [workflowBranchFollowsRemote] it does not depend on the lane: a standalone run on a remote-backed project works in
+/// DartClaw's clone too.
+bool workflowProjectHasNoRemote(Project? project) => project == null || project.remoteUrl.trim().isEmpty;
+
 Future<void> ensureWorkflowLocalBranch({
   required String projectDir,
   required String branch,
@@ -173,41 +236,119 @@ Future<void> ensureWorkflowLocalBranch({
 }
 
 class WorkflowGitCleanupPlan {
+  final String projectDir;
   final Set<String> worktreePaths;
   final Set<String> branches;
 
-  const new({required this.worktreePaths, required this.branches});
+  const new({required this.projectDir, required this.worktreePaths, required this.branches});
+
+  /// The [worktreePaths] that hold changes no commit has. One Git cannot read counts, because losing work is worse than
+  /// leaving a directory behind; one that is gone does not.
+  Future<List<String>> uncommittedWorktrees() async => [
+    for (final path in worktreePaths)
+      if (await _holdsUncommittedChanges(projectDir: projectDir, worktreePath: path)) path,
+  ];
+
+  /// The worktrees a cleanup of [run] leaves in place: the [uncommittedWorktrees] of a failed run, since they can be the
+  /// only copy of its work. Every other run keeps none.
+  Future<List<String>> keptWorktrees(WorkflowRun? run) async =>
+      _keepsUncommittedWork(run) ? await uncommittedWorktrees() : const [];
+
+  /// The local branches checked out in [worktrees], by the project's own record of them.
+  Future<Set<String>> branchesCheckedOutIn(Iterable<String> worktrees) async {
+    final keys = {for (final path in worktrees) _directoryKey(path)};
+    return {
+      for (final worktree in await _listWorktrees(projectDir))
+        if (keys.contains(_directoryKey(worktree.path))) ?worktree.branch,
+    };
+  }
+}
+
+/// Whether [run] failed, or ended otherwise after a landing or publish that failed, as a cancelled retry does.
+bool _keepsUncommittedWork(WorkflowRun? run) {
+  if (run?.status == WorkflowRunStatus.failed) return true;
+  final context = run?.contextJson['data'];
+  return context is Map && context['publish.status'] == WorkflowPublishStatus.failed.name;
+}
+
+Future<bool> _holdsUncommittedChanges({required String projectDir, required String worktreePath}) async {
+  if (!Directory(worktreePath).existsSync()) return false;
+  try {
+    final status = await runHostWorktreeGit(
+      ['status', '--porcelain', '--untracked-files=all'],
+      projectDir: projectDir,
+      worktreePath: worktreePath,
+    );
+    return status.exitCode != 0 || (status.stdout as String).trim().isNotEmpty;
+  } catch (error) {
+    _workflowGitSupportLog.info('Could not read workflow worktree "$worktreePath": $error');
+    return true;
+  }
+}
+
+/// Whether a cleanup that knows only the directory must leave [worktreePath]: the run that owns it has not ended, or its
+/// [WorkflowGitCleanupPlan.keptWorktrees] names it, or no task in [tasks] owns it and it holds uncommitted changes.
+///
+/// Processes with different data directories share one checkout's worktrees, so an unowned one may belong to a failed
+/// run that another task store records. [projectDirOf] answers null for a project that is gone.
+Future<bool> workflowRunKeepsWorktree(
+  String worktreePath, {
+  required List<Task> tasks,
+  required Future<WorkflowRun?> Function(String runId) runById,
+  required Future<String?> Function(String? projectId) projectDirOf,
+}) async {
+  final key = _directoryKey(worktreePath);
+  for (final task in tasks) {
+    final path = task.worktreeJson?['path'];
+    if (path is! String || _directoryKey(path.trim()) != key) continue;
+    final runId = task.workflowRunId;
+    if (runId == null) return false;
+    final run = await runById(runId);
+    if (run != null && !run.status.terminal) return true;
+    final projectDir = await projectDirOf(task.projectId);
+    // Without the project's repository Git cannot read the worktree.
+    if (projectDir == null) return _keepsUncommittedWork(run);
+    return (await buildWorkflowCleanupPlan(runId, [task], projectDir: projectDir).keptWorktrees(run)).isNotEmpty;
+  }
+  final projectDir = await projectDirOf(null);
+  return projectDir == null || await _holdsUncommittedChanges(projectDir: projectDir, worktreePath: worktreePath);
 }
 
 /// The worktrees and branches a run's cleanup removes from [projectDir].
 ///
 /// A task that ran inline recorded [projectDir] itself and the branch checked
 /// out there, which is the user's own unless it is the run's integration
-/// branch (always in the plan); neither is the run's to remove.
+/// branch (always in the plan); neither is the run's to remove. A shared worktree
+/// can likewise be attached to a branch the user made, and a run of another
+/// repository can share the task store, so only a branch DartClaw named is
+/// taken from a task.
 WorkflowGitCleanupPlan buildWorkflowCleanupPlan(String runId, List<Task> runTasks, {required String projectDir}) {
   final worktreePaths = <String>{};
   final branches = <String>{
     resolveIntegrationBranchName(runId, perMapItem: false),
     resolveIntegrationBranchName(runId, perMapItem: true),
   };
-  final checkout = _repoLockKey(p.normalize(projectDir));
+  final checkout = _directoryKey(projectDir);
 
   for (final task in runTasks) {
     final worktree = task.worktreeJson;
     if (worktree == null) continue;
     final path = worktree['path'];
     final branch = worktree['branch'];
-    if (path is String && path.trim().isNotEmpty && _repoLockKey(p.normalize(path.trim())) == checkout) continue;
+    if (path is String && path.trim().isNotEmpty && _directoryKey(path.trim()) == checkout) continue;
     if (path is String && path.trim().isNotEmpty) {
       worktreePaths.add(path.trim());
     }
-    if (branch is String && branch.trim().isNotEmpty) {
+    if (branch is String && isWorkflowOwnedBranch(branch.trim())) {
       branches.add(branch.trim());
     }
   }
 
-  return WorkflowGitCleanupPlan(worktreePaths: worktreePaths, branches: branches);
+  return WorkflowGitCleanupPlan(projectDir: projectDir, worktreePaths: worktreePaths, branches: branches);
 }
+
+/// Equal for two spellings of one directory, symlinks included.
+String _directoryKey(String path) => _repoLockKey(p.normalize(path));
 
 String _repoLockKey(String projectDir) {
   try {
@@ -271,7 +412,8 @@ Future<void> commitWorkflowWorktreeChangesIfNeeded({
 /// Sequence: `git merge --abort` (best-effort; log + continue on failure),
 /// `git reset --hard <preAttemptSha>`, `git clean -fd`.
 ///
-/// Returns null on success. Returns an error string when reset or clean fails.
+/// Returns null on success. Returns an error string when reset or clean fails, or when no worktree has [branch] checked
+/// out.
 Future<String?> cleanupWorktreeForRetry({
   required String projectDir,
   required String branch,
@@ -288,7 +430,8 @@ Future<String?> _cleanupWorktreeForRetryUnlocked({
   required String preAttemptSha,
 }) async {
   final safeBranch = normalizeGitRefOperand(branch, label: 'workflow branch');
-  final worktreePath = await _findWorktreePathForBranch(projectDir: projectDir, branch: safeBranch) ?? projectDir;
+  final worktreePath = await _findWorktreePathForBranch(projectDir: projectDir, branch: safeBranch);
+  if (worktreePath == null) return _noWorktreeToClean(safeBranch);
 
   // Best-effort: abort any in-progress merge; ignore failure.
   final abortResult = await runHostWorktreeGit(
@@ -325,6 +468,8 @@ Future<String?> _cleanupWorktreeForRetryUnlocked({
   return null;
 }
 
+String _noWorktreeToClean(String branch) => 'cleanup failed: no worktree has branch "$branch" checked out';
+
 /// Returns the current HEAD SHA of [branch] via `git rev-parse`, or null on failure.
 Future<String?> captureWorkflowBranchSha({required String projectDir, required String branch}) {
   return _workflowGitRepoLock.acquire(_repoLockKey(projectDir), () async {
@@ -359,10 +504,13 @@ Future<CaptureAndCleanResult> captureAndCleanWorktreeForRetry({
 }) {
   return _workflowGitRepoLock.acquire(_repoLockKey(projectDir), () async {
     final safeBranch = normalizeGitRefOperand(branch, label: 'workflow branch');
-    final worktreePath = await _findWorktreePathForBranch(projectDir: projectDir, branch: safeBranch) ?? projectDir;
+    final worktreePath = await _findWorktreePathForBranch(projectDir: projectDir, branch: safeBranch);
 
     final revResult = await runGit(['rev-parse', safeBranch], workingDirectory: projectDir);
     final sha = revResult.exitCode == 0 ? (revResult.stdout as String).trim() : null;
+    if (worktreePath == null) {
+      return CaptureAndCleanResult(sha: sha, isDirty: false, cleanupError: _noWorktreeToClean(safeBranch));
+    }
 
     final statusResult = await runHostWorktreeGit(
       ['status', '--porcelain', '--untracked-files=all'],
@@ -616,6 +764,105 @@ Future<WorkflowFileCommit> commitWorkflowFileOnBranch({
   }
 });
 
+/// Moves the local branch [baseRef] forward to [branch]'s result, without pushing.
+///
+/// Commits [branch]'s pending worktree changes first, so every outcome leaves the whole result committed on [branch];
+/// throws when that commit fails. A [baseRef] that already contains the result holds it, and stays as it is. Otherwise
+/// keeps the result on [branch], with the reason, without [moveBase], when [baseRef] is no local branch, when the result
+/// does not contain its tip, when the result changes an execution surface (a person has to review it), and when
+/// uncommitted changes in the checkout that holds [baseRef] conflict with it.
+Future<WorkflowGitLandingResult> landWorkflowBranch({
+  required String projectDir,
+  required String branch,
+  required String baseRef,
+  bool moveBase = true,
+}) => _workflowGitRepoLock.acquire(_repoLockKey(projectDir), () async {
+  final safeBranch = gitBranchName(branch);
+  final result = await _sweepCandidateTree(
+    projectDir: projectDir,
+    branch: safeBranch,
+    candidate: await _captureTree(projectDir, safeBranch),
+    commitMessage: 'workflow: commit pending changes',
+  );
+  final base = baseRef.trim();
+  if (base.isEmpty) return const .kept('the run records no base branch to move forward');
+  try {
+    final baseBranch = gitBranchName(base);
+    if (!await workflowLocalRefExists(projectDir, 'refs/heads/$baseBranch')) {
+      return .kept('"$base" is not a local branch');
+    }
+    final baseRevision = await _resolveCommit(projectDir, 'refs/heads/$baseBranch');
+    Future<bool> contains(String revision, {required String ancestor}) async =>
+        (await runGit(['merge-base', '--is-ancestor', ancestor, revision], workingDirectory: projectDir)).exitCode == 0;
+    if (await contains(baseRevision, ancestor: result)) return const .landed();
+    if (!moveBase) {
+      return .kept('the run worked on a branch of its own, because "$base" was checked out elsewhere');
+    }
+    final surfacePaths = await executionSurfacePaths(projectDir: projectDir, baseRef: baseRevision, branch: result);
+    if (surfacePaths.isNotEmpty) {
+      return .kept(
+        'the result changes ${surfacePaths.join(', ')}, which can run code on this machine; review it before merging '
+        'it into "$base"',
+      );
+    }
+    if (!await contains(result, ancestor: baseRevision)) return .kept('"$base" has commits the result lacks');
+
+    final checkout = await _findWorktreePathForBranch(projectDir: projectDir, branch: baseBranch);
+    // By default a merge replaces a file the user ignores, and merge.autoStash stashes a conflicting edit. Both must
+    // refuse instead. A fetch, unlike update-ref, also refuses a base that a checkout is rebasing or bisecting: aborting
+    // the rebase would move the base back off a result whose branch is gone by then.
+    final moved = checkout == null
+        ? await runHostWorktreeGit([
+            'fetch',
+            '--no-tags',
+            '--no-prune',
+            '--no-write-fetch-head',
+            '--no-recurse-submodules',
+            '--no-auto-maintenance',
+            '.',
+            '$result:refs/heads/$baseBranch',
+          ], projectDir: projectDir)
+        : await runHostWorktreeGit(
+            ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', result],
+            projectDir: projectDir,
+            worktreePath: checkout,
+          );
+    if (moved.exitCode == 0) return const .landed();
+    return .kept('Git could not move "$base" forward: ${_processFailureDetail(moved)}');
+  } catch (error) {
+    return .kept('"$base" could not be moved forward: $error');
+  }
+});
+
+/// Whether [branch] of [projectDir] holds a commit that none of [refs] contains. A ref that does not resolve contains
+/// nothing.
+Future<bool> workflowBranchHoldsOtherCommits({
+  required String projectDir,
+  required String branch,
+  required Iterable<String> refs,
+}) async {
+  final revisions = <String>[];
+  for (final ref in refs) {
+    final resolved = await runGit([
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      '--end-of-options',
+      '$ref^{commit}',
+    ], workingDirectory: projectDir);
+    if (resolved.exitCode == 0) revisions.add((resolved.stdout as String).trim());
+  }
+  final missing = await _readGit(projectDir, [
+    'rev-list',
+    '--max-count=1',
+    'refs/heads/$branch',
+    '--not',
+    ...revisions,
+    '--',
+  ]);
+  return missing.isNotEmpty;
+}
+
 /// Deletes the local [branch] of [projectDir] under the repo lock; a branch that is already gone is not an error.
 Future<void> deleteWorkflowLocalBranch({required String projectDir, required String branch}) =>
     _workflowGitRepoLock.acquire(_repoLockKey(projectDir), () async {
@@ -624,13 +871,17 @@ Future<void> deleteWorkflowLocalBranch({required String projectDir, required Str
       await _readGit(projectDir, ['branch', '--delete', '--force', safeBranch]);
     });
 
-/// With a [handoff], publish sends its prepared commit and binds approval to the handoff's digest.
+/// Pushes [branch] to [remote], which must hold [pullRequestBase]: the candidate is reviewed against that branch.
+///
+/// With a [handoff], publish sends its prepared commit and binds approval to the handoff's digest, and the handoff
+/// must name [pullRequestBase] too. [onPushed] receives the push URL the approval covered once the push to it succeeded.
 Future<WorkflowGitPublishResult> publishWorkflowBranchLocally({
   required String projectDir,
   required String branch,
-  required String baseRef,
+  required String pullRequestBase,
   String? approvedCandidate,
   WorkflowPullRequestHandoff? handoff,
+  void Function(String destination)? onPushed,
   String remote = 'origin',
 }) {
   return _workflowGitRepoLock.acquire(_repoLockKey(projectDir), () async {
@@ -645,7 +896,7 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchLocally({
     return _publishWorkflowBranchUnlocked(
       projectDir: projectDir,
       branch: safeBranch,
-      baseRef: baseRef,
+      pullRequestBase: pullRequestBase,
       remote: safeRemote,
       destination: destination,
       approvedCandidate: approvedCandidate,
@@ -663,10 +914,14 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchLocally({
           pinnedBranchPushArguments(remote: safeRemote, branch: safeBranch, revision: revision),
           workingDirectory: projectDir,
         );
-        return push.exitCode == 0
-            ? const PushSuccess()
-            : PushError(redactGitDestination(_processFailureDetail(push), reviewedDestination));
+        if (push.exitCode != 0) {
+          return PushError(redactGitDestination(_processFailureDetail(push), reviewedDestination));
+        }
+        onPushed?.call(reviewedDestination);
+        return const PushSuccess();
       },
+      fetchPullRequestBase: () =>
+          _fetchRemoteTrackingRef(projectDir: projectDir, branch: pullRequestBase, remote: safeRemote),
       fetchRemoteTrackingRef: () =>
           _fetchRemoteTrackingRef(projectDir: projectDir, branch: safeBranch, remote: safeRemote),
     );
@@ -684,15 +939,17 @@ WorkflowGitPublishResult _publishFailure(String branch, String remote, String er
 typedef WorkflowBranchPush = Future<PushResult> Function(String revision);
 typedef WorkflowRemoteTrackingRefFetch = Future<ProcessResult> Function();
 
-/// [handoff] binds publish to its prepared commit, as in [publishWorkflowBranchLocally].
+/// [handoff] and [pullRequestBase] bind publish as in [publishWorkflowBranchLocally]. [fetchPullRequestBase] asks the
+/// remote for that base and leaves its revision in the base's remote-tracking ref.
 Future<WorkflowGitPublishResult> publishWorkflowBranchWithRemotePush({
   required String projectDir,
   required String branch,
-  required String baseRef,
+  required String pullRequestBase,
   String? approvedCandidate,
   WorkflowPullRequestHandoff? handoff,
   String? destination,
   required WorkflowBranchPush pushBranch,
+  required WorkflowRemoteTrackingRefFetch fetchPullRequestBase,
   WorkflowRemoteTrackingRefFetch? fetchRemoteTrackingRef,
   String remote = 'origin',
 }) {
@@ -700,12 +957,13 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchWithRemotePush({
     return _publishWorkflowBranchUnlocked(
       projectDir: projectDir,
       branch: gitBranchName(branch),
-      baseRef: baseRef,
+      pullRequestBase: pullRequestBase,
       approvedCandidate: approvedCandidate,
       handoff: handoff,
       destination: destination,
       remote: normalizeGitRefOperand(remote, label: 'workflow remote'),
       pushBranch: pushBranch,
+      fetchPullRequestBase: fetchPullRequestBase,
       fetchRemoteTrackingRef: fetchRemoteTrackingRef,
     );
   });
@@ -714,22 +972,40 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchWithRemotePush({
 Future<WorkflowGitPublishResult> _publishWorkflowBranchUnlocked({
   required String projectDir,
   required String branch,
-  required String baseRef,
+  required String pullRequestBase,
   required String? approvedCandidate,
   required WorkflowPullRequestHandoff? handoff,
   required String? destination,
   required String remote,
   required WorkflowBranchPush pushBranch,
+  required WorkflowRemoteTrackingRefFetch fetchPullRequestBase,
   required WorkflowRemoteTrackingRefFetch? fetchRemoteTrackingRef,
 }) async {
+  if (handoff != null && handoff.base != pullRequestBase) {
+    return _publishFailure(
+      branch,
+      remote,
+      'The pull-request handoff names base "${handoff.base}", but the run\'s pull-request base is "$pullRequestBase"; '
+      'regenerate the handoff for that base.',
+    );
+  }
   final _WorkflowGitCandidate candidate;
-  final String safeBaseRef;
+  final baseRef = 'refs/remotes/$remote/$pullRequestBase';
   try {
-    safeBaseRef = normalizeGitRefOperand(baseRef, label: 'workflow base ref');
+    final fetch = await fetchPullRequestBase();
+    if (fetch.exitCode != 0) {
+      final detail = _processFailureDetail(fetch);
+      return _publishFailure(
+        branch,
+        remote,
+        'Could not fetch the pull-request base "$pullRequestBase" from remote "$remote": '
+        '${destination == null ? detail : redactGitDestination(detail, destination)}',
+      );
+    }
     candidate = await _inspectCandidate(
       projectDir: projectDir,
       branch: branch,
-      baseRef: safeBaseRef,
+      baseRef: baseRef,
       operation: ['publish', remote, destination, ?handoff?.digest],
     );
     if (handoff != null &&
@@ -766,9 +1042,10 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchUnlocked({
           candidate: candidate.source,
           commitMessage: 'workflow: prepare publish',
         );
-    if (gitBranchName(safeBaseRef) != branch &&
-        await _resolveCommit(projectDir, safeBaseRef) != candidate.base.revision) {
-      throw StateError('Workflow base "$safeBaseRef" changed after inspection. Retry to review its current changes.');
+    if (await _resolveCommit(projectDir, baseRef) != candidate.base.revision) {
+      throw StateError(
+        'Pull-request base "$pullRequestBase" changed after inspection. Retry to review its current changes.',
+      );
     }
   } catch (error) {
     return _publishFailure(branch, remote, 'Failed to commit pending worktree changes before publish: $error');
@@ -821,43 +1098,31 @@ Future<ProcessResult> _fetchRemoteTrackingRef({
   required String remote,
 }) {
   final safeBranch = normalizeGitRefOperand(branch, label: 'workflow branch');
-  final remoteRef = 'refs/heads/$safeBranch:refs/remotes/$remote/$safeBranch';
+  final remoteRef = '+refs/heads/$safeBranch:refs/remotes/$remote/$safeBranch';
   return runHostWorktreeGit(['fetch', '--no-tags', remote, remoteRef], projectDir: projectDir);
 }
 
-Future<String?> _findWorktreePathForBranch({required String projectDir, required String branch}) async {
+Future<String?> _findWorktreePathForBranch({required String projectDir, required String branch}) async =>
+    (await _listWorktrees(projectDir)).where((worktree) => worktree.branch == branch).firstOrNull?.path;
+
+/// The checkouts [projectDir]'s repository records, each with the local branch checked out there, if any.
+Future<List<({String path, String? branch})>> _listWorktrees(String projectDir) async {
   final result = await runGit(['worktree', 'list', '--porcelain', '-z'], workingDirectory: projectDir);
   if (result.exitCode != 0) {
     final stderr = (result.stderr as String).trim();
     throw StateError('Failed to list git worktrees in "$projectDir": $stderr');
   }
 
-  final targetRef = 'refs/heads/$branch';
-  String? currentPath;
-  String? currentBranch;
-
+  const branchPrefix = 'branch refs/heads/';
+  final worktrees = <({String path, String? branch})>[];
   for (final line in (result.stdout as String).split('\u0000')) {
-    if (line.isEmpty) {
-      if (currentPath != null && currentBranch == targetRef) {
-        return currentPath;
-      }
-      currentPath = null;
-      currentBranch = null;
-      continue;
-    }
     if (line.startsWith('worktree ')) {
-      currentPath = line.substring('worktree '.length);
-      continue;
-    }
-    if (line.startsWith('branch ')) {
-      currentBranch = line.substring('branch '.length);
+      worktrees.add((path: line.substring('worktree '.length), branch: null));
+    } else if (line.startsWith(branchPrefix)) {
+      worktrees.last = (path: worktrees.last.path, branch: line.substring(branchPrefix.length));
     }
   }
-
-  if (currentPath != null && currentBranch == targetRef) {
-    return currentPath;
-  }
-  return null;
+  return worktrees;
 }
 
 bool _isNothingToCommit(ProcessResult result) {

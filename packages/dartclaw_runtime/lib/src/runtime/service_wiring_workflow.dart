@@ -1,16 +1,5 @@
 part of 'service_wiring.dart';
 
-/// The provisioned DC-native inventory rides the probe result: execution
-/// materializes it into project and worktree roots, so a provider CLI probe run
-/// outside one never lists it.
-SkillIntrospector _buildSkillIntrospector(
-  _WiringContext ctx,
-  Future<ProviderProbeEnvironment> Function(String providerId) environmentForProvider,
-) => CliSkillIntrospector(
-  environmentForProvider: environmentForProvider,
-  provisionedSkills: WorkspaceSkillInventory.fromDataDir(ctx.dataDir).skillNames.toSet(),
-);
-
 WorkflowTurnAdapter _buildWorkflowTurnAdapter(
   DartclawConfig config,
   _WiringContext ctx,
@@ -54,32 +43,41 @@ WorkflowTurnAdapter _buildWorkflowTurnAdapter(
       if (localFallbackDir != null) return null;
       throw ArgumentError(const NoLocalRepositoryException().message);
     }
-    throw ArgumentError('Project "$trimmed" not found');
+    throw LaunchProjectNotFoundError(trimmed);
+  }
+
+  /// What the cleanup of [runId] covers, or null when [projectId] names no project.
+  Future<({WorkflowGitCleanupPlan plan, List<Task> runTasks})?> cleanupOf(String runId, String projectId) async {
+    final resolvedProject = await resolveProject(projectId);
+    if (resolvedProject == null && !_isLocalProjectId(projectId)) return null;
+    final runTasks = (await storage.taskService.list()).where((task) => task.workflowRunId == runId).toList();
+    final projectDir = resolvedProject?.localPath ?? await projectDirFor(projectId);
+    return (plan: buildWorkflowCleanupPlan(runId, runTasks, projectDir: projectDir), runTasks: runTasks);
   }
 
   return WorkflowTurnAdapter(
     workflowWorkspaceDir: config.workflow.workspaceDir ?? p.join(ctx.dataDir, 'workflow-workspace'),
     recordImprovementProposals: ImprovementWiring.of(storage).recorder(project, task, pullRequests, localFallbackDir),
-    resolveStartContext: (definition, variables, {projectId, allowDirtyLocalPath = false}) async {
+    resolveStartContext: (definition, variables, {projectId, allowDirtyLocalPath = false, required mayPublish}) async {
       await ImprovementWiring.of(storage).startGuard.check(definition, variables, projectId: projectId);
       final declaresProject = definition.variables.containsKey('PROJECT');
       final declaresBranch = definition.variables.containsKey('BRANCH');
 
-      var effectiveProjectId = (projectId ?? variables['PROJECT'])?.trim();
+      // A run on the current checkout gets the `_local` id too: the engine's git lifecycle engages only for a run
+      // that has a project.
+      final effectiveProjectId = await resolveLaunchProjectId(
+        projectService,
+        projectId: projectId,
+        variables: variables,
+        inCurrentCheckout: localFallbackDir != null,
+      );
       final resolvedProject = await requireProject(effectiveProjectId);
-      if ((effectiveProjectId == null || effectiveProjectId.isEmpty) && declaresProject) {
-        // The zero-server lane's default project is its local repository. Naming
-        // it here is what lets the engine's project-gated git lifecycle (setup,
-        // promotion, publish) engage instead of skipping setup and then failing
-        // promotion for want of a binding.
-        effectiveProjectId = resolvedProject?.id ?? (localFallbackDir != null ? _localProjectId : null);
-      }
 
       String? effectiveBranch;
       if (declaresBranch) {
         final requestedBranch = variables['BRANCH']?.trim();
         if (requestedBranch != null && requestedBranch.isNotEmpty) {
-          final safeRequestedBranch = normalizeGitRefOperand(requestedBranch, label: 'workflow BRANCH');
+          final safeRequestedBranch = _refVariable('BRANCH', requestedBranch);
           // A remote-backed project can name a ref this checkout has not
           // fetched yet, so `serve` skips the lookup for one. The zero-server
           // lane never does: it operates on one checkout that is the whole
@@ -99,21 +97,41 @@ WorkflowTurnAdapter _buildWorkflowTurnAdapter(
         }
       }
 
+      final localEndingAvailable = workflowProjectHasNoRemote(resolvedProject);
+      final runMayPublish = mayPublish(localEndingAvailable: localEndingAvailable);
+
+      if (runMayPublish && localEndingAvailable && (resolvedProject != null || localFallbackDir != null)) {
+        await ensureWorkflowOrigin(resolvedProject?.localPath ?? await projectDirFor(effectiveProjectId));
+      }
+
       // Both gates key off a resolved project: there is no project record to
       // check readiness or freshness against for a local-repository run.
       if (resolvedProject != null) {
         await ensureWorkflowProjectReady(
           project: resolvedProject,
-          publishEnabled: definition.gitStrategy?.publish == true,
           allowDirty: allowDirtyLocalPath,
           hasExplicitBranch: (variables['BRANCH']?.trim().isNotEmpty ?? false),
         );
         final refToValidate = _workflowFreshnessRefForProject(resolvedProject, effectiveBranch);
         await projectService.ensureFresh(resolvedProject, ref: refToValidate, strict: true);
       }
+
+      // Only a publishing definition's `BASE_BRANCH` is a Pull-Request Base; any other's is its own (a diff base, say).
+      // One that publishes without declaring it resolves its base at publish, but a missing base refuses it here.
+      final declaresBase = definition.variables.containsKey('BASE_BRANCH');
+      final pullRequestBase = runMayPublish
+          ? await _resolvePullRequestBase(
+              declaresBase ? variables['BASE_BRANCH'] : null,
+              defaultBranch: () async => resolvedProject == null
+                  ? config.tasks.worktreeBaseRef
+                  : await _projectPullRequestBase(projectService, resolvedProject, takesBaseBranch: declaresBase),
+            )
+          : null;
       return WorkflowStartResolution(
         projectId: declaresProject ? effectiveProjectId : null,
         branch: declaresBranch ? effectiveBranch : null,
+        pullRequestBase: declaresBase ? pullRequestBase : null,
+        localEndingAvailable: localEndingAvailable,
       );
     },
     initializeWorkflowGit: ({required runId, required projectId, required baseRef, required perMapItem}) async {
@@ -159,62 +177,87 @@ WorkflowTurnAdapter _buildWorkflowTurnAdapter(
             approvedCandidate: workflowApprovedCandidate(workflowRun?.contextJson ?? const {}),
           );
         },
-    publishWorkflowBranch: ({required runId, required projectId, required branch, pullRequest}) async {
-      final workflowRun = await storage.workflowRunRepository.getById(runId);
-      final resolvedProject = await resolveProject(projectId);
-      // A zero-server run publishes what its own checkout can reach: locally
-      // when there is no remote, otherwise a push against the project's
-      // credentials. Both lanes open the pull request the project's strategy
-      // asks for (ADR-066).
-      if (localFallbackDir != null) {
-        return _publishWorkflowBranchLocalLane(
-          config,
-          dataDir: ctx.dataDir,
-          localFallbackDir: localFallbackDir,
-          taskService: storage.taskService,
-          projectService: projectService,
-          remotePushService: task.remotePushService,
-          prCreator: pullRequests,
-          runId: runId,
-          projectId: projectId,
-          branch: branch,
-          resolvedProject: resolvedProject,
-          notes: workflowPublishNotes(workflowRun),
-          approvedCandidate: workflowApprovedCandidate(workflowRun?.contextJson ?? const {}),
-          pullRequest: pullRequest,
-        );
-      }
-      return publishWorkflowBranchWithProjectAuth(
-        runId: runId,
-        projectId: projectId,
-        branch: branch,
-        projectService: projectService,
-        taskService: storage.taskService,
-        remotePushService: task.remotePushService,
-        prCreator: pullRequests,
-        notes: workflowPublishNotes(workflowRun),
-        approvedCandidate: workflowApprovedCandidate(workflowRun?.contextJson ?? const {}),
-        pullRequest: pullRequest,
-      );
-    },
+    publishWorkflowBranch:
+        ({
+          required runId,
+          required projectId,
+          required branch,
+          required pullRequestBase,
+          required pushOnly,
+          pullRequest,
+        }) async {
+          final workflowRun = await storage.workflowRunRepository.getById(runId);
+          final resolvedProject = await resolveProject(projectId);
+          // A zero-server run publishes what its own checkout can reach: locally
+          // when there is no remote, otherwise a push against the project's
+          // credentials. Both lanes open the pull request the project's strategy
+          // asks for (ADR-066).
+          if (localFallbackDir != null && resolvedProject == null) {
+            return _publishWorkflowBranchWithoutProject(
+              projectDir: await projectDirFor(projectId),
+              taskService: storage.taskService,
+              runId: runId,
+              branch: branch,
+              pullRequestBase: await _resolvePullRequestBase(
+                pullRequestBase,
+                defaultBranch: () async => config.tasks.worktreeBaseRef,
+              ),
+              handoff: pullRequest?.handoff,
+              approvedCandidate: workflowApprovedCandidate(workflowRun?.contextJson ?? const {}),
+            );
+          }
+          return publishWorkflowBranchWithProjectAuth(
+            runId: runId,
+            projectId: projectId,
+            branch: branch,
+            pullRequestBase: pullRequestBase,
+            projectService: projectService,
+            taskService: storage.taskService,
+            remotePushService: task.remotePushService,
+            prCreator: pullRequests,
+            notes: workflowPublishNotes(workflowRun),
+            approvedCandidate: workflowApprovedCandidate(workflowRun?.contextJson ?? const {}),
+            pushOnly: pushOnly,
+            pullRequest: pullRequest,
+            refreshTrackingRef: localFallbackDir != null,
+          );
+        },
+    landWorkflowBranch:
+        ({required runId, required projectId, required branch, required baseRef, required moveBase}) async {
+          final resolvedProject = await requireProject(projectId);
+          return landWorkflowBranch(
+            projectDir: resolvedProject?.localPath ?? await projectDirFor(projectId),
+            branch: branch,
+            baseRef: baseRef,
+            moveBase: moveBase,
+          );
+        },
+    restoreWorktree: ({required projectId, required binding, required baseRef}) async =>
+        task.taskExecutor.restoreWorkflowWorktree(binding, project: await requireProject(projectId), baseRef: baseRef),
+    uncommittedWorktrees: ({required runId, required projectId}) async =>
+        await (await cleanupOf(runId, projectId))?.plan.uncommittedWorktrees() ?? const [],
     cleanupWorkflowGit: ({required runId, required projectId, required status, required preserveWorktrees}) async {
       if (preserveWorktrees) return;
-      final resolvedProject = await resolveProject(projectId);
-      if (resolvedProject == null && !_isLocalProjectId(projectId)) return;
-      final workflowRun = await storage.workflowRunRepository.getById(runId);
-      final runTasks = (await storage.taskService.list())
-          .where((candidate) => candidate.workflowRunId == runId)
-          .toList();
+      final cleanup = await cleanupOf(runId, projectId);
+      if (cleanup == null) return;
       final deleteRemote = config.workflow.cleanup.deleteRemoteBranchOnFailure && status == 'failed';
-      final projectDir = resolvedProject?.localPath ?? await projectDirFor(projectId);
       await _runWorkflowGitCleanupPlan(
-        buildWorkflowCleanupPlan(runId, runTasks, projectDir: projectDir),
-        projectDir: projectDir,
+        cleanup.plan,
         remoteBranchesToDelete: deleteRemote
-            ? await workflowPushedBranches(storage.taskService, runTasks)
+            ? await workflowPushedBranches(storage.taskService, cleanup.runTasks)
             : const <String>{},
-        restoreRef: workflowRun?.variablesJson['BRANCH']?.trim(),
+        run: await storage.workflowRunRepository.getById(runId),
+        restoreFromKeptBranch: true,
       );
+    },
+    workflowBranchHoldsUndeliveredWork: ({required runId, required projectId, required branch}) async {
+      final cleanup = await cleanupOf(runId, projectId);
+      return cleanup != null &&
+          await _workflowBranchHoldsUndeliveredWork(
+            cleanup.plan,
+            await storage.workflowRunRepository.getById(runId),
+            branch,
+          );
     },
     cleanupWorktreeForRetry: ({required projectId, required branch, required preAttemptSha}) async {
       final projectDir = await _projectDirOrNull(projectService, projectId, localFallbackDir);
@@ -280,92 +323,59 @@ Future<String?> _projectDirOrNull(ProjectService projectService, String projectI
   return null;
 }
 
-/// The zero-server publish: local when the run addresses no remote-backed
-/// project, otherwise a push against that project's credentials with a
-/// remote-tracking refresh. Only the push arm can open a pull request; a
-/// project-backed local publish still answers to its strategy (see
-/// [_finishWorkflowPublish]).
-Future<WorkflowGitPublishResult> _publishWorkflowBranchLocalLane(
-  DartclawConfig config, {
-  required String dataDir,
-  required String localFallbackDir,
+/// The publish of a zero-server run that addresses no project: it only pushes, from its checkout.
+Future<WorkflowGitPublishResult> _publishWorkflowBranchWithoutProject({
+  required String projectDir,
   required TaskService taskService,
-  required ProjectService projectService,
-  required RemotePushService remotePushService,
-  required PrCreator prCreator,
   required String runId,
-  required String projectId,
   required String branch,
-  required Project? resolvedProject,
-  required String? notes,
-  required WorkflowPullRequest? pullRequest,
+  required String pullRequestBase,
+  required WorkflowPullRequestHandoff? handoff,
   required String? approvedCandidate,
 }) async {
-  if (resolvedProject == null || resolvedProject.remoteUrl.isEmpty) {
-    final projectDir =
-        resolvedProject?.localPath ??
-        await _resolveWorkflowProjectDir(projectService, projectId, localFallbackDir: localFallbackDir);
-    final result = await publishWorkflowBranchLocally(
-      projectDir: projectDir,
-      branch: branch,
-      baseRef: await executionSurfaceBaseRef(
-        projectDir: projectDir,
-        defaultBranch: resolvedProject?.defaultBranch ?? config.tasks.worktreeBaseRef,
-      ),
-      approvedCandidate: approvedCandidate,
-      handoff: pullRequest?.handoff,
-    );
-    if (resolvedProject == null) {
-      if (result.status != WorkflowPublishStatus.success) return result;
-      await _recordWorkflowPublishArtifacts(taskService, runId: runId, branch: branch, result: result);
-      return result;
-    }
-    return _finishWorkflowPublish(
-      result,
-      project: resolvedProject,
-      taskService: taskService,
-      prCreator: null,
-      runId: runId,
-      notes: notes,
-      pullRequest: pullRequest,
-    );
-  }
-  final pushResult = await _publishWorkflowBranchWithCredentials(
-    project: resolvedProject,
-    pushService: remotePushService,
+  final result = await publishWorkflowBranchLocally(
+    projectDir: projectDir,
     branch: branch,
-    baseRef: await executionSurfaceBaseRef(
-      projectDir: resolvedProject.localPath,
-      defaultBranch: resolvedProject.defaultBranch,
-    ),
+    pullRequestBase: pullRequestBase,
     approvedCandidate: approvedCandidate,
-    handoff: pullRequest?.handoff,
-    fetchRemoteTrackingRef: () => _fetchRemoteTrackingRefWithProjectAuth(
-      config,
-      dataDir: dataDir,
-      projectDir: resolvedProject.localPath,
-      remoteUrl: resolvedProject.remoteUrl,
-      credentialsRef: resolvedProject.credentialsRef,
-      branch: branch,
-      remote: 'origin',
-    ),
+    handoff: handoff,
   );
-  return _finishWorkflowPublish(
-    pushResult,
-    project: resolvedProject,
-    taskService: taskService,
-    prCreator: prCreator,
-    runId: runId,
-    notes: notes,
-    pullRequest: pullRequest,
+  if (result.status == WorkflowPublishStatus.success) {
+    await _recordWorkflowPublishArtifacts(taskService, runId: runId, branch: branch, result: result);
+  }
+  return result;
+}
+
+/// Pushes [branch] of a local-path [project] through its checkout's own `origin`.
+///
+/// Returns [project] with the push URL as its remote when that names a `github.com` repository, so the pull request
+/// opens where the branch went (ADR-066). Otherwise [project] is returned as it is.
+Future<(WorkflowGitPublishResult, Project)> _publishWorkflowBranchThroughCheckout(
+  Project project, {
+  required String branch,
+  required String pullRequestBase,
+  required String? approvedCandidate,
+  required WorkflowPullRequestHandoff? handoff,
+}) async {
+  var published = project;
+  final result = await publishWorkflowBranchLocally(
+    projectDir: project.localPath,
+    branch: branch,
+    pullRequestBase: pullRequestBase,
+    approvedCandidate: approvedCandidate,
+    handoff: handoff,
+    onPushed: (destination) {
+      if (GitHubRepositoryRef.tryParse(destination) != null) published = project.copyWith(remoteUrl: destination);
+    },
   );
+  return (result, published);
 }
 
 Future<WorkflowGitPublishResult> _publishWorkflowBranchWithCredentials({
   required Project project,
   required RemotePushService pushService,
   required String branch,
-  required String baseRef,
+  required String pullRequestBase,
   required String? approvedCandidate,
   required WorkflowPullRequestHandoff? handoff,
   Future<ProcessResult> Function()? fetchRemoteTrackingRef,
@@ -385,39 +395,42 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchWithCredentials({
   return publishWorkflowBranchWithRemotePush(
     projectDir: project.localPath,
     branch: branch,
-    baseRef: baseRef,
+    pullRequestBase: pullRequestBase,
     approvedCandidate: approvedCandidate,
     handoff: handoff,
     destination: destination,
     pushBranch: (revision) =>
         pushService.push(project: project, branch: branch, sourceRevision: revision, expectedDestination: destination),
+    fetchPullRequestBase: () => pushService.fetchTrackingRef(project: project, branch: pullRequestBase),
     fetchRemoteTrackingRef: fetchRemoteTrackingRef,
   );
 }
 
 /// Opens the pull request [project]'s strategy asks for once the push succeeded,
-/// and records the publish artifacts. [prCreator] is null only for a publish
-/// that reached no remote.
+/// and records the publish artifacts. A [project] that has no remote, even
+/// after its publish, has no repository to open one on.
 ///
 /// Under `github-pr`, a run whose workflow hands off a [pullRequest] fails when
 /// publish ends without a pull request URL, so the promised PR never vanishes
-/// behind a successful push (ADR-066).
+/// behind a successful push (ADR-066). [pushOnly] promises none and opens none.
 Future<WorkflowGitPublishResult> _finishWorkflowPublish(
   WorkflowGitPublishResult pushResult, {
   required Project project,
+  required String pullRequestBase,
   required TaskService taskService,
-  required PrCreator? prCreator,
+  required PrCreator prCreator,
   required String runId,
   required String? notes,
+  required bool pushOnly,
   required WorkflowPullRequest? pullRequest,
 }) async {
   final branch = pushResult.branch;
   if (pushResult.status != WorkflowPublishStatus.success) {
     return pushResult;
   }
-  final opensPullRequest = project.pr.strategy == PrStrategy.githubPr;
+  final opensPullRequest = !pushOnly && project.pr.strategy == PrStrategy.githubPr;
   var result = pushResult;
-  if (opensPullRequest && prCreator != null) {
+  if (opensPullRequest && !workflowProjectHasNoRemote(project)) {
     final artifactTask = await _latestWorkflowTask(taskService, runId);
     final prResult = await prCreator.create(
       project: project,
@@ -430,6 +443,7 @@ Future<WorkflowGitPublishResult> _finishWorkflowPublish(
             createdAt: DateTime.now(),
           ),
       branch: branch,
+      base: pullRequestBase,
       notes: notes,
       pullRequest: pullRequest,
     );
@@ -535,17 +549,60 @@ String? workflowPublishNotes(WorkflowRun? run) {
   return workflowBlockedOutcomeSummary(run)?.split('\n').map(scrubAgentReportedText).join('\n');
 }
 
+/// The ref a run's [variable] names with [value].
+///
+/// Whoever starts the run supplies it, so a [value] that is no safe ref name throws an [ArgumentError] naming both,
+/// which every start path reports as the caller's error.
+String _refVariable(String variable, String value) {
+  try {
+    return normalizeGitRefOperand(value, label: 'workflow $variable');
+  } on FormatException catch (error) {
+    throw ArgumentError(error.message);
+  }
+}
+
+/// The Pull-Request Base of a run: the branch [requested] names, else [defaultBranch], the project's own.
+Future<String> _resolvePullRequestBase(String? requested, {required Future<String> Function() defaultBranch}) async =>
+    requested == null || requested.trim().isEmpty ? await defaultBranch() : _refVariable('BASE_BRANCH', requested);
+
+/// The configured default branch of [project]. A local-path project that configures none targets the one its `origin`
+/// names: its checkout's current branch is where the work starts, so a finished plan branch would target itself.
+///
+/// [takesBaseBranch] says that the run can name its base with `BASE_BRANCH`.
+Future<String> _projectPullRequestBase(
+  ProjectService projectService,
+  Project project, {
+  bool takesBaseBranch = false,
+}) async {
+  if (!workflowProjectHasNoRemote(project) || project.defaultBranch.trim().isNotEmpty) {
+    return projectService.resolveWorkflowBaseRef(project);
+  }
+  final (:branch, :problem) = await originDefaultBranch(project.localPath);
+  if (branch != null) return branch;
+  throw WorkflowStartPreconditionException(
+    'No pull-request base for local-path project "${project.id}": its checkout records no default branch of origin, '
+    'and $problem. ${takesBaseBranch ? 'Name the base with BASE_BRANCH, or record' : 'Record'} the default branch with '
+    '`git remote set-head origin <branch>` after a `git fetch origin`.',
+  );
+}
+
+/// Pushes [branch] and opens the pull request [projectId]'s strategy asks for, against [pullRequestBase] or, when that
+/// is null, the project's own. [pushOnly] runs the same checks and push, and opens no pull request.
+/// [refreshTrackingRef] also fetches the pushed branch's tracking ref into a remote-backed project's checkout.
 Future<WorkflowGitPublishResult> publishWorkflowBranchWithProjectAuth({
   required String runId,
   required String projectId,
   required String branch,
+  required String? pullRequestBase,
   required ProjectService projectService,
   required TaskService taskService,
   required RemotePushService remotePushService,
   required PrCreator prCreator,
+  bool pushOnly = false,
   String? notes,
   WorkflowPullRequest? pullRequest,
   String? approvedCandidate,
+  bool refreshTrackingRef = false,
 }) async {
   final resolvedProject = await projectService.get(projectId);
   if (resolvedProject == null) {
@@ -558,33 +615,41 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchWithProjectAuth({
     );
   }
 
-  final baseRef = await executionSurfaceBaseRef(
-    projectDir: resolvedProject.localPath,
-    defaultBranch: resolvedProject.defaultBranch,
+  final base = await _resolvePullRequestBase(
+    pullRequestBase,
+    defaultBranch: () => _projectPullRequestBase(projectService, resolvedProject),
   );
-  final pushResult = resolvedProject.remoteUrl.trim().isEmpty
-      ? await publishWorkflowBranchLocally(
-          projectDir: resolvedProject.localPath,
+  final (result, published) = workflowProjectHasNoRemote(resolvedProject)
+      ? await _publishWorkflowBranchThroughCheckout(
+          resolvedProject,
           branch: branch,
-          baseRef: baseRef,
+          pullRequestBase: base,
           approvedCandidate: approvedCandidate,
           handoff: pullRequest?.handoff,
         )
-      : await _publishWorkflowBranchWithCredentials(
-          project: resolvedProject,
-          pushService: remotePushService,
-          branch: branch,
-          baseRef: baseRef,
-          approvedCandidate: approvedCandidate,
-          handoff: pullRequest?.handoff,
+      : (
+          await _publishWorkflowBranchWithCredentials(
+            project: resolvedProject,
+            pushService: remotePushService,
+            branch: branch,
+            pullRequestBase: base,
+            approvedCandidate: approvedCandidate,
+            handoff: pullRequest?.handoff,
+            fetchRemoteTrackingRef: refreshTrackingRef
+                ? () => remotePushService.fetchTrackingRef(project: resolvedProject, branch: branch)
+                : null,
+          ),
+          resolvedProject,
         );
   return _finishWorkflowPublish(
-    pushResult,
-    project: resolvedProject,
+    result,
+    project: published,
+    pullRequestBase: base,
     taskService: taskService,
     prCreator: prCreator,
     runId: runId,
     notes: notes,
+    pushOnly: pushOnly,
     pullRequest: pullRequest,
   );
 }

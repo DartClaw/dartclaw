@@ -60,7 +60,6 @@ void main() {
         resolvedConfigPath: configFile.path,
         messageRedactor: MessageRedactor(),
         resolvedAssets: const ResolvedAssets.embedded(),
-        runWorkflowSkillsBootstrap: false,
         providerAuthPreflight: FakeProviderAuthPreflight(),
         headless: true,
       );
@@ -242,7 +241,6 @@ Future<_FailedStartup> _captureFailedBuild({required String dsn, required Direct
         messageRedactor: MessageRedactor(),
         resolvedAssets: const ResolvedAssets.embedded(),
         headless: false,
-        runWorkflowSkillsBootstrap: false,
       );
     }, zoneSpecification: ZoneSpecification(print: (_, _, _, line) => stdoutLines.add(line)));
     error = StateError('Expected runtime startup to fail');

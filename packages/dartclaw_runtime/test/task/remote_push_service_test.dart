@@ -256,6 +256,56 @@ void main() {
       expect(git.calls.single.environment['GIT_ASKPASS'], isNotNull);
     });
 
+    test('a tracking-ref fetch reads the remote with the push credentials and reports a branch it lacks', () async {
+      final repo = await initGitRepo();
+      addTearDown(() => repo.deleteSync(recursive: true));
+      final bare = Directory.systemTemp.createTempSync('tracking-ref-');
+      addTearDown(() => bare.deleteSync(recursive: true));
+      Future<String> git(List<String> args) async {
+        final result = await Process.run('git', args, workingDirectory: repo.path);
+        expect(result.exitCode, 0, reason: result.stderr as String);
+        return (result.stdout as String).trim();
+      }
+
+      // The checkout's own URL leads nowhere, so only the credential plan's HTTPS URL can answer.
+      const projectUrl = 'git@github.com:acme/repo.git';
+      await git(['init', '--bare', '${bare.path}/remote.git']);
+      await git(['push', '${bare.path}/remote.git', 'HEAD:release/1.0']);
+      await git(['remote', 'add', 'origin', projectUrl]);
+      await git(['config', 'url.file://${bare.path}/missing.git.insteadOf', projectUrl]);
+      await git(['config', 'url.file://${bare.path}/remote.git.insteadOf', 'https://github.com/acme/repo.git']);
+      final diverged = await git(['commit-tree', 'HEAD^{tree}', '-m', 'Rewritten since']);
+      await git(['update-ref', 'refs/remotes/origin/release/1.0', diverged]);
+      final service = RemotePushService(
+        credentials: const CredentialsConfig(entries: {'fixture': CredentialEntry.githubToken(token: 'ghp_test')}),
+        dataDir: bare.path,
+      );
+      addTearDown(service.dispose);
+      final project = makeProject(remoteUrl: projectUrl, localPath: repo.path, credentialsRef: 'fixture');
+
+      final found = await service.fetchTrackingRef(project: project, branch: 'release/1.0');
+      expect(found.exitCode, 0, reason: found.stderr as String);
+      expect(await git(['rev-parse', 'refs/remotes/origin/release/1.0']), await git(['rev-parse', 'HEAD']));
+
+      await git(['branch', 'release/2.0']);
+      final missing = await service.fetchTrackingRef(project: project, branch: 'release/2.0');
+      expect(missing.exitCode, isNot(0));
+    });
+
+    test('a tracking-ref fetch without usable credentials never reaches Git', () async {
+      final git = _recordingRunner();
+      final service = RemotePushService(credentials: const CredentialsConfig.defaults(), processRunner: git.run);
+
+      final result = await service.fetchTrackingRef(
+        project: makeProject(remoteUrl: 'git@github.com:acme/repo.git', credentialsRef: 'github-main'),
+        branch: 'main',
+      );
+
+      expect(result.exitCode, isNot(0));
+      expect(result.stderr, contains('Credential "github-main" was not found'));
+      expect(git.calls, isEmpty);
+    });
+
     test('GitHub projects fail fast before push when credentials are missing', () async {
       final service = RemotePushService(credentials: const CredentialsConfig.defaults(), processRunner: _fakeRunner());
 

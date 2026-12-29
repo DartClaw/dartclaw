@@ -105,4 +105,22 @@ void main() {
     final errors = validator.validate(nestedLoopDef(WorkflowLoop.onMaxIterationsFail)).errors;
     expect(hasError(errors, type: WorkflowValidationErrorType.invalidLoopPolicy), false);
   });
+
+  test('fail-and-push is rejected on a foreach-nested loop', () {
+    final errors = validator.validate(nestedLoopDef(WorkflowLoop.onMaxIterationsFailAndPush)).errors;
+    expect(
+      hasError(
+        errors,
+        type: WorkflowValidationErrorType.invalidLoopPolicy,
+        loopId: 'nested-loop',
+        messageContains: 'top-level',
+      ),
+      true,
+    );
+  });
+
+  test('fail-and-push validates on a top-level loop', () {
+    final errors = validator.validate(topLevelLoopDef(WorkflowLoop.onMaxIterationsFailAndPush)).errors;
+    expect(hasError(errors, type: WorkflowValidationErrorType.invalidLoopPolicy), false);
+  });
 }

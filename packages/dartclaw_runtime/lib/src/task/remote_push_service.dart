@@ -103,6 +103,52 @@ class RemotePushService {
       ) ??
       (throw StateError('Origin has no workflow push URL.'));
 
+  /// Fetches [branch] from [project]'s remote into `refs/remotes/origin/<branch>`, with the credentials [push] uses.
+  ///
+  /// Fails when the remote has no such branch.
+  Future<ProcessResult> fetchTrackingRef({required Project project, required String branch}) async {
+    if (_incompatibleAuth(project) case final reason?) return ProcessResult(0, 128, '', reason);
+    final plan = _credentialPlan(project);
+    final safeBranch = normalizeGitRefOperand(branch, label: 'workflow branch');
+    // Git reads a `remote.origin.url` override as one more URL and fetches from the configured one, so the fetch names
+    // the credential plan's own URL.
+    final source = plan.remoteUrl == project.remoteUrl ? 'origin' : plan.remoteUrl;
+    final result = await runHostWorktreeGit(
+      ['fetch', '--no-tags', '--', source, '+refs/heads/$safeBranch:refs/remotes/origin/$safeBranch'],
+      projectDir: project.localPath,
+      plan: plan,
+      noSystemConfig: false,
+      runner: _processRunner ?? runGit,
+    );
+    final stderr = redactGitDestination(
+      redactGitDestination(result.stderr as String, plan.remoteUrl),
+      project.remoteUrl,
+    );
+    return ProcessResult(result.pid, result.exitCode, result.stdout, stderr);
+  }
+
+  String? _incompatibleAuth(Project project) {
+    final credentials = _credentials;
+    if (credentials == null) return null;
+    final auth = describeProjectAuth(project, credentials);
+    if (auth == null || auth.compatible) return null;
+    final credHint = project.credentialsRef != null ? ' (credential: ${project.credentialsRef})' : '';
+    return '${auth.errorMessage}$credHint';
+  }
+
+  GitCredentialPlan _credentialPlan(Project project) {
+    final credentials = _credentials;
+    return credentials != null
+        ? resolveGitCredentialPlan(
+            project.remoteUrl,
+            project.credentialsRef,
+            credentials,
+            dataDir: _dataDir,
+            tempFiles: _tempFiles,
+          )
+        : GitCredentialPlan(remoteUrl: project.remoteUrl, environment: const <String, String>{});
+  }
+
   /// Pushes [branch] to the remote for [project].
   ///
   /// Runs git push via [Isolate.run] to avoid blocking the event loop.
@@ -118,25 +164,8 @@ class RemotePushService {
     if (sourceRevision != null && !RegExp(r'^(?:[a-f0-9]{40}|[a-f0-9]{64})$').hasMatch(sourceRevision)) {
       return const PushError('Workflow push requires a full source revision.');
     }
-    final credentials = _credentials;
-    if (credentials != null) {
-      final auth = describeProjectAuth(project, credentials);
-      if (auth != null && !auth.compatible) {
-        final credHint = project.credentialsRef != null ? ' (credential: ${project.credentialsRef})' : '';
-        return PushAuthFailure('${auth.errorMessage}$credHint');
-      }
-    }
-
-    final plan = credentials != null
-        ? resolveGitCredentialPlan(
-            project.remoteUrl,
-            project.credentialsRef,
-            credentials,
-            dataDir: _dataDir,
-            tempFiles: _tempFiles,
-          )
-        : GitCredentialPlan(remoteUrl: project.remoteUrl, environment: const <String, String>{});
-
+    if (_incompatibleAuth(project) case final reason?) return PushAuthFailure(reason);
+    final plan = _credentialPlan(project);
     final localPath = project.localPath;
     final runner = _processRunner;
     final List<String> gitArgs;

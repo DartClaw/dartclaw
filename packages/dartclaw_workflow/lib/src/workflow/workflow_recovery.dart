@@ -8,6 +8,20 @@ extension _WorkflowRecovery on WorkflowService {
     throw StateError(refusal);
   }
 
+  /// Retires the tasks a dead owner left unfinished, so the resumed cursor is the only thing dispatching work.
+  Future<void> _retireUnfinishedTasks(String runId) async {
+    for (final task in await _taskService.listByWorkflowRunIds([runId])) {
+      final retired = switch (task.status) {
+        TaskStatus.running => TaskStatus.interrupted,
+        TaskStatus.queued => TaskStatus.cancelled,
+        _ => null,
+      };
+      if (retired != null) await _taskService.transition(task.id, retired, trigger: 'workflow-takeover');
+      // Includes the rows an earlier takeover interrupted.
+      if ((retired ?? task.status) == TaskStatus.interrupted) _interruptedTaskIds.add(task.id);
+    }
+  }
+
   /// Recovers a single incomplete run from its persisted definition and context.
   Future<void> _recoverRun(WorkflowRun run) async {
     final workflowTasks = await _taskService.listByWorkflowRunIds([run.id]);

@@ -509,23 +509,23 @@ void main() {
 
     test('the envelope covers every model-derived key of a mixed step, including *_source', () {
       const mixedStep = WorkflowStep(
-        id: 'detect-spec-input',
-        name: 'Detect Spec Input',
+        id: 'classify-input',
+        name: 'Classify Input',
         taskType: WorkflowTaskType.agent,
         prompts: ['Classify the input'],
         outputs: {
-          'spec_path': OutputConfig(format: OutputFormat.path),
-          'spec_source': OutputConfig(format: OutputFormat.text, schema: 'narrative_text'),
+          'input_path': OutputConfig(format: OutputFormat.path),
+          'input_source': OutputConfig(format: OutputFormat.text, schema: 'narrative_text'),
           // JSON + schema parses to structured mode (the raw constructor would
           // otherwise default to prompt and read as an opt-out).
-          'spec_confidence': OutputConfig(
+          'input_confidence': OutputConfig(
             format: OutputFormat.json,
             schema: 'non_negative_integer',
             outputMode: OutputMode.structured,
           ),
         },
       );
-      const outputKeys = ['spec_path', 'spec_source', 'spec_confidence'];
+      const outputKeys = ['input_path', 'input_source', 'input_confidence'];
 
       // Deleting the inline channel deleted the only channel `*_source` had, so
       // it is a claim like any other — and the covered set is the whole set.
@@ -534,15 +534,15 @@ void main() {
       expect((envelope['properties']['outputs'] as Map<String, dynamic>)['required'], outputKeys);
 
       final finalizer = builder.build(
-        skill: 'dartclaw-discover-andthen-spec',
+        skill: 'dartclaw:discover-andthen-plan',
         resolvedPrompt: 'Classify.',
         outputs: mixedStep.outputs,
         outputKeys: outputKeys,
         finalizerCoveredKeys: modelDerivedFinalizerKeys(mixedStep, mixedStep.outputs),
       );
-      expect(finalizer, isNot(contains('"spec_source"')));
-      expect(finalizer, isNot(contains('"spec_path"')));
-      expect(finalizer, isNot(contains('"spec_confidence"')));
+      expect(finalizer, isNot(contains('"input_source"')));
+      expect(finalizer, isNot(contains('"input_path"')));
+      expect(finalizer, isNot(contains('"input_confidence"')));
     });
 
     test('a schema-less JSON output stays out of the covered set, so it never loses an envelope slot', () {

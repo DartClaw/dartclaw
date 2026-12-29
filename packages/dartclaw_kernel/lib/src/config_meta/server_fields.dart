@@ -158,7 +158,9 @@ const Map<String, FieldMeta> _serverFields = {
     jsonKey: 'workflow.defaults.workflow.provider',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Harness driving workflow-level turns when a step names none. Null inherits the primary lane setting.',
+    description:
+        'Harness driving steps that name the workflow role, and roles without a provider of their own. '
+        'Null inherits agent.provider.',
     nullable: true,
   ),
   'workflow.defaults.workflow.model': FieldMeta(
@@ -166,7 +168,10 @@ const Map<String, FieldMeta> _serverFields = {
     jsonKey: 'workflow.defaults.workflow.model',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Model for workflow-level turns when a step names none. Accepts provider/model shorthand.',
+    description:
+        'Model for steps that name the workflow role, and for roles on its provider without a model of their own. '
+        'Accepts provider/model shorthand. Null inherits agent.model on agent.provider, and leaves the choice to the '
+        'harness on another provider.',
     nullable: true,
   ),
   'workflow.defaults.workflow.effort': FieldMeta(
@@ -174,7 +179,9 @@ const Map<String, FieldMeta> _serverFields = {
     jsonKey: 'workflow.defaults.workflow.effort',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Reasoning effort for workflow-level steps when a step names none. Null leaves the harness default.',
+    description:
+        'Reasoning effort for steps whose provider names the workflow role, and for roles without an effort of their '
+        'own. Null inherits agent.effort.',
     nullable: true,
   ),
   'workflow.defaults.planner.provider': FieldMeta(
@@ -190,7 +197,9 @@ const Map<String, FieldMeta> _serverFields = {
     jsonKey: 'workflow.defaults.planner.model',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Model for planner-role steps. Accepts provider/model shorthand.',
+    description:
+        'Model for planner-role steps. Accepts provider/model shorthand. Null inherits the workflow-role model, else '
+        'agent.model, where that is set for the provider the role runs on.',
     nullable: true,
   ),
   'workflow.defaults.planner.effort': FieldMeta(
@@ -214,7 +223,9 @@ const Map<String, FieldMeta> _serverFields = {
     jsonKey: 'workflow.defaults.executor.model',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Model for executor-role steps. Accepts provider/model shorthand.',
+    description:
+        'Model for executor-role steps. Accepts provider/model shorthand. Null inherits the workflow-role model, else '
+        'agent.model, where that is set for the provider the role runs on.',
     nullable: true,
   ),
   'workflow.defaults.executor.effort': FieldMeta(
@@ -238,7 +249,9 @@ const Map<String, FieldMeta> _serverFields = {
     jsonKey: 'workflow.defaults.reviewer.model',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Model for reviewer-role steps. Accepts provider/model shorthand.',
+    description:
+        'Model for reviewer-role steps. Accepts provider/model shorthand. Null inherits the workflow-role model, else '
+        'agent.model, where that is set for the provider the role runs on.',
     nullable: true,
   ),
   'workflow.defaults.reviewer.effort': FieldMeta(

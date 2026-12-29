@@ -1,5 +1,14 @@
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show StepConfigDefault, WorkflowRoleDefault, WorkflowRoleDefaults, WorkflowStep, globMatchStepId, resolveStepConfig;
+    show
+        EffectiveStepConfig,
+        StepConfigDefault,
+        WorkflowDefinition,
+        WorkflowRoleDefault,
+        WorkflowRoleDefaults,
+        WorkflowStep,
+        globMatchStepId,
+        resolveEffectiveStepConfig,
+        resolveStepConfig;
 import 'package:test/test.dart';
 
 void main() {
@@ -253,6 +262,162 @@ void main() {
       final step = makeStep();
       final resolved = resolveStepConfig(step, null);
       expect(resolved.effort, isNull);
+    });
+  });
+  test('reports the source of each resolved value', () {
+    const roleDefaults = WorkflowRoleDefaults(
+      workflow: WorkflowRoleDefault(provider: 'claude', model: 'claude-sonnet-5'),
+      executor: WorkflowRoleDefault(provider: 'codex', effort: 'high'),
+      reviewer: WorkflowRoleDefault(provider: 'claude', model: 'claude-opus-5'),
+    );
+    const definition = WorkflowDefinition(
+      name: 'wf',
+      description: 'd',
+      stepDefaults: [
+        StepConfigDefault(match: 'b', model: 'gpt-5.5'),
+        StepConfigDefault(match: 'planned', provider: '@planner', model: '@planner'),
+      ],
+      steps: [
+        WorkflowStep(id: 'a', name: 'A', provider: 'codex'),
+        WorkflowStep(id: 'b', name: 'B'),
+        WorkflowStep(id: 'c', name: 'C', provider: '@executor', model: '@executor'),
+        WorkflowStep(id: 'planned', name: 'Planned'),
+        WorkflowStep(id: 'd', name: 'D'),
+        WorkflowStep(id: 'review', name: 'Review', provider: '@reviewer', model: '@reviewer'),
+        WorkflowStep(id: 'fix', name: 'Fix', provider: 'codex', continueSession: 'review'),
+        WorkflowStep(id: 'refix', name: 'Refix', provider: 'codex', model: 'gpt-5.5', continueSession: '@previous'),
+        WorkflowStep(id: 'after-unset', name: 'After unset', provider: 'codex', continueSession: 'd'),
+      ],
+    );
+    EffectiveStepConfig effective(String id, {String? agentModel}) => resolveEffectiveStepConfig(
+      definition,
+      definition.steps.singleWhere((step) => step.id == id),
+      roleDefaults: roleDefaults,
+      launchDefaults: (provider: 'claude', model: agentModel, effort: 'low'),
+    );
+    Map<String, Object?> provider(String id) => effective(id).provider.toJson();
+    Map<String, Object?> model(String id, {String? agentModel}) => effective(id, agentModel: agentModel).model.toJson();
+    Map<String, Object?> effort(String id) => effective(id).effort.toJson();
+
+    expect(provider('a'), {'value': 'codex', 'source': 'step'});
+    expect(model('b'), {'value': 'gpt-5.5', 'source': 'stepDefault'});
+
+    expect(provider('c'), {'value': 'codex', 'source': 'roleDefault', 'role': 'executor'});
+    expect(model('c'), {
+      'value': null,
+      'source': 'providerDefault',
+    }, reason: "the workflow role's model is set for claude, and the executor role names only codex");
+    expect(model('planned'), {'value': 'claude-sonnet-5', 'source': 'roleDefault', 'role': 'workflow'});
+    expect(effort('c'), {'value': 'high', 'source': 'roleDefault', 'role': 'executor'});
+    expect(provider('planned'), {'value': 'claude', 'source': 'roleDefault', 'role': 'workflow'});
+
+    expect(provider('d'), {'value': 'claude', 'source': 'providerDefault'});
+    expect(model('d'), {'value': null, 'source': 'providerDefault'});
+    expect(effort('d'), {'value': 'low', 'source': 'providerDefault'});
+    expect(effective('d').settings.effort, isNull, reason: 'a launch default is not something the step sets');
+
+    const inherited = {'value': 'claude', 'source': 'roleDefault', 'role': 'reviewer', 'fromStep': 'review'};
+    expect(provider('fix'), inherited);
+    expect(provider('refix'), inherited, reason: 'the chain ends at the step that opened the session');
+    expect(model('refix'), {'value': 'gpt-5.5', 'source': 'step'});
+    expect(provider('after-unset'), {'value': 'codex', 'source': 'step'}, reason: 'the root sets no provider');
+
+    // agent.model belongs to agent.provider; agent.effort reaches every worker.
+    expect(model('a', agentModel: 'claude-sonnet-5'), {'value': null, 'source': 'providerDefault'});
+    expect(model('d', agentModel: 'claude-sonnet-5'), {'value': 'claude-sonnet-5', 'source': 'providerDefault'});
+    expect(effort('a'), {'value': 'low', 'source': 'providerDefault'});
+  });
+
+  group('roles on the configured provider', () {
+    const step = WorkflowStep(id: 's', name: 'S', provider: '@executor', model: '@executor');
+    (String?, String?, String?) resolved(
+      WorkflowRoleDefaults roleDefaults, {
+      WorkflowStep step = step,
+      List<WorkflowStep> before = const [],
+    }) {
+      final effective = resolveEffectiveStepConfig(
+        WorkflowDefinition(name: 'wf', description: 'd', steps: [...before, step]),
+        step,
+        roleDefaults: roleDefaults,
+        launchDefaults: (provider: 'codex', model: 'gpt-5.5', effort: 'medium'),
+      );
+      return (effective.provider.value, effective.model.value, effective.effort.value);
+    }
+
+    test('unset roles take the configured provider, model and effort', () {
+      expect(resolved(const WorkflowRoleDefaults()), ('codex', 'gpt-5.5', 'medium'));
+    });
+
+    test('an explicit role value wins, field by field', () {
+      expect(resolved(const WorkflowRoleDefaults(executor: WorkflowRoleDefault(model: 'gpt-5.6-sol'))), (
+        'codex',
+        'gpt-5.6-sol',
+        'medium',
+      ));
+      expect(
+        resolved(
+          const WorkflowRoleDefaults(
+            workflow: WorkflowRoleDefault(model: 'gpt-5.6-luna', effort: 'low'),
+            executor: WorkflowRoleDefault(effort: 'high'),
+          ),
+        ),
+        ('codex', 'gpt-5.6-luna', 'high'),
+      );
+    });
+
+    test('a role that names only another provider gets no model set for the first one', () {
+      const claude = WorkflowRoleDefault(provider: 'claude');
+      expect(resolved(const WorkflowRoleDefaults(executor: claude)), ('claude', null, 'medium'));
+      expect(
+        resolved(
+          const WorkflowRoleDefaults(
+            workflow: WorkflowRoleDefault(model: 'gpt-5.6-sol'),
+            executor: claude,
+          ),
+        ),
+        ('claude', null, 'medium'),
+        reason: 'the workflow role names no provider, so its model is set for the configured one',
+      );
+    });
+
+    test('a step on another provider than the role its model names gets no model of that role', () {
+      const roles = WorkflowRoleDefaults(
+        executor: WorkflowRoleDefault(provider: 'claude', model: 'opus'),
+      );
+      const modelOnly = WorkflowStep(id: 's', name: 'S', model: '@executor');
+      const acp = WorkflowStep(id: 's', name: 'S', provider: 'goose', model: '@executor');
+      const claudeStep = WorkflowStep(id: 's', name: 'S', provider: 'claude', model: '@executor');
+      expect(resolved(roles, step: modelOnly), ('codex', 'gpt-5.5', 'medium'));
+      expect(resolved(roles, step: acp), ('goose', null, 'medium'));
+      expect(resolved(roles, step: claudeStep), ('claude', 'opus', 'medium'));
+    });
+
+    test('a role back on the configured provider takes its model, not the one of the workflow role', () {
+      expect(
+        resolved(
+          const WorkflowRoleDefaults(
+            workflow: WorkflowRoleDefault(provider: 'claude', model: 'sonnet'),
+            executor: WorkflowRoleDefault(provider: 'Codex'),
+          ),
+        ),
+        ('Codex', 'gpt-5.5', 'medium'),
+      );
+    });
+
+    test('a continued step takes the provider of a root whose role is unset, and no model of another', () {
+      const root = WorkflowStep(id: 'root', name: 'Root', provider: '@reviewer');
+      const claudeRoot = WorkflowStep(id: 'root', name: 'Root', provider: 'claude');
+      const fix = WorkflowStep(id: 'fix', name: 'Fix', provider: 'claude', continueSession: 'root');
+      const follow = WorkflowStep(id: 'fix', name: 'Fix', model: '@executor', continueSession: 'root');
+      expect(resolved(const WorkflowRoleDefaults(), step: fix, before: [root]).$1, 'codex');
+      expect(
+        resolved(
+          const WorkflowRoleDefaults(workflow: WorkflowRoleDefault(model: 'gpt-5.6-sol')),
+          step: follow,
+          before: [claudeRoot],
+        ),
+        ('claude', null, 'medium'),
+      );
     });
   });
 }

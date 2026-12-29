@@ -56,7 +56,6 @@ void main() {
       resolvedConfigPath: configFile.path,
       messageRedactor: messageRedactor,
       resolvedAssets: const ResolvedAssets.embedded(),
-      runWorkflowSkillsBootstrap: false,
     );
     addTearDown(runtime.shutdown);
     return runtime.server!.mcpHandler.toolAccess;

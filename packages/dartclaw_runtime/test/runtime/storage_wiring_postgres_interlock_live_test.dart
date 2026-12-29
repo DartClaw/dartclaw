@@ -273,7 +273,6 @@ Future<DartclawRuntime> _buildPostgresRuntime(
     resolvedAssets: const ResolvedAssets.embedded(),
     headless: headless,
     postgresInterlockFactory: interlockFactory ?? () => PostgresInterlock(key: interlockKey),
-    runWorkflowSkillsBootstrap: false,
     providerAuthPreflight: FakeProviderAuthPreflight(),
   );
 }

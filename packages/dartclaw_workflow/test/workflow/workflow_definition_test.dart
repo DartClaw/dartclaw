@@ -84,27 +84,24 @@ void main() {
       expect(restored.onMaxIterations, 'fail');
     });
 
-    test('onMaxIterations: continue round-trips and is emitted in json', () {
-      const loop = WorkflowLoop(id: 'l', steps: ['s'], maxIterations: 2, exitGate: 'e', onMaxIterations: 'continue');
-      final json = loop.toJson();
-      expect(json['onMaxIterations'], 'continue');
-      final restored = WorkflowLoop.fromJson(json);
-      expect(restored.onMaxIterations, 'continue');
-    });
-
-    test('onMaxIterations: escalate round-trips and is emitted in json', () {
-      const loop = WorkflowLoop(
-        id: 'l',
-        steps: ['s'],
-        maxIterations: 2,
-        exitGate: 'e',
-        onMaxIterations: WorkflowLoop.onMaxIterationsEscalate,
-      );
-      final json = loop.toJson();
-      expect(json['onMaxIterations'], WorkflowLoop.onMaxIterationsEscalate);
-      final restored = WorkflowLoop.fromJson(json);
-      expect(restored.onMaxIterations, WorkflowLoop.onMaxIterationsEscalate);
-    });
+    for (final policy in [
+      WorkflowLoop.onMaxIterationsContinue,
+      WorkflowLoop.onMaxIterationsEscalate,
+      WorkflowLoop.onMaxIterationsFailAndPush,
+    ]) {
+      test('onMaxIterations: $policy round-trips and is emitted in json', () {
+        final loop = WorkflowLoop(
+          id: 'l',
+          steps: const ['s'],
+          maxIterations: 2,
+          exitGate: 'e',
+          onMaxIterations: policy,
+        );
+        final json = loop.toJson();
+        expect(json['onMaxIterations'], policy);
+        expect(WorkflowLoop.fromJson(json).onMaxIterations, policy);
+      });
+    }
 
     test('fromJson of a missing onMaxIterations key defaults to fail', () {
       final restored = WorkflowLoop.fromJson({

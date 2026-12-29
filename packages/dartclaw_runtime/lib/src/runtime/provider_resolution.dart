@@ -306,10 +306,16 @@ Future<ProviderProbeEnvironment> buildProviderProbeEnvironment({
     subscriptionHome: subscriptionHome,
     registrarOverlay: registrarOverlay,
   );
-  if (target.family != ProviderIdentity.codex || target.isRegistered || subscriptionHome != null) {
-    return ProviderProbeEnvironment(environment);
+  if (subscriptionHome != null) {
+    // The dedicated home mirrors the operator's plugins but not the marketplace records `codex plugin list` needs,
+    // so the list answers "none" there. The operator's own home is what the mirror follows.
+    final pluginEnvironment = {...environment}..remove('CODEX_HOME');
+    if (baseEnvironment['CODEX_HOME'] case final operatorHome?) pluginEnvironment['CODEX_HOME'] = operatorHome;
+    return ProviderProbeEnvironment(environment, pluginEnvironment: pluginEnvironment);
   }
-  if (CodexEnvironment.useSystemHome(target.options)) {
+  if (target.family != ProviderIdentity.codex ||
+      target.isRegistered ||
+      CodexEnvironment.useSystemHome(target.options)) {
     return ProviderProbeEnvironment(environment);
   }
 

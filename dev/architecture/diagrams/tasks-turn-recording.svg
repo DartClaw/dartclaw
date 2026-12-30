@@ -119,10 +119,10 @@
   <a href="../control-protocol.md#64-tool-calls-usage-and-outcome-fields"><g class="n tint k-host" id="runner">
     <rect class="box" x="250" y="130" width="220" height="82" rx="9"/>
     <text class="name mono-name" x="262" y="153">TurnRunner</text>
-    <text class="sub" x="262" y="171">tool calls: first 63 + latest,</text>
+    <text class="sub" x="262" y="171">tool calls: first 127 + latest,</text>
     <text class="sub" x="262" y="187">exact counts kept; usage</text>
     <text class="sub" x="262" y="203">normalized per provider</text>
-    <g class="d"><text class="p1" x="36" y="584"><tspan class="b">TurnRunner</tspan> · returns the TurnOutcome: token counts, toolCalls, toolCallCount, failedToolCallCount, limitBreach, loopDetection</text><text class="p2" x="36" y="604">turn_guard_evaluator.dart retains 64 tool events (maxRetainedToolEvents), so a long turn records at most 64 toolCalled events.</text></g>
+    <g class="d"><text class="p1" x="36" y="584"><tspan class="b">TurnRunner</tspan> · returns the TurnOutcome: token counts, toolCalls, toolCallCount, failedToolCallCount, limitBreach, loopDetection</text><text class="p2" x="36" y="604">Each turn retains up to 128 finalized calls. Raw events and pending calls each have a separate limit of 64.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#34-execution-core"><g class="n solid k-host" id="exec">
     <rect class="box" x="546" y="130" width="422" height="82" rx="9"/>

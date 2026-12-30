@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -16,6 +17,49 @@ void main() {
 
     tearDown(() {
       tmpDir.deleteSync(recursive: true);
+    });
+
+    test('cancel waits for the running probe to release its file lock', () async {
+      final script = File('${tmpDir.path}/probe.dart')
+        ..writeAsStringSync(r'''
+import 'dart:io';
+Future<void> main(List<String> args) async {
+  final lock = File(args.first).openSync(mode: FileMode.write)..lockSync();
+  File(args.last).writeAsStringSync('ready');
+  await Future<void>.delayed(const Duration(seconds: 10));
+  lock.closeSync();
+}
+''');
+      final lock = File('${tmpDir.path}/lock');
+      final ready = File('${tmpDir.path}/ready');
+      final stop = Completer<void>();
+      final probe = expectLater(
+        ProviderValidator.runProbe(Platform.resolvedExecutable, [
+          script.path,
+          lock.path,
+          ready.path,
+        ], cancel: stop.future),
+        throwsStateError,
+      );
+      final startup = Stopwatch()..start();
+      while (!ready.existsSync() && startup.elapsed < const Duration(seconds: 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      stop.complete();
+      await probe;
+      expect(ready.existsSync(), isTrue);
+      final handle = lock.openSync(mode: FileMode.append);
+      addTearDown(handle.closeSync);
+      handle.lockSync();
+    });
+
+    test('probe deadline reports a timeout even when the child never responds', () async {
+      final script = File('${tmpDir.path}/wait.dart')
+        ..writeAsStringSync('Future<void> main() => Future<void>.delayed(const Duration(seconds: 10));');
+      await expectLater(
+        ProviderValidator.runProbe(Platform.resolvedExecutable, [script.path], timeout: Duration.zero),
+        throwsA(isA<TimeoutException>()),
+      );
     });
 
     // ── probeBinary ──────────────────────────────────────────────

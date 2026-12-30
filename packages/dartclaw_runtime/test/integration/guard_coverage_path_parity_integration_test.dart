@@ -286,7 +286,7 @@ class _ScriptedClaude {
       completeExitOnKill: true,
       closeStreamsOnExit: false,
     );
-    scheduleMicrotask(() => process.emitStdout(jsonEncode({'type': 'control_response', 'response': {}})));
+    process.answerClaudeInitialize();
     _driveTurn(process);
     return process;
   }

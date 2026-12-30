@@ -376,7 +376,7 @@ final class _ClaudeProcessDriver {
     final fake = makeCapturingClaudeProcess();
     _current = fake;
     _answered = 0;
-    scheduleMicrotask(() => fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}})));
+    fake.answerClaudeInitialize();
     return fake;
   };
 

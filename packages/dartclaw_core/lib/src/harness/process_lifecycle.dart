@@ -262,7 +262,8 @@ mixin ProcessLifecycleOwner {
     );
   }
 
-  /// Closes stdin for [process], ignoring shutdown-time failures.
+  /// Start closing stdin without awaiting it before signalling the process.
+  /// A peer that stops reading can block the flush until it dies.
   @protected
   Future<void> closeCurrentProcessStdin({Process? process}) async {
     try {
@@ -283,7 +284,7 @@ mixin ProcessLifecycleOwner {
   }) async {
     final activeProcess = process ?? _currentProcess;
     beginIntentionalProcessTeardown(activeProcess, platformCapabilities);
-    await closeCurrentProcessStdin(process: activeProcess);
+    unawaited(closeCurrentProcessStdin(process: activeProcess));
     if (activeProcess == null) return null;
     final result = await killWithEscalation(
       activeProcess,

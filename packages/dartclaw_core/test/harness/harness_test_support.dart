@@ -165,9 +165,7 @@ class FakeClaudeContainerExecutor implements ContainerExecutor {
       completeExitOnKill: true,
       closeStreamsOnExit: false,
     );
-    scheduleMicrotask(() {
-      fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-    });
+    fake.answerClaudeInitialize();
     Future.delayed(const Duration(milliseconds: 20), () {
       fake.emitStdout(
         jsonEncode({
@@ -252,9 +250,7 @@ ProcessFactory capturingInitFactory({void Function(ProcessSpawn spawn)? onSpawn,
   return (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
     onSpawn?.call((exe: exe, args: args, workingDirectory: workingDirectory, environment: environment));
     final fake = process ?? makeClaudeFakeProcess();
-    scheduleMicrotask(() {
-      fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-    });
+    fake.answerClaudeInitialize();
     return fake;
   };
 }
@@ -279,7 +275,7 @@ ProcessFactory resultEmittingFactory({
     onSpawn?.call((exe: exe, args: args, workingDirectory: workingDirectory, environment: environment));
     final fake = makeKillTrackingClaudeProcess(completeExitOnKill: true);
     scheduleMicrotask(() {
-      fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
+      fake.answerClaudeInitialize();
       if (systemInitSessionId != null) {
         fake.emitStdout(
           jsonEncode({'type': 'system', 'subtype': 'init', 'session_id': systemInitSessionId, 'tools': []}),
@@ -322,9 +318,7 @@ Future<Process> defaultClaudeProcessFactory(
   bool includeParentEnvironment = true,
 }) async {
   final fake = makeClaudeFakeProcess();
-  scheduleMicrotask(() {
-    fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-  });
+  fake.answerClaudeInitialize();
   return fake;
 }
 

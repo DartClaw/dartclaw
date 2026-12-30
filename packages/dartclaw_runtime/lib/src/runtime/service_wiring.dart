@@ -185,7 +185,7 @@ class DartclawRuntime {
   /// The environment the skill-introspection and auth probes spawn the vendor
   /// CLI with, for [providerId].
   ///
-  /// Both probes spawn through `SafeProcess.run` with no injectable starter, so
+  /// Both probes spawn through `ProviderValidator.runProbe` with no injectable starter, so
   /// there is no process seam downstream to observe what they were handed.
   @visibleForTesting
   final Future<ProviderProbeEnvironment> Function(String providerId) providerProbeEnvironment;

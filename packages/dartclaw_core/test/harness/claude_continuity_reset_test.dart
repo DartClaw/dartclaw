@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:dartclaw_core/src/harness/agent_harness.dart' show TurnResult;
@@ -34,9 +33,7 @@ void main() {
         processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
           final fake = makeCapturingClaudeProcess();
           processes.add(fake);
-          scheduleMicrotask(() {
-            fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-          });
+          fake.answerClaudeInitialize();
           return fake;
         },
       );

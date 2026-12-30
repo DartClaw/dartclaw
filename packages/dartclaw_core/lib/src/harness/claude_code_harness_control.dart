@@ -71,20 +71,26 @@ extension _ClaudeCodeHarnessControl on ClaudeCodeHarness {
     await start();
     try {
       final requestId = 'req_settings_${DateTime.now().millisecondsSinceEpoch}';
-      final completer = Completer<Map<String, dynamic>>();
-      _settingsRequest = (id: requestId, completer: completer);
-      _writeControlLine(_adapter.buildGetSettingsRequest(requestId: requestId));
-      final settings = await completer.future.timeout(_initializeTimeout);
+      final settings = await _sendControlRequest(_adapter.buildGetSettingsRequest(requestId: requestId));
       return claudeModelCatalogue(initialize: _initResponse ?? const {}, settings: settings);
     } finally {
-      _settingsRequest = null;
       await stop();
     }
   }
 
-  /// Consumes [line] when it answers the pending `get_settings` request.
-  bool _completeSettingsRequest(String line) {
-    final pending = _settingsRequest;
+  Future<Map<String, dynamic>> _sendControlRequest(Map<String, dynamic> request) async {
+    final completer = Completer<Map<String, dynamic>>();
+    _controlRequest = (id: request['request_id'] as String, completer: completer);
+    try {
+      _writeControlLine(request);
+      return await awaitStartup(completer.future, _initializeTimeout);
+    } finally {
+      _controlRequest = null;
+    }
+  }
+
+  bool _completeControlRequest(String line) {
+    final pending = _controlRequest;
     if (pending == null || pending.completer.isCompleted) return false;
     final json = decodeJsonObject(line);
     if (json == null || stringValue(json['type']) != 'control_response') return false;

@@ -59,7 +59,7 @@ void main() {
         spawnArgs = args;
         final fake = makeKillTrackingClaudeProcess(completeExitOnKill: completeExitOnKill);
         spawned.add(fake);
-        scheduleMicrotask(() => fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}})));
+        fake.answerClaudeInitialize();
         return fake;
       };
 
@@ -341,6 +341,46 @@ void main() {
       'origin': {'kind': 'peer', 'senderTaskId': 'b', 'handback': true},
     });
     expect((await turn).finalText, 'A+B');
+  });
+
+  test('a late receipt balances its init when the next caller loses a report', () async {
+    final h = harnessWith();
+    await h.start();
+    final turn = startTurn(h);
+    await pumpEventQueue();
+    init();
+    notification('old', '');
+    init();
+    listRuns(['a']);
+    emit(_result('LAUNCHED', input: 5));
+    listRuns([]);
+    init();
+    emit(_result('END', output: 7));
+    state('idle');
+    await pumpEventQueue();
+    expect(h.state, WorkerState.idle);
+    final result = await turn;
+    expect(result.error, contains('missing'));
+    expect(result.finalText, isNull);
+    expect((result.inputTokens, result.outputTokens), (5, 7));
+  });
+
+  test('a receipt whose init predates the caller cannot discharge a buffered result at idle', () async {
+    final h = harnessWith();
+    await h.start();
+    final turn = startTurn(h);
+    await pumpEventQueue();
+    notification('old', '');
+    init();
+    listRuns(['a']);
+    emit(_result('LAUNCHED'));
+    listRuns([]);
+    init();
+    state('idle');
+    await pumpEventQueue();
+    expect(h.state, WorkerState.busy);
+    notification('a', 'END');
+    expect((await turn).finalText, 'END');
   });
 
   test('a late empty receipt cannot answer the next caller', () async {

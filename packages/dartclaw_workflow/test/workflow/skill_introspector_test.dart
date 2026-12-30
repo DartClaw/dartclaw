@@ -6,6 +6,32 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('a timed-out skill probe names the provider, drops the pending read and disposes its environment', () async {
+    var calls = 0;
+    var disposed = 0;
+    final introspector = CliSkillIntrospector(
+      environmentForProvider: (_) async => ProviderProbeEnvironment({}, dispose: () async => disposed++),
+      runner: (executable, arguments, {environment}) async {
+        if (++calls == 1) throw TimeoutException('probe stalled');
+        return ProcessResult(1, 0, 'andthen:review\n', '');
+      },
+    );
+
+    await expectLater(
+      introspector.listAvailable(provider: 'claude'),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('Skill introspection failed for provider "claude": timed out'),
+        ),
+      ),
+    );
+    expect(disposed, 1);
+    expect(await introspector.listAvailable(provider: 'claude'), {'andthen:review'});
+    expect(disposed, 2);
+  });
+
   test('parses line-delimited skill names without retaining completed probes', () async {
     final calls = <({String executable, List<String> arguments})>[];
     final introspector = CliSkillIntrospector(

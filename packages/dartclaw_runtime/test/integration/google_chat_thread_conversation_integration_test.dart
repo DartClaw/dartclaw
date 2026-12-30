@@ -619,7 +619,7 @@ class _RecordingClaude {
       final process = CapturingFakeProcess(stdoutController: StreamController<List<int>>(), completeExitOnKill: true);
       processes.add(process);
       arguments.add(List.of(args));
-      scheduleMicrotask(() => process.emitStdout(jsonEncode({'type': 'control_response', 'response': {}})));
+      process.answerClaudeInitialize();
       return process;
     },
   );

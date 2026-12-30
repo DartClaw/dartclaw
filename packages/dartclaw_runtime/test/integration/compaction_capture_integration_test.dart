@@ -118,9 +118,7 @@ void main() {
                   completeExitOnKill: true,
                 );
                 processes.add(process);
-                scheduleMicrotask(() {
-                  process.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-                });
+                process.answerClaudeInitialize();
                 return process;
               },
           commandProbe: (_, _) async => ProcessResult(0, 0, '2.0.0', ''),

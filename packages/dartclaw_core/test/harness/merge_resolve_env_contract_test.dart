@@ -6,7 +6,6 @@
 //   TI04 — Default empty environment produces no MERGE_RESOLVE_* keys on either harness
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart'
@@ -42,9 +41,7 @@ ClaudeCodeHarness _buildClaudeHarness({
     processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
       onSpawn(environment ?? {});
       final fake = _makeProcess();
-      scheduleMicrotask(() {
-        fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-      });
+      fake.answerClaudeInitialize();
       return fake;
     },
     commandProbe: (exe, args) async => ProcessResult(0, 0, '1.0.0', ''),
@@ -169,9 +166,7 @@ void main() {
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             captured = environment == null ? null : Map<String, String>.from(environment);
             final fake = _makeProcess();
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            fake.answerClaudeInitialize();
             return fake;
           },
           commandProbe: (exe, args) async => ProcessResult(0, 0, '1.0.0', ''),

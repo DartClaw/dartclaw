@@ -12,6 +12,25 @@ forward from release to release: a deprecation is recorded once, under the versi
 loader *currently* tolerates is a live inventory, not history, and lives in *Deprecated Keys* in
 `docs/guide/configuration.md`.
 
+## [0.32.1] - 2026-12-29
+
+### Changed
+
+- Turn traces and task events retain up to 128 finalized tool calls per turn, up from 64. Longer turns keep
+  the first 127 records and the latest one. Raw events and pending calls remain capped at 64 each.
+
+### Fixed
+
+- Claude Code and Codex can stop during startup or when the CLI stops reading input. A process that exits during
+  initialization now reports its exit code immediately.
+- Claude Code rejects unsuccessful initialization and ignores late background task receipts when collecting
+  the next turn's answer and usage.
+- Codex no longer waits for its own root thread when a child reports an interaction with it.
+  Codex keeps waiting for an active child after a late completion from its previous turn. A missing child
+  completion can now produce an explicit error with incomplete usage once inactivity is confirmed.
+- Provider startup checks share a 15-second budget. Workflow preflight allows 15 seconds per local authentication
+  or plugin check and two minutes for a model request that lists skills. Timed-out probes are terminated.
+
 ## [0.32.0] - 2026-12-25
 
 ### Upgrade

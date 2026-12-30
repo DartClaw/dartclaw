@@ -137,8 +137,8 @@ void main() {
     }
 
     expect(handler.toolCallCount, 100);
-    expect(handler.toolEvents, hasLength(TurnToolHookCallbackHandler.maxRetainedToolEvents));
-    expect(handler.pendingToolCallCount, TurnToolHookCallbackHandler.maxRetainedToolEvents);
+    expect(handler.toolEvents, hasLength(64));
+    expect(handler.pendingToolCallCount, 64);
     expect(handler.toolEvents.first.toolId, 'tool-0');
     expect(handler.toolEvents[TurnToolHookCallbackHandler.maxRetainedToolEvents - 2].toolId, 'tool-62');
     expect(handler.toolEvents.last.toolId, 'tool-99');
@@ -164,19 +164,21 @@ void main() {
     expect(handler.pendingToolCallCount, 0);
   });
 
-  test('tool hook handler bounds completed retention while preserving the latest result', () {
+  test('completed calls retain the first 127 and latest without growing raw history', () {
     final handler = createHandler();
-
-    for (var index = 0; index < 100; index++) {
+    for (var index = 0; index < 130; index++) {
       handler.handleToolUse(ToolUseEvent(toolName: 'read-$index', toolId: 'tool-$index', input: const {}));
-      handler.handleToolResult(ToolResultEvent(toolId: 'tool-$index', output: 'ok', isError: index == 64));
+      handler.handleToolResult(ToolResultEvent(toolId: 'tool-$index', output: 'ok', isError: index == 127));
+      if (index == 127) {
+        expect(handler.completedToolCalls.map((call) => call.name), List.generate(128, (i) => 'read-$i'));
+      }
     }
 
     expect(handler.pendingToolCallCount, 0);
-    expect(handler.completedToolCalls, hasLength(TurnToolHookCallbackHandler.maxRetainedToolEvents));
-    expect(handler.completedToolCalls.first.name, 'read-0');
-    expect(handler.completedToolCalls[62].name, 'read-62');
-    expect(handler.completedToolCalls.last.name, 'read-99');
+    expect(handler.toolEvents, hasLength(64));
+    expect(handler.toolEvents.last.toolId, 'tool-129');
+    expect(handler.toolCallCount, 130);
+    expect(handler.completedToolCalls.map((call) => call.name), [...List.generate(127, (i) => 'read-$i'), 'read-129']);
     expect(handler.failedToolCallCount, 1);
   });
 }

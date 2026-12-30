@@ -54,8 +54,14 @@ Never _throwMissingCodexExecutable(String executable) => throw UnsupportedCapabi
   remediation: 'Install "$executable" and ensure it is available on PATH.',
 );
 
+final class _CodexThread(final String threadId, final String? instructions, final bool durable) {
+  String? previousTurn;
+}
+
 final class _CodexChild {
   String? turn;
+  final Set<String?> interactions = {};
+  bool awaitingResume = false;
   int? readId;
   // Null until first activity. Codex reports idle both during startup and
   // just before turn/completed, so a status event alone never settles a child.
@@ -89,9 +95,6 @@ class CodexHarness extends BaseHarness
   /// Codex protocol adapter used for all wire-format translation.
   final CodexProtocolAdapter adapter;
 
-  /// Platform policy used for executable lookup and process semantics.
-  final PlatformCapabilities platformCapabilities;
-
   /// Container selected by effective policy, or `null` for host execution.
   /// A configured container must execute there or fail; placement is never inferred.
   final ContainerExecutor? containerManager;
@@ -115,7 +118,7 @@ class CodexHarness extends BaseHarness
       'If clarification is necessary, ask in your final reply so the user can answer in a subsequent turn. '
       'A queued acknowledgement or recommended option is not a user answer.';
 
-  final Map<String, ({String threadId, String? instructions, bool durable})> _threads = {};
+  final Map<String, _CodexThread> _threads = {};
 
   /// The most recent stderr lines, reported only if the process exits unexpectedly: Codex writes routine noise there
   /// (a skills-directory race between concurrent processes, a user hook's block), so a healthy process logs it at FINE.
@@ -146,8 +149,6 @@ class CodexHarness extends BaseHarness
     'thread/tokenUsage/updated',
   };
 
-  /// Grace period after SIGTERM before escalating to SIGKILL.
-  final Duration _killGracePeriod;
   final Duration _initializeTimeout;
 
   new({
@@ -157,7 +158,7 @@ class CodexHarness extends BaseHarness
     super.maxRetries = 5,
     super.baseBackoff = const Duration(seconds: 5),
     ProcessFactory? processFactory,
-    CommandProbe? commandProbe,
+    super.commandProbe,
     DelayFactory? delayFactory,
     Map<String, String>? environment,
     Map<String, String> containerEnvironment = const {},
@@ -165,24 +166,22 @@ class CodexHarness extends BaseHarness
     Map<String, dynamic>? providerOptions,
     this.guardChain,
     CodexProtocolAdapter? adapter,
-    PlatformCapabilities? platformCapabilities,
+    super.platformCapabilities,
     this.containerManager,
     this.prepareSubscriptionHome,
     this.skillWorkspaceDir,
     this.declaredWritableRoots = const <String>[],
-    Duration killGracePeriod = const Duration(seconds: 2),
+    super.killGracePeriod,
     Duration initializeTimeout = const Duration(seconds: 10),
   }) : environment = environment ?? Platform.environment,
        containerEnvironment = Map.unmodifiable(containerEnvironment),
        providerOptions = Map<String, dynamic>.unmodifiable(providerOptions ?? const <String, dynamic>{}),
        adapter = adapter ?? CodexProtocolAdapter(),
-       platformCapabilities = platformCapabilities ?? PlatformCapabilities(),
-       _killGracePeriod = killGracePeriod,
        _initializeTimeout = initializeTimeout,
        super(
+         processLabel: 'Codex',
          log: _log,
          processFactory: processFactory ?? Process.start,
-         commandProbe: commandProbe ?? Process.run,
          delayFactory: delayFactory ?? Future<void>.delayed,
        );
 
@@ -284,7 +283,6 @@ class CodexHarness extends BaseHarness
   Future<void> start() => startLifecycle(
     busyMessage: 'Cannot start CodexHarness while busy',
     beforeStart: () async {
-      isStopping = false;
       await _cleanupEnvironment();
       if (containerManager == null) {
         await _verifyCodexExecutable(executable, commandProbe);
@@ -457,7 +455,6 @@ class CodexHarness extends BaseHarness
     currentState = WorkerState.busy;
     _activeSessionId = sessionId;
     _activeAgentId = agentId;
-    _turnCompleter = Completer<TurnResult>();
     _activeThreadId = null;
     _activeTurnId = null;
     final stopwatch = Stopwatch();
@@ -487,6 +484,9 @@ class CodexHarness extends BaseHarness
       _activeThreadId = threadId;
       if (durable) _activeProviderSessionId = threadId;
       if (activeTurnContext?.verifyBeforeDispatch case final verify?) await verify();
+      if (currentState != WorkerState.busy || isStopping || currentProcess == null) {
+        throw StateError('Codex stopped before turn/start');
+      }
 
       final inputPath = switch ((thread, providerSessionId)) {
         (null, null) => ProviderTurnInput.fresh,
@@ -525,6 +525,9 @@ class CodexHarness extends BaseHarness
       );
       stopwatch.start();
       emitEvent(ProviderContextStartedEvent(_providerInput == ProviderTurnInput.live));
+      // Until dispatch, thread/start or thread/resume owns the only pending
+      // reply. Completing an unobserved turn future would leak the same error.
+      _turnCompleter = Completer<TurnResult>();
       _writeLine(payload);
 
       final result = await _withinTurnDeadline(
@@ -562,6 +565,7 @@ class CodexHarness extends BaseHarness
       _activeAgentId = null;
       _activeProviderSessionId = null;
       _activeThreadId = null;
+      if (_threads[sessionId] case final thread? when _activeTurnId != null) thread.previousTurn = _activeTurnId;
       _activeTurnId = null;
       _turnRequestId = null;
       _children.clear();
@@ -577,54 +581,19 @@ class CodexHarness extends BaseHarness
   }
 
   @override
-  Future<void> cancel() async {
-    await _requestCancellation();
-  }
-
-  Future<ProcessTerminationResult?> _requestCancellation({Process? process}) async {
-    final activeProcess = process ?? currentProcess;
-    if (activeProcess == null) return null;
-    beginIntentionalProcessTeardown(activeProcess, platformCapabilities);
-    try {
-      await activeProcess.stdin.close();
-    } catch (_) {} // stdin may already be closed if the process exited.
-    if (platformCapabilities.posixSignalsAvailable) {
-      final result = ProcessTerminationResult(
-        initialTerminationAccepted: activeProcess.kill(ProcessSignal.sigterm),
-        exitConfirmed: false,
-        hardTerminationUsed: false,
-      );
-      return result;
-    }
-    final result = await killWithEscalation(
-      activeProcess,
-      label: 'Codex',
-      gracePeriod: _killGracePeriod,
-      platformCapabilities: platformCapabilities,
-      log: _log,
-    );
-    completeIntentionalProcessTeardown(activeProcess, result, platformCapabilities);
-    return result;
-  }
-
-  @override
   Future<void> resetSessionContinuity(String sessionId) async {
     _threads.remove(sessionId);
   }
 
   @override
-  Future<void> stop() {
-    isStopping = true;
-    beginIntentionalProcessTeardown(currentProcess, platformCapabilities);
-    return withLock(_stopInternal);
-  }
+  Future<void> stop() => stopLifecycle(_stopInternal);
 
   Future<void> _stopInternal() async {
     final process = currentProcess;
     final wasBusy = currentState == WorkerState.busy;
     ProcessTerminationResult? cancellationResult;
     if (wasBusy) {
-      cancellationResult = await _requestCancellation(process: process);
+      cancellationResult = await requestCancellation();
       await delayFactory(const Duration(milliseconds: 50));
     }
 
@@ -634,19 +603,11 @@ class CodexHarness extends BaseHarness
 
     if (cancellationResult != null && !platformCapabilities.posixSignalsAvailable) {
       await cancelTrackedSubscriptions();
-      if (process != null) completeIntentionalProcessTeardown(process, cancellationResult, platformCapabilities);
     } else {
       await shutdownCurrentProcess(
-        label: 'Codex',
-        gracePeriod: _killGracePeriod,
-        platformCapabilities: platformCapabilities,
         initialTerminationAccepted: cancellationResult?.initialTerminationAccepted,
         process: process,
       );
-    }
-    if (process == null) {
-      await _cleanupEnvironment();
-      return;
     }
 
     await _cleanupEnvironment();
@@ -695,11 +656,7 @@ class CodexHarness extends BaseHarness
       await _configureSkillRoots();
       currentState = WorkerState.idle;
     } catch (_) {
-      await shutdownCurrentProcess(
-        label: 'Codex',
-        gracePeriod: _killGracePeriod,
-        platformCapabilities: platformCapabilities,
-      );
+      await shutdownCurrentProcess();
       currentState = WorkerState.crashed;
       rethrow;
     }
@@ -710,11 +667,7 @@ class CodexHarness extends BaseHarness
     _threads.clear();
     _completePendingWithError(StateError('CodexHarness startup failed'));
 
-    await shutdownCurrentProcess(
-      label: 'Codex',
-      gracePeriod: _killGracePeriod,
-      platformCapabilities: platformCapabilities,
-    );
+    await shutdownCurrentProcess();
 
     await _cleanupEnvironment();
   }
@@ -762,7 +715,7 @@ class CodexHarness extends BaseHarness
     _setupRequest = (id: id, method: method, completer: completer);
     _writeLine(request);
     try {
-      return await (inTurn ? completer.future : completer.future.timeout(_initializeTimeout));
+      return await (inTurn ? completer.future : awaitStartup(completer.future, _initializeTimeout));
     } on TimeoutException {
       throw StateError('Codex $method timed out after ${_initializeTimeout.inSeconds}s');
     } finally {
@@ -809,7 +762,7 @@ class CodexHarness extends BaseHarness
     if (providerSessionId != null && threadId != providerSessionId) {
       throw StateError('Codex thread/resume returned $threadId, requested $providerSessionId');
     }
-    _threads[sessionId] = (threadId: threadId, instructions: developerInstructions, durable: durable);
+    _threads[sessionId] = _CodexThread(threadId, developerInstructions, durable);
     return threadId;
   }
 
@@ -986,6 +939,7 @@ class CodexHarness extends BaseHarness
 
   void _readChild(String thread, _CodexChild child) {
     final id = child.readId = ++_nextRequestId;
+    _log.info('Holding Codex root for child $thread (active=${child.active}, thread/read id=$id)');
     _writeLine({
       'id': id,
       'method': 'thread/read',
@@ -993,20 +947,30 @@ class CodexHarness extends BaseHarness
     });
   }
 
-  void _reconcileChild(int id, Map<String, dynamic>? result) {
+  void _reconcileChild(int id, Map<String, dynamic>? result, {required bool failed}) {
     if (_heldRoot case (final root, final frame, final error) when _turnCompleter?.isCompleted == false) {
-      final thread = mapValue(result?['thread']) ?? mapValue(mapValue(result?['response'])?['thread']);
-      final name = stringValue(thread?['id']);
-      final child = _children[name];
-      if (child == null || child.readId != id) return;
+      final pending = _children.entries.where((entry) => entry.value.readId == id).firstOrNull;
+      if (pending == null) return;
+      final MapEntry(key: name, value: child) = pending;
       child.readId = null;
+      final thread = mapValue(result?['thread']) ?? mapValue(mapValue(result?['response'])?['thread']);
+      if (!failed && thread?['id'] != name) return;
       final status = stringValue(mapValue(thread?['status'])?['type']);
-      if (status == 'active') child.active = true;
-      if (child.active == null || (status != 'idle' && status != 'notLoaded')) return;
+      _log.info('Codex child $name thread/read id=$id: ${failed ? 'failed' : status}');
+      if (failed) {
+        if (child.active != false) return;
+      } else {
+        if (status == 'active') child.active = true;
+        if (child.active == null || (status != 'idle' && status != 'notLoaded')) return;
+      }
       _children.remove(name);
-      _heldRoot = (root, frame, error ?? 'Codex child $name is $status without a terminal turn event');
+      final reason = failed ? 'thread/read failed after inactivity' : 'is $status without a terminal turn event';
+      _heldRoot = (root, frame, error ?? 'Codex child $name $reason');
     }
   }
+
+  // A child can report an interaction with its parent. The root must never wait for itself.
+  _CodexChild? _registerChild(String id) => id == _activeThreadId ? null : _children.putIfAbsent(id, _CodexChild.new);
 
   bool _acceptNotification(Map<String, dynamic>? decoded) {
     final method = stringValue(decoded?['method']);
@@ -1020,7 +984,7 @@ class CodexHarness extends BaseHarness
         final parent = child['parentThreadId'];
         final id = stringValue(child['id']);
         if (id != null && (parent == _activeThreadId || _children.containsKey(parent))) {
-          _children.putIfAbsent(id, _CodexChild.new);
+          _registerChild(id);
         }
       }
       return false;
@@ -1043,13 +1007,28 @@ class CodexHarness extends BaseHarness
     if (thread != null && thread != _activeThreadId) {
       final child = _children[thread];
       if (child == null) return false;
-      if (method == 'turn/started' && child.turn == null) {
+      if (method == 'turn/started' &&
+          turn != null &&
+          child.turn != turn &&
+          (child.turn == null || child.awaitingResume)) {
         child.turn = turn;
+        child.awaitingResume = false;
         child.active = true;
         child.readId = null;
       }
+      final terminal = method == 'turn/completed' || method == 'turn/failed';
+      if (child.turn == null && turn != null && (terminal || method == 'thread/tokenUsage/updated')) {
+        // A missed start leaves the turn unbound. Its traffic warrants a fresh
+        // status check, never approval authority or a successful handback.
+        // A terminal following idle confirms the same inactivity. Replacing
+        // that read would discard its reply even if the next one never arrives.
+        final needsRead = terminal ? child.active != false || child.readId == null : child.active != true;
+        if (!terminal || child.active == null) child.active = true;
+        if (_heldRoot != null && needsRead) _readChild(thread, child);
+        return false;
+      }
       if (!_ownsTurn(thread, turn)) return false;
-      if (method == 'turn/completed' || method == 'turn/failed') _children.remove(thread);
+      if (terminal) _children.remove(thread);
       // Only a root can answer. Owned children share the guard and budget.
       if (method == 'thread/tokenUsage/updated') return true;
       if (method != 'item/started' && method != 'item/completed') return false;
@@ -1057,16 +1036,26 @@ class CodexHarness extends BaseHarness
         return false;
       }
     } else {
-      if (method == 'turn/started') _activeTurnId ??= turn;
+      if (method == 'turn/started') {
+        if (turn != null && turn == _threads[_activeSessionId]?.previousTurn) return false;
+        _activeTurnId ??= turn;
+      }
       if (!_ownsTurn(thread, turn)) return false;
     }
-    if (mapValue(params?['item']) case {
-      'type': 'subAgentActivity',
-      'agentThreadId': final String id,
-      'kind': final kind,
-    }) {
-      if (kind == 'started' || kind == 'interacted') _children.putIfAbsent(id, _CodexChild.new);
-      if (kind == 'completed' || kind == 'interrupted') _children.remove(id);
+    final item = mapValue(params?['item']);
+    if (item case {'type': 'subAgentActivity', 'agentThreadId': final String id, 'kind': final kind}) {
+      if (kind == 'started' || kind == 'interacted') {
+        final child = _registerChild(id);
+        // The same interaction can be announced by item/started and item/completed.
+        if (kind == 'interacted' && child != null && child.interactions.add(stringValue(item['id']))) {
+          child.awaitingResume = child.turn != null;
+        }
+      } else if (kind == 'completed' || kind == 'interrupted') {
+        // Parent activity has no child turn ID. After an interaction it may
+        // describe the previous turn while the resumed one is still running.
+        final child = _children[id];
+        if (child != null && (child.interactions.isEmpty || child.turn == null)) _children.remove(id);
+      }
     }
     return true;
   }
@@ -1144,7 +1133,7 @@ class CodexHarness extends BaseHarness
 
   @override
   void handleUnexpectedProcessExit(int exitCode) {
-    if (currentState == WorkerState.stopped || isStopping) {
+    if (isStopping || currentState == WorkerState.stopped && _setupRequest == null) {
       return;
     }
     _log.warning(
@@ -1158,10 +1147,6 @@ class CodexHarness extends BaseHarness
     crashCount++;
     _completePendingWithError(streamFailure ?? StateError('Codex process exited with code $exitCode'));
   }
-
-  @override
-  Future<void> shutdownAfterStreamFailure() =>
-      shutdownCurrentProcess(label: 'Codex', gracePeriod: _killGracePeriod, platformCapabilities: platformCapabilities);
 
   void _emitCompletedAgentMessageFallback(Map<String, dynamic>? decoded) {
     if (decoded == null) {
@@ -1401,7 +1386,7 @@ class CodexHarness extends BaseHarness
     final id = decoded['id'];
     final result = mapValue(decoded['result']);
     final error = decoded['error'];
-    if (id is int && error == null && _heldRoot != null) _reconcileChild(id, result);
+    if (id is int && _heldRoot != null) _reconcileChild(id, result, failed: error != null);
     if (id != null && id == _turnRequestId && _turnCompleter?.isCompleted == false) {
       _turnRequestId = null;
       if (error != null) {
@@ -1413,7 +1398,8 @@ class CodexHarness extends BaseHarness
           ),
         );
       } else {
-        _activeTurnId ??= stringValue(mapValue(result?['turn'])?['id']);
+        // An id-correlated reply outranks an unsolicited start on a reused thread.
+        _activeTurnId = stringValue(mapValue(result?['turn'])?['id']) ?? _activeTurnId;
       }
     }
 

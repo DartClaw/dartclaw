@@ -824,13 +824,13 @@ The verdict is the one a start reaches. The config's role defaults and default p
 For a `dartclaw:<skill>` ref, `--skills` runs the same [plugin check](andthen-skills.md#the-plugin-check) a run does: the `dartclaw` plugin must be installed, enabled and at DartClaw's version in the step's provider. A failed check is a warning per step with the reason and the commands to run, and the exit code stays the structural verdict's:
 
 ```text
-[step=discover-plan-state] skill "dartclaw:discover-andthen-plan" is not resolvable for provider "claude": Plugin dartclaw@dartclaw is not installed for provider "claude"; 0.32.0 is required. Run `…`.
+[step=discover-plan-state] skill "dartclaw:discover-andthen-plan" is not resolvable for provider "claude": Plugin dartclaw@dartclaw is not installed for provider "claude"; 0.32.1 is required. Run `…`.
 ```
 
 When the plugin has no skill of that name, the warning lists the skills it has. A failed plugin check is reported instead, but a plugin state that cannot be read does not hold the warning back:
 
 ```text
-[step=discover-plan-state] skill "dartclaw:discover-plan" is not resolvable for provider "claude": Plugin dartclaw@dartclaw 0.32.0 has no such skill. It has: discover-andthen-plan, merge-resolve, propose-improvements, workflow.
+[step=discover-plan-state] skill "dartclaw:discover-plan" is not resolvable for provider "claude": Plugin dartclaw@dartclaw 0.32.1 has no such skill. It has: discover-andthen-plan, merge-resolve, propose-improvements, workflow.
 ```
 
 ### `workflow schema`

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -16,6 +17,22 @@ CredentialRegistry _registry({
 );
 
 void main() {
+  test('a timed-out login check refuses the workflow without diagnosing a missing login', () async {
+    var disposed = false;
+    final preflight = CliProviderAuthPreflight(
+      credentials: () => _registry(),
+      environmentForProvider: (_) async => ProviderProbeEnvironment({}, dispose: () async => disposed = true),
+      runner: (executable, arguments, {environment}) async => throw TimeoutException('probe stalled'),
+    );
+
+    final result = await preflight.evaluate(provider: 'codex');
+
+    expect(result.authenticated, isFalse);
+    expect(result.remediationMessage, contains('codex'));
+    expect(result.remediationMessage, contains('timed out'));
+    expect(disposed, isTrue);
+  });
+
   group('CliProviderAuthPreflight claude', () {
     test('a stored setup-token short-circuits without spawning the CLI', () async {
       // Probing here would ask the operator's interactive login whether *it* is

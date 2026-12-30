@@ -40,7 +40,7 @@ DartClaw's own skills come from the `dartclaw` plugin. The DartClaw repository i
 
 ### Install
 
-Install the plugin in every harness that runs one of these skills, at the version `dartclaw --version` (or `dartclaw-workflow --version`) prints. Run the commands as the user that runs DartClaw. Replace `<version>`, as in `v0.32.0`.
+Install the plugin in every harness that runs one of these skills, at the version `dartclaw --version` (or `dartclaw-workflow --version`) prints. Run the commands as the user that runs DartClaw. Replace `<version>`, as in `v0.32.1`.
 
 Claude Code:
 
@@ -83,7 +83,7 @@ DartClaw 0.31 and earlier wrote its skills into the data directory and your proj
 Before the first step of a run, DartClaw checks the plugin in each provider that runs a `dartclaw:` skill, whether a step names it or merge resolution needs it. Other providers are not checked. If the plugin is not installed, does not load, is at another version or is disabled, the run fails before any step, and the error holds the commands to run or the reason the harness gives:
 
 ```text
-Plugin dartclaw@dartclaw is not installed for provider "claude"; 0.32.0 is required. Run `claude plugin marketplace add DartClaw/dartclaw@v0.32.0 && claude plugin install dartclaw@dartclaw`. Needed by: dartclaw:discover-andthen-plan, dartclaw:merge-resolve.
+Plugin dartclaw@dartclaw is not installed for provider "claude"; 0.32.1 is required. Run `claude plugin marketplace add DartClaw/dartclaw@v0.32.1 && claude plugin install dartclaw@dartclaw`. Needed by: dartclaw:discover-andthen-plan, dartclaw:merge-resolve.
 ```
 
 | The error says | What to run |

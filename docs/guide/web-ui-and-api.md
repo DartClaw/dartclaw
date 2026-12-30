@@ -790,7 +790,7 @@ Supports filtering by `taskId`, `sessionId`, `provider`, `since`, `until`, `limi
 GET /api/traces/:id
 ```
 
-Returns a single persisted turn trace, including token totals, duration, bounded `toolCalls` detail, exact `toolCallCount` and `failedToolCallCount`, and `toolCallsTruncated`. When truncated, detail contains the first 63 records plus the latest.
+Returns a single persisted turn trace, including token totals, duration, bounded `toolCalls` detail, exact `toolCallCount` and `failedToolCallCount`, and `toolCallsTruncated`. New traces retain up to 128 finalized calls per turn (the first 127 plus the latest). Earlier traces may contain only 64 records. More than 64 simultaneous calls can also cause omissions.
 
 ### Review feedback
 

@@ -128,6 +128,30 @@ void main() {
         );
       });
 
+      test('only a successful initialize reply for this request can admit a turn', () async {
+        final process = makeCapturingClaudeProcess();
+        final h = buildClaudeHarness(
+          processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async =>
+              process,
+        );
+        addTearDown(h.dispose);
+        final start = h.start();
+        await pumpEventQueue();
+        final id = process.capturedStdinJson.single['request_id'];
+        void reply(Map<String, dynamic> response) =>
+            process.emitStdout(jsonEncode({'type': 'control_response', 'response': response}));
+        reply({'subtype': 'success', 'request_id': 'other', 'response': {}});
+        reply({'subtype': 'success', 'response': {}});
+        reply({'subtype': 'error', 'request_id': id, 'error': 'refused'});
+        await expectLater(
+          start,
+          throwsA(isA<FormatException>().having((e) => e.message, 'message', contains('initialize'))),
+        );
+        expect(process.killCalled, isTrue);
+        expect(h.state, WorkerState.stopped);
+        expect(process.capturedStdinJson, hasLength(1));
+      });
+
       test('initialize timeout releases a confirmed Windows root for retry', () async {
         final process = FakeProcess(completeExitOnKill: true);
         var spawnCount = 0;
@@ -809,9 +833,7 @@ void main() {
         final h = buildClaudeHarness(
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             fake = makeCapturingClaudeProcess();
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            fake.answerClaudeInitialize();
             // Emit turn result so the turn completes
             Future.delayed(const Duration(milliseconds: 20), () {
               fake.emitStdout(
@@ -862,7 +884,7 @@ void main() {
         final h = buildClaudeHarness(
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             fake = makeCapturingClaudeProcess();
-            scheduleMicrotask(() => fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}})));
+            fake.answerClaudeInitialize();
             Future.delayed(const Duration(milliseconds: 20), () {
               fake.emitStdout(
                 jsonEncode({
@@ -937,9 +959,7 @@ void main() {
           providerOptions: const {'permissionMode': 'dontAsk'},
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             fake = makeCapturingClaudeProcess();
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            fake.answerClaudeInitialize();
             return fake;
           },
         );
@@ -973,9 +993,7 @@ void main() {
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             capturedArgs = args;
             fake = makeCapturingClaudeProcess();
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            fake.answerClaudeInitialize();
             return fake;
           },
           commandProbe: defaultClaudeCommandProbe,
@@ -1092,9 +1110,7 @@ void main() {
         final h = buildClaudeHarness(
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             fake = makeCapturingClaudeProcess();
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            fake.answerClaudeInitialize();
             return fake;
           },
           guardChain: GuardChain(guards: [guard]),
@@ -1149,9 +1165,7 @@ void main() {
           cwd: '/tmp',
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             capturedArgs = args;
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            fake.answerClaudeInitialize();
             return fake;
           },
           commandProbe: defaultClaudeCommandProbe,
@@ -1219,9 +1233,7 @@ void main() {
               cwd: '/tmp',
               processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
                 fake = makeCapturingClaudeProcess();
-                scheduleMicrotask(() {
-                  fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-                });
+                fake.answerClaudeInitialize();
                 return fake;
               },
               commandProbe: defaultClaudeCommandProbe,
@@ -1266,9 +1278,7 @@ void main() {
         final h = buildClaudeHarness(
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             fake = makeCapturingClaudeProcess();
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            fake.answerClaudeInitialize();
             return fake;
           },
           guardChain: GuardChain(guards: [recording, FileGuard()]),
@@ -1306,9 +1316,7 @@ void main() {
         final h = buildClaudeHarness(
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             fake = makeCapturingClaudeProcess();
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            fake.answerClaudeInitialize();
             return fake;
           },
           guardChain: GuardChain(guards: [guard]),
@@ -1394,9 +1402,7 @@ void main() {
         final h = buildClaudeHarness(
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             fake = makeCapturingClaudeProcess();
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            fake.answerClaudeInitialize();
             return fake;
           },
           guardChain: GuardChain(guards: [_ThrowingGuard()]),
@@ -1491,9 +1497,7 @@ void main() {
           cwd: '/tmp',
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             fake = makeCapturingClaudeProcess();
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            fake.answerClaudeInitialize();
             return fake;
           },
           commandProbe: defaultClaudeCommandProbe,
@@ -1520,9 +1524,7 @@ void main() {
           cwd: '/tmp',
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             fake = makeCapturingClaudeProcess();
-            scheduleMicrotask(() {
-              fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            fake.answerClaudeInitialize();
             return fake;
           },
           commandProbe: defaultClaudeCommandProbe,
@@ -1650,9 +1652,7 @@ void main() {
           turnTimeout: const Duration(milliseconds: 200),
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             final process = processes[spawnIndex++];
-            scheduleMicrotask(() {
-              process.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            process.answerClaudeInitialize();
             if (identical(process, recovered)) {
               Future<void>.delayed(const Duration(milliseconds: 20), () {
                 process.emitStdout(
@@ -1759,9 +1759,7 @@ void main() {
           killGracePeriod: Duration.zero,
           processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
             spawnCount++;
-            scheduleMicrotask(() {
-              process.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-            });
+            process.answerClaudeInitialize();
             return process;
           },
           commandProbe: defaultClaudeCommandProbe,
@@ -1806,9 +1804,7 @@ void main() {
           spawnCount++;
           final fake = makeCapturingClaudeProcess();
           lastFake = fake;
-          scheduleMicrotask(() {
-            fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-          });
+          fake.answerClaudeInitialize();
           // Schedule a turn result so the turn call completes.
           Future.delayed(const Duration(milliseconds: 30), () {
             fake.emitStdout(
@@ -1884,9 +1880,7 @@ void main() {
           spawnCount++;
           final fake = makeCapturingClaudeProcess();
           spawnedProcesses.add(fake);
-          scheduleMicrotask(() {
-            fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-          });
+          fake.answerClaudeInitialize();
           Future.delayed(const Duration(milliseconds: 30), () {
             fake.emitStdout(
               jsonEncode({'type': 'result', 'result': 'done', 'is_error': false, 'session_id': 'provider-$spawnCount'}),

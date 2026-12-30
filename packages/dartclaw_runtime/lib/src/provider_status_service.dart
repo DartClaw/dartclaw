@@ -150,7 +150,7 @@ class ProviderStatusService {
        _isHostExecution = isHostExecution;
 
   Future<void> probe({CommandProbe? commandProbe, AuthProbe? authProbe}) async {
-    final cmdProbe = commandProbe ?? _runCommandProbe;
+    final cmdProbe = commandProbe ?? ProviderValidator.runProbe;
     final authCheck = authProbe ?? _defaultAuthProbe;
     for (final entry in _configuredEntries.entries) {
       final providerId = entry.key;
@@ -440,10 +440,6 @@ class ProviderStatusService {
       _log.warning("Provider '$providerId' probe failed unexpectedly for '$executable'", error, stackTrace);
       return const _ProbeResult(binaryFound: false);
     }
-  }
-
-  static Future<ProcessResult> _runCommandProbe(String executable, List<String> arguments) {
-    return Process.run(executable, arguments);
   }
 
   static Future<bool> _defaultAuthProbe(String executable, {String? providerId}) {

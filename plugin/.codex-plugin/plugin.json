@@ -1,6 +1,6 @@
 {
   "name": "dartclaw",
-  "version": "0.32.0",
+  "version": "0.32.1",
   "description": "The skills DartClaw's workflows run, at the version of the DartClaw binary that runs them",
   "author": {
     "name": "DartClaw"

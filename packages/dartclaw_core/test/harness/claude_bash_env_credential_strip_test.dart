@@ -19,7 +19,7 @@ Future<Map<String, dynamic>> _hookResponseEnv(Map<String, String> env) async {
     cwd: '/tmp',
     processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
       fake = CapturingFakeProcess(stdoutController: StreamController<List<int>>(), completeExitOnKill: true);
-      scheduleMicrotask(() => fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}})));
+      fake.answerClaudeInitialize();
       return fake;
     },
     commandProbe: _commandProbe,

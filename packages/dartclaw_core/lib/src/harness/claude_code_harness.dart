@@ -21,7 +21,6 @@ import 'claude_protocol.dart';
 import 'conversation_history.dart';
 import 'harness_launch_options.dart';
 import 'protocol_message.dart' as proto;
-import 'process_lifecycle.dart';
 import 'process_types.dart';
 import '../agents/tool_policy_cascade.dart';
 import 'tool_policy.dart';
@@ -91,12 +90,13 @@ final class _ClaudeTasks {
   Map<String, String?> _listed = {};
   final Map<String, String?> _pending = {};
   int _starts = 0;
+  int _results = 0;
   int _legacyResults = 0;
 
   Set<String> get outstanding => {..._listed.keys, ..._pending.keys};
 
   // Idle can precede a buffered result. A listed task can still report.
-  bool missingReport(int received) => received > 0 && received >= _starts && _listed.isEmpty && _pending.isNotEmpty;
+  bool get missingReport => _results >= _starts && _listed.isEmpty && _pending.isNotEmpty;
 
   void update(proto.BackgroundTasksChanged inventory) {
     final listed = <String, String?>{};
@@ -130,7 +130,15 @@ final class _ClaudeTasks {
     }
   }
 
-  bool awaitingLegacyResult(int received) => received < _legacyResults;
+  bool acceptResult({String? run, String? task}) {
+    final accepted = run == null && task == null || deliver(run: run, task: task);
+    // A late receipt can close an init in this turn or the previous one.
+    // Never carry unused credit into the next buffered result.
+    if (accepted || _results < _starts) _results++;
+    return accepted;
+  }
+
+  bool get awaitingLegacyResult => _results < _legacyResults;
 }
 
 /// Concrete [AgentHarness] that spawns the `claude` binary directly and speaks
@@ -166,11 +174,7 @@ class ClaudeCodeHarness extends BaseHarness
   final HistoryConfig historyConfig;
   final ContainerExecutor? containerManager;
   final ClaudeProtocolAdapter _adapter;
-  final Duration _killGracePeriod;
   final Duration _initializeTimeout;
-
-  /// Platform policy used for executable lookup and process semantics.
-  final PlatformCapabilities platformCapabilities;
 
   /// Called with the native tool name and reason when Claude denies tool use.
   final void Function(String toolName, String? reason)? onPermissionDenied;
@@ -210,11 +214,9 @@ class ClaudeCodeHarness extends BaseHarness
   ({int input, int output, int cacheRead, int cacheWrite}) _heldUsage = _zeroUsage;
   int _heldResultCount = 0;
 
-  Completer<Map<String, dynamic>>? _initCompleter;
-
   /// The running process's `initialize` control response, for the catalogue.
   Map<String, dynamic>? _initResponse;
-  ({String id, Completer<Map<String, dynamic>> completer})? _settingsRequest;
+  ({String id, Completer<Map<String, dynamic>> completer})? _controlRequest;
 
   new({
     this.claudeExecutable = 'claude',
@@ -223,7 +225,7 @@ class ClaudeCodeHarness extends BaseHarness
     super.maxRetries = 5,
     super.baseBackoff = const Duration(seconds: 5),
     ProcessFactory? processFactory,
-    CommandProbe? commandProbe,
+    super.commandProbe,
     DelayFactory? delayFactory,
     Map<String, String>? environment,
     Map<String, String> containerEnvironment = const {},
@@ -239,20 +241,18 @@ class ClaudeCodeHarness extends BaseHarness
     this.historyConfig = const HistoryConfig.defaults(),
     this.containerManager,
     ClaudeProtocolAdapter? protocolAdapter,
-    Duration killGracePeriod = const Duration(seconds: 2),
+    super.killGracePeriod,
     Duration initializeTimeout = const Duration(seconds: 10),
-    PlatformCapabilities? platformCapabilities,
+    super.platformCapabilities,
   }) : _environment = environment ?? Platform.environment,
        _containerEnvironment = Map.unmodifiable(containerEnvironment),
        providerOptions = Map<String, dynamic>.unmodifiable(providerOptions ?? const <String, dynamic>{}),
        _adapter = protocolAdapter ?? ClaudeProtocolAdapter(),
-       _killGracePeriod = killGracePeriod,
        _initializeTimeout = initializeTimeout,
-       platformCapabilities = platformCapabilities ?? PlatformCapabilities(),
        super(
+         processLabel: 'Claude',
          log: _log,
          processFactory: processFactory ?? Process.start,
-         commandProbe: commandProbe ?? Process.run,
          delayFactory: delayFactory ?? ((d) => Future<void>.delayed(d)),
        ) {
     // The spawn working directory must be container-side when containerized:
@@ -320,8 +320,6 @@ class ClaudeCodeHarness extends BaseHarness
   Future<void> start() => startLifecycle(busyMessage: 'Cannot start: harness is busy', start: _startWithCleanup);
 
   Future<void> _startWithCleanup() async {
-    // A turn can launch the replacement directly after a continuity reset, bypassing start().
-    isStopping = false;
     try {
       // A crash restart never stops first, so the previous spawn's config – and
       // its bearer token – is live until this deletes it. Chained rather than a
@@ -338,33 +336,7 @@ class ClaudeCodeHarness extends BaseHarness
   }
 
   @override
-  Future<void> cancel() async {
-    final process = currentProcess;
-    beginIntentionalProcessTeardown(process, platformCapabilities);
-    await closeCurrentProcessStdin(process: process);
-    if (process == null) return;
-    if (platformCapabilities.posixSignalsAvailable) {
-      process.kill();
-    } else {
-      final result = await killWithEscalation(
-        process,
-        label: 'Claude',
-        gracePeriod: _killGracePeriod,
-        platformCapabilities: platformCapabilities,
-        log: _log,
-      );
-      completeIntentionalProcessTeardown(process, result, platformCapabilities);
-    }
-  }
-
-  @override
-  Future<void> stop() {
-    // Set immediately (before lock) so the exitCode crash handler can
-    // distinguish intentional shutdown from unexpected process exit.
-    isStopping = true;
-    beginIntentionalProcessTeardown(currentProcess, platformCapabilities);
-    return withLock(_stopInternal);
-  }
+  Future<void> stop() => stopLifecycle(_stopInternal);
 
   @override
   Future<void> resetSessionContinuity(String sessionId) async {
@@ -388,7 +360,7 @@ class ClaudeCodeHarness extends BaseHarness
     bool? initialTerminationAccepted;
     if (wasBusy) {
       try {
-        await closeCurrentProcessStdin(process: process);
+        unawaited(closeCurrentProcessStdin(process: process));
         if (platformCapabilities.posixSignalsAvailable) {
           initialTerminationAccepted = process?.kill() ?? false;
         }
@@ -407,9 +379,6 @@ class ClaudeCodeHarness extends BaseHarness
       turnCompleter.completeError(StateError('ClaudeCodeHarness stopped'));
     }
     await shutdownCurrentProcess(
-      label: 'Claude',
-      gracePeriod: _killGracePeriod,
-      platformCapabilities: platformCapabilities,
       initialTerminationAccepted: initialTerminationAccepted,
       process: process,
     ).whenComplete(_deleteMcpConfig);
@@ -882,6 +851,7 @@ class ClaudeCodeHarness extends BaseHarness
     required String? outputSchemaJson,
     bool resetConversation = false,
   }) async {
+    final generation = stopGeneration;
     await withLock(() async {
       if (currentState == WorkerState.busy) {
         throw StateError('Cannot change execution parameters while harness is busy');
@@ -933,6 +903,7 @@ class ClaudeCodeHarness extends BaseHarness
       if (currentProcess != null) {
         throw StateError('Cannot restart harness because the previous process did not exit');
       }
+      beginStartup(generation);
       _processWorkingDirectory = workingDirectory;
       _hostProcessWorkingDirectory = hostWorkingDirectory;
       _executionDirectoryIsExplicit = true;
@@ -1010,50 +981,34 @@ class ClaudeCodeHarness extends BaseHarness
   }
 
   Future<void> _sendInitialize() async {
-    _initCompleter = Completer<Map<String, dynamic>>();
-
     final requestId = 'req_init_${DateTime.now().millisecondsSinceEpoch}';
     _log.info('Sending initialize (id: $requestId)...');
 
-    writeJsonLine(
-      _adapter.buildInitializeRequest(
-        requestId: requestId,
-        hooks: {
-          'PreToolUse': [
+    final request = _adapter.buildInitializeRequest(
+      requestId: requestId,
+      hooks: {
+        // Guard and audit hooks cover all tools, including dynamically named MCP tools.
+        for (final (event, id) in [
+          ('PreToolUse', 'hook_pre_tool'),
+          ('PostToolUse', 'hook_post_tool'),
+          ('PermissionDenied', 'hook_permission_denied'),
+          ('PreCompact', 'hook_pre_compact'),
+          ('PostCompact', postCompactCallbackId),
+        ])
+          event: [
             {
-              'hookCallbackIds': ['hook_pre_tool'],
-              'timeout': 30,
+              if (event == 'PostToolUse' || event == 'PermissionDenied') 'matcher': null,
+              'hookCallbackIds': [id],
+              'timeout': event == 'PreToolUse' ? 30 : 10,
             },
           ],
-          'PostToolUse': [
-            {
-              'matcher': null,
-              'hookCallbackIds': ['hook_post_tool'],
-              'timeout': 10,
-              // PostToolUse intentionally unfiltered — DartClaw audits ALL tool
-              // completions for observability.
-            },
-          ],
-          'PermissionDenied': [
-            {
-              'matcher': null,
-              'hookCallbackIds': ['hook_permission_denied'],
-              'timeout': 10,
-            },
-          ],
-          for (final (event, id) in [('PreCompact', 'hook_pre_compact'), ('PostCompact', postCompactCallbackId)])
-            event: [
-              {
-                'hookCallbackIds': [id],
-                'timeout': 10,
-              },
-            ],
-        },
-      ),
+      },
     );
 
     try {
-      _initResponse = await _initCompleter!.future.timeout(_initializeTimeout);
+      final response = await _sendControlRequest(request);
+      claudeControlPayload(response, 'initialize');
+      _initResponse = response;
       _log.info('Initialize handshake complete');
     } on TimeoutException {
       _log.severe('Initialize handshake timed out');
@@ -1063,19 +1018,7 @@ class ClaudeCodeHarness extends BaseHarness
 
   @override
   void handleProcessStdoutLine(String line) {
-    // First check for control_response (handled before protocol parsing, needed
-    // for the initialize handshake).
-    if (_initCompleter != null && !_initCompleter!.isCompleted) {
-      final json = decodeJsonObject(line);
-      if (json != null && stringValue(json['type']) == 'control_response') {
-        _initCompleter!.complete(json);
-        return;
-      }
-      if (json == null) {
-        _log.fine('Non-JSON or non-control_response line during init');
-      }
-    }
-    if (_completeSettingsRequest(line)) return;
+    if (_completeControlRequest(line)) return;
 
     final msg = _adapter.parseLine(line);
     if (msg == null) return;
@@ -1101,7 +1044,8 @@ class ClaudeCodeHarness extends BaseHarness
         } else if (metadata['idleSessionId'] == _sessionId &&
             _sessionId != null &&
             _turnCompleter?.isCompleted == false &&
-            _tasks.missingReport(_heldResultCount)) {
+            _heldResultCount > 0 &&
+            _tasks.missingReport) {
           final ids = _tasks.outstanding.join(', ');
           _tasks = _ClaudeTasks();
           _reportOutstandingBackgroundTasks();
@@ -1141,14 +1085,10 @@ class ClaudeCodeHarness extends BaseHarness
         if (_turnCompleter != null && !_turnCompleter!.isCompleted) {
           final isError = stopReason == 'error';
           final notification = msg.notificationRunId != null || msg.handbackTaskId != null;
-          if (notification) {
-            // A peer handback can be followed by an empty task notification
-            // after the next caller has already submitted its request.
-            if (!_tasks.deliver(run: msg.notificationRunId, task: msg.handbackTaskId)) return;
-            _reportOutstandingBackgroundTasks();
-          }
+          if (!_tasks.acceptResult(run: msg.notificationRunId, task: msg.handbackTaskId)) return;
+          if (notification) _reportOutstandingBackgroundTasks();
           final outstandingIds = _tasks.outstanding;
-          if (!isError && (outstandingIds.isNotEmpty || _tasks.awaitingLegacyResult(_heldResultCount + 1))) {
+          if (!isError && (outstandingIds.isNotEmpty || _tasks.awaitingLegacyResult)) {
             if (finalText != null || structuredOutput != null) _heldAnswer = msg;
             _heldUsage = (
               input: _heldUsage.input + (inputTokens ?? 0),
@@ -1240,9 +1180,11 @@ class ClaudeCodeHarness extends BaseHarness
 
   @override
   void handleUnexpectedProcessExit(int exitCode) {
-    if (currentState == WorkerState.stopped || isStopping) {
-      return;
-    }
+    if (isStopping) return;
+    final error = streamFailure ?? StateError('Claude process exited with code $exitCode');
+    final control = _controlRequest?.completer;
+    if (control != null && !control.isCompleted) control.completeError(error);
+    if (currentState == WorkerState.stopped) return;
     _log.warning('Claude process exited unexpectedly: exit code $exitCode');
     if (currentState != WorkerState.crashed) {
       currentState = WorkerState.crashed;
@@ -1250,16 +1192,12 @@ class ClaudeCodeHarness extends BaseHarness
     }
     final turnCompleter = _turnCompleter;
     if (turnCompleter != null && !turnCompleter.isCompleted) {
-      turnCompleter.completeError(streamFailure ?? StateError('Claude process exited with code $exitCode'));
+      turnCompleter.completeError(error);
     }
   }
 
   @override
-  Future<void> shutdownAfterStreamFailure() => shutdownCurrentProcess(
-    label: 'Claude',
-    gracePeriod: _killGracePeriod,
-    platformCapabilities: platformCapabilities,
-  ).whenComplete(_deleteMcpConfig);
+  Future<void> shutdownAfterStreamFailure() => shutdownCurrentProcess().whenComplete(_deleteMcpConfig);
 
   void _writeControlLine(Map<String, dynamic> message) => writeJsonLine(message);
 

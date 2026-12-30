@@ -605,7 +605,9 @@ void main() {
       final process = makeCapturingClaudeProcess();
       final harness = buildClaudeHarness(
         processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
-          scheduleMicrotask(() => process.emitStdout(_claudeInitialize));
+          process.answerClaudeInitialize(
+            response: line(_claudeInitialize)['response']['response'] as Map<String, dynamic>,
+          );
           unawaited(_answerGetSettings(process));
           return process;
         },

@@ -131,6 +131,9 @@ class TurnToolHookCallbackHandler {
   /// Maximum raw tool events retained per turn: the first 63 plus the latest.
   static const maxRetainedToolEvents = 64;
 
+  // Keep late verification calls in long turns without retaining more raw inputs or pending calls.
+  static const _maxCompletedToolCalls = 128;
+
   final String _sessionId;
   final String _turnId;
   final TurnProvenance? _provenance;
@@ -317,10 +320,10 @@ class TurnToolHookCallbackHandler {
   }
 
   void _retainCompletedToolCall(ToolCallRecord record) {
-    if (_completedToolCalls.length < maxRetainedToolEvents) {
+    if (_completedToolCalls.length < _maxCompletedToolCalls) {
       _completedToolCalls.add(record);
     } else {
-      _completedToolCalls[maxRetainedToolEvents - 1] = record;
+      _completedToolCalls.last = record;
     }
   }
 }

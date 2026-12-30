@@ -25,7 +25,7 @@ typedef SkillProbeEnvironmentBuilder = Future<ProviderProbeEnvironment> Function
 
 /// CLI-backed [SkillIntrospector] with in-flight probe coalescing.
 final class CliSkillIntrospector implements SkillIntrospector {
-  final SkillProbeRunner _runner;
+  final SkillProbeRunner? _runner;
   final Map<String, String> _environment;
   final SkillProbeEnvironmentBuilder? _environmentForProvider;
   final _cache = <_SkillProbeKey, Future<Set<String>>>{};
@@ -35,7 +35,7 @@ final class CliSkillIntrospector implements SkillIntrospector {
     SkillProbeRunner? runner,
     Map<String, String> environment = const <String, String>{},
     SkillProbeEnvironmentBuilder? environmentForProvider,
-  }) : _runner = runner ?? _defaultRunner,
+  }) : _runner = runner,
        _environment = Map.unmodifiable(environment),
        _environmentForProvider = environmentForProvider;
 
@@ -154,6 +154,8 @@ final class CliSkillIntrospector implements SkillIntrospector {
       args,
       provider: providerId,
       environmentOf: (scoped) => scoped.environment,
+      // Unlike a local plugin listing, skill discovery waits for a model turn.
+      timeout: const Duration(minutes: 2),
       failure: 'Skill introspection failed for provider "$provider"',
     );
     return _parseSkillNames(stdout);
@@ -184,13 +186,23 @@ final class CliSkillIntrospector implements SkillIntrospector {
     required String provider,
     required Map<String, String> Function(ProviderProbeEnvironment scoped) environmentOf,
     required String failure,
+    Duration timeout = ProviderValidator.probeTimeout,
   }) async {
     final scoped = await _environmentForProvider?.call(provider);
     final environment = scoped == null ? _environment : environmentOf(scoped);
     try {
-      final result = await _runner(executable, args, environment: environment.isEmpty ? null : environment);
+      final result =
+          await (_runner?.call(executable, args, environment: environment.isEmpty ? null : environment) ??
+              ProviderValidator.runProbe(
+                executable,
+                args,
+                env: EnvPolicy.passthrough(environment: environment),
+                timeout: timeout,
+              ));
       if (result.exitCode != 0) throw _failedCommand(failure, result);
       return (result.stdout ?? '').toString();
+    } on TimeoutException {
+      throw StateError('$failure: timed out');
     } finally {
       await scoped?.dispose();
     }
@@ -278,18 +290,6 @@ final class CliSkillIntrospector implements SkillIntrospector {
 
   static String _probeProvider(String provider, String executable, Map<String, dynamic> providerOptions) {
     return ProviderIdentity.resolveFamily(provider, options: providerOptions, executable: executable);
-  }
-
-  static Future<ProcessResult> _defaultRunner(
-    String executable,
-    List<String> arguments, {
-    Map<String, String>? environment,
-  }) {
-    return SafeProcess.run(
-      executable,
-      arguments,
-      env: EnvPolicy.passthrough(environment: environment ?? const <String, String>{}),
-    );
   }
 }
 

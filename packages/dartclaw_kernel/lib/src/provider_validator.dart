@@ -7,20 +7,65 @@ import 'package:logging/logging.dart';
 import 'credential_registry.dart';
 import 'provider_identity.dart';
 import 'providers_config.dart';
+import 'safe_process.dart';
 
 /// Validates provider binaries and credentials at startup.
 class ProviderValidator {
   static final _log = Logger('ProviderValidator');
 
   /// Maximum time to wait for a binary probe (`--version` or `auth status`).
-  static const _probeTimeout = Duration(seconds: 15);
+  static const probeTimeout = Duration(seconds: 15);
+
+  /// Runs one CLI check. A stop or deadline kills the probe before returning
+  /// the failure, even when the CLI has stopped reading or producing output.
+  static Future<ProcessResult> runProbe(
+    String executable,
+    List<String> arguments, {
+    EnvPolicy env = const EnvPolicy.passthrough(),
+    Duration timeout = probeTimeout,
+    Future<void>? cancel,
+  }) async {
+    final process = await SafeProcess.start(executable, arguments, env: env);
+    process.stdin.close().ignore();
+    final stdout = StreamIterator(process.stdout.transform(systemEncoding.decoder));
+    final stderr = StreamIterator(process.stderr.transform(systemEncoding.decoder));
+    Future<String> drain(StreamIterator<String> stream) async {
+      final buffer = StringBuffer();
+      while (await stream.moveNext()) {
+        buffer.write(stream.current);
+      }
+      return buffer.toString();
+    }
+
+    final result = (
+      process.exitCode,
+      drain(stdout),
+      drain(stderr),
+    ).wait.then((values) => ProcessResult(process.pid, values.$1, values.$2, values.$3));
+    try {
+      return await Future.any([
+        result,
+        if (cancel != null) cancel.then<ProcessResult>((_) => throw StateError('Stopped during $executable probe')),
+      ]).timeout(timeout);
+    } catch (_) {
+      process.kill(ProcessSignal.sigkill);
+      try {
+        await process.exitCode.timeout(const Duration(seconds: 2));
+      } on TimeoutException {
+        _log.warning('Could not confirm termination of $executable probe (pid ${process.pid})');
+      }
+      rethrow;
+    } finally {
+      await Future.wait([stdout.cancel(), stderr.cancel()]);
+    }
+  }
 
   /// Probes the binary at [executable] by running `<executable> --version`.
   ///
   /// Returns the version string on success, or `null` on failure or timeout.
   static Future<String?> probeBinary(String executable) async {
     try {
-      final result = await Process.run(executable, ['--version']).timeout(_probeTimeout);
+      final result = await runProbe(executable, ['--version']);
       if (result.exitCode != 0) {
         return null;
       }
@@ -58,7 +103,7 @@ class ProviderValidator {
 
   static Future<bool> _probeClaudeAuthStatus(String executable) async {
     try {
-      final result = await Process.run(executable, ['auth', 'status']).timeout(_probeTimeout);
+      final result = await runProbe(executable, ['auth', 'status']);
       if (result.exitCode != 0) return false;
 
       final stdoutText = processOutputToText(result.stdout);

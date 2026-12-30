@@ -1407,7 +1407,7 @@ void main() {
     ]);
     final outcomeFuture = runner.waitForOutcome(session.id, turnId);
     await raceWorker.turnInvoked;
-    for (var index = 0; index < 70; index++) {
+    for (var index = 0; index < 129; index++) {
       final toolId = 'cancel-tool-$index';
       raceWorker.emit(ToolUseEvent(toolName: 'tool-$index', toolId: toolId, input: const {}));
       raceWorker.emit(ToolResultEvent(toolId: toolId, output: 'done', isError: index == 64));
@@ -1455,12 +1455,12 @@ void main() {
     expect(raceWorker.stopCalled, isTrue);
     expect(raceWorker.startCalled, isTrue);
     expect(outcome.status, TurnStatus.cancelled);
-    expect(outcome.toolCallCount, 70);
+    expect(outcome.toolCallCount, 129);
     expect(outcome.failedToolCallCount, 1);
-    expect(outcome.toolCalls, hasLength(64));
+    expect(outcome.toolCalls, hasLength(128));
     expect(outcome.toolCalls.first.name, 'tool-0');
-    expect(outcome.toolCalls[62].name, 'tool-62');
-    expect(outcome.toolCalls.last.name, 'tool-69');
+    expect(outcome.toolCalls[126].name, 'tool-126');
+    expect(outcome.toolCalls.last.name, 'tool-128');
     expect(outcome.toolCallsTruncated, isTrue);
     expect(settlementCompleted, isTrue);
     expect(runner.activeTurnId(session.id), nextTurnId);

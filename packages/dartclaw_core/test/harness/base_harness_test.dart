@@ -27,8 +27,11 @@ import 'package:test/test.dart';
 import 'harness_test_support.dart';
 
 final class _LineRecordingHarness extends BaseHarness {
-  new(this.adapter, {this.deferBreachTeardown = false})
+  new(this.adapter, {this.deferBreachTeardown = false, String platform = 'linux'})
     : super(
+        processLabel: 'test harness',
+        killGracePeriod: Duration.zero,
+        platformCapabilities: PlatformCapabilities(operatingSystem: platform),
         log: Logger.detached('base-harness-crlf-test'),
         cwd: '/tmp',
         turnTimeout: const Duration(seconds: 1),
@@ -66,11 +69,7 @@ final class _LineRecordingHarness extends BaseHarness {
 
   bool get ownsProcess => currentProcess != null;
 
-  Future<void> shutdownForTest() => shutdownCurrentProcess(
-    label: 'test harness',
-    gracePeriod: Duration.zero,
-    platformCapabilities: PlatformCapabilities(operatingSystem: 'windows'),
-  );
+  Future<void> shutdownForTest() => shutdownCurrentProcess();
 
   Future<void> startForTest() => startLifecycle(busyMessage: 'busy', start: () async {});
 
@@ -98,11 +97,7 @@ final class _LineRecordingHarness extends BaseHarness {
   @override
   Future<void> shutdownAfterStreamFailure() async {
     if (deferBreachTeardown) return;
-    await shutdownCurrentProcess(
-      label: 'test harness',
-      gracePeriod: Duration.zero,
-      platformCapabilities: PlatformCapabilities(operatingSystem: 'linux'),
-    );
+    await shutdownCurrentProcess();
   }
 
   @override
@@ -171,7 +166,8 @@ void main() {
 
   test('confirmed Windows root exit releases direct ownership after shutdown', () async {
     final process = FakeProcess(completeExitOnKill: true);
-    final harness = _LineRecordingHarness(ClaudeProtocolAdapter())..attach(process, watchForUnexpectedExit: true);
+    final harness = _LineRecordingHarness(ClaudeProtocolAdapter(), platform: 'windows')
+      ..attach(process, watchForUnexpectedExit: true);
     addTearDown(harness.dispose);
 
     expect(harness.isRootProcessTerminationConfirmed, isFalse);
@@ -189,7 +185,7 @@ void main() {
 
   test('crash recovery cannot replace a process whose exit remains unconfirmed', () async {
     final process = FakeProcess();
-    final harness = _LineRecordingHarness(ClaudeProtocolAdapter())..attach(process);
+    final harness = _LineRecordingHarness(ClaudeProtocolAdapter(), platform: 'windows')..attach(process);
     addTearDown(harness.dispose);
     var restarted = false;
 
@@ -579,7 +575,7 @@ void main() {
       processFactory: (exe, spawnArgs, {workingDirectory, environment, includeParentEnvironment = true}) async {
         args = spawnArgs;
         final fake = spawns++ == 0 ? process : makeClaudeFakeProcess();
-        scheduleMicrotask(() => fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}})));
+        fake.answerClaudeInitialize();
         return fake;
       },
       harnessConfig: const HarnessLaunchOptions(
@@ -632,7 +628,7 @@ void main() {
         args = spawnArgs;
         final restart = spawns++ > 0;
         final fake = restart ? makeClaudeFakeProcess() : process;
-        scheduleMicrotask(() => fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}})));
+        fake.answerClaudeInitialize();
         if (restart) {
           Future.delayed(const Duration(milliseconds: 20), () {
             fake.emitStdout(jsonEncode({'type': 'result', 'result': 'ok', 'is_error': false, 'session_id': 's'}));

@@ -61,6 +61,20 @@ class FakeProcess implements Process {
     _stdoutController.add(utf8.encode('$line\n'));
   }
 
+  /// Answers the next Claude Code initialize request with the caller's ID.
+  void answerClaudeInitialize({Map<String, dynamic> response = const {}}) {
+    _stdinSink.onJson = (request) {
+      if (request['type'] != 'control_request' || (request['request'] as Map?)?['subtype'] != 'initialize') return;
+      _stdinSink.onJson = null;
+      emitStdout(
+        jsonEncode({
+          'type': 'control_response',
+          'response': {'subtype': 'success', 'request_id': request['request_id'], 'response': response},
+        }),
+      );
+    };
+  }
+
   /// Emits a stderr line and appends a trailing newline.
   void emitStderr(String line) {
     _stderrController.add(utf8.encode('$line\n'));
@@ -106,26 +120,21 @@ class CapturingFakeProcess extends FakeProcess {
     super.killExitCode,
     super.closeStreamsOnExit,
     super.killResult,
-  }) : _capturingSink = _LineRecordingIOSink(captureLines: true, captureJsonMaps: true);
-
-  final _LineRecordingIOSink _capturingSink;
+  }) {
+    _stdinSink.capture = true;
+  }
 
   /// Lines written to stdin after trimming whitespace.
-  List<String> get capturedStdinLines => List<String>.unmodifiable(_capturingSink.capturedLines);
+  List<String> get capturedStdinLines => List<String>.unmodifiable(_stdinSink.capturedLines);
 
   /// JSON map lines successfully decoded from stdin.
   List<Map<String, dynamic>> get capturedStdinJson =>
-      List<Map<String, dynamic>>.unmodifiable(_capturingSink.capturedJsonMaps);
-
-  @override
-  IOSink get stdin => _capturingSink;
+      List<Map<String, dynamic>>.unmodifiable(_stdinSink.capturedJsonMaps);
 }
 
 class _LineRecordingIOSink implements IOSink {
-  new({this.captureLines = false, this.captureJsonMaps = false});
-
-  final bool captureLines;
-  final bool captureJsonMaps;
+  bool capture = false;
+  void Function(Map<String, dynamic>)? onJson;
   final List<String> capturedLines = [];
   final List<Map<String, dynamic>> capturedJsonMaps = [];
   final StringBuffer _lineBuffer = StringBuffer();
@@ -210,15 +219,12 @@ class _LineRecordingIOSink implements IOSink {
     if (normalized.isEmpty) {
       return;
     }
-    if (captureLines) {
-      capturedLines.add(normalized);
-    }
-    if (captureJsonMaps) {
-      final decoded = _tryDecodeJsonMap(normalized);
-      if (decoded != null) {
-        capturedJsonMaps.add(decoded);
-      }
-    }
+    if (capture) capturedLines.add(normalized);
+    if (!capture && onJson == null) return;
+    final decoded = _tryDecodeJsonMap(normalized);
+    if (decoded == null) return;
+    if (capture) capturedJsonMaps.add(decoded);
+    onJson?.call(decoded);
   }
 
   Map<String, dynamic>? _tryDecodeJsonMap(String line) {

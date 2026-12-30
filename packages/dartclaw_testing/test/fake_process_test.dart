@@ -22,6 +22,20 @@ void main() {
       expect(await process.exitCode, 7);
     });
 
+    test('answers Claude initialize once with the actual request ID', () async {
+      final process = CapturingFakeProcess()..answerClaudeInitialize();
+      final output = process.stdout.transform(utf8.decoder).transform(const LineSplitter()).toList();
+      process.stdin.writeln('{"type":"control_request","request_id":"other","request":{"subtype":"get_settings"}}');
+      process.stdin.writeln('{"type":"control_request","request_id":"wanted","request":{"subtype":"initialize"}}');
+      process.stdin.writeln('{"type":"control_request","request_id":"late","request":{"subtype":"initialize"}}');
+      process.exit(0);
+      expect(jsonDecode((await output).single), {
+        'type': 'control_response',
+        'response': {'subtype': 'success', 'request_id': 'wanted', 'response': {}},
+      });
+      expect(process.capturedStdinJson, hasLength(3));
+    });
+
     test('kill records the signal and can complete the process', () async {
       final process = FakeProcess(completeExitOnKill: true, killExitCode: 143);
 

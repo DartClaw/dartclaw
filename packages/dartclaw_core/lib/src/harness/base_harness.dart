@@ -19,15 +19,25 @@ import 'process_types.dart';
 abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLifecycleOwner, HarnessTurnContextStorage {
   new({
     required this.log,
+    required String processLabel,
+    PlatformCapabilities? platformCapabilities,
+    Duration killGracePeriod = const Duration(seconds: 2),
     required this.cwd,
     required this.turnTimeout,
     required this.maxRetries,
     required this.baseBackoff,
     required this.processFactory,
-    required this.commandProbe,
+    CommandProbe? commandProbe,
     required this.delayFactory,
     required this.harnessConfig,
-  });
+  }) : _commandProbe = commandProbe,
+       _processLabel = processLabel,
+       _killGracePeriod = killGracePeriod,
+       platformCapabilities = platformCapabilities ?? PlatformCapabilities();
+
+  final String _processLabel;
+  final Duration _killGracePeriod;
+  final PlatformCapabilities platformCapabilities;
 
   /// Logger shared by the concrete harness implementation.
   final Logger log;
@@ -49,8 +59,27 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
   /// Injectable subprocess spawn callback.
   final ProcessFactory processFactory;
 
-  /// Injectable command probe callback.
-  final CommandProbe commandProbe;
+  final CommandProbe? _commandProbe;
+  Completer<void> _stopRequested = Completer<void>();
+  Stopwatch? _probeClock;
+
+  @protected
+  Future<ProcessResult> commandProbe(String executable, List<String> arguments) async {
+    if (isStopping) throw StateError('Stopped before $executable probe');
+    final clock = _probeClock ??= Stopwatch()..start();
+    final remaining = ProviderValidator.probeTimeout - clock.elapsed;
+    if (remaining <= Duration.zero) throw TimeoutException('$executable startup checks timed out');
+    final probe = _commandProbe;
+    if (probe != null) return awaitStartup(probe(executable, arguments), remaining);
+    return ProviderValidator.runProbe(executable, arguments, cancel: _stopRequested.future, timeout: remaining);
+  }
+
+  // stop() queues behind start(), so interrupt its pending CLI reply before taking the lock.
+  @internal
+  Future<T> awaitStartup<T>(Future<T> reply, Duration timeout) => Future.any([
+    reply,
+    _stopRequested.future.then<T>((_) => throw StateError('Stopped during $_processLabel startup')),
+  ]).timeout(timeout);
 
   /// Injectable async delay callback.
   final DelayFactory delayFactory;
@@ -71,7 +100,7 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
   Exception? _streamFailure;
 
   WorkerState _state = WorkerState.stopped;
-  bool _stopping = false;
+  int _stopGeneration = 0;
   int _crashCount = 0;
   int _spawnGeneration = 0;
   StreamSubscription<String>? _stdoutSub;
@@ -104,11 +133,16 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
   }
 
   @protected
-  bool get isStopping => _stopping;
+  bool get isStopping => _stopRequested.isCompleted;
 
   @protected
-  set isStopping(bool value) {
-    _stopping = value;
+  int get stopGeneration => _stopGeneration;
+
+  @protected
+  void beginStartup(int generation) {
+    if (generation != _stopGeneration) throw StateError('Stopped before startup');
+    _stopRequested = Completer<void>();
+    _probeClock = null;
   }
 
   @protected
@@ -153,7 +187,7 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
   /// Tears the managed process down after a stream fault, through
   /// [shutdownCurrentProcess] so termination stays confirmable.
   @protected
-  Future<void> shutdownAfterStreamFailure();
+  Future<void> shutdownAfterStreamFailure() => shutdownCurrentProcess();
 
   @protected
   void emitEvent(BridgeEvent event) {
@@ -166,6 +200,7 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
     Future<void> Function()? beforeStart,
     required Future<void> Function() start,
   }) {
+    final generation = _stopGeneration;
     return withLock(() async {
       if (_state == WorkerState.idle) {
         return;
@@ -176,7 +211,8 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
       if (currentProcess != null) {
         throw StateError('Cannot start: previous process exit has not been confirmed');
       }
-      await beforeStart?.call();
+      beginStartup(generation);
+      if (beforeStart != null) await beforeStart();
       await start();
     });
   }
@@ -189,20 +225,46 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
     _stderrSub = null;
   }
 
+  @override
+  Future<void> cancel() async {
+    await requestCancellation();
+  }
+
   @protected
-  Future<void> shutdownCurrentProcess({
-    required String label,
-    required Duration gracePeriod,
-    required PlatformCapabilities platformCapabilities,
-    bool? initialTerminationAccepted,
-    Process? process,
-  }) async {
+  Future<ProcessTerminationResult?> requestCancellation() async {
+    final process = currentProcess;
+    if (process == null) return null;
+    if (!platformCapabilities.posixSignalsAvailable) {
+      return terminateOwnedProcess(
+        label: _processLabel,
+        gracePeriod: _killGracePeriod,
+        platformCapabilities: platformCapabilities,
+      );
+    }
+    unawaited(closeCurrentProcessStdin(process: process));
+    return ProcessTerminationResult(
+      initialTerminationAccepted: process.kill(),
+      exitConfirmed: false,
+      hardTerminationUsed: false,
+    );
+  }
+
+  @protected
+  Future<void> stopLifecycle(Future<void> Function() teardown) {
+    _stopGeneration++;
+    if (!isStopping) _stopRequested.complete();
+    beginIntentionalProcessTeardown(currentProcess, platformCapabilities);
+    return withLock(teardown);
+  }
+
+  @protected
+  Future<void> shutdownCurrentProcess({bool? initialTerminationAccepted, Process? process}) async {
     final activeProcess = process ?? currentProcess;
     beginIntentionalProcessTeardown(activeProcess, platformCapabilities);
     await cancelTrackedSubscriptions();
     await terminateOwnedProcess(
-      label: label,
-      gracePeriod: gracePeriod,
+      label: _processLabel,
+      gracePeriod: _killGracePeriod,
       platformCapabilities: platformCapabilities,
       process: activeProcess,
       initialTerminationAccepted: initialTerminationAccepted,
@@ -223,6 +285,7 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
       throw StateError('Harness unavailable: max retries exceeded');
     }
 
+    final generation = _stopGeneration;
     await delayFactory(crashBackoffFor(_crashCount));
     await withLock(() async {
       if (_state == WorkerState.stopped) {
@@ -232,6 +295,7 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
         if (currentProcess != null) {
           throw StateError('Cannot recover: previous process exit has not been confirmed');
         }
+        beginStartup(generation);
         await restart();
       }
     });
@@ -275,7 +339,7 @@ abstract class BaseHarness extends AgentHarness with SequentialLock, ProcessLife
 
     if (watchForUnexpectedExit) {
       watchOwnedProcessExit(process, (code) {
-        if (generation != _spawnGeneration || _state == WorkerState.stopped || _stopping) return;
+        if (generation != _spawnGeneration || isStopping) return;
         handleUnexpectedProcessExit(code);
       });
     }

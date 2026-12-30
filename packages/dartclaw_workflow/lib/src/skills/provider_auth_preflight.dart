@@ -114,6 +114,8 @@ final class CliProviderAuthPreflight implements ProviderAuthPreflight {
         // skill introspection still surfaces genuinely broken provider setups.
         _ => Future.value(ProviderAuthResult.authenticated(provider)),
       };
+    } on TimeoutException {
+      return ProviderAuthResult.unauthenticated(provider, 'Authentication check timed out for provider "$provider".');
     } finally {
       await scopedEnvironment?.dispose();
     }
@@ -169,6 +171,8 @@ final class CliProviderAuthPreflight implements ProviderAuthPreflight {
   Future<ProcessResult> _run(String executable, List<String> arguments, Map<String, String> environment) async {
     try {
       return await _runner(executable, arguments, environment: environment.isEmpty ? null : environment);
+    } on TimeoutException {
+      rethrow;
     } on Exception {
       return ProcessResult(0, 1, '', '');
     }
@@ -190,7 +194,7 @@ final class CliProviderAuthPreflight implements ProviderAuthPreflight {
     List<String> arguments, {
     Map<String, String>? environment,
   }) {
-    return SafeProcess.run(
+    return ProviderValidator.runProbe(
       executable,
       arguments,
       env: EnvPolicy.passthrough(environment: environment ?? const <String, String>{}),

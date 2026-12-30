@@ -60,7 +60,7 @@ final class ContinuityClaudeWire {
       processes.add(process);
       arguments.add(List.of(args));
       directories.add(workingDirectory);
-      scheduleMicrotask(() => process.emitStdout(jsonEncode({'type': 'control_response', 'response': {}})));
+      process.answerClaudeInitialize();
       return process;
     },
   );

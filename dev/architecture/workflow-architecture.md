@@ -2,7 +2,7 @@
 
 Contributor reference for DartClaw's workflow engine (`packages/dartclaw_workflow`): the definition model, the parse and validate contract, run lifecycle and crash recovery, control nodes, step execution, context flow, workflow-owned git, and the HTTP/SSE wire formats. It leaves YAML authoring (field reference, examples, CLI usage) to the user guide [`docs/guide/workflows.md`](../../docs/guide/workflows.md), the task pipeline and worktree mechanics to [task-execution-architecture.md](task-execution-architecture.md), harness protocols to [control-protocol.md](control-protocol.md), CLI structure and trigger surfaces to [cli-api-architecture.md](cli-api-architecture.md), and schemas to [data-model.md](data-model.md).
 
-**Current through**: 0.32.0
+**Current through**: 0.32.1
 
 ---
 
@@ -637,7 +637,7 @@ Runtime preflight (`workflow_skill_preflight.dart`, [ADR-026](../adrs/026-skill-
 
 A reference in the namespace resolves only to its authored name, so a hyphenated copy left by an older version never satisfies `dartclaw:merge-resolve`. Once the plugin passes, the name must be one the plugin has at the binary's version. `dev/tools/embed_assets.dart` generates that list from the `plugin/skills/` directories into `dartclaw_runtime`, names only. The harness cannot settle it: Claude Code's skill list omits plugin skills marked `disable-model-invocation: true`, and both harnesses answer an unknown plugin skill in prose without failing the turn, which the host does not read ([ADR-054](../adrs/054-model-first-delegation-and-one-authority-per-concern.md)). `workflow validate --skills` runs the same checks and reports a failure as a warning.
 
-**Name match.** For every other reference preflight calls `SkillIntrospector.listAvailable()` once per provider and executable. Each CLI probe owns and disposes its `ProviderProbeEnvironment`. The authored name is used when visible. Codex also accepts the hyphenated form (`andthen-plan` for `andthen:plan`). A failed plugin check, an unknown or missing skill or an unauthenticated provider throws `WorkflowPreflightException` before dispatch, so `implement-plan` fails before reaching its project check steps under container task execution.
+**Name match.** For every other reference preflight calls `SkillIntrospector.listAvailable()` once per provider and executable. Each CLI probe owns and disposes its `ProviderProbeEnvironment`. `ProviderValidator.runProbe` terminates the direct CLI process on timeout (two minutes for the skill-list model request, 15 seconds for local plugin and login checks). The authored name is used when visible. Codex also accepts the hyphenated form (`andthen-plan` for `andthen:plan`). A failed plugin check, an unknown or missing skill or an unauthenticated provider throws `WorkflowPreflightException` before dispatch, so `implement-plan` fails before reaching its project check steps under container task execution.
 
 ### 11.2 Workflow workspace
 

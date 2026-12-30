@@ -4,7 +4,7 @@ How DartClaw creates, schedules, executes, reviews, and observes tasks: the task
 
 Execution allocation (`ExecutionCoordinator`) and the turn lifecycle (`TurnManager`/`TurnRunner`) belong to [Control Protocol](control-protocol.md); this document covers only how tasks use them. Workflow-owned tasks are summarized where they share the task path; the workflow engine is in [Workflow Architecture](workflow-architecture.md). For *using* tasks (creating them, review flow, budgets, scheduling examples) read [`docs/guide/tasks.md`](../../docs/guide/tasks.md).
 
-**Current through**: 0.32.0
+**Current through**: 0.32.1
 
 ---
 
@@ -189,8 +189,8 @@ Three observers keep task state and execution consistent (wired in `TaskWiring.w
 Tasks run through the same `TurnRunner` as every other surface; the runner is the single enforcement site for guards, liveness, and limits, and returns a `TurnOutcome`. The task-relevant facts:
 
 - The turn context carries `taskId`, the execution directory, model/effort overrides, `allowedTools`, `readOnly`, and the task prompt scope. Field lists live in `turn_manager.dart` (`TurnContext`) and `dartclaw_core/lib/src/turn/turn_outcome.dart`.
-- `TurnOutcome` carries what the task path persists: normalized token counts (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `tokenUsageComplete`), `toolCalls` (bounded: the first 63 plus the latest, with exact `toolCallCount`/`failedToolCallCount`), `limitBreach`, and `loopDetection`. How the runner derives them, including cache token normalization per provider, is in [Control Protocol §6.4](control-protocol.md#64-tool-calls-usage-and-outcome-fields).
-- Because the bound is applied before persistence, a task with more than 64 tool calls records at most 64 `toolCalled` events while `toolCallCount` stays exact.
+- `TurnOutcome` carries what the task path persists: normalized token counts (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `tokenUsageComplete`), `toolCalls` (bounded: the first 127 plus the latest, with exact `toolCallCount`/`failedToolCallCount`), `limitBreach`, and `loopDetection`. How the runner derives them, including cache token normalization per provider, is in [Control Protocol §6.4](control-protocol.md#64-tool-calls-usage-and-outcome-fields).
+- Each ordinary task turn records at most 128 `toolCalled` events. The trace and task events share the same retained records. Earlier traces may contain only 64 records.
 
 ---
 

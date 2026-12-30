@@ -31,9 +31,7 @@ void main() {
         cwd: '/tmp',
         processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
           fake = _makeCapturingProcess();
-          scheduleMicrotask(() {
-            fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-          });
+          fake.answerClaudeInitialize();
           return fake;
         },
         commandProbe: _defaultCommandProbe,
@@ -74,9 +72,7 @@ void main() {
         cwd: '/tmp',
         processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
           fake = _makeCapturingProcess();
-          scheduleMicrotask(() {
-            fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-          });
+          fake.answerClaudeInitialize();
           return fake;
         },
         commandProbe: _defaultCommandProbe,
@@ -116,9 +112,7 @@ void main() {
         cwd: '/tmp',
         processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
           fake = _makeCapturingProcess();
-          scheduleMicrotask(() {
-            fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-          });
+          fake.answerClaudeInitialize();
           return fake;
         },
         commandProbe: _defaultCommandProbe,
@@ -157,9 +151,7 @@ void main() {
         cwd: '/tmp',
         processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
           fake = _makeCapturingProcess();
-          scheduleMicrotask(() {
-            fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-          });
+          fake.answerClaudeInitialize();
           return fake;
         },
         commandProbe: _defaultCommandProbe,
@@ -201,9 +193,7 @@ void main() {
         cwd: '/tmp',
         processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
           fake = _makeCapturingProcess();
-          scheduleMicrotask(() {
-            fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-          });
+          fake.answerClaudeInitialize();
           return fake;
         },
         commandProbe: _defaultCommandProbe,
@@ -240,9 +230,7 @@ void main() {
         cwd: '/tmp',
         processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
           fake = _makeCapturingProcess();
-          scheduleMicrotask(() {
-            fake.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-          });
+          fake.answerClaudeInitialize();
           return fake;
         },
         commandProbe: _defaultCommandProbe,

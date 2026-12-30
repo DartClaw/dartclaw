@@ -334,9 +334,9 @@ ModelCatalogue claudeModelCatalogue({
   required Map<String, dynamic> initialize,
   required Map<String, dynamic> settings,
 }) {
-  final rows = _controlPayload(initialize, 'initialize')['models'];
+  final rows = claudeControlPayload(initialize, 'initialize')['models'];
   if (rows is! List) throw const FormatException('Claude initialize response carries no models list');
-  final applied = _controlPayload(settings, 'get_settings')['applied'];
+  final applied = claudeControlPayload(settings, 'get_settings')['applied'];
   final appliedModel = applied is Map<String, dynamic> ? applied['model'] : null;
   if (appliedModel is! String) throw const FormatException('Claude get_settings response carries no applied.model');
 
@@ -369,7 +369,8 @@ ModelCatalogue claudeModelCatalogue({
   return ModelCatalogue(entries: List.unmodifiable(entries), defaultId: defaultId);
 }
 
-Map<String, dynamic> _controlPayload(Map<String, dynamic> line, String request) {
+/// Returns the acknowledged control payload. Claude can explicitly reject a request.
+Map<String, dynamic> claudeControlPayload(Map<String, dynamic> line, String request) {
   final response = line['response'];
   final payload = response is Map<String, dynamic> && response['subtype'] == 'success' ? response['response'] : null;
   if (payload is! Map<String, dynamic>) throw FormatException('Claude $request control response is not a success');

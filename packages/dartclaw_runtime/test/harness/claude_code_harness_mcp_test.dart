@@ -39,9 +39,7 @@ Future<Process> Function(
 _processFactory(FakeProcess process, {void Function(List<String>, Map<String, String>?)? onSpawn}) {
   return (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
     onSpawn?.call(args, environment);
-    scheduleMicrotask(() {
-      process.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-    });
+    process.answerClaudeInitialize();
     return process;
   };
 }
@@ -77,9 +75,7 @@ StartCommand _containerStartCommand(FakeProcess process, {void Function(List<Str
     }) async {
       if (args.last == '--version') return makeVersionProbeProcess('claude 1.0.0');
       onSpawn?.call(args);
-      scheduleMicrotask(() {
-        process.emitStdout(jsonEncode({'type': 'control_response', 'response': {}}));
-      });
+      process.answerClaudeInitialize();
       return process;
     };
 
